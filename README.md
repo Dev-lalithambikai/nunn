@@ -15,6 +15,7 @@ quantum machines.
 | `examples/` | Ganit programs (`.gn`) |
 | `aios/` | AIOS components, starting with the hardware planner |
 | `docs/` | Design notes |
+| `tests/` | Test suite: example programs and expected output |
 
 ## Try it
 
@@ -22,6 +23,7 @@ quantum machines.
 python3 interpreter/ganit.py examples/hello.gn   # run a program
 python3 interpreter/ganit.py                     # interactive mode
 python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
+python3 tests/run_tests.py                       # run the test suite
 ```
 
 ## A taste of Ganit
@@ -33,7 +35,15 @@ fn area(r: f64) -> f64 {
 let squares = ∑(i in 1..10) i²     // 385
 let a = [1.0, 2.0, 3.0]
 print(a · [4.0, 5.0, 6.0])         // 32 (dot product)
+
+let weight: Force = 70 kg * 9.8 m/s²   // 686 N
+let trip = 5 km + 300 m                 // 5.3 km
+print(trip / 15 min to km/h)            // 21.2 km/h
+let x = 5 kg + 3 m                      // Error: cannot use '+' on mass and length
 ```
+
+Units cover length, mass, time, SI base units, volume, force, energy, power,
+pressure, frequency, charge, voltage and data sizes (B, KB, MB, GB, GiB...).
 
 ## Roadmap
 

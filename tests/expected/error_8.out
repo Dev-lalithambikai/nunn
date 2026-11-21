@@ -1,0 +1,3 @@
+Error on line 1: division by zero
+    1 | print(1 / 0)
+  Hint: check the divisor is not 0 before dividing

@@ -1,0 +1,3 @@
+Error on line 2: position 2 is outside the list (it has 2 items)
+    2 | print(xs[2])
+  Hint: positions start at 0, so the last one is 1

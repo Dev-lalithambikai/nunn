@@ -10,6 +10,7 @@ Run a file:   python3 ganit.py program.gn
 Interactive:  python3 ganit.py
 """
 import difflib, math, sys
+from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, describe
 
 # ============================================================ errors
 class GanitError(Exception):
@@ -241,7 +242,34 @@ class Parser:
         e = self.add()
         if self.at(".."):
             line = self.next().line; e = ("range", line, e, self.add())
+        tok = self.peek()
+        if tok.kind == "id" and tok.val == "to" and not tok.nl:
+            self.next()
+            if not self.is_unit(self.peek()):
+                raise GanitError(f"'{self.peek().val}' is not a unit I know", tok.line,
+                                 "e.g. distance to km, speed to km/h")
+            e = ("convert", tok.line, e, *parse_unit_atoms(self.unit_atoms()))
         return e
+
+    # ---- units: 5 kg, 9.8 m/s², 3 km/h, 4 GB
+    def is_unit(self, tok):
+        return tok.kind == "id" and tok.val in UNITS
+
+    def unit_atoms(self):
+        atoms, op = [], "*"
+        while True:
+            name = self.next().val
+            power = 1
+            if self.at("²") or self.at("³"):
+                power = 2 if self.next().val == "²" else 3
+            elif self.at("^") and self.peek(1).kind == "num":
+                self.next(); power = int(self.next().val)
+            atoms.append((op, name, power))
+            nxt = self.peek()
+            if nxt.kind == "op" and nxt.val in ("/", "*", "·") and not nxt.nl and self.is_unit(self.peek(1)):
+                op = "/" if self.next().val == "/" else "*"
+                continue
+            return atoms
 
     def add(self):
         e = self.mul()
@@ -290,7 +318,12 @@ class Parser:
 
     def primary(self):
         tok = self.next()
-        if tok.kind == "num": return ("num", tok.line, tok.val)
+        if tok.kind == "num":
+            nxt = self.peek()
+            if self.is_unit(nxt) and not nxt.nl:
+                scale, dims, label = parse_unit_atoms(self.unit_atoms())
+                return ("qty", tok.line, tok.val, scale, dims, label)
+            return ("num", tok.line, tok.val)
         if tok.kind == "str": return ("str", tok.line, tok.val)
         if tok.kind == "id": return ("name", tok.line, tok.val)
         if tok.val == "true": return ("num", tok.line, True)
@@ -341,6 +374,7 @@ class Function:
     def __repr__(self): return f"<fn {self.name}>"
 
 def type_name(v):
+    if isinstance(v, Quantity): return describe(v.dims)
     if isinstance(v, bool): return "bool"
     if isinstance(v, int): return "int"
     if isinstance(v, float): return "f64"
@@ -351,6 +385,8 @@ def type_name(v):
     return "unknown"
 
 def show(v):
+    if isinstance(v, Quantity):
+        return f"{show(v.amount())} {v.unit_text()}"
     if v is True: return "true"
     if v is False: return "false"
     if v is None: return "none"
@@ -365,6 +401,8 @@ def _builtin(fn, name):
             return fn(*args)
         except GanitError:
             raise
+        except UnitError as e:
+            raise GanitError(f"{name}(): {e.msg}", line, e.hint)
         except (TypeError, ValueError) as e:
             raise GanitError(f"{name}() could not use those values ({e})", line)
     return wrapped
@@ -378,7 +416,9 @@ BUILTINS = {
     "print": lambda *a: print(" ".join(show(x) for x in a)),
     "len": len, "abs": abs, "min": lambda *a: min(a[0]) if len(a) == 1 else min(a),
     "max": lambda *a: max(a[0]) if len(a) == 1 else max(a),
-    "sum": lambda xs: sum(xs), "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos,
+    "sum": lambda xs: sum(xs), "sqrt": lambda x: x.sqrt() if isinstance(x, Quantity) else math.sqrt(x),
+    "value": lambda q: q.amount() if isinstance(q, Quantity) else q,
+    "unit": lambda q: q.unit_text() if isinstance(q, Quantity) else "", "sin": math.sin, "cos": math.cos,
     "tan": math.tan, "log": math.log, "exp": math.exp, "floor": math.floor,
     "ceil": math.ceil, "round": lambda x, n=0: round(x, n) if n else round(x),
     "text": show, "int": int, "float": float, "type": type_name,
@@ -475,6 +515,15 @@ class Interpreter:
 
     def check_type(self, val, typ, name, line):
         if not typ: return
+        if typ in KINDS:
+            got = val.dims if isinstance(val, Quantity) else ZERO
+            if got != KINDS[typ]:
+                raise GanitError(f"'{name}' should be a {typ.lower()} but this is {describe(got)}", line,
+                                 "check the units on the right-hand side")
+            return
+        if isinstance(val, Quantity) and typ in ("int", "f64", "f32"):
+            raise GanitError(f"'{name}' should be a plain {typ} but this is a {describe(val.dims)}", line,
+                             f"declare it as let {name}: {describe(val.dims).capitalize()} = ...")
         ok = {"int": isinstance(val, int) and not isinstance(val, bool),
               "f64": isinstance(val, (int, float)) and not isinstance(val, bool),
               "f32": isinstance(val, (int, float)) and not isinstance(val, bool),
@@ -500,6 +549,16 @@ class Interpreter:
     def eval(self, e, env):
         kind, line = e[0], e[1]
         if kind in ("num", "str"): return e[2]
+        if kind == "qty":
+            _, _, v, scale, dims, label = e
+            return Quantity.make(v * scale, dims, label, scale)
+        if kind == "convert":
+            v = self.eval(e[2], env)
+            if not isinstance(v, Quantity):
+                raise GanitError(f"cannot convert a {type_name(v)} to {e[5]}", line,
+                                 "only quantities with units can be converted")
+            try: return v.to(e[3], e[4], e[5])
+            except UnitError as err: raise GanitError(err.msg, line, err.hint)
         if kind == "name":
             owner = env.find(e[2])
             if owner: return owner.vars[e[2]]
@@ -526,6 +585,7 @@ class Interpreter:
             v = self.eval(e[3], env)
             if e[2] == "not": return not self.truthy(v, line)
             if isinstance(v, list): return [-x for x in v]
+            if isinstance(v, Quantity): return -v
             self.need_num(v, "-", line); return -v
         if kind == "bin":
             op = e[2]
@@ -553,6 +613,26 @@ class Interpreter:
             raise GanitError(f"a {type_name(f)} is not a function", line)
         raise GanitError(f"unknown expression {kind}", line)
 
+    def quantity_op(self, op, a, b, line):
+        for v in (a, b):
+            if not isinstance(v, Quantity):
+                self.need_num(v, op, line)
+        try:
+            if op == "+": return a + b
+            if op == "-": return a - b
+            if op == "*": return a * b
+            if op == "/": return a / b
+            if op == "^": return a ** b
+            if op == "<": return a < b
+            if op == "<=": return a <= b
+            if op == ">": return a > b
+            if op == ">=": return a >= b
+        except UnitError as err:
+            raise GanitError(err.msg, line, err.hint)
+        except ZeroDivisionError:
+            raise GanitError("division by zero", line, "check the divisor is not 0 before dividing")
+        raise GanitError(f"'{op}' does not work on quantities with units", line)
+
     def need_num(self, v, op, line):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise GanitError(f"'{op}' needs numbers, but got {type_name(v)}", line)
@@ -575,6 +655,8 @@ class Interpreter:
             return [self.binop(op, a, y, line) for y in b]
         if op == "+" and (isinstance(a, str) or isinstance(b, str)):
             return show(a) + show(b)
+        if isinstance(a, Quantity) or isinstance(b, Quantity):
+            return self.quantity_op(op, a, b, line)
         self.need_num(a, op, line); self.need_num(b, op, line)
         try:
             if op == "+": return a + b

@@ -1,0 +1,3 @@
+Error on line 1: 'totl' has not been declared
+    1 | print(totl)
+  Hint: declare it first: let totl = ...
