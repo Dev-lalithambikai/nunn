@@ -1,0 +1,48 @@
+# Ganit
+
+**Ganit** (गणित, "mathematics") is an indigenous programming language designed for
+mathematics, science and AI, and the foundation of **AIOS**, a hardware-adaptive
+operating system that runs efficiently on everything from old phones to future
+quantum machines.
+
+> Status: v0.1, bootstrap stage. "Ganit" is a working name.
+
+## Repository layout
+
+| Folder | What it holds |
+| --- | --- |
+| `interpreter/` | Ganit v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Ganit compiler) |
+| `examples/` | Ganit programs (`.gn`) |
+| `aios/` | AIOS components, starting with the hardware planner |
+| `docs/` | Design notes |
+
+## Try it
+
+```sh
+python3 interpreter/ganit.py examples/hello.gn   # run a program
+python3 interpreter/ganit.py                     # interactive mode
+python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
+```
+
+## A taste of Ganit
+
+```
+fn area(r: f64) -> f64 {
+    return π * r²
+}
+let squares = ∑(i in 1..10) i²     // 385
+let a = [1.0, 2.0, 3.0]
+print(a · [4.0, 5.0, 6.0])         // 32 (dot product)
+```
+
+## Roadmap
+
+| When | Milestone |
+| --- | --- |
+| Nov 2026 – Feb 2027 | Language core in the Python interpreter: units, tensors, data types, vector store |
+| Mar – Aug 2027 | Rust compiler: own intermediate code, x86 / ARM / RISC-V, legacy 32-bit targets |
+| Jul – Aug 2027 | AI and data: tensors on GPU/NPU, built-in LLM and RAG |
+| Sep – Nov 2027 | Self-hosting compiler, first bootable AIOS image |
+| Late 2027 onward | Quantum, FPGA and VR pilots; own kernel components |
+
+The full specification and progress tracker are kept alongside this repository.

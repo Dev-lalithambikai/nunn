@@ -1,0 +1,41 @@
+// hello.gn - the first Ganit program
+print("Namaste from Ganit v0.1")
+
+// --- functions and maths written like on paper
+fn area(r: f64) -> f64 {
+    return π * r²
+}
+print("Area of a circle, r = 2:", round(area(2), 4))
+
+let n = 10
+let squares = ∑(i in 1..n) i²
+print("Sum of squares 1..10 =", squares)
+print("√2 =", √2)
+
+// --- variables: let never changes, var can
+var total = 0
+for x in [3, 1, 4, 1, 5, 9] {
+    total = total + x
+}
+print("Total:", total)
+
+// --- conditions and loops
+fn fib(k: int) -> int {
+    if k < 2 { return k }
+    return fib(k - 1) + fib(k - 2)
+}
+var row = []
+for k in 0..10 { push(row, fib(k)) }
+print("Fibonacci:", row)
+
+// --- vectors: the heart of AI and vector search
+let a = [1.0, 2.0, 3.0]
+let b = [4.0, 5.0, 6.0]
+print("a + b =", a + b)
+print("a · b =", a · b)
+print("2 × a =", 2 × a)
+
+fn cosine(u: list, v: list) -> f64 {
+    return (u · v) / (norm(u) × norm(v))
+}
+print("Similarity of a and b:", round(cosine(a, b), 4))
