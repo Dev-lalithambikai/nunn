@@ -1,0 +1,11 @@
+a to b: 5
+Circle(centre: Point(x: 0, y: 0), radius: 30 cm, label: "circle")
+Wheel area: 2827.433388 cm²
+b: Point(x: 3, y: 4) | moved: Point(x: 10, y: 4)
+Portfolio value: 87725.25
+{"ravi": 30, "meena": 25, "arjun": 19} | size: 3
+meena is 25
+has priya? false
+  meena -> 25
+  arjun -> 19
+sizeof ages: 138 B

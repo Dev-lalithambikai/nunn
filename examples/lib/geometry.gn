@@ -1,0 +1,22 @@
+// lib/geometry.gn - a module: everything not starting with _ is visible to importers
+
+record Point {
+    x: f64
+    y: f64
+}
+
+record Circle {
+    centre: Point
+    radius: Length
+    label: text = "circle"
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    return √((a.x - b.x)² + (a.y - b.y)²)
+}
+
+fn area(c: Circle) -> Area {
+    return π * c.radius²
+}
+
+let _scratch = 0          // private to this file

@@ -17,3 +17,6 @@ Key decisions so far:
    counting with compile-time removal, per-task memory regions, memory budgets, tensor
    buffer reuse, unified CPU/GPU/NPU memory, native 4/8-bit types, and memory-pressure
    response. Goal: Rust-level speed, lower memory than Rust or Python on AI workloads.
+9. Records are built like function calls (`Point(1, y: 2)`), not `Point { }`, so a `{`
+   after a condition is always a block. Maps use `{key: value}`. Modules use dotted
+   paths from the program's folder (`import lib.geometry as geo`); `_names` are private.

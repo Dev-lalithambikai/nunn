@@ -1,0 +1,2 @@
+Error in bad.gn on line 2: '-' needs numbers, but got text
+    2 | let y = x + "a" - 2

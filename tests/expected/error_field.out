@@ -1,0 +1,3 @@
+Error on line 3: P has no field 'y'
+    3 | print(p.y)
+  Hint: fields: x

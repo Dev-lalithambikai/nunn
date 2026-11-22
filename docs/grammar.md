@@ -1,4 +1,4 @@
-# Ganit grammar, v0.1
+# Ganit grammar, v0.2
 
 This is the exact definition of Ganit's syntax as of 22 Nov 2026. The Python
 interpreter follows it today, and the Rust compiler will be built from it.
@@ -23,9 +23,9 @@ digit       = "0" … "9" ;                                         (* ASCII dig
 - `²` and `³` are never part of a name or number: `x²` is `x` then `²`.
 
 **Reserved words:**
-`let var fn task return if else while for in and or not true false none break continue`
+`let var fn task record import return if else while for in and or not true false none break continue`
 
-**Contextual words** (ordinary names except in one position): `to` (unit conversion),
+**Contextual words** (ordinary names except in one position): `to` (unit conversion), `as` (imports),
 `memory`, `latency`, `power` (task contracts), and unit names after a number.
 
 **Symbols, with their typing-friendly equivalents:**
@@ -46,12 +46,16 @@ digit       = "0" … "9" ;                                         (* ASCII dig
 
 ```ebnf
 program     = { statement } ;
-statement   = declaration | function | task | return | "break" | "continue"
+statement   = declaration | function | task | record | import | return | "break" | "continue"
             | if | while | for | assignment | expression ;
 
 declaration = ( "let" | "var" ) IDENT [ ":" type ] "=" expression ;
 assignment  = target "=" expression ;
-target      = IDENT { "[" expression "]" } ;
+target      = IDENT { "[" expression "]" | "." IDENT } ;
+
+record      = "record" IDENT "{" { field [ "," ] } "}" ;
+field       = IDENT ":" type [ "=" expression ] ;         (* a default value *)
+import      = "import" IDENT { "." IDENT } [ "as" IDENT ] ;   (* lib.geometry -> lib/geometry.gn *)
 
 function    = "fn" IDENT "(" [ params ] ")" [ "->" type ] block ;
 task        = "task" IDENT "(" [ params ] ")" [ "->" type ] { contract } block ;
@@ -82,11 +86,14 @@ additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" | "·" ) unary } ;
 unary          = "-" unary | "√" unary | power ;
 power          = postfix [ "^" unary ] ;                  (* right-associative *)
-postfix        = primary { "(" [ args ] ")" | "[" expression "]" | "²" | "³" } ;
-args           = expression { "," expression } [ "," ] ;
+postfix        = primary { "(" [ args ] ")" | "[" expression "]" | "." IDENT | "²" | "³" } ;
+args           = arg { "," arg } [ "," ] ;
+arg            = [ IDENT ":" ] expression ;              (* named values come after positional ones *)
 primary        = NUMBER [ unit ] | STRING | IDENT | "true" | "false" | "none"
-               | "(" expression ")" | list | summation ;
+               | "(" expression ")" | list | map | summation ;
 list           = "[" [ expression { "," expression } [ "," ] ] "]" ;
+map            = "{" [ entry { "," entry } [ "," ] ] "}" ;
+entry          = expression ":" expression ;
 summation      = "∑" "(" IDENT "in" expression ")" unary ;
 
 unit           = unit_atom { ( "/" | "*" | "·" ) unit_atom } ;
@@ -104,7 +111,7 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
 | 7 | `* / % ·` | |
 | 8 | unary `-`, `√` | `-x`, `√2` |
 | 9 | `^` (right to left) | `2^3^2` = `2^9` |
-| 10 (tightest) | call, index, `²`, `³`, unit after a number | `f(x)`, `xs[0]`, `r²`, `9.8 m/s²` |
+| 10 (tightest) | call, index, field, `²`, `³`, unit after a number | `f(x)`, `xs[0]`, `p.x`, `r²`, `9.8 m/s²` |
 
 ## 4. Rules the grammar alone does not show
 
@@ -121,12 +128,20 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
 5. **`let` never changes, `var` can.** That includes list items and `push`.
 6. **Value semantics.** Binding a value (declaration, assignment, argument, list
    item) gives the new name its own copy; nothing is ever shared by accident.
-7. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
+7. **Records and modules.** `Point(1, y: 2)` builds a record (positional values
+   first, then named; missing fields take their default). A module runs once, the
+   first time it is imported; its names starting with `_` are private. Module paths
+   start from the main program's folder, and circular imports are an error.
+8. **Maps** keep the order entries were added; keys are text or numbers; looping
+   over a map goes through its keys. `has(m, k)`, `keys(m)`, `values(m)`, and
+   `remove(m, k)` (which needs a `var` map, like `push`).
+9. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
    which is an error. Write `a < b and b < c`.
 
 ## 5. Open questions
 
 - Indian-language keyword packs: one grammar with switchable keyword tables.
-- Records and modules (`import`): next on the roadmap.
+- Methods on records (`p.length()`) and interfaces.
+- A standard library folder searched after the program's own folder.
 - Tensor literals and shape syntax.
 - Whether `≤ ≥ ≠` should print back in symbol form in error messages.

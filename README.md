@@ -55,6 +55,15 @@ task summarise(xs: list) -> f64
 var copy = prices          // a real copy: changing it never changes prices
 ```
 
+Records, maps and modules:
+
+```
+import lib.geometry as geo
+let b = geo.Point(x: 3, y: 4)
+record Stock { symbol: text, price: f64, qty: int = 1 }
+var ages = {"ravi": 30, "meena": 25}
+```
+
 Units cover length, mass, time, SI base units, volume, force, energy, power,
 pressure, frequency, charge, voltage and data sizes (B, KB, MB, GB, GiB...).
 

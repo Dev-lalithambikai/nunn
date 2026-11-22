@@ -1,0 +1,3 @@
+Error in b.gn on line 1: circular import: a.gn -> b.gn -> a.gn
+    1 | import mods.a
+  Hint: move the shared parts into a third module

@@ -1,0 +1,2 @@
+Error on line 2: 'P.x' should be f64 but got text
+    2 | let p = P("one")

@@ -16,10 +16,14 @@ from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, des
 class GanitError(Exception):
     def __init__(self, msg, line=None, hint=None):
         self.msg, self.line, self.hint = msg, line, hint
+        self.file, self.src = None, None   # set when the error is inside an imported module
         super().__init__(msg)
 
     def pretty(self, src_lines=None):
-        out = f"Error{f' on line {self.line}' if self.line else ''}: {self.msg}"
+        if self.src is not None:
+            src_lines = self.src
+        where = f" in {self.file}" if self.file else ""
+        out = f"Error{where}{f' on line {self.line}' if self.line else ''}: {self.msg}"
         if src_lines and self.line and 0 < self.line <= len(src_lines):
             out += f"\n    {self.line} | {src_lines[self.line - 1].strip()}"
         if self.hint:
@@ -27,7 +31,7 @@ class GanitError(Exception):
         return out
 
 # ============================================================ lexer
-KEYWORDS = {"let", "var", "fn", "task", "return", "if", "else", "while", "for", "in",
+KEYWORDS = {"let", "var", "fn", "task", "record", "import", "return", "if", "else", "while", "for", "in",
             "and", "or", "not", "true", "false", "none", "break", "continue"}
 SYMBOLS = ["->", "..", "==", "!=", "<=", ">=", "**", "+", "-", "*", "/", "%", "^",
            "=", "<", ">", "(", ")", "[", "]", "{", "}", ",", ":", ".",
@@ -152,6 +156,17 @@ class Parser:
     def statement(self):
         tok = self.peek()
         line = tok.line
+        if self.at("record"):
+            return self.record_decl()
+        if self.at("import"):
+            self.next()
+            parts = [self.ident("a module name")]
+            while self.at(".") and not self.peek().nl:
+                self.next(); parts.append(self.ident("a module name after '.'"))
+            name, alias = ".".join(parts), parts[-1]
+            if self.peek().kind == "id" and self.peek().val == "as" and not self.peek().nl:
+                self.next(); alias = self.ident("a short name for the module")
+            return ("import", line, name, alias)
         if self.at("let") or self.at("var"):
             mut = self.next().val == "var"
             name = self.ident("a variable name")
@@ -199,10 +214,34 @@ class Parser:
         e = self.expr()
         if self.at("="):
             self.next()
-            if e[0] not in ("name", "index"):
+            if e[0] not in ("name", "index", "field"):
                 raise GanitError("you can only assign to a variable or a list item", line)
             return ("assign", line, e, self.expr())
         return ("expr", line, e)
+
+    def record_decl(self):
+        """record Point { x: f64, y: f64, label: text = "origin" }"""
+        line = self.next().line
+        name = self.ident("a record name")
+        self.expect("{", "list the fields inside { }")
+        fields = []
+        while not self.at("}"):
+            if self.peek().kind == "eof":
+                raise GanitError(f"record {name} was opened with {{ but never closed", line, "add a closing }")
+            fline = self.peek().line
+            fname = self.ident("a field name")
+            if any(f[0] == fname for f in fields):
+                raise GanitError(f"field '{fname}' appears twice in record {name}", fline)
+            self.expect(":", f"give the field a type, e.g. {fname}: f64")
+            ftype = self.skip_type()
+            default = None
+            if self.at("="):
+                self.next(); default = self.expr()
+            fields.append((fname, ftype, default))
+            if self.at(","):
+                self.next()
+        self.next()
+        return ("record", line, name, fields)
 
     def contracts(self):
         """Resource contracts between a task's signature and its body:
@@ -315,7 +354,7 @@ class Parser:
         if self.at("-"):
             line = self.next().line; return ("un", line, "-", self.unary())
         if self.at("√"):
-            line = self.next().line; return ("call", line, ("name", line, "sqrt"), [self.unary()])
+            line = self.next().line; return ("call", line, ("name", line, "sqrt"), [self.unary()], [])
         return self.power()
 
     def power(self):
@@ -329,12 +368,25 @@ class Parser:
         while True:
             tok = self.peek()
             if self.at("(") and not tok.nl:
-                self.next(); args = []
+                self.next(); args, named = [], []
                 while not self.at(")"):
-                    args.append(self.expr())
+                    if self.peek().kind == "id" and self.peek(1).val == ":" and self.peek(1).kind == "op":
+                        aline = self.peek().line
+                        key = self.next().val; self.next()
+                        if any(k == key for k, _ in named):
+                            raise GanitError(f"'{key}' is given twice", aline)
+                        named.append((key, self.expr()))
+                    else:
+                        if named:
+                            raise GanitError("positional values must come before named ones",
+                                             self.peek().line, "e.g. Point(1, y: 2)")
+                        args.append(self.expr())
                     if not self.at(")"):
                         self.expect(",", "separate arguments with commas")
-                self.next(); e = ("call", tok.line, e, args)
+                self.next(); e = ("call", tok.line, e, args, named)
+            elif self.at(".") and not tok.nl:
+                self.next()
+                e = ("field", tok.line, e, self.ident("a field name after '.'"))
             elif self.at("[") and not tok.nl:
                 self.next(); idx = self.expr(); self.expect("]")
                 e = ("index", tok.line, e, idx)
@@ -366,6 +418,16 @@ class Parser:
                 if not self.at("]"):
                     self.expect(",", "separate list items with commas")
             self.next(); return ("list", tok.line, items)
+        if tok.val == "{":
+            # map literal: {"ravi": 30, "meena": 25}, or {} for an empty map
+            pairs = []
+            while not self.at("}"):
+                key = self.expr()
+                self.expect(":", 'write map entries as key: value, e.g. {"a": 1}')
+                pairs.append((key, self.expr()))
+                if not self.at("}"):
+                    self.expect(",", "separate map entries with commas")
+            self.next(); return ("map", tok.line, pairs)
         if tok.val == "∑":
             # ∑(i in a..b) body
             self.expect("("); var = self.ident(); self.expect("in"); it = self.expr(); self.expect(")")
@@ -409,11 +471,33 @@ class Task(Function):
         self.contracts = contracts
     def __repr__(self): return f"<task {self.name}>"
 
+class RecordType:
+    def __init__(self, name, fields, env):
+        self.name, self.fields, self.env = name, fields, env  # fields: [(name, type, default node)]
+    def __repr__(self): return f"<record {self.name}>"
+
+class Record:
+    __slots__ = ("rtype", "fields")
+    def __init__(self, rtype, fields):
+        self.rtype, self.fields = rtype, fields
+    def __eq__(self, o):
+        return isinstance(o, Record) and o.rtype is self.rtype and o.fields == self.fields
+
+class Module:
+    def __init__(self, name, env, path):
+        self.name, self.env, self.path = name, env, path
+    def __repr__(self): return f"<module {self.name}>"
+
 # Expressions that always produce a brand-new value, so binding them needs no copy.
-FRESH = {"list", "range", "bin", "num", "str", "qty", "sum", "un", "convert"}
+FRESH = {"list", "map", "range", "bin", "num", "str", "qty", "sum", "un", "convert"}
 
 def heap_size(v):
     """Bytes a value occupies, in the model the compiler will use."""
+    nested = (list, str, dict, Record)
+    if isinstance(v, dict):
+        return 48 + 16 * len(v) + sum(heap_size(x) for kv in v.items() for x in kv if isinstance(x, nested))
+    if isinstance(v, Record):
+        return 24 + 8 * len(v.fields) + sum(heap_size(x) for x in v.fields.values() if isinstance(x, nested))
     if isinstance(v, list):
         return 24 + 8 * len(v) + sum(heap_size(x) for x in v if isinstance(x, (list, str)))
     if isinstance(v, str):
@@ -421,14 +505,17 @@ def heap_size(v):
     return 0
 
 def value_size(v):
-    if isinstance(v, (list, str)): return heap_size(v)
+    if isinstance(v, (list, str, dict, Record)): return heap_size(v)
     if isinstance(v, Quantity): return 16
     if v is None: return 0
     return 8
 
 def copy_value(v):
     """Value semantics: a binding gets its own copy, so changing it never changes another."""
-    return [copy_value(x) for x in v] if isinstance(v, list) else v
+    if isinstance(v, list): return [copy_value(x) for x in v]
+    if isinstance(v, dict): return {k: copy_value(x) for k, x in v.items()}
+    if isinstance(v, Record): return Record(v.rtype, {k: copy_value(x) for k, x in v.fields.items()})
+    return v
 
 def type_name(v):
     if isinstance(v, Quantity): return describe(v.dims)
@@ -437,6 +524,10 @@ def type_name(v):
     if isinstance(v, float): return "f64"
     if isinstance(v, str): return "text"
     if isinstance(v, list): return "list"
+    if isinstance(v, dict): return "map"
+    if isinstance(v, Record): return v.rtype.name
+    if isinstance(v, RecordType): return "record type"
+    if isinstance(v, Module): return "module"
     if v is None: return "none"
     if isinstance(v, Function) or callable(v): return "fn"
     return "unknown"
@@ -449,8 +540,15 @@ def show(v):
     if v is None: return "none"
     if isinstance(v, float):
         return str(int(v)) if v.is_integer() and abs(v) < 1e15 else f"{v:.10g}"
-    if isinstance(v, list): return "[" + ", ".join(show(x) for x in v) + "]"
+    if isinstance(v, list): return "[" + ", ".join(show_inner(x) for x in v) + "]"
+    if isinstance(v, dict): return "{" + ", ".join(f"{show_inner(k)}: {show_inner(x)}" for k, x in v.items()) + "}"
+    if isinstance(v, Record):
+        return v.rtype.name + "(" + ", ".join(f"{k}: {show_inner(x)}" for k, x in v.fields.items()) + ")"
     return str(v)
+
+def show_inner(v):
+    """Inside a list, map or record, text is shown with its quotes."""
+    return '"' + v.replace('"', '\\"') + '"' if isinstance(v, str) else show(v)
 
 def _builtin(fn, name):
     def wrapped(line, *args):
@@ -481,6 +579,8 @@ BUILTINS = {
     "text": show, "int": int, "float": float, "type": type_name,
     "dot": _dot, "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
     "mean": lambda xs: sum(xs) / len(xs),
+    "keys": lambda m: list(m), "values": lambda m: list(m.values()),
+    "has": lambda m, k: k in m,
     "norm": lambda xs: math.sqrt(sum(x * x for x in xs)),
 }
 def pick_unit(nbytes):
@@ -501,7 +601,12 @@ class Interpreter:
         self.regions = []  # active task regions, innermost last
         base.vars["memory_used"], base.mut["memory_used"] = self.memory_used, False
         base.vars["power_mode"], base.mut["power_mode"] = self.power_mode, False
-        base.vars["push"], base.mut["push"] = "push", False  # handled in eval: it changes its list
+        base.vars["push"], base.mut["push"] = "push", False  # handled in eval: they change their argument
+        base.vars["remove"], base.mut["remove"] = "remove", False
+        self.base = base
+        self.modules = {}        # path -> Module, so each file runs once
+        self.loading = []        # import chain, to catch circular imports
+        self.root = "."          # folder of the main program; module paths start here
 
     def memory_used(self, line):
         r = self.regions[-1] if self.regions else None
@@ -523,7 +628,7 @@ class Interpreter:
 
     def own(self, node, val, line):
         """Bind a value: copy it unless it is already brand-new (value semantics)."""
-        if node[0] in FRESH or not isinstance(val, list):
+        if node[0] in FRESH or not isinstance(val, (list, dict, Record)):
             return val
         val = copy_value(val)
         self.alloc(heap_size(val), line)
@@ -531,7 +636,7 @@ class Interpreter:
 
     def check_mutable(self, node, env, line, what):
         root = node
-        while root[0] == "index":
+        while root[0] in ("index", "field"):
             root = root[2]
         if root[0] != "name":
             raise GanitError(f"{what} needs a variable to change", line)
@@ -574,9 +679,22 @@ class Interpreter:
                     raise GanitError(f"'{name}' was declared with let, so it cannot change", line,
                                      f"declare it with var {name} = ... if it should change")
                 owner.vars[name] = val
+            elif target[0] == "field":
+                self.check_mutable(target, env, line, "changing a field")
+                obj = self.eval(target[2], env)
+                if isinstance(obj, Module):
+                    raise GanitError(f"cannot change '{target[3]}' inside module {obj.name}", line)
+                self.field_of(obj, target[3], line)  # checks the field exists
+                self.check_field_type(obj.rtype, target[3], val, line)
+                obj.fields[target[3]] = val
             else:
-                self.check_mutable(target, env, line, "changing a list item")
+                self.check_mutable(target, env, line, "changing an item")
                 lst, idx = self.eval(target[2], env), self.eval(target[3], env)
+                if isinstance(lst, dict):
+                    self.check_key(idx, line)
+                    if idx not in lst: self.alloc(16, line)
+                    lst[idx] = val
+                    return None
                 self.check_index(lst, idx, line)
                 lst[idx] = val
             return None
@@ -585,6 +703,17 @@ class Interpreter:
             return None
         if kind == "task":
             env.vars[st[2]], env.mut[st[2]] = Task(st[2], st[3], st[5], env, st[4]), False
+            return None
+        if kind == "record":
+            if st[2] in env.vars:
+                raise GanitError(f"'{st[2]}' is already declared here", line)
+            env.vars[st[2]], env.mut[st[2]] = RecordType(st[2], st[3], env), False
+            return None
+        if kind == "import":
+            if st[3] in env.vars:
+                raise GanitError(f"'{st[3]}' is already declared here", line,
+                                 f"import it under another name: import {st[2]} as other")
+            env.vars[st[3]], env.mut[st[3]] = self.load_module(st[2], line), False
             return None
         if kind == "return":
             raise ReturnSignal(None if st[2] is None else self.eval(st[2], env))
@@ -609,6 +738,8 @@ class Interpreter:
             return None
         if kind == "for":
             items = self.eval(st[3], env)
+            if isinstance(items, dict):
+                items = list(items)  # a map loops over its keys
             if not isinstance(items, (list, str, range)):
                 raise GanitError(f"cannot loop over a {type_name(items)}", line,
                                  "loop over a list, text or range like 1..10")
@@ -628,6 +759,11 @@ class Interpreter:
                 raise GanitError(f"'{name}' should be a {typ.lower()} but this is {describe(got)}", line,
                                  "check the units on the right-hand side")
             return
+        if isinstance(val, Record) or (typ[:1].isupper() and typ not in KINDS and not isinstance(val, Record)):
+            got = val.rtype.name if isinstance(val, Record) else type_name(val)
+            if got != typ and typ not in ("Matrix", "Tensor", "Vector"):
+                raise GanitError(f"'{name}' should be a {typ} but this is a {got}", line)
+            return
         if isinstance(val, Quantity) and typ in ("int", "f64", "f32"):
             raise GanitError(f"'{name}' should be a plain {typ} but this is a {describe(val.dims)}", line,
                              f"declare it as let {name}: {describe(val.dims).capitalize()} = ...")
@@ -635,7 +771,7 @@ class Interpreter:
               "f64": isinstance(val, (int, float)) and not isinstance(val, bool),
               "f32": isinstance(val, (int, float)) and not isinstance(val, bool),
               "text": isinstance(val, str), "bool": isinstance(val, bool),
-              "list": isinstance(val, list)}.get(typ, True)
+              "list": isinstance(val, list), "map": isinstance(val, dict)}.get(typ, True)
         if not ok:
             raise GanitError(f"'{name}' should be {typ} but got {type_name(val)}", line)
 
@@ -672,6 +808,17 @@ class Interpreter:
             close = difflib.get_close_matches(e[2], env.all_names(), n=1)
             raise GanitError(f"'{e[2]}' has not been declared", line,
                              f"did you mean '{close[0]}'?" if close else f"declare it first: let {e[2]} = ...")
+        if kind == "map":
+            m = {}
+            for knode, vnode in e[2]:
+                k = self.eval(knode, env)
+                self.check_key(k, line)
+                m[k] = self.own(vnode, self.eval(vnode, env), line)
+            self.alloc(48 + 16 * len(m), line)
+            return m
+        if kind == "field":
+            obj = self.eval(e[2], env)
+            return self.field_of(obj, e[3], line)
         if kind == "list":
             items = [self.own(x, self.eval(x, env), line) for x in e[2]]
             self.alloc(24 + 8 * len(items), line)
@@ -691,6 +838,14 @@ class Interpreter:
             return total
         if kind == "index":
             lst, idx = self.eval(e[2], env), self.eval(e[3], env)
+            if isinstance(lst, dict):
+                if idx not in lst:
+                    by_text = {str(k): k for k in lst}
+                    close = difflib.get_close_matches(str(idx), list(by_text), n=1)
+                    raise GanitError(f"{show_inner(idx)} is not in the map", line,
+                                     f"did you mean {show_inner(by_text[close[0]])}?" if close
+                                     else "check first with has(map, key)")
+                return lst[idx]
             self.check_index(lst, idx, line)
             return lst[idx]
         if kind == "un":
@@ -711,6 +866,18 @@ class Interpreter:
             return result
         if kind == "call":
             f = self.eval(e[2], env)
+            named = e[4] if len(e) > 4 else []
+            if f == "remove":
+                if len(e[3]) != 2 or named:
+                    raise GanitError("remove() takes a map and a key", line, 'e.g. remove(ages, "ravi")')
+                self.check_mutable(e[3][0], env, line, "remove()")
+                m, k = self.eval(e[3][0], env), self.eval(e[3][1], env)
+                if not isinstance(m, dict):
+                    raise GanitError(f"remove() needs a map, not a {type_name(m)}", line)
+                if k not in m:
+                    raise GanitError(f"{show_inner(k)} is not in the map", line)
+                del m[k]
+                return None
             if f == "push":
                 if len(e[3]) != 2:
                     raise GanitError("push() takes a list and a value", line, "e.g. push(items, 5)")
@@ -723,6 +890,13 @@ class Interpreter:
                 lst.append(v)
                 return None
             args = [self.own(a, self.eval(a, env), line) for a in e[3]]
+            kw = {k: self.own(n, self.eval(n, env), line) for k, n in named}
+            if isinstance(f, RecordType):
+                return self.construct(f, args, kw, line)
+            if isinstance(f, Function):
+                args = self.bind_named(f, args, kw, line)
+            elif kw:
+                raise GanitError("this built-in function does not take named values", line)
             if isinstance(f, Task):
                 return self.call_task(f, args, line)
             if isinstance(f, Function):
@@ -731,6 +905,111 @@ class Interpreter:
                 return f(line, *args)
             raise GanitError(f"a {type_name(f)} is not a function", line)
         raise GanitError(f"unknown expression {kind}", line)
+
+    # ---- records
+    def construct(self, rt, args, kw, line):
+        if len(args) > len(rt.fields):
+            raise GanitError(f"{rt.name} has {len(rt.fields)} field(s) but got {len(args)} values", line)
+        names = [f[0] for f in rt.fields]
+        for k in kw:
+            if k not in names:
+                close = difflib.get_close_matches(k, names, n=1)
+                raise GanitError(f"{rt.name} has no field '{k}'", line,
+                                 f"did you mean '{close[0]}'?" if close else "fields: " + ", ".join(names))
+        values = {}
+        for i, (fname, ftype, default) in enumerate(rt.fields):
+            if i < len(args):
+                if fname in kw:
+                    raise GanitError(f"'{fname}' is given twice", line)
+                v = args[i]
+            elif fname in kw:
+                v = kw[fname]
+            elif default is not None:
+                v = self.eval(default, rt.env)
+            else:
+                raise GanitError(f"{rt.name} needs a value for '{fname}'", line,
+                                 f"e.g. {rt.name}({', '.join(f'{n}: ...' for n in names)})")
+            self.check_field_type(rt, fname, v, line)
+            values[fname] = v
+        rec = Record(rt, values)
+        self.alloc(24 + 8 * len(values), line)
+        return rec
+
+    def check_field_type(self, rt, fname, v, line):
+        for name, ftype, _ in rt.fields:
+            if name == fname:
+                try:
+                    self.check_type(v, ftype, f"{rt.name}.{fname}", line)
+                except GanitError:
+                    raise
+
+    def field_of(self, obj, name, line):
+        if isinstance(obj, Record):
+            if name in obj.fields:
+                return obj.fields[name]
+            close = difflib.get_close_matches(name, list(obj.fields), n=1)
+            raise GanitError(f"{obj.rtype.name} has no field '{name}'", line,
+                             f"did you mean '{close[0]}'?" if close else "fields: " + ", ".join(obj.fields))
+        if isinstance(obj, Module):
+            if name in obj.env.vars and not name.startswith("_"):
+                return obj.env.vars[name]
+            public = [n for n in obj.env.vars if not n.startswith("_")]
+            if name in obj.env.vars:
+                raise GanitError(f"'{name}' is private to module {obj.name}", line,
+                                 "names starting with _ are not visible outside their file")
+            close = difflib.get_close_matches(name, public, n=1)
+            raise GanitError(f"module {obj.name} has no '{name}'", line,
+                             f"did you mean '{close[0]}'?" if close else None)
+        raise GanitError(f"a {type_name(obj)} has no fields", line, "only records and modules have fields")
+
+    def check_key(self, k, line):
+        if isinstance(k, bool) or not isinstance(k, (str, int, float)):
+            raise GanitError(f"a map key must be text or a number, not {type_name(k)}", line)
+
+    def bind_named(self, f, args, kw, line):
+        if not kw:
+            return args
+        args = list(args)
+        for p in f.params[len(args):]:
+            if p in kw:
+                args.append(kw.pop(p))
+            else:
+                break
+        if kw:
+            k = next(iter(kw))
+            raise GanitError(f"{f.name}() has no parameter '{k}' (or it was given twice)", line,
+                             "parameters: " + ", ".join(f.params))
+        return args
+
+    # ---- modules
+    def load_module(self, name, line):
+        import os
+        rel = os.path.join(*name.split(".")) + ".gn"
+        path = os.path.abspath(os.path.join(self.root, rel))
+        if path in self.loading:
+            chain = " -> ".join(os.path.basename(p) for p in self.loading + [path])
+            raise GanitError(f"circular import: {chain}", line, "move the shared parts into a third module")
+        if path in self.modules:
+            return self.modules[path]
+        if not os.path.exists(path):
+            raise GanitError(f"cannot find module '{name}'", line,
+                             f"looked for {rel} next to the main program")
+        with open(path, encoding="utf-8") as fh:
+            src = fh.read()
+        env = Env(self.base)
+        self.loading.append(path)
+        try:
+            for st in Parser(lex(src)).program():
+                self.exec(st, env)
+        except GanitError as err:
+            if err.file is None:
+                err.file, err.src = os.path.basename(path), src.splitlines()
+            raise
+        finally:
+            self.loading.pop()
+        mod = Module(name.split(".")[-1], env, path)
+        self.modules[path] = mod
+        return mod
 
     def call_function(self, f, args, line):
         if len(args) != len(f.params):
@@ -837,8 +1116,11 @@ class Interpreter:
         raise GanitError(f"unknown operator {op}", line)
 
 # ============================================================ entry points
-def run_source(src, interp=None):
+def run_source(src, interp=None, path=None):
+    import os
     interp = interp or Interpreter()
+    if path:
+        interp.root = os.path.dirname(os.path.abspath(path))
     lines = src.splitlines()
     try:
         return interp.run(Parser(lex(src)).program())
@@ -871,5 +1153,5 @@ def repl():
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         with open(sys.argv[1], encoding="utf-8") as f:
-            sys.exit(1 if run_source(f.read()) is GanitError else 0)
+            sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is GanitError else 0)
     repl()
