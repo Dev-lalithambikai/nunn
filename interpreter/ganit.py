@@ -815,6 +815,9 @@ class Interpreter:
             return show(a) + show(b)
         if isinstance(a, Quantity) or isinstance(b, Quantity):
             return self.quantity_op(op, a, b, line)
+        if op in ("<", "<=", ">", ">=") and isinstance(a, bool) and not isinstance(b, bool):
+            raise GanitError("comparisons cannot be chained like a < b < c", line,
+                             "write it as a < b and b < c")
         self.need_num(a, op, line); self.need_num(b, op, line)
         try:
             if op == "+": return a + b

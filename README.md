@@ -14,7 +14,7 @@ quantum machines.
 | `interpreter/` | Ganit v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Ganit compiler) |
 | `examples/` | Ganit programs (`.gn`) |
 | `aios/` | AIOS components, starting with the hardware planner |
-| `docs/` | Design notes |
+| `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it

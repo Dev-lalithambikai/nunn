@@ -1,0 +1,3 @@
+Error on line 1: comparisons cannot be chained like a < b < c
+    1 | print(1 < 2 < 3)
+  Hint: write it as a < b and b < c

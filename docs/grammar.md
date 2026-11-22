@@ -1,0 +1,132 @@
+# Ganit grammar, v0.1
+
+This is the exact definition of Ganit's syntax as of 22 Nov 2026. The Python
+interpreter follows it today, and the Rust compiler will be built from it.
+When the two disagree, this document is fixed first, then the code.
+
+Notation (EBNF): `{ x }` = zero or more, `[ x ]` = optional, `a | b` = either,
+`"x"` = literal text, UPPERCASE = a token from the lexer.
+
+## 1. Lexical rules
+
+```ebnf
+comment     = "//" { any character except newline } ;
+NUMBER      = digit { digit | "_" } [ "." digit { digit } ] ;      (* 1_000, 3.14 *)
+STRING      = '"' { character | escape } '"' ;                     (* one line only *)
+escape      = "\n" | "\t" | "\" any ;
+IDENT       = start { letter | digit | "_" } ;
+start       = letter | "_" | "π" | "τ" | "∞" ;
+digit       = "0" … "9" ;                                         (* ASCII digits only *)
+```
+
+- Whitespace separates tokens. **Newlines matter in three places** (section 4).
+- `²` and `³` are never part of a name or number: `x²` is `x` then `²`.
+
+**Reserved words:**
+`let var fn task return if else while for in and or not true false none break continue`
+
+**Contextual words** (ordinary names except in one position): `to` (unit conversion),
+`memory`, `latency`, `power` (task contracts), and unit names after a number.
+
+**Symbols, with their typing-friendly equivalents:**
+
+| Symbol | Meaning | ASCII form |
+| --- | --- | --- |
+| `·` | dot product / multiply | `dot(a, b)`, `*` |
+| `×` | multiply | `*` |
+| `÷` | divide | `/` |
+| `^` | power | `**` |
+| `²` `³` | square, cube | `^2`, `^3` |
+| `√` | square root | `sqrt(x)` |
+| `∑` | summation | `sum(list)` |
+| `≤` `≥` `≠` | comparisons | `<=` `>=` `!=` |
+| `π` `τ` `∞` | constants | `pi`, `2 * pi`, none |
+
+## 2. Statements
+
+```ebnf
+program     = { statement } ;
+statement   = declaration | function | task | return | "break" | "continue"
+            | if | while | for | assignment | expression ;
+
+declaration = ( "let" | "var" ) IDENT [ ":" type ] "=" expression ;
+assignment  = target "=" expression ;
+target      = IDENT { "[" expression "]" } ;
+
+function    = "fn" IDENT "(" [ params ] ")" [ "->" type ] block ;
+task        = "task" IDENT "(" [ params ] ")" [ "->" type ] { contract } block ;
+params      = param { "," param } [ "," ] ;
+param       = IDENT [ ":" type ] ;
+contract    = "memory" limit | "latency" limit | "power" ( "eco" | "balanced" | "max" ) ;
+limit       = ( "<=" | "<" ) additive ;            (* memory: a data size; latency: a time *)
+
+type        = IDENT [ "<" { any token } ">" ] ;    (* e.g. f64, Force, Matrix<f16, 4, 4> *)
+block       = "{" { statement } "}" ;
+
+return      = "return" [ expression ] ;            (* no value when "}" follows *)
+if          = "if" expression block [ "else" ( if | block ) ] ;
+while       = "while" expression block ;
+for         = "for" IDENT "in" expression block ;
+```
+
+## 3. Expressions, lowest precedence first
+
+```ebnf
+expression     = or ;
+or             = and { "or" and } ;
+and            = not { "and" not } ;
+not            = "not" not | comparison ;
+comparison     = range { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) range } ;
+range          = additive [ ".." additive ] [ "to" unit ] ;
+additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
+multiplicative = unary { ( "*" | "/" | "%" | "·" ) unary } ;
+unary          = "-" unary | "√" unary | power ;
+power          = postfix [ "^" unary ] ;                  (* right-associative *)
+postfix        = primary { "(" [ args ] ")" | "[" expression "]" | "²" | "³" } ;
+args           = expression { "," expression } [ "," ] ;
+primary        = NUMBER [ unit ] | STRING | IDENT | "true" | "false" | "none"
+               | "(" expression ")" | list | summation ;
+list           = "[" [ expression { "," expression } [ "," ] ] "]" ;
+summation      = "∑" "(" IDENT "in" expression ")" unary ;
+
+unit           = unit_atom { ( "/" | "*" | "·" ) unit_atom } ;
+unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
+```
+
+| Level | Operators | Example |
+| --- | --- | --- |
+| 1 (loosest) | `or` | `a or b` |
+| 2 | `and` | |
+| 3 | `not` | |
+| 4 | `== != < <= > >=` | `x <= 10` |
+| 5 | `..` then `to` | `1..n`, `speed to km/h` |
+| 6 | `+ -` | |
+| 7 | `* / % ·` | |
+| 8 | unary `-`, `√` | `-x`, `√2` |
+| 9 | `^` (right to left) | `2^3^2` = `2^9` |
+| 10 (tightest) | call, index, `²`, `³`, unit after a number | `f(x)`, `xs[0]`, `r²`, `9.8 m/s²` |
+
+## 4. Rules the grammar alone does not show
+
+1. **Newlines.** A statement needs no `;`. To keep that unambiguous:
+   - `+` or `-` at the start of a line begins a new statement (`let y = 5` then `-3` on the next line are two statements).
+   - `(` or `[` at the start of a line never continues the previous line as a call or index.
+   - A unit or `to` must be on the same line as the number or expression it belongs to.
+2. **Units after a number.** A known unit name directly after a number literal is
+   part of it: `5 kg`, `3 km/h`, `4GB`. A unit expression continues across `/`, `*`
+   or `·` only while the next token is also a unit, so `5 kg * 9.8 m/s²` is
+   `(5 kg) * (9.8 m/s²)`. Units never attach to a variable: write `x * 1 m`.
+3. **Ranges are inclusive,** as in mathematics: `1..3` is `[1, 2, 3]`.
+4. **Conditions must be `true` or `false`.** `if 5 { }` is an error, not "true".
+5. **`let` never changes, `var` can.** That includes list items and `push`.
+6. **Value semantics.** Binding a value (declaration, assignment, argument, list
+   item) gives the new name its own copy; nothing is ever shared by accident.
+7. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
+   which is an error. Write `a < b and b < c`.
+
+## 5. Open questions
+
+- Indian-language keyword packs: one grammar with switchable keyword tables.
+- Records and modules (`import`): next on the roadmap.
+- Tensor literals and shape syntax.
+- Whether `≤ ≥ ≠` should print back in symbol form in error messages.
