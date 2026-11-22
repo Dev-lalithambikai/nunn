@@ -13,3 +13,7 @@ Key decisions so far:
 7. Units are values: `5 km` is stored in SI base units with its dimension; results show in
    familiar units (N, J, W) and convert with `to` (`speed to km/h`). Units that cancel
    give a plain number.
+8. Memory model: no garbage collector. Inferred ownership (value semantics), reference
+   counting with compile-time removal, per-task memory regions, memory budgets, tensor
+   buffer reuse, unified CPU/GPU/NPU memory, native 4/8-bit types, and memory-pressure
+   response. Goal: Rust-level speed, lower memory than Rust or Python on AI workloads.
