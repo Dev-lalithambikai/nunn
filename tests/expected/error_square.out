@@ -1,0 +1,2 @@
+Error on line 1: 'S': 'n' must be the same size everywhere, but got 2 and 3 in shape [2, 3]
+    1 | let S: Matrix<f64, n, n> = zeros(2, 3)

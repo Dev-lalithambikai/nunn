@@ -10,6 +10,8 @@ Run a file:   python3 ganit.py program.gn
 Interactive:  python3 ganit.py
 """
 import difflib, math, sys, time
+import tensors as T
+from tensors import Tensor, TensorError
 from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, describe
 
 # ============================================================ errors
@@ -141,7 +143,7 @@ class Parser:
     def skip_type(self):
         # Types are written for clarity; v0.1 checks them only lightly.
         name = self.ident("a type")
-        depth = 0
+        depth, args = 0, []
         if self.at("<"):
             while True:
                 tok = self.next()
@@ -151,7 +153,9 @@ class Parser:
                     if depth == 0: break
                 elif tok.kind == "eof":
                     raise GanitError("type is missing its closing >", tok.line)
-        return name
+                elif tok.val != ",":
+                    args.append(str(tok.val))
+        return name + ("<" + ",".join(args) + ">" if args else "")
 
     def statement(self):
         tok = self.peek()
@@ -493,7 +497,8 @@ FRESH = {"list", "map", "range", "bin", "num", "str", "qty", "sum", "un", "conve
 
 def heap_size(v):
     """Bytes a value occupies, in the model the compiler will use."""
-    nested = (list, str, dict, Record)
+    if isinstance(v, Tensor): return v.nbytes + 64
+    nested = (list, str, dict, Record, Tensor)
     if isinstance(v, dict):
         return 48 + 16 * len(v) + sum(heap_size(x) for kv in v.items() for x in kv if isinstance(x, nested))
     if isinstance(v, Record):
@@ -505,6 +510,7 @@ def heap_size(v):
     return 0
 
 def value_size(v):
+    if isinstance(v, Tensor): return v.nbytes + 64
     if isinstance(v, (list, str, dict, Record)): return heap_size(v)
     if isinstance(v, Quantity): return 16
     if v is None: return 0
@@ -515,6 +521,7 @@ def copy_value(v):
     if isinstance(v, list): return [copy_value(x) for x in v]
     if isinstance(v, dict): return {k: copy_value(x) for k, x in v.items()}
     if isinstance(v, Record): return Record(v.rtype, {k: copy_value(x) for k, x in v.fields.items()})
+    if isinstance(v, Tensor): return v.copy()
     return v
 
 def type_name(v):
@@ -525,6 +532,7 @@ def type_name(v):
     if isinstance(v, str): return "text"
     if isinstance(v, list): return "list"
     if isinstance(v, dict): return "map"
+    if isinstance(v, Tensor): return "tensor"
     if isinstance(v, Record): return v.rtype.name
     if isinstance(v, RecordType): return "record type"
     if isinstance(v, Module): return "module"
@@ -535,6 +543,8 @@ def type_name(v):
 def show(v):
     if isinstance(v, Quantity):
         return f"{show(v.amount())} {v.unit_text()}"
+    if isinstance(v, Tensor):
+        return T.show(v, show)
     if v is True: return "true"
     if v is False: return "false"
     if v is None: return "none"
@@ -557,6 +567,8 @@ def _builtin(fn, name):
         except GanitError:
             raise
         except UnitError as e:
+            raise GanitError(f"{name}(): {e.msg}", line, e.hint)
+        except TensorError as e:
             raise GanitError(f"{name}(): {e.msg}", line, e.hint)
         except (TypeError, ValueError) as e:
             raise GanitError(f"{name}() could not use those values ({e})", line)
@@ -588,6 +600,51 @@ def pick_unit(nbytes):
         if nbytes >= UNITS[u][0]: return u
     return "B"
 
+def _tensor_aware(name, plain):
+    """sum, mean, max... work on lists, numbers and tensors alike."""
+    def f(*a):
+        if len(a) == 1 and isinstance(a[0], Tensor):
+            if name in ("sqrt", "exp", "log", "abs", "relu", "softmax"):
+                return T.apply(name, a[0])
+            return T.reduce(name, a[0])
+        if plain is None:
+            raise TensorError(f"{name}() works on tensors")
+        return plain(*a)
+    return f
+
+def _seed(n):
+    T.need_numpy(); T.RNG = T.np.random.default_rng(n)
+
+def _tensor_fn(kind):
+    return lambda *a: T.make(kind, list(a), _rng())
+
+def _rng():
+    T.need_numpy()
+    if getattr(T, "RNG", None) is None:
+        T.RNG = T.np.random.default_rng(0)
+    return T.RNG
+
+def _need_tensor(fn):
+    def f(t, *a):
+        if not isinstance(t, Tensor):
+            raise TensorError("this needs a tensor; make one with tensor([...])")
+        return fn(t, *a)
+    return f
+
+TENSOR_BUILTINS = {
+    "tensor": lambda v, dtype=None: T.from_value(v, dtype),
+    "zeros": _tensor_fn("zeros"), "ones": _tensor_fn("ones"), "eye": _tensor_fn("eye"),
+    "rand": _tensor_fn("rand"), "seed": _seed,
+    "reshape": _need_tensor(T.reshape), "quantize": _need_tensor(T.quantize),
+    "dequantize": _need_tensor(T.dequantize),
+    "transpose": _need_tensor(lambda t: Tensor(T.np.ascontiguousarray(t.real().T))),
+    "relu": _tensor_aware("relu", None), "softmax": _tensor_aware("softmax", None),
+    "argmax": _tensor_aware("argmax", lambda xs: max(range(len(xs)), key=lambda i: xs[i])),
+}
+for _n in ("sum", "mean", "max", "min", "norm", "sqrt", "exp", "log", "abs"):
+    BUILTINS[_n] = _tensor_aware(_n, BUILTINS[_n])
+BUILTINS.update(TENSOR_BUILTINS)
+
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
 class Interpreter:
@@ -607,6 +664,7 @@ class Interpreter:
         self.modules = {}        # path -> Module, so each file runs once
         self.loading = []        # import chain, to catch circular imports
         self.root = "."          # folder of the main program; module paths start here
+        self.last_fresh = None   # the newest value made by a built-in, which needs no copy
 
     def memory_used(self, line):
         r = self.regions[-1] if self.regions else None
@@ -628,7 +686,10 @@ class Interpreter:
 
     def own(self, node, val, line):
         """Bind a value: copy it unless it is already brand-new (value semantics)."""
-        if node[0] in FRESH or not isinstance(val, (list, dict, Record)):
+        if node[0] in FRESH or not isinstance(val, (list, dict, Record, Tensor)):
+            return val
+        if val is self.last_fresh:  # just made by a built-in or a record constructor: nobody else has it
+            self.last_fresh = None
             return val
         val = copy_value(val)
         self.alloc(heap_size(val), line)
@@ -665,7 +726,7 @@ class Interpreter:
                 raise GanitError(f"'{name}' is already declared here", line,
                                  f"use {name} = ... to change it (declare it with var)")
             val = self.own(e, self.eval(e, env), line)
-            self.check_type(val, typ, name, line)
+            val = self.check_type(val, typ, name, line)
             env.vars[name], env.mut[name] = val, mut
             return None
         if kind == "assign":
@@ -685,11 +746,14 @@ class Interpreter:
                 if isinstance(obj, Module):
                     raise GanitError(f"cannot change '{target[3]}' inside module {obj.name}", line)
                 self.field_of(obj, target[3], line)  # checks the field exists
-                self.check_field_type(obj.rtype, target[3], val, line)
-                obj.fields[target[3]] = val
+                obj.fields[target[3]] = self.check_field_type(obj.rtype, target[3], val, line)
             else:
                 self.check_mutable(target, env, line, "changing an item")
                 lst, idx = self.eval(target[2], env), self.eval(target[3], env)
+                if isinstance(lst, Tensor):
+                    try: T.set_index(lst, idx, val)
+                    except TensorError as err: raise GanitError(err.msg, line, err.hint)
+                    return None
                 if isinstance(lst, dict):
                     self.check_key(idx, line)
                     if idx not in lst: self.alloc(16, line)
@@ -740,6 +804,8 @@ class Interpreter:
             items = self.eval(st[3], env)
             if isinstance(items, dict):
                 items = list(items)  # a map loops over its keys
+            if isinstance(items, Tensor):
+                items = [T.index(items, i) for i in range(len(items))]  # a tensor loops over its rows
             if not isinstance(items, (list, str, range)):
                 raise GanitError(f"cannot loop over a {type_name(items)}", line,
                                  "loop over a list, text or range like 1..10")
@@ -752,6 +818,25 @@ class Interpreter:
         raise GanitError(f"unknown statement {kind}", line)
 
     def check_type(self, val, typ, name, line):
+        """Checks a value against its declared type and returns it (tensors are
+        stored as the declared number type)."""
+        if not typ: return val
+        base = typ.split("<")[0]
+        args = typ[len(base) + 1:-1].split(",") if "<" in typ else []
+        if base in ("Tensor", "Matrix", "Vector") or isinstance(val, Tensor):
+            if not isinstance(val, Tensor):
+                raise GanitError(f"'{name}' should be a {base} but this is a {type_name(val)}", line,
+                                 "make one with tensor([...]), zeros(...) or ones(...)")
+            if base not in ("Tensor", "Matrix", "Vector"):
+                raise GanitError(f"'{name}' should be {typ} but this is a tensor", line)
+            try:
+                return T.check_shape(val, base, args)
+            except TensorError as err:
+                raise GanitError(f"'{name}': {err.msg}", line, err.hint)
+        self._check_type(val, typ, name, line)
+        return val
+
+    def _check_type(self, val, typ, name, line):
         if not typ: return
         if typ in KINDS:
             got = val.dims if isinstance(val, Quantity) else ZERO
@@ -838,6 +923,9 @@ class Interpreter:
             return total
         if kind == "index":
             lst, idx = self.eval(e[2], env), self.eval(e[3], env)
+            if isinstance(lst, Tensor):
+                try: return T.index(lst, idx)
+                except TensorError as err: raise GanitError(err.msg, line, err.hint)
             if isinstance(lst, dict):
                 if idx not in lst:
                     by_text = {str(k): k for k in lst}
@@ -853,6 +941,7 @@ class Interpreter:
             if e[2] == "not": return not self.truthy(v, line)
             if isinstance(v, list): return [-x for x in v]
             if isinstance(v, Quantity): return -v
+            if isinstance(v, Tensor): return Tensor(-v.real())
             self.need_num(v, "-", line); return -v
         if kind == "bin":
             op = e[2]
@@ -902,7 +991,12 @@ class Interpreter:
             if isinstance(f, Function):
                 return self.call_function(f, args, line)
             if callable(f):
-                return f(line, *args)
+                result = f(line, *args)
+                if not any(result is a for a in args):
+                    self.last_fresh = result
+                    if isinstance(result, Tensor):
+                        self.alloc(result.nbytes, line)
+                return result
             raise GanitError(f"a {type_name(f)} is not a function", line)
         raise GanitError(f"unknown expression {kind}", line)
 
@@ -929,21 +1023,22 @@ class Interpreter:
             else:
                 raise GanitError(f"{rt.name} needs a value for '{fname}'", line,
                                  f"e.g. {rt.name}({', '.join(f'{n}: ...' for n in names)})")
-            self.check_field_type(rt, fname, v, line)
-            values[fname] = v
+            values[fname] = self.check_field_type(rt, fname, v, line)
         rec = Record(rt, values)
         self.alloc(24 + 8 * len(values), line)
+        self.last_fresh = rec
         return rec
 
     def check_field_type(self, rt, fname, v, line):
         for name, ftype, _ in rt.fields:
             if name == fname:
-                try:
-                    self.check_type(v, ftype, f"{rt.name}.{fname}", line)
-                except GanitError:
-                    raise
+                return self.check_type(v, ftype, f"{rt.name}.{fname}", line)
+        return v
 
     def field_of(self, obj, name, line):
+        if isinstance(obj, Tensor):
+            try: return T.field(obj, name)
+            except TensorError as err: raise GanitError(err.msg, line, err.hint)
         if isinstance(obj, Record):
             if name in obj.fields:
                 return obj.fields[name]
@@ -1070,6 +1165,31 @@ class Interpreter:
             raise GanitError("division by zero", line, "check the divisor is not 0 before dividing")
         raise GanitError(f"'{op}' does not work on quantities with units", line)
 
+    def tensor_op(self, op, a, b, line):
+        for v in (a, b):
+            if isinstance(v, Quantity):
+                raise GanitError("tensors with units are not supported yet", line,
+                                 "use value() to take the plain number first")
+            if isinstance(v, (list, dict, str, Record)) or isinstance(v, bool) or v is None:
+                raise GanitError(f"cannot use '{op}' on a tensor and a {type_name(v)}", line,
+                                 "turn a list into a tensor with tensor([...])")
+        if op in ("<", "<=", ">", ">="):
+            raise GanitError("tensors cannot be compared with '" + op + "'", line,
+                             "compare a single value, e.g. max(t) > 1, or use ==")
+        try:
+            if op == "·":
+                if isinstance(a, Tensor) and isinstance(b, Tensor):
+                    result = T.matmul(a, b)
+                else:
+                    result = T.elementwise("*", a, b)
+            else:
+                result = T.elementwise(op, a, b)
+        except TensorError as err:
+            raise GanitError(err.msg, line, err.hint)
+        if isinstance(result, Tensor):
+            self.alloc(result.nbytes, line)
+        return result
+
     def need_num(self, v, op, line):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise GanitError(f"'{op}' needs numbers, but got {type_name(v)}", line)
@@ -1077,6 +1197,8 @@ class Interpreter:
     def binop(self, op, a, b, line):
         if op == "==": return a == b
         if op == "!=": return a != b
+        if isinstance(a, Tensor) or isinstance(b, Tensor):
+            return self.tensor_op(op, a, b, line)
         # vector maths: list (op) list, list (op) number
         if op == "·":
             if isinstance(a, list) and isinstance(b, list):

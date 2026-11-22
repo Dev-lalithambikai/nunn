@@ -20,3 +20,6 @@ Key decisions so far:
 9. Records are built like function calls (`Point(1, y: 2)`), not `Point { }`, so a `{`
    after a condition is always a block. Maps use `{key: value}`. Modules use dotted
    paths from the program's folder (`import lib.geometry as geo`); `_names` are private.
+10. Tensors: shapes are part of the type (`Matrix<f32, n, n>`) and checked on every
+    operation; `·` is matrix multiplication; quantize() stores 8-bit or 4-bit integers
+    with one scale. The prototype uses numpy; the compiler will emit vector instructions.

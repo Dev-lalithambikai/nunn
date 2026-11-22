@@ -1,0 +1,3 @@
+Error on line 2: cannot multiply shapes [2, 3] · [2, 3]: inner sizes 3 and 2 differ
+    2 | print(A · A)
+  Hint: transpose one side with .T

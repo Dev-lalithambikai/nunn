@@ -1,0 +1,5 @@
+40000 B
+10000
+Error on line 4: task 'infer' went over its memory budget (160 KB needed, 100 KB allowed)
+    4 | let w = zeros(n, n, "f32")
+  Hint: raise the budget, or process the data in smaller pieces

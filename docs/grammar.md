@@ -1,4 +1,4 @@
-# Ganit grammar, v0.2
+# Ganit grammar, v0.3
 
 This is the exact definition of Ganit's syntax as of 22 Nov 2026. The Python
 interpreter follows it today, and the Rust compiler will be built from it.
@@ -64,7 +64,9 @@ param       = IDENT [ ":" type ] ;
 contract    = "memory" limit | "latency" limit | "power" ( "eco" | "balanced" | "max" ) ;
 limit       = ( "<=" | "<" ) additive ;            (* memory: a data size; latency: a time *)
 
-type        = IDENT [ "<" { any token } ">" ] ;    (* e.g. f64, Force, Matrix<f16, 4, 4> *)
+type        = IDENT [ "<" type_arg { "," type_arg } ">" ] ;
+type_arg    = IDENT | NUMBER | "_" | "[" [ type_arg { "," type_arg } ] "]" ;
+(* f64, Force, Point, Vector<f32, 3>, Matrix<f64, n, n>, Tensor<f16, [2, 3, 4]> *)
 block       = "{" { statement } "}" ;
 
 return      = "return" [ expression ] ;            (* no value when "}" follows *)
@@ -135,7 +137,12 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
 8. **Maps** keep the order entries were added; keys are text or numbers; looping
    over a map goes through its keys. `has(m, k)`, `keys(m)`, `values(m)`, and
    `remove(m, k)` (which needs a `var` map, like `push`).
-9. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
+9. **Tensor shapes.** In `Vector<t, n>`, `Matrix<t, r, c>` and `Tensor<t, [dims]>`
+   a number must match exactly, a name must be the same size everywhere it appears
+   (`Matrix<f64, n, n>` is square), and `_` matches any size. The value is stored as
+   the declared number type `t`. `a · b` on tensors is matrix multiplication with the
+   inner sizes checked; `+ - * / ^` work element by element.
+10. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
    which is an error. Write `a < b and b < c`.
 
 ## 5. Open questions
@@ -143,5 +150,6 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
 - Indian-language keyword packs: one grammar with switchable keyword tables.
 - Methods on records (`p.length()`) and interfaces.
 - A standard library folder searched after the program's own folder.
-- Tensor literals and shape syntax.
+- Checking tensor shapes before the program runs (needs the Rust type checker).
+- bf16 and 4-bit types as declared storage types, not only through quantize().
 - Whether `≤ ≥ ≠` should print back in symbol form in error messages.

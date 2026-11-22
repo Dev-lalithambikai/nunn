@@ -1,0 +1,40 @@
+// tensors.gn - the core data type of AI, with shapes checked on every step
+
+let A: Matrix<f64, 2, 3> = tensor([[1, 2, 3],
+                                   [4, 5, 6]])
+print("A =", A, "shape", A.shape)
+print("A transposed:", A.T)
+print("A · Aᵀ =", A · A.T)                // [2,3] · [3,2] -> [2,2]
+print("A + 10 =", A + 10)
+print("row sums by A · ones:", A · ones(3))
+
+// --- one layer of a neural network: y = relu(W · x + b)
+seed(7)
+let W: Matrix<f32, 4, 3> = rand(4, 3)       // stored as f32 because the type says so
+let x = tensor([0.5, -1.0, 2.0])
+let b = zeros(4)
+let y = relu(W · x + b)
+print("layer output shape:", y.shape, "| dtype of W:", W.dtype)
+print("probabilities:", softmax(tensor([2.0, 1.0, 0.1])))
+
+// --- the shape name n must be the same everywhere
+let I: Matrix<f64, n, n> = eye(3)
+print("identity size:", I.shape)
+
+// --- compress weights for small devices
+let big = rand(256, 256, "f32")
+let q8 = quantize(big, 8)
+let q4 = quantize(big, 4)
+print("f32 weights:", sizeof(big) to KB)
+print("8-bit:      ", sizeof(q8) to KB)
+print("4-bit:      ", sizeof(q4) to KB)
+let err = max(abs(dequantize(q8) - big))
+print("8-bit max error below 0.05?", err < 0.05)
+
+// --- meaning search, the heart of the vector database
+let docs = tensor([[0.9, 0.1, 0.0],     // "doctor"
+                   [0.8, 0.2, 0.1],     // "physician"
+                   [0.0, 0.1, 0.9]])    // "banana"
+let query = tensor([0.85, 0.15, 0.05])
+let scores = (docs · query) / (norm(query) * tensor([norm(docs[0]), norm(docs[1]), norm(docs[2])]))
+print("best match: document", argmax(scores))

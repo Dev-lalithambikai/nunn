@@ -19,6 +19,9 @@ quantum machines.
 
 ## Try it
 
+Needs Python 3.10+. Tensors also need numpy (`pip install numpy`); everything else
+has no dependencies.
+
 ```sh
 python3 interpreter/ganit.py examples/hello.gn   # run a program
 python3 interpreter/ganit.py                     # interactive mode
@@ -62,6 +65,15 @@ import lib.geometry as geo
 let b = geo.Point(x: 3, y: 4)
 record Stock { symbol: text, price: f64, qty: int = 1 }
 var ages = {"ravi": 30, "meena": 25}
+```
+
+Tensors, with shapes checked on every operation:
+
+```
+let W: Matrix<f32, 4, 3> = rand(4, 3)
+let y = relu(W · x + b)                 // one neural-network layer
+let q = quantize(W, 4)                  // 8x smaller than f32
+A · A                                   // Error: cannot multiply shapes [2, 3] · [2, 3]
 ```
 
 Units cover length, mass, time, SI base units, volume, force, energy, power,

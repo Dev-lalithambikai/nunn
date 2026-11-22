@@ -1,0 +1,6 @@
+[[1, 2], [3, 4]] [[9, 9], [3, 4]]
+[1, 2, 3, 4] 3 10 2.5
+[1, 2]
+[3, 4]
+Error on line 7: reshape(): cannot reshape [2, 2] (4 values) to [3] (3 values)
+    7 | print(reshape(t, [3]))

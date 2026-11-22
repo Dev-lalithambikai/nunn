@@ -1,0 +1,13 @@
+A = [[1, 2, 3], [4, 5, 6]] shape [2, 3]
+A transposed: [[1, 4], [2, 5], [3, 6]]
+A · Aᵀ = [[14, 32], [32, 77]]
+A + 10 = [[11, 12, 13], [14, 15, 16]]
+row sums by A · ones: [6, 15]
+layer output shape: [4] | dtype of W: f32
+probabilities: [0.6590011389, 0.2424329707, 0.09856589041]
+identity size: [3, 3]
+f32 weights: 262.208 KB
+8-bit:       65.608 KB
+4-bit:       32.84 KB
+8-bit max error below 0.05? true
+best match: document 0
