@@ -1,0 +1,3 @@
+Error on line 2: expected a contract (memory, latency or power) or '{' but found 'speed'
+    2 | speed fast
+  Hint: e.g. memory <= 1 MB, latency < 200 ms, power eco

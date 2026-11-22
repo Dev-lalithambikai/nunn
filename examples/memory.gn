@@ -1,0 +1,53 @@
+// memory.gn - Ganit's memory model, the parts a programmer sees
+
+// --- 1. Value semantics: every variable owns its value
+let prices = [100, 200, 300]
+var copy = prices           // copy gets its own list
+push(copy, 400)
+print("prices:", prices)    // unchanged: [100, 200, 300]
+print("copy:  ", copy)      // [100, 200, 300, 400]
+
+fn double_all(xs: list) -> list {
+    var out = xs            // changing the parameter's copy never touches the caller's list
+    var i = 0
+    while i < len(out) {
+        out[i] = out[i] * 2
+        i = i + 1
+    }
+    return out
+}
+print("doubled:", double_all(prices), "original:", prices)
+
+// --- 2. Sizes are measured in real units
+print("sizeof one number:", sizeof(42))
+print("sizeof prices:", sizeof(prices))
+print("sizeof 1..1000:", sizeof(1..1000) to KB)
+
+// --- 3. Tasks: resource contracts and memory regions
+task moving_average(xs: list, window: int) -> list
+    memory <= 64 KB
+    latency < 500 ms
+    power eco
+{
+    var out = []
+    var k = window - 1
+    while k < len(xs) {
+        var total = 0
+        var j = k - window + 1
+        while j <= k {
+            total = total + xs[j]
+            j = j + 1
+        }
+        push(out, total / window)
+        k = k + 1
+    }
+    print("  region used:", memory_used(), "| power mode:", power_mode())
+    return out
+}
+
+let readings = [12, 15, 11, 18, 20, 17, 22, 25, 21, 24]
+print("moving average:", moving_average(readings, 3))
+
+// The same task on far more data would go over its 64 KB budget and stop
+// with a clear error instead of slowly eating the device's memory:
+//     moving_average(1..20000, 50)

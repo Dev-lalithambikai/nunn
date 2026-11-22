@@ -42,6 +42,19 @@ print(trip / 15 min to km/h)            // 21.2 km/h
 let x = 5 kg + 3 m                      // Error: cannot use '+' on mass and length
 ```
 
+Tasks carry resource contracts, and every variable owns its value:
+
+```
+task summarise(xs: list) -> f64
+    memory <= 64 KB        // its own memory region, released in one step
+    latency < 200 ms
+    power eco
+{
+    return mean(xs)
+}
+var copy = prices          // a real copy: changing it never changes prices
+```
+
 Units cover length, mass, time, SI base units, volume, force, energy, power,
 pressure, frequency, charge, voltage and data sizes (B, KB, MB, GB, GiB...).
 

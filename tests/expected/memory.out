@@ -1,0 +1,8 @@
+prices: [100, 200, 300]
+copy:   [100, 200, 300, 400]
+doubled: [200, 400, 600] original: [100, 200, 300]
+sizeof one number: 8 B
+sizeof prices: 48 B
+sizeof 1..1000: 8.024 KB
+  region used: 1024 B | power mode: eco
+moving average: [12.66666667, 14.66666667, 16.33333333, 18.33333333, 19.66666667, 21.33333333, 22.66666667, 23.33333333]

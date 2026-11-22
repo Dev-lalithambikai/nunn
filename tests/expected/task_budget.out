@@ -1,0 +1,4 @@
+100
+Error on line 4: task 'big' went over its memory budget (160.024 KB needed, 64 KB allowed)
+    4 | let xs = 1..n
+  Hint: raise the budget, or process the data in smaller pieces

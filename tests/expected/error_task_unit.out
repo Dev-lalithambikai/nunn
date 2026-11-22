@@ -1,0 +1,3 @@
+Error on line 2: a memory limit must be a data size
+    2 | memory <= 5 s
+  Hint: e.g. memory <= 512 KB

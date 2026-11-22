@@ -9,7 +9,7 @@ finally by a compiler written in Ganit itself (self-hosting).
 Run a file:   python3 ganit.py program.gn
 Interactive:  python3 ganit.py
 """
-import difflib, math, sys
+import difflib, math, sys, time
 from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, describe
 
 # ============================================================ errors
@@ -27,7 +27,7 @@ class GanitError(Exception):
         return out
 
 # ============================================================ lexer
-KEYWORDS = {"let", "var", "fn", "return", "if", "else", "while", "for", "in",
+KEYWORDS = {"let", "var", "fn", "task", "return", "if", "else", "while", "for", "in",
             "and", "or", "not", "true", "false", "none", "break", "continue"}
 SYMBOLS = ["->", "..", "==", "!=", "<=", ">=", "**", "+", "-", "*", "/", "%", "^",
            "=", "<", ">", "(", ")", "[", "]", "{", "}", ",", ":", ".",
@@ -160,9 +160,9 @@ class Parser:
                 self.next(); typ = self.skip_type()
             self.expect("=", f"give {name} a value, e.g. let {name} = 0")
             return ("decl", line, name, self.expr(), mut, typ)
-        if self.at("fn"):
-            self.next()
-            name = self.ident("a function name")
+        if self.at("fn") or self.at("task"):
+            is_task = self.next().val == "task"
+            name = self.ident("a task name" if is_task else "a function name")
             self.expect("(")
             params = []
             while not self.at(")"):
@@ -174,7 +174,9 @@ class Parser:
             self.next()
             if self.at("->"):
                 self.next(); self.skip_type()
-            return ("fn", line, name, params, self.block())
+            if not is_task:
+                return ("fn", line, name, params, self.block())
+            return ("task", line, name, params, self.contracts(), self.block())
         if self.at("return"):
             self.next()
             if self.at("}"):
@@ -201,6 +203,32 @@ class Parser:
                 raise GanitError("you can only assign to a variable or a list item", line)
             return ("assign", line, e, self.expr())
         return ("expr", line, e)
+
+    def contracts(self):
+        """Resource contracts between a task's signature and its body:
+             memory <= 2 MB      latency < 200 ms      power eco"""
+        out = {}
+        while not self.at("{"):
+            tok = self.peek()
+            if tok.kind != "id" or tok.val not in ("memory", "latency", "power"):
+                found = "the end of the program" if tok.kind == "eof" else f"'{tok.val}'"
+                raise GanitError(f"expected a contract (memory, latency or power) or '{{' but found {found}",
+                                 tok.line, "e.g. memory <= 1 MB, latency < 200 ms, power eco")
+            self.next()
+            if tok.val in out:
+                raise GanitError(f"'{tok.val}' is given twice for this task", tok.line)
+            if tok.val == "power":
+                mode = self.ident("a power mode")
+                if mode not in ("eco", "balanced", "max"):
+                    raise GanitError(f"unknown power mode '{mode}'", tok.line, "use eco, balanced or max")
+                out["power"] = mode
+            else:
+                if not (self.at("<=") or self.at("<")):
+                    raise GanitError(f"write the limit as {tok.val} <= amount", tok.line,
+                                     "e.g. memory <= 1 MB" if tok.val == "memory" else "e.g. latency < 200 ms")
+                self.next()
+                out[tok.val] = (tok.line, self.add())
+        return out
 
     def if_stmt(self):
         line = self.next().line
@@ -373,6 +401,35 @@ class Function:
         self.name, self.params, self.body, self.closure = name, params, body, closure
     def __repr__(self): return f"<fn {self.name}>"
 
+class Task(Function):
+    """A function with resource contracts. Everything it allocates lives in its own
+    memory region, released in one step when it returns."""
+    def __init__(self, name, params, body, closure, contracts):
+        super().__init__(name, params, body, closure)
+        self.contracts = contracts
+    def __repr__(self): return f"<task {self.name}>"
+
+# Expressions that always produce a brand-new value, so binding them needs no copy.
+FRESH = {"list", "range", "bin", "num", "str", "qty", "sum", "un", "convert"}
+
+def heap_size(v):
+    """Bytes a value occupies, in the model the compiler will use."""
+    if isinstance(v, list):
+        return 24 + 8 * len(v) + sum(heap_size(x) for x in v if isinstance(x, (list, str)))
+    if isinstance(v, str):
+        return 24 + len(v.encode())
+    return 0
+
+def value_size(v):
+    if isinstance(v, (list, str)): return heap_size(v)
+    if isinstance(v, Quantity): return 16
+    if v is None: return 0
+    return 8
+
+def copy_value(v):
+    """Value semantics: a binding gets its own copy, so changing it never changes another."""
+    return [copy_value(x) for x in v] if isinstance(v, list) else v
+
 def type_name(v):
     if isinstance(v, Quantity): return describe(v.dims)
     if isinstance(v, bool): return "bool"
@@ -422,10 +479,15 @@ BUILTINS = {
     "tan": math.tan, "log": math.log, "exp": math.exp, "floor": math.floor,
     "ceil": math.ceil, "round": lambda x, n=0: round(x, n) if n else round(x),
     "text": show, "int": int, "float": float, "type": type_name,
-    "push": lambda xs, v: xs.append(v), "dot": _dot,
+    "dot": _dot, "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
     "mean": lambda xs: sum(xs) / len(xs),
     "norm": lambda xs: math.sqrt(sum(x * x for x in xs)),
 }
+def pick_unit(nbytes):
+    for u in ("GB", "MB", "KB"):
+        if nbytes >= UNITS[u][0]: return u
+    return "B"
+
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
 class Interpreter:
@@ -436,6 +498,47 @@ class Interpreter:
         for k, f in BUILTINS.items():
             base.vars[k], base.mut[k] = _builtin(f, k), False
         self.globals = Env(base)
+        self.regions = []  # active task regions, innermost last
+        base.vars["memory_used"], base.mut["memory_used"] = self.memory_used, False
+        base.vars["power_mode"], base.mut["power_mode"] = self.power_mode, False
+        base.vars["push"], base.mut["push"] = "push", False  # handled in eval: it changes its list
+
+    def memory_used(self, line):
+        r = self.regions[-1] if self.regions else None
+        return Quantity(r["used"] if r else 0, UNITS["B"][1], "B", 1)
+
+    def power_mode(self, line):
+        for r in reversed(self.regions):
+            if r["power"]: return r["power"]
+        return "balanced"
+
+    def alloc(self, nbytes, line):
+        for r in self.regions:
+            r["used"] += nbytes
+            if r["budget"] is not None and r["used"] > r["budget"]:
+                need = show(Quantity(r["used"], UNITS["B"][1]).to(*UNITS[pick_unit(r["used"])], pick_unit(r["used"])))
+                have = show(Quantity(r["budget"], UNITS["B"][1]).to(*UNITS[pick_unit(r["budget"])], pick_unit(r["budget"])))
+                raise GanitError(f"task '{r['name']}' went over its memory budget ({need} needed, {have} allowed)",
+                                 line, "raise the budget, or process the data in smaller pieces")
+
+    def own(self, node, val, line):
+        """Bind a value: copy it unless it is already brand-new (value semantics)."""
+        if node[0] in FRESH or not isinstance(val, list):
+            return val
+        val = copy_value(val)
+        self.alloc(heap_size(val), line)
+        return val
+
+    def check_mutable(self, node, env, line, what):
+        root = node
+        while root[0] == "index":
+            root = root[2]
+        if root[0] != "name":
+            raise GanitError(f"{what} needs a variable to change", line)
+        owner = env.find(root[2])
+        if owner and not owner.mut[root[2]]:
+            raise GanitError(f"'{root[2]}' was declared with let, so it cannot change", line,
+                             f"declare it with var {root[2]} = ... if it should change")
 
     def run(self, prog):
         last = None
@@ -456,12 +559,12 @@ class Interpreter:
             if name in env.vars:
                 raise GanitError(f"'{name}' is already declared here", line,
                                  f"use {name} = ... to change it (declare it with var)")
-            val = self.eval(e, env)
+            val = self.own(e, self.eval(e, env), line)
             self.check_type(val, typ, name, line)
             env.vars[name], env.mut[name] = val, mut
             return None
         if kind == "assign":
-            target, val = st[2], self.eval(st[3], env)
+            target, val = st[2], self.own(st[3], self.eval(st[3], env), line)
             if target[0] == "name":
                 name = target[2]; owner = env.find(name)
                 if not owner:
@@ -472,12 +575,16 @@ class Interpreter:
                                      f"declare it with var {name} = ... if it should change")
                 owner.vars[name] = val
             else:
+                self.check_mutable(target, env, line, "changing a list item")
                 lst, idx = self.eval(target[2], env), self.eval(target[3], env)
                 self.check_index(lst, idx, line)
                 lst[idx] = val
             return None
         if kind == "fn":
             env.vars[st[2]], env.mut[st[2]] = Function(st[2], st[3], st[4], env), False
+            return None
+        if kind == "task":
+            env.vars[st[2]], env.mut[st[2]] = Task(st[2], st[3], st[5], env, st[4]), False
             return None
         if kind == "return":
             raise ReturnSignal(None if st[2] is None else self.eval(st[2], env))
@@ -565,12 +672,17 @@ class Interpreter:
             close = difflib.get_close_matches(e[2], env.all_names(), n=1)
             raise GanitError(f"'{e[2]}' has not been declared", line,
                              f"did you mean '{close[0]}'?" if close else f"declare it first: let {e[2]} = ...")
-        if kind == "list": return [self.eval(x, env) for x in e[2]]
+        if kind == "list":
+            items = [self.own(x, self.eval(x, env), line) for x in e[2]]
+            self.alloc(24 + 8 * len(items), line)
+            return items
         if kind == "range":
             a, b = self.eval(e[2], env), self.eval(e[3], env)
             if not all(isinstance(x, int) for x in (a, b)):
                 raise GanitError("ranges need whole numbers, like 1..10", line)
-            return list(range(a, b + 1))  # inclusive, as in mathematics
+            items = list(range(a, b + 1))  # inclusive, as in mathematics
+            self.alloc(24 + 8 * len(items), line)
+            return items
         if kind == "sum":
             items, total = self.eval(e[3], env), 0
             for item in items:
@@ -593,25 +705,71 @@ class Interpreter:
                 return self.truthy(self.eval(e[3], env), line) and self.truthy(self.eval(e[4], env), line)
             if op == "or":
                 return self.truthy(self.eval(e[3], env), line) or self.truthy(self.eval(e[4], env), line)
-            return self.binop(op, self.eval(e[3], env), self.eval(e[4], env), line)
+            result = self.binop(op, self.eval(e[3], env), self.eval(e[4], env), line)
+            if isinstance(result, (list, str)):
+                self.alloc(heap_size(result) if isinstance(result, str) else 24 + 8 * len(result), line)
+            return result
         if kind == "call":
             f = self.eval(e[2], env)
-            args = [self.eval(a, env) for a in e[3]]
-            if isinstance(f, Function):
-                if len(args) != len(f.params):
-                    raise GanitError(f"{f.name}() takes {len(f.params)} value(s) but got {len(args)}", line)
-                inner = Env(f.closure)
-                for p, a in zip(f.params, args):
-                    inner.vars[p], inner.mut[p] = a, False
-                try:
-                    self.exec_block(f.body, inner)
-                except ReturnSignal as r:
-                    return r.value
+            if f == "push":
+                if len(e[3]) != 2:
+                    raise GanitError("push() takes a list and a value", line, "e.g. push(items, 5)")
+                self.check_mutable(e[3][0], env, line, "push()")
+                lst = self.eval(e[3][0], env)
+                if not isinstance(lst, list):
+                    raise GanitError(f"push() needs a list, not a {type_name(lst)}", line)
+                v = self.own(e[3][1], self.eval(e[3][1], env), line)
+                self.alloc(8, line)
+                lst.append(v)
                 return None
+            args = [self.own(a, self.eval(a, env), line) for a in e[3]]
+            if isinstance(f, Task):
+                return self.call_task(f, args, line)
+            if isinstance(f, Function):
+                return self.call_function(f, args, line)
             if callable(f):
                 return f(line, *args)
             raise GanitError(f"a {type_name(f)} is not a function", line)
         raise GanitError(f"unknown expression {kind}", line)
+
+    def call_function(self, f, args, line):
+        if len(args) != len(f.params):
+            raise GanitError(f"{f.name}() takes {len(f.params)} value(s) but got {len(args)}", line)
+        inner = Env(f.closure)
+        for p, a in zip(f.params, args):
+            inner.vars[p], inner.mut[p] = a, False
+        try:
+            self.exec_block(f.body, inner)
+        except ReturnSignal as r:
+            return r.value
+        return None
+
+    def call_task(self, t, args, line):
+        budget = latency = None
+        if "memory" in t.contracts:
+            cl, node = t.contracts["memory"]
+            budget = self.eval(node, t.closure)
+            if not (isinstance(budget, Quantity) and budget.dims == UNITS["B"][1]):
+                raise GanitError("a memory limit must be a data size", cl, "e.g. memory <= 512 KB")
+            budget = budget.value
+        if "latency" in t.contracts:
+            cl, node = t.contracts["latency"]
+            latency = self.eval(node, t.closure)
+            if not (isinstance(latency, Quantity) and latency.dims == UNITS["s"][1]):
+                raise GanitError("a latency limit must be a time", cl, "e.g. latency < 200 ms")
+            latency = latency.value
+        region = {"name": t.name, "budget": budget, "used": 0, "power": t.contracts.get("power")}
+        self.regions.append(region)
+        start = time.perf_counter()
+        try:
+            result = self.call_function(t, args, line)
+        finally:
+            self.regions.pop()  # the whole region is released in one step
+        took = time.perf_counter() - start
+        if latency is not None and took > latency:
+            raise GanitError(f"task '{t.name}' took {took * 1000:.0f} ms, over its {latency * 1000:.0f} ms limit",
+                             line, "make the work smaller or raise the latency limit")
+        return result
 
     def quantity_op(self, op, a, b, line):
         for v in (a, b):
