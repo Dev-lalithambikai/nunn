@@ -76,6 +76,16 @@ let q = quantize(W, 4)                  // 8x smaller than f32
 A · A                                   // Error: cannot multiply shapes [2, 3] · [2, 3]
 ```
 
+Text, images and audio are built in:
+
+```
+let notes = read("data/notes.txt")
+print(tokens(notes), chunks(notes, 8))
+let thumb = resize(gray(read("photo.png")), 64, 64)
+let melody = tone(440 Hz, 500 ms) + silence(250 ms) + tone(660 Hz, 500 ms)
+write("melody.wav", melody)            // melody.duration is 1.25 s
+```
+
 Units cover length, mass, time, SI base units, volume, force, energy, power,
 pressure, frequency, charge, voltage and data sizes (B, KB, MB, GB, GiB...).
 

@@ -1,0 +1,3 @@
+Error on line 4: task 'listen' went over its memory budget (32 KB needed, 16 KB allowed)
+    4 | let a = tone(440 Hz, 1 s)
+  Hint: raise the budget, or process the data in smaller pieces

@@ -1,0 +1,2 @@
+Error on line 2: crop(): crop area (2, 2, 4×4) is outside the 4×4 image
+    2 | print(crop(i, 2, 2, 4, 4))

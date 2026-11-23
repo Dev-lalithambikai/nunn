@@ -9,9 +9,17 @@ finally by a compiler written in Ganit itself (self-hosting).
 Run a file:   python3 ganit.py program.gn
 Interactive:  python3 ganit.py
 """
-import difflib, math, sys, time
+import difflib, math, re, sys, time
 import tensors as T
 from tensors import Tensor, TensorError
+try:
+    import media as M
+    from media import Image, Audio, MediaError
+except ImportError:           # numpy missing: text still works, images and audio do not
+    M = None
+    class Image: pass
+    class Audio: pass
+    class MediaError(Exception): pass
 from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, describe
 
 # ============================================================ errors
@@ -497,8 +505,8 @@ FRESH = {"list", "map", "range", "bin", "num", "str", "qty", "sum", "un", "conve
 
 def heap_size(v):
     """Bytes a value occupies, in the model the compiler will use."""
-    if isinstance(v, Tensor): return v.nbytes + 64
-    nested = (list, str, dict, Record, Tensor)
+    if isinstance(v, (Tensor, Image, Audio)): return v.nbytes + 64
+    nested = (list, str, dict, Record, Tensor, Image, Audio)
     if isinstance(v, dict):
         return 48 + 16 * len(v) + sum(heap_size(x) for kv in v.items() for x in kv if isinstance(x, nested))
     if isinstance(v, Record):
@@ -510,7 +518,7 @@ def heap_size(v):
     return 0
 
 def value_size(v):
-    if isinstance(v, Tensor): return v.nbytes + 64
+    if isinstance(v, (Tensor, Image, Audio)): return v.nbytes + 64
     if isinstance(v, (list, str, dict, Record)): return heap_size(v)
     if isinstance(v, Quantity): return 16
     if v is None: return 0
@@ -533,6 +541,8 @@ def type_name(v):
     if isinstance(v, list): return "list"
     if isinstance(v, dict): return "map"
     if isinstance(v, Tensor): return "tensor"
+    if isinstance(v, Image): return "image"
+    if isinstance(v, Audio): return "audio"
     if isinstance(v, Record): return v.rtype.name
     if isinstance(v, RecordType): return "record type"
     if isinstance(v, Module): return "module"
@@ -545,6 +555,8 @@ def show(v):
         return f"{show(v.amount())} {v.unit_text()}"
     if isinstance(v, Tensor):
         return T.show(v, show)
+    if isinstance(v, (Image, Audio)):
+        return v.describe()
     if v is True: return "true"
     if v is False: return "false"
     if v is None: return "none"
@@ -568,7 +580,7 @@ def _builtin(fn, name):
             raise
         except UnitError as e:
             raise GanitError(f"{name}(): {e.msg}", line, e.hint)
-        except TensorError as e:
+        except (TensorError, MediaError) as e:
             raise GanitError(f"{name}(): {e.msg}", line, e.hint)
         except (TypeError, ValueError) as e:
             raise GanitError(f"{name}() could not use those values ({e})", line)
@@ -644,6 +656,68 @@ TENSOR_BUILTINS = {
 for _n in ("sum", "mean", "max", "min", "norm", "sqrt", "exp", "log", "abs"):
     BUILTINS[_n] = _tensor_aware(_n, BUILTINS[_n])
 BUILTINS.update(TENSOR_BUILTINS)
+
+def _need_media():
+    if M is None:
+        raise TensorError("images and audio need the numpy package in this prototype",
+                          "install it with: pip install numpy")
+    return M
+
+def _media(fn_name):
+    return lambda *a: getattr(_need_media(), fn_name)(*a)
+
+def _typed(fn, kind, what):
+    def f(v, *a):
+        if not isinstance(v, kind):
+            raise TensorError(f"this needs {what}, not a {type_name(v)}")
+        return fn(v, *a)
+    return f
+
+def _text(fn):
+    def f(t, *a):
+        if not isinstance(t, str):
+            raise TensorError(f"this needs text, not a {type_name(t)}")
+        return fn(t, *a)
+    return f
+
+def _trim(v, *a):
+    if isinstance(v, str) and not a: return v.strip()
+    if isinstance(v, Audio): return M.trim(v, *a)
+    raise TensorError("trim(text) removes spaces at both ends; trim(audio, start, end) cuts audio")
+
+def _join(items, sep=" "):
+    if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+        raise TensorError("join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")")
+    return sep.join(items)
+
+MEDIA_BUILTINS = {
+    # files
+    "read": _media("read"), "write": _media("write"),
+    # images
+    "image": _media("image_from"),
+    "gray": _typed(lambda i: M.gray(i), Image, "an image"),
+    "resize": _typed(lambda i, w, h: M.resize(i, w, h), Image, "an image"),
+    "crop": _typed(lambda i, x, y, w, h: M.crop(i, x, y, w, h), Image, "an image"),
+    "flip": _typed(lambda i: M.flip(i), Image, "an image"),
+    "pixels": _typed(lambda i: M.pixels(i), Image, "an image"),
+    # audio
+    "tone": _media("tone"), "silence": _media("silence"),
+    "volume": _typed(lambda a, f: M.volume(a, f), Audio, "audio"),
+    "mix": _typed(lambda a, b: M.mix(a, b), Audio, "audio"),
+    "loudness": _typed(lambda a: M.loudness(a), Audio, "audio"),
+    "samples": _typed(lambda a: M.samples(a), Audio, "audio"),
+    "trim": _trim, "chunks": _media("chunks"),
+    # text
+    "words": _text(lambda t: re.findall(r"\S+", t)),
+    "tokens": _text(lambda t: re.findall(r"\w+", t.lower())),
+    "lines": _text(lambda t: t.splitlines()),
+    "split": _text(lambda t, sep: t.split(sep)),
+    "join": _join,
+    "lower": _text(str.lower), "upper": _text(str.upper),
+    "replace": _text(lambda t, a, b: t.replace(a, b)),
+    "find": _text(lambda t, sub: t.find(sub)),
+}
+BUILTINS.update(MEDIA_BUILTINS)
 
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
@@ -994,7 +1068,7 @@ class Interpreter:
                 result = f(line, *args)
                 if not any(result is a for a in args):
                     self.last_fresh = result
-                    if isinstance(result, Tensor):
+                    if isinstance(result, (Tensor, Image, Audio)):
                         self.alloc(result.nbytes, line)
                 return result
             raise GanitError(f"a {type_name(f)} is not a function", line)
@@ -1036,6 +1110,17 @@ class Interpreter:
         return v
 
     def field_of(self, obj, name, line):
+        if isinstance(obj, Image):
+            fields = {"width": obj.width, "height": obj.height, "channels": obj.channels,
+                      "mode": M.MODES.get(obj.channels)}
+            if name in fields: return fields[name]
+            raise GanitError(f"an image has no field '{name}'", line, "fields: width, height, channels, mode")
+        if isinstance(obj, Audio):
+            if name == "duration": return Quantity(obj.seconds, UNITS["s"][1], "s", 1)
+            if name == "rate": return Quantity(obj.rate, UNITS["Hz"][1], "Hz", 1)
+            if name == "channels": return obj.channels
+            if name == "frames": return obj.frames
+            raise GanitError(f"audio has no field '{name}'", line, "fields: duration, rate, channels, frames")
         if isinstance(obj, Tensor):
             try: return T.field(obj, name)
             except TensorError as err: raise GanitError(err.msg, line, err.hint)
@@ -1199,6 +1284,12 @@ class Interpreter:
         if op == "!=": return a != b
         if isinstance(a, Tensor) or isinstance(b, Tensor):
             return self.tensor_op(op, a, b, line)
+        if isinstance(a, (Image, Audio)) or isinstance(b, (Image, Audio)):
+            if op == "+" and isinstance(a, Audio) and isinstance(b, Audio):
+                try: return M.join_audio(a, b)
+                except MediaError as err: raise GanitError(err.msg, line, err.hint)
+            raise GanitError(f"'{op}' does not work on {type_name(a)} and {type_name(b)}", line,
+                             "audio clips join with +; use mix(a, b) to play them together")
         # vector maths: list (op) list, list (op) number
         if op == "·":
             if isinstance(a, list) and isinstance(b, list):
@@ -1243,6 +1334,8 @@ def run_source(src, interp=None, path=None):
     interp = interp or Interpreter()
     if path:
         interp.root = os.path.dirname(os.path.abspath(path))
+        if M is not None:
+            M.ROOT = interp.root
     lines = src.splitlines()
     try:
         return interp.run(Parser(lex(src)).program())

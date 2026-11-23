@@ -23,3 +23,6 @@ Key decisions so far:
 10. Tensors: shapes are part of the type (`Matrix<f32, n, n>`) and checked on every
     operation; `·` is matrix multiplication; quantize() stores 8-bit or 4-bit integers
     with one scale. The prototype uses numpy; the compiler will emit vector instructions.
+11. Text, images and audio: PNG and WAV are read and written by Ganit's own code
+    (zlib only), checked pixel for pixel against Pillow; Pillow is optional, for JPEG and
+    other formats. Images and audio are immutable values; durations and rates carry units.

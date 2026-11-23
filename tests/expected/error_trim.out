@@ -1,0 +1,2 @@
+Error on line 2: trim(): cannot trim 0 s to 2 s from audio that is 1 s long
+    2 | print(trim(a, 0 s, 2 s))

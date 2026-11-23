@@ -1,0 +1,3 @@
+Error on line 3: '+' does not work on audio and image
+    3 | print(a + i)
+  Hint: audio clips join with +; use mix(a, b) to play them together

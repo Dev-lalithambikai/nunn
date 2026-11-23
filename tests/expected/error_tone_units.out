@@ -1,0 +1,2 @@
+Error on line 2: tone(): the pitch must be a frequency, e.g. 440 Hz
+    2 | let b = tone(440, 1 s)

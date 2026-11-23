@@ -1,0 +1,2 @@
+Error on line 1: image(): float pixel values must be between 0 and 1
+    1 | let i = image(tensor([[0.5, 2.0]]))

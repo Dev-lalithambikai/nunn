@@ -1,4 +1,4 @@
-# Ganit grammar, v0.3
+# Ganit grammar, v0.4
 
 This is the exact definition of Ganit's syntax as of 22 Nov 2026. The Python
 interpreter follows it today, and the Rust compiler will be built from it.
@@ -142,7 +142,13 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    (`Matrix<f64, n, n>` is square), and `_` matches any size. The value is stored as
    the declared number type `t`. `a · b` on tensors is matrix multiplication with the
    inner sizes checked; `+ - * / ^` work element by element.
-10. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
+10. **Text, images and audio** are values. `read(path)` picks the type from the file
+    name (.txt and similar give text, .png/.jpg an image, .wav audio); `write(path, v)`
+    saves text, PNG or WAV. Paths start from the program's folder. Images and audio
+    never change in place: `gray`, `resize`, `crop`, `flip`, `trim`, `volume`, `mix`
+    return new values, and `a + b` joins two audio clips. Times and frequencies take
+    units: `tone(440 Hz, 500 ms)`, `trim(a, 0 s, 2 s)`, `chunks(a, 1 s)`.
+11. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
    which is an error. Write `a < b and b < c`.
 
 ## 5. Open questions

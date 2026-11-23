@@ -1,0 +1,14 @@
+lines: 3 | words: 29
+first tokens: ["ganit", "is", "a", "programming", "language", "for", "mathematics", "science", "and", "ai"]
+pieces of 8 words: 4
+upper: NAMASTE | find 'phones': true
+Ganit + AIOS
+image 64×48 RGB | 64 × 48
+read back the same? true
+thumbnail: image 16×12 gray | size 256 B
+top-left corner: image 2×2 RGB
+audio 1.25 s, 16000 Hz, mono | duration 1.25 s | rate 16000 Hz
+read back: 1.25 s | same? true
+loudness tone: 0.354 | silence: 0
+one-second pieces: 2
+first part: audio 0.5 s, 16000 Hz, mono
