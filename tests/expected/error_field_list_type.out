@@ -1,0 +1,2 @@
+Error on line 3: the item pushed onto 'bag.items' should be text but got int
+    3 | push(bag.items, 3)

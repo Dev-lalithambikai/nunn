@@ -1,0 +1,2 @@
+Error on line 2: the item pushed onto 'xs' should be f64 but got text
+    2 | push(xs, "two")

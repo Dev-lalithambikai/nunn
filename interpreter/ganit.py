@@ -509,6 +509,7 @@ class ContinueSignal(Exception): pass
 class Env:
     def __init__(self, parent=None):
         self.vars, self.mut, self.parent = {}, {}, parent
+        self.types = {}  # declared types, kept so later changes are checked too
 
     def find(self, name):
         env = self
@@ -857,6 +858,7 @@ class Interpreter:
             val = self.own(e, self.eval(e, env), line)
             val = self.check_type(val, typ, name, line)
             env.vars[name], env.mut[name] = val, mut
+            if typ: env.types[name] = typ
             return None
         if kind == "assign":
             target, val = st[2], self.own(st[3], self.eval(st[3], env), line)
@@ -868,7 +870,7 @@ class Interpreter:
                 if not owner.mut[name]:
                     raise GanitError(f"'{name}' was declared with let, so it cannot change", line,
                                      f"declare it with var {name} = ... if it should change")
-                owner.vars[name] = val
+                owner.vars[name] = self.check_type(val, owner.types.get(name), name, line)
             elif target[0] == "field":
                 self.check_mutable(target, env, line, "changing a field")
                 obj = self.eval(target[2], env)
@@ -883,12 +885,19 @@ class Interpreter:
                     try: T.set_index(lst, idx, val)
                     except TensorError as err: raise GanitError(err.msg, line, err.hint)
                     return None
+                base, args = split_type(self.declared_type(target[2], env) or "")
+                where = f"'{self.place_text(target[2])}'"
                 if isinstance(lst, dict):
                     self.check_key(idx, line)
+                    if base == "map" and args:
+                        self.check_type(idx, args[0], "", line, f"the key {show_inner(idx)} in {where}")
+                        val = self.check_type(val, args[1], "", line, f"the value for {show_inner(idx)} in {where}")
                     if idx not in lst: self.alloc(16, line)
                     lst[idx] = val
                     return None
                 self.check_index(lst, idx, line)
+                if base == "list" and args:
+                    val = self.check_type(val, args[0], "", line, f"item {idx} of {where}")
                 lst[idx] = val
             return None
         if kind == "fn":
@@ -945,6 +954,31 @@ class Interpreter:
                 except ContinueSignal: continue
             return None
         raise GanitError(f"unknown statement {kind}", line)
+
+    def declared_type(self, node, env):
+        """The declared type of a place that can change (a variable, an item, a field),
+        or None when it has none: xs -> list<f64>, xs[0] -> f64, m["k"] -> int."""
+        if node[0] == "name":
+            owner = env.find(node[2])
+            return owner.types.get(node[2]) if owner else None
+        if node[0] == "index":
+            base, args = split_type(self.declared_type(node[2], env) or "")
+            if base == "list" and args: return args[0]
+            if base == "map" and args: return args[1]
+            return None
+        if node[0] == "field":
+            obj = self.eval(node[2], env)
+            if isinstance(obj, Record):
+                for fname, ftype, _ in obj.rtype.fields:
+                    if fname == node[3]: return ftype
+        return None
+
+    def place_text(self, node):
+        """A place as written, for messages: xs, p.items, grid[…]."""
+        if node[0] == "name": return node[2]
+        if node[0] == "field": return f"{self.place_text(node[2])}.{node[3]}"
+        if node[0] == "index": return f"{self.place_text(node[2])}[…]"
+        return "it"
 
     def check_type(self, val, typ, name, line, who=None):
         """Checks a value against its declared type and returns it (tensors are
@@ -1112,6 +1146,10 @@ class Interpreter:
                 if not isinstance(lst, list):
                     raise GanitError(f"push() needs a list, not a {type_name(lst)}", line)
                 v = self.own(e[3][1], self.eval(e[3][1], env), line)
+                base, args = split_type(self.declared_type(e[3][0], env) or "")
+                if base == "list" and args:
+                    v = self.check_type(v, args[0], "", line,
+                                        f"the item pushed onto '{self.place_text(e[3][0])}'")
                 self.alloc(8, line)
                 lst.append(v)
                 return None
@@ -1261,6 +1299,7 @@ class Interpreter:
         for p, typ, a in zip(f.params, f.ptypes, args):
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()")
             inner.vars[p], inner.mut[p] = a, False
+            if typ: inner.types[p] = typ
         result = None
         try:
             self.exec_block(f.body, inner)

@@ -153,7 +153,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     units: `tone(440 Hz, 500 ms)`, `trim(a, 0 s, 2 s)`, `chunks(a, 1 s)`.
 11. **Types are checked.** A type on a `let`/`var`, a record field, a parameter or a
     result (`-> T`) is checked every time a value arrives there: when it is declared,
-    when the function is called, and when it returns. A function with `-> T` that ends
+    when the function is called, when it returns, and whenever a typed `var` changes
+    (`x = ...`, `xs[i] = ...`, `m[k] = ...`, `push(xs, ...)`). A function with `-> T` that ends
     without `return` is an error. `list<T>` checks every item and `map<K, V>` every key
     and value. `int` is accepted where `f64` is asked for; a kind (`Length`, `Force`)
     needs a quantity with those units. Lower-case type names are checked when the
