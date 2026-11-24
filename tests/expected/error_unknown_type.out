@@ -1,0 +1,3 @@
+Error on line 2: unknown type 'flaot'
+    2 | fn never(x: flaot) { return x }
+  Hint: did you mean 'f64'?

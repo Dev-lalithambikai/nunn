@@ -1,0 +1,2 @@
+Error on line 4: the result of name() should be text but got int
+    4 | print(name())

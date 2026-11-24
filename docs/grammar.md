@@ -1,6 +1,6 @@
-# Ganit grammar, v0.4
+# Ganit grammar, v0.5
 
-This is the exact definition of Ganit's syntax as of 22 Nov 2026. The Python
+This is the exact definition of Ganit's syntax as of 24 Nov 2026. The Python
 interpreter follows it today, and the Rust compiler will be built from it.
 When the two disagree, this document is fixed first, then the code.
 
@@ -64,9 +64,12 @@ param       = IDENT [ ":" type ] ;
 contract    = "memory" limit | "latency" limit | "power" ( "eco" | "balanced" | "max" ) ;
 limit       = ( "<=" | "<" ) additive ;            (* memory: a data size; latency: a time *)
 
-type        = IDENT [ "<" type_arg { "," type_arg } ">" ] ;
+type        = IDENT                                   (* int f64 f32 text bool list map, a kind, a record *)
+            | "list" "<" type ">"                     (* list<f64> *)
+            | "map" "<" type "," type ">"             (* map<text, int> *)
+            | ( "Vector" | "Matrix" | "Tensor" ) "<" type_arg { "," type_arg } ">" ;
 type_arg    = IDENT | NUMBER | "_" | "[" [ type_arg { "," type_arg } ] "]" ;
-(* f64, Force, Point, Vector<f32, 3>, Matrix<f64, n, n>, Tensor<f16, [2, 3, 4]> *)
+(* f64, Force, Point, list<list<int>>, Vector<f32, 3>, Matrix<f64, n, n>, Tensor<f16, [2, 3, 4]> *)
 block       = "{" { statement } "}" ;
 
 return      = "return" [ expression ] ;            (* no value when "}" follows *)
@@ -148,7 +151,15 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     never change in place: `gray`, `resize`, `crop`, `flip`, `trim`, `volume`, `mix`
     return new values, and `a + b` joins two audio clips. Times and frequencies take
     units: `tone(440 Hz, 500 ms)`, `trim(a, 0 s, 2 s)`, `chunks(a, 1 s)`.
-11. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
+11. **Types are checked.** A type on a `let`/`var`, a record field, a parameter or a
+    result (`-> T`) is checked every time a value arrives there: when it is declared,
+    when the function is called, and when it returns. A function with `-> T` that ends
+    without `return` is an error. `list<T>` checks every item and `map<K, V>` every key
+    and value. `int` is accepted where `f64` is asked for; a kind (`Length`, `Force`)
+    needs a quantity with those units. Lower-case type names are checked when the
+    program is read, so `x: flaot` is an error even in a function that never runs.
+    Leaving the type off still accepts anything.
+12. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
    which is an error. Write `a < b and b < c`.
 
 ## 5. Open questions

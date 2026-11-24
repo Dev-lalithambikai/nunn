@@ -50,6 +50,32 @@ ALIASES = {"≤": "<=", "≥": ">=", "≠": "!=", "×": "*", "÷": "/", "**": "^
 
 DIGITS = "0123456789"
 
+SCALAR_TYPES = {"int", "f64", "f32", "text", "bool", "list", "map"}
+TENSOR_TYPES = ("Tensor", "Matrix", "Vector")
+# Type names from other languages, so the error can say what Ganit calls them.
+TYPE_ALIASES = {"float": "f64", "double": "f64", "number": "f64", "float64": "f64", "float32": "f32",
+                "integer": "int", "i32": "int", "i64": "int", "string": "text", "str": "text",
+                "boolean": "bool", "array": "list", "vec": "list", "dict": "map", "hashmap": "map"}
+
+def split_type(typ):
+    """'map<text,list<int>>' -> ('map', ['text', 'list<int>']); nesting is respected."""
+    if "<" not in typ:
+        return typ, []
+    base, inner = typ[:typ.index("<")], typ[typ.index("<") + 1:-1]
+    args, depth, cur = [], 0, ""
+    for ch in inner:
+        depth += (ch == "<") - (ch == ">")
+        if ch == "," and depth == 0:
+            args.append(cur); cur = ""
+        else:
+            cur += ch
+    args.append(cur)
+    return base, args
+
+def type_text(typ):
+    """A type as a person would write it, for error messages."""
+    return typ.replace(",", ", ")
+
 class Tok:
     def __init__(self, kind, val, line, nl):
         self.kind, self.val, self.line, self.nl = kind, val, line, nl
@@ -148,9 +174,35 @@ class Parser:
         self.next()
         return body
 
-    def skip_type(self):
-        # Types are written for clarity; v0.1 checks them only lightly.
+    def parse_type(self):
+        """A type: int, f64, Length, Point, list<f64>, map<text, int>, Matrix<f64, n, n>.
+        Lower-case names are checked here, so a misspelt type is caught even in code
+        that never runs; record and unit-kind names are checked when a value arrives."""
+        tok = self.peek()
         name = self.ident("a type")
+        if name[0].islower() and name not in SCALAR_TYPES:
+            close = [TYPE_ALIASES[name]] if name in TYPE_ALIASES else \
+                difflib.get_close_matches(name, sorted(SCALAR_TYPES) + sorted(TYPE_ALIASES), n=1, cutoff=0.5)
+            close = [TYPE_ALIASES.get(c, c) for c in close]
+            raise GanitError(f"unknown type '{name}'", tok.line,
+                             f"did you mean '{close[0]}'?" if close else
+                             "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name")
+        if not self.at("<"):
+            return name
+        if name in ("list", "map"):
+            self.next()
+            args = [self.parse_type()]
+            while self.at(","):
+                self.next(); args.append(self.parse_type())
+            self.expect(">", f"close the type with >, e.g. {'list<f64>' if name == 'list' else 'map<text, int>'}")
+            want = 1 if name == "list" else 2
+            if len(args) != want:
+                raise GanitError(f"{name} takes {want} type{'s' if want > 1 else ''} inside < >, not {len(args)}",
+                                 tok.line, "e.g. list<f64> or map<text, int>")
+            return f"{name}<{','.join(args)}>"
+        if name not in TENSOR_TYPES:
+            raise GanitError(f"the type {name} does not take anything inside < >", tok.line,
+                             "only list, map, Vector, Matrix and Tensor do")
         depth, args = 0, []
         if self.at("<"):
             while True:
@@ -184,26 +236,27 @@ class Parser:
             name = self.ident("a variable name")
             typ = None
             if self.at(":"):
-                self.next(); typ = self.skip_type()
+                self.next(); typ = self.parse_type()
             self.expect("=", f"give {name} a value, e.g. let {name} = 0")
             return ("decl", line, name, self.expr(), mut, typ)
         if self.at("fn") or self.at("task"):
             is_task = self.next().val == "task"
             name = self.ident("a task name" if is_task else "a function name")
             self.expect("(")
-            params = []
+            params, ptypes, ret = [], [], None
             while not self.at(")"):
                 params.append(self.ident("a parameter name"))
+                ptypes.append(None)
                 if self.at(":"):
-                    self.next(); self.skip_type()
+                    self.next(); ptypes[-1] = self.parse_type()
                 if not self.at(")"):
                     self.expect(",", "separate parameters with commas")
             self.next()
             if self.at("->"):
-                self.next(); self.skip_type()
+                self.next(); ret = self.parse_type()
             if not is_task:
-                return ("fn", line, name, params, self.block())
-            return ("task", line, name, params, self.contracts(), self.block())
+                return ("fn", line, name, params, self.block(), ptypes, ret)
+            return ("task", line, name, params, self.contracts(), self.block(), ptypes, ret)
         if self.at("return"):
             self.next()
             if self.at("}"):
@@ -245,7 +298,7 @@ class Parser:
             if any(f[0] == fname for f in fields):
                 raise GanitError(f"field '{fname}' appears twice in record {name}", fline)
             self.expect(":", f"give the field a type, e.g. {fname}: f64")
-            ftype = self.skip_type()
+            ftype = self.parse_type()
             default = None
             if self.at("="):
                 self.next(); default = self.expr()
@@ -471,15 +524,17 @@ class Env:
         return names
 
 class Function:
-    def __init__(self, name, params, body, closure):
+    def __init__(self, name, params, body, closure, ptypes=None, ret=None):
         self.name, self.params, self.body, self.closure = name, params, body, closure
+        self.ptypes = ptypes or [None] * len(params)  # declared type of each parameter, or None
+        self.ret = ret                                # declared result type, or None
     def __repr__(self): return f"<fn {self.name}>"
 
 class Task(Function):
     """A function with resource contracts. Everything it allocates lives in its own
     memory region, released in one step when it returns."""
-    def __init__(self, name, params, body, closure, contracts):
-        super().__init__(name, params, body, closure)
+    def __init__(self, name, params, body, closure, contracts, ptypes=None, ret=None):
+        super().__init__(name, params, body, closure, ptypes, ret)
         self.contracts = contracts
     def __repr__(self): return f"<task {self.name}>"
 
@@ -837,10 +892,10 @@ class Interpreter:
                 lst[idx] = val
             return None
         if kind == "fn":
-            env.vars[st[2]], env.mut[st[2]] = Function(st[2], st[3], st[4], env), False
+            env.vars[st[2]], env.mut[st[2]] = Function(st[2], st[3], st[4], env, st[5], st[6]), False
             return None
         if kind == "task":
-            env.vars[st[2]], env.mut[st[2]] = Task(st[2], st[3], st[5], env, st[4]), False
+            env.vars[st[2]], env.mut[st[2]] = Task(st[2], st[3], st[5], env, st[4], st[6], st[7]), False
             return None
         if kind == "record":
             if st[2] in env.vars:
@@ -891,48 +946,56 @@ class Interpreter:
             return None
         raise GanitError(f"unknown statement {kind}", line)
 
-    def check_type(self, val, typ, name, line):
+    def check_type(self, val, typ, name, line, who=None):
         """Checks a value against its declared type and returns it (tensors are
-        stored as the declared number type)."""
+        stored as the declared number type). `who` names the value in messages when
+        it is not a plain variable: a parameter, a result, a list item."""
         if not typ: return val
-        base = typ.split("<")[0]
-        args = typ[len(base) + 1:-1].split(",") if "<" in typ else []
-        if base in ("Tensor", "Matrix", "Vector") or isinstance(val, Tensor):
+        decl = who is None  # a let/var or field: hints may suggest how to declare it
+        who = who or f"'{name}'"
+        base, args = split_type(typ)
+        if base in TENSOR_TYPES or isinstance(val, Tensor):
             if not isinstance(val, Tensor):
-                raise GanitError(f"'{name}' should be a {base} but this is a {type_name(val)}", line,
+                raise GanitError(f"{who} should be a {base} but this is a {type_name(val)}", line,
                                  "make one with tensor([...]), zeros(...) or ones(...)")
-            if base not in ("Tensor", "Matrix", "Vector"):
-                raise GanitError(f"'{name}' should be {typ} but this is a tensor", line)
+            if base not in TENSOR_TYPES:
+                raise GanitError(f"{who} should be {type_text(typ)} but this is a tensor", line)
             try:
                 return T.check_shape(val, base, args)
             except TensorError as err:
-                raise GanitError(f"'{name}': {err.msg}", line, err.hint)
-        self._check_type(val, typ, name, line)
-        return val
-
-    def _check_type(self, val, typ, name, line):
-        if not typ: return
-        if typ in KINDS:
+                raise GanitError(f"{who}: {err.msg}", line, err.hint)
+        if base in KINDS:
             got = val.dims if isinstance(val, Quantity) else ZERO
-            if got != KINDS[typ]:
-                raise GanitError(f"'{name}' should be a {typ.lower()} but this is {describe(got)}", line,
-                                 "check the units on the right-hand side")
-            return
-        if isinstance(val, Record) or (typ[:1].isupper() and typ not in KINDS and not isinstance(val, Record)):
+            if got != KINDS[base] or not isinstance(val, (Quantity, int, float)) or isinstance(val, bool):
+                what = describe(got) if isinstance(val, (Quantity, int, float)) and not isinstance(val, bool) \
+                    else f"a {type_name(val)}"
+                raise GanitError(f"{who} should be a {base.lower()} but this is {what}", line,
+                                 "check the units on the right-hand side" if decl else "check the units of the value")
+            return val
+        if base[:1].isupper():  # a record type
             got = val.rtype.name if isinstance(val, Record) else type_name(val)
-            if got != typ and typ not in ("Matrix", "Tensor", "Vector"):
-                raise GanitError(f"'{name}' should be a {typ} but this is a {got}", line)
-            return
-        if isinstance(val, Quantity) and typ in ("int", "f64", "f32"):
-            raise GanitError(f"'{name}' should be a plain {typ} but this is a {describe(val.dims)}", line,
-                             f"declare it as let {name}: {describe(val.dims).capitalize()} = ...")
+            if got != base:
+                raise GanitError(f"{who} should be a {base} but this is a {got}", line)
+            return val
+        if isinstance(val, Quantity) and base in ("int", "f64", "f32"):
+            raise GanitError(f"{who} should be a plain {base} but this is a {describe(val.dims)}", line,
+                             f"declare it as let {name}: {describe(val.dims).capitalize()} = ..." if decl
+                             else f"pass a plain number, or change the type to {describe(val.dims).capitalize()}")
         ok = {"int": isinstance(val, int) and not isinstance(val, bool),
               "f64": isinstance(val, (int, float)) and not isinstance(val, bool),
               "f32": isinstance(val, (int, float)) and not isinstance(val, bool),
               "text": isinstance(val, str), "bool": isinstance(val, bool),
-              "list": isinstance(val, list), "map": isinstance(val, dict)}.get(typ, True)
+              "list": isinstance(val, list), "map": isinstance(val, dict)}.get(base, True)
         if not ok:
-            raise GanitError(f"'{name}' should be {typ} but got {type_name(val)}", line)
+            raise GanitError(f"{who} should be {type_text(typ)} but got {type_name(val)}", line)
+        if base == "list" and args:  # list<T>: every item
+            for i, item in enumerate(val):
+                self.check_type(item, args[0], f"{name}[{i}]", line, f"item {i} of {who}")
+        if base == "map" and args:   # map<K, V>: every key and value
+            for k, item in val.items():
+                self.check_type(k, args[0], name, line, f"the key {show_inner(k)} in {who}")
+                self.check_type(item, args[1], name, line, f"the value for {show_inner(k)} in {who}")
+        return val
 
     def check_index(self, lst, idx, line):
         if not isinstance(lst, (list, str)):
@@ -1195,13 +1258,20 @@ class Interpreter:
         if len(args) != len(f.params):
             raise GanitError(f"{f.name}() takes {len(f.params)} value(s) but got {len(args)}", line)
         inner = Env(f.closure)
-        for p, a in zip(f.params, args):
+        for p, typ, a in zip(f.params, f.ptypes, args):
+            a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()")
             inner.vars[p], inner.mut[p] = a, False
+        result = None
         try:
             self.exec_block(f.body, inner)
         except ReturnSignal as r:
-            return r.value
-        return None
+            result = r.value
+        if f.ret:
+            if result is None:
+                raise GanitError(f"{f.name}() should give back {type_text(f.ret)} but ended without a result", line,
+                                 f"end every path through {f.name}() with return ...")
+            result = self.check_type(result, f.ret, f.name, line, f"the result of {f.name}()")
+        return result
 
     def call_task(self, t, args, line):
         budget = latency = None

@@ -1,0 +1,3 @@
+Error on line 1: map takes 2 types inside < >, not 1
+    1 | let m: map<text> = {}
+  Hint: e.g. list<f64> or map<text, int>

@@ -1,0 +1,3 @@
+Error on line 2: 'length' in period() should be a length but this is mass
+    2 | print(period(5 kg))
+  Hint: check the units of the value
