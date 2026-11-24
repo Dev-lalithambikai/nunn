@@ -1,0 +1,2 @@
+Error on line 1: the value for "meena" in 'ages' should be int but got f64
+    1 | let ages: map<text, int> = {"ravi": 30, "meena": 25.5}

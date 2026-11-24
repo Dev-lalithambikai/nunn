@@ -1,0 +1,2 @@
+Error on line 2: 'r' in area() should be f64 but got text
+    2 | print(area("five"))

@@ -1,0 +1,2 @@
+Error on line 1: item 2 of 'xs' should be f64 but got text
+    1 | let xs: list<f64> = [1.0, 2.0, "three"]

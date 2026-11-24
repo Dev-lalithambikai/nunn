@@ -1,0 +1,4 @@
+1
+Error on line 5: sign() should give back int but ended without a result
+    5 | print(sign(-5))
+  Hint: end every path through sign() with return ...
