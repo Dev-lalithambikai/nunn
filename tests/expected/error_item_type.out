@@ -1,0 +1,2 @@
+Error on line 2: item 1 of 'xs' should be f64 but got text
+    2 | xs[1] = "two"

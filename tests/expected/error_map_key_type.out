@@ -1,0 +1,2 @@
+Error on line 2: the key 5 in 'm' should be text but got int
+    2 | m[5] = 2

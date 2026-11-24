@@ -1,0 +1,2 @@
+Error on line 2: item 1 of 'grid[…]' should be int but got f64
+    2 | grid[0][1] = 2.5
