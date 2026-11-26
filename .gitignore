@@ -6,3 +6,4 @@ models/
 examples/out/
 compiler/target/
 tmp*.gn
+tests/cases/out/

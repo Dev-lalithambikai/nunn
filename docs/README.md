@@ -118,3 +118,9 @@ Key decisions so far:
     Also: a whole number too big for a tensor's type (tensor([300], "i8"), or i8 + 1000)
     is a friendly error instead of a crash; so are whole-number tensors raised to a
     negative power and seed() with something other than a whole number.
+22. Images, audio and text tools compiled (27 Nov 2026), native too. Files written by compiled
+    programs are read by the interpreter and the other way round. Decisions on the way:
+    tokens() (and the vector store's keyword index) keep combining marks inside words, so
+    "दुनिया" and "தமிழ்" are one token each instead of being split at their vowel signs;
+    gray() adds r·0.299 + g·0.587 + b·0.114 in f32 in that order (no BLAS), the same on
+    every machine; crop() and resize() say plainly when they are not given whole pixels.

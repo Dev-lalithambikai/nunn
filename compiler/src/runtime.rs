@@ -36,6 +36,9 @@ pub enum Value {
     Rec(Rc<RecVal>),
     /// Tensors are shared while passed along and copied on binding, like lists.
     Tensor(Rc<RefCell<crate::tensor::Tensor>>),
+    /// Images and audio never change, so they are shared freely.
+    Image(Rc<crate::media::Image>),
+    Audio(Rc<crate::media::Audio>),
 }
 
 /// A record value: its type's number and name, and its fields in order.
@@ -79,6 +82,8 @@ impl Value {
             Value::Map(_) => "map",
             Value::Rec(r) => return r.name.to_string(),
             Value::Tensor(_) => "tensor",
+            Value::Image(_) => "image",
+            Value::Audio(_) => "audio",
         }
         .to_string()
     }
@@ -151,6 +156,8 @@ impl PartialEq for Value {
                 }
             }
             (Tensor(a), Tensor(b)) => crate::tensor::equal(&a.borrow(), &b.borrow()),
+            (Image(a), Image(b)) => a == b,
+            (Audio(a), Audio(b)) => b.equal(a),
             (Qty(a), Qty(b)) => {
                 a.dims == b.dims
                     && (a.value - b.value).abs() <= (1e-12 * a.value.abs().max(b.value.abs())).max(1e-300)
@@ -214,6 +221,8 @@ pub fn show(v: &Value) -> String {
         Value::Rec(r) => format!("{}({})", r.name, r.fields.borrow().iter()
             .map(|(k, v)| format!("{}: {}", k, show_inner(v))).collect::<Vec<_>>().join(", ")),
         Value::Tensor(t) => crate::tensor::show_tensor(&t.borrow()),
+        Value::Image(i) => i.describe(),
+        Value::Audio(a) => a.describe(),
     }
 }
 
@@ -248,7 +257,10 @@ fn missing_key(m: &[(Value, Value)], k: &Value, line: usize) -> GanitError {
 
 /// Bytes a value occupies, in the model the compiler will use (heap_size).
 pub fn heap_size(v: &Value) -> usize {
-    let nested = |x: &Value| matches!(x, Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_));
+    let nested = |x: &Value| {
+        matches!(x, Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_) | Value::Image(_)
+                 | Value::Audio(_))
+    };
     match v {
         Value::Map(m) => {
             let m = m.borrow();
@@ -265,13 +277,16 @@ pub fn heap_size(v: &Value) -> usize {
         }
         Value::Text(s) => 24 + s.len(),
         Value::Tensor(t) => t.borrow().nbytes() + 64,
+        Value::Image(i) => i.nbytes() + 64,
+        Value::Audio(a) => a.nbytes() + 64,
         _ => 0,
     }
 }
 
 pub fn value_size(v: &Value) -> usize {
     match v {
-        Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_) => heap_size(v),
+        Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_) | Value::Image(_)
+        | Value::Audio(_) => heap_size(v),
         Value::Qty(_) => 16,
         Value::None => 0,
         _ => 8,
@@ -282,6 +297,7 @@ pub fn value_size(v: &Value) -> usize {
 pub fn field(v: &Value, name: &str, line: usize) -> RtResult<Value> {
     match v {
         Value::Tensor(t) => crate::tensor::field(&t.borrow(), name).map_err(|e| terr(e, line)),
+        Value::Image(_) | Value::Audio(_) => crate::media::field(v, name).unwrap().map_err(|e| terr(e, line)),
         Value::Rec(r) => {
             let f = r.fields.borrow();
             if let Some((_, x)) = f.iter().find(|(k, _)| &**k == name) {
@@ -404,6 +420,13 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
     }
     if matches!(a, Value::Tensor(_)) || matches!(b, Value::Tensor(_)) {
         return tensor_op(op, a, b, line);
+    }
+    if matches!(a, Value::Image(_) | Value::Audio(_)) || matches!(b, Value::Image(_) | Value::Audio(_)) {
+        if let ("+", Value::Audio(x), Value::Audio(y)) = (op, a, b) {
+            return crate::media::join_audio(x, y).map_err(|e| terr(e, line));
+        }
+        return Err(err(format!("'{}' does not work on {} and {}", op, a.type_name(), b.type_name()), line)
+            .hint("audio clips join with +; use mix(a, b) to play them together"));
     }
     let mut op = op;
     if op == "·" {
@@ -839,7 +862,8 @@ pub const BUILTINS: &[&str] = &[
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
     "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
-    "relu", "softmax", "argmax", "rand", "seed",
+    "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
+    "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens",
 ];
 
 /// Built-ins on tensors; None when the call is not about tensors.
@@ -950,6 +974,16 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
     if let Some(v) = tensor_builtin(name, args, line)? {
         return Ok(v);
     }
+    if let Some(r) = crate::media::builtin(name, args) {
+        return r.map_err(|e| {
+            // media mistakes are shown as "name(): ...", like the interpreter's
+            if e.0 == format!("{}() could not use those values", name) {
+                terr(e, line)
+            } else {
+                terr((format!("{}(): {}", name, e.0), e.1), line)
+            }
+        });
+    }
     // Python's message for going through something that is not a collection
     if let ("sum" | "mean" | "norm", [v]) = (name, args) {
         if matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::None | Value::Rec(_) | Value::Qty(_)
@@ -1028,6 +1062,25 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             _ => return Err(bad()),
         },
         "exists" => Value::Bool(file_path(name, one()?, line)?.exists()),
+        "write" => {
+            let [p, v] = args else { return Err(bad()) };
+            let path = file_path(name, p, line)?;
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let fail = |e: crate::media::MErr| terr((format!("write(): {}", e.0), e.1), line);
+            match crate::media::write_media(&path, &ext, v) {
+                Some(r) => r.map_err(fail)?,
+                None => match v {
+                    Value::Text(t) => std::fs::write(&path, t.as_bytes())
+                        .map_err(|e| err(format!("write() could not use those values ({})", e), line))?,
+                    _ => return Err(fail(("write() saves text, images or audio".into(),
+                                          Some("turn other values into text first with text(value)".into())))),
+                },
+            }
+            Value::None
+        }
         "read" => {
             let p = one()?;
             let path = file_path(name, p, line)?;
@@ -1036,9 +1089,8 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                     .hint("paths start from the program's folder"));
             }
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if ["wav", "png", "ppm", "pgm", "jpg", "jpeg", "gif", "bmp", "webp"].contains(&ext.as_str()) {
-                return Err(err("read(): images and audio are not in the compiler yet", line)
-                    .hint("run this program with the interpreter: python3 interpreter/ganit.py"));
+            if let Some(r) = crate::media::read_media(&path, &ext) {
+                return r.map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
             }
             match std::fs::read_to_string(&path) {
                 Ok(t) => Value::text(&t),
@@ -1217,6 +1269,8 @@ fn py_type(v: &Value) -> &'static str {
         Value::Qty(_) => "Quantity",
         Value::Fn(_) | Value::Builtin(_) => "function",
         Value::Tensor(_) => "Tensor",
+        Value::Image(_) => "Image",
+        Value::Audio(_) => "Audio",
     }
 }
 
@@ -1361,6 +1415,8 @@ pub fn charge_size(kind: u8, v: &Value) -> usize {
         // a copy made when binding (own): only lists, maps and records are copied
         (CHARGE_OWNED, Value::List(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_)) => heap_size(v),
         (CHARGE_RESULT | CHARGE_MADE, Value::Tensor(t)) => t.borrow().nbytes(),
+        (CHARGE_MADE, Value::Image(i)) => i.nbytes(),
+        (CHARGE_MADE, Value::Audio(a)) => a.nbytes(),
         // a new list (range, list literal) or the result of an operator
         (CHARGE_LIST | CHARGE_RESULT, Value::List(l)) => 24 + 8 * l.borrow().len(),
         (CHARGE_RESULT, Value::Text(_)) => heap_size(v),

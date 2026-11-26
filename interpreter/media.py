@@ -6,7 +6,7 @@ standard library), so these formats need no outside package. Other image
 formats (JPEG, GIF, WebP, BMP) use Pillow when it is installed.
 Images and audio are immutable values: every operation returns a new one.
 """
-import os, re, struct, wave, zlib
+import os, re, struct, unicodedata, wave, zlib
 
 import numpy as np
 
@@ -140,16 +140,20 @@ def gray(img):
     if img.channels in (1, 2):
         return Image(img.px[:, :, :1])
     rgb = img.px[:, :, :3].astype(np.float32)
-    return Image(np.round(rgb @ np.array([0.299, 0.587, 0.114], np.float32)))
+    # r·0.299 + g·0.587 + b·0.114 in f32, added in order: the same on every machine
+    w = np.array([0.299, 0.587, 0.114], np.float32)
+    return Image(np.round(rgb[:, :, 0] * w[0] + rgb[:, :, 1] * w[1] + rgb[:, :, 2] * w[2]))
 
 def resize(img, w, h):
     if not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (w, h)):
-        raise MediaError("resize() needs a width and height in whole pixels, e.g. resize(img, 64, 64)")
+        raise MediaError("the width and height must be whole pixels", "e.g. resize(img, 64, 64)")
     ys = np.minimum((np.arange(h) + 0.5) * img.height / h, img.height - 1).astype(int)
     xs = np.minimum((np.arange(w) + 0.5) * img.width / w, img.width - 1).astype(int)
     return Image(img.px[ys][:, xs])
 
 def crop(img, x, y, w, h):
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (x, y, w, h)):
+        raise MediaError("the area must be given in whole pixels", "e.g. crop(img, 0, 0, 32, 32)")
     if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > img.width or y + h > img.height:
         raise MediaError(f"crop area ({x}, {y}, {w}×{h}) is outside the {img.width}×{img.height} image")
     return Image(img.px[y:y + h, x:x + w])
@@ -254,8 +258,21 @@ def samples(a):
     return Tensor(a.s[:, 0].copy() if a.channels == 1 else a.s.copy())
 
 # ================================================================= text
+def _mark_ranges():
+    """Combining marks (Unicode Mn, Mc, Me): the vowel signs of Hindi, Tamil and other
+    scripts belong inside a word, so a token is never split at them."""
+    out, start = [], None
+    for cp in range(0x300, 0x20000):
+        m = unicodedata.category(chr(cp))[0] == "M"
+        if m and start is None: start = cp
+        if not m and start is not None:
+            out.append(f"{re.escape(chr(start))}-{re.escape(chr(cp - 1))}"); start = None
+    return "".join(out)
+
+TOKEN_RE = re.compile(r"[\w" + _mark_ranges() + r"]+")
+
 def words(t): return re.findall(r"\S+", t)
-def tokens(t): return re.findall(r"\w+", t.lower())   # simple tokens for search and AI
+def tokens(t): return TOKEN_RE.findall(t.lower())   # simple tokens for search and AI
 
 def chunks(v, size):
     """Split text into pieces of `size` words, or audio into pieces of `size` time."""

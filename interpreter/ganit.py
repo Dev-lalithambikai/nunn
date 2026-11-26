@@ -804,7 +804,7 @@ MEDIA_BUILTINS = {
     "trim": _trim, "chunks": _media("chunks"),
     # text
     "words": _text(lambda t: re.findall(r"\S+", t)),
-    "tokens": _text(lambda t: re.findall(r"\w+", t.lower())),
+    "tokens": _text(lambda t: M.tokens(t)),
     "lines": _text(lambda t: t.splitlines()),
     "split": _text(lambda t, sep: t.split(sep)),
     "join": _join,

@@ -93,6 +93,10 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
   default_rng exactly (SeedSequence, PCG64, ziggurat: `compiler/src/ziggurat.rs`). A value
   arriving at a declared tensor type goes through `check.conv`, which stores it as the
   declared number type.
+- Images and audio compile too (`compiler/src/media.rs`): PNG (with our own zlib
+  decompressor; written as stored deflate blocks, which every PNG reader accepts), PPM/PGM
+  and WAV, and every image, audio and text built-in, with the interpreter's arithmetic and
+  messages. JPEG and other formats still need the interpreter with Pillow.
 - Not yet compiled (the compiler says so and points to the interpreter): images, audio, stores, functions and records inside blocks, imports inside
   blocks, named options for built-ins.
 
@@ -128,6 +132,6 @@ prints the assembly.
   `gn_v_callval` checks the number and declared types of the values (the
   interpreter's messages) and calls it, or calls the built-in.
 - Tensors are native too (the same runtime behind the C interface).
-- Not yet native: media, stores.
+- Not yet native: vector stores.
 - `tests/compare_native.py` builds every program it can (and variants with mistakes)
   and compares the native output with the interpreter's: 129 programs, 0 differences.

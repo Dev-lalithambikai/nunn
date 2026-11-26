@@ -128,9 +128,10 @@ fn is_tensor_type(t: &str) -> bool {
     ["Tensor", "Matrix", "Vector"].contains(&split_type(t).0)
 }
 
-/// Built-ins that make a new tensor, which a running task's budget pays for.
+/// Built-ins that make a new tensor, image or audio, which a running task's budget pays for.
 const TENSOR_MAKERS: &[&str] = &["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose",
-                                 "relu", "softmax", "sqrt", "exp", "log", "abs"];
+                                 "relu", "softmax", "sqrt", "exp", "log", "abs", "read", "image", "gray", "resize",
+                                 "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "samples", "trim"];
 
 /// Expressions whose value is brand new, so binding it needs no copy (FRESH).
 fn fresh(e: &Expr) -> bool {

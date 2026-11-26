@@ -22,7 +22,7 @@ import heapq, math, os, re, zlib
 import numpy as np
 
 from tensors import Tensor
-from media import Image, Audio, MediaError, read as read_file, gray, resize, chunks as split_chunks
+from media import Image, Audio, MediaError, read as read_file, gray, resize, chunks as split_chunks, tokens as word_tokens
 from units import Quantity, UNITS
 
 DIM = 256
@@ -41,7 +41,7 @@ should could has have had not no so than then there their they them we you your 
 his her my me us into about over under each any all some more most very just also""".split())
 
 def _tokens(t):
-    toks = re.findall(r"\w+", t.lower())
+    toks = word_tokens(t)
     kept = [w for w in toks if w not in STOP]
     return kept or toks      # a query of only filler words still searches
 

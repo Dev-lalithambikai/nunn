@@ -114,6 +114,16 @@ fn f16_round(x: f64) -> f64 {
     ((a / q).round_ties_even() * q).copysign(x)
 }
 
+/// A float rounded to a tensor number type.
+pub fn round_to(dt: DType, x: f64) -> f64 {
+    round_f(dt, x)
+}
+
+/// numpy's pairwise sum in f64.
+pub fn pairwise_sum(a: &[f64]) -> f64 {
+    pairwise(a, false)
+}
+
 /// A float rounded to a float type.
 fn round_f(dt: DType, x: f64) -> f64 {
     match dt {
@@ -221,6 +231,10 @@ impl Tensor {
             Data::I(v) => Num::I(v[self.offset + i]),
         }
     }
+    /// A tensor of the given float type made from values.
+    pub fn from_floats(dtype: DType, shape: Vec<usize>, vals: Vec<f64>) -> Tensor {
+        Tensor::new(dtype, shape, vals.into_iter().map(Num::F).collect())
+    }
     /// A copy that shares nothing (value semantics on binding).
     pub fn copy(&self) -> Tensor {
         let mut t = Tensor::new(self.dtype, self.shape.clone(), self.nums());
@@ -231,7 +245,7 @@ impl Tensor {
     fn nums(&self) -> Vec<Num> {
         (0..self.size()).map(|i| self.get(i)).collect()
     }
-    fn floats(&self) -> Vec<f64> {
+    pub fn floats(&self) -> Vec<f64> {
         (0..self.size()).map(|i| self.get(i).f()).collect()
     }
     pub fn nbytes(&self) -> usize {
@@ -244,7 +258,7 @@ impl Tensor {
         if self.bits == Some(4) { "i4" } else { self.dtype.name() }
     }
     /// The values as ordinary numbers (undoes quantization).
-    fn real(&self) -> Tensor {
+    pub fn real(&self) -> Tensor {
         match self.scale {
             Some(s) => {
                 let s = s as f32;
