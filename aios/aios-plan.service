@@ -1,0 +1,21 @@
+# aios-plan.service - runs the AIOS planner (written in Ganit) once at boot and
+# keeps its plan in /run/aios/plan.txt for other AIOS services to read.
+#
+# Install:
+#   compiler/target/release/ganitc build aios/aios.gn -o /usr/local/bin/aios-plan
+#   sudo cp aios/aios-plan.service /etc/systemd/system/
+#   sudo systemctl enable --now aios-plan.service
+[Unit]
+Description=AIOS planner: how to run a local LLM on this machine
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RuntimeDirectory=aios
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/bin/aios-plan
+StandardOutput=file:/run/aios/plan.txt
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
