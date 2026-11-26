@@ -4,8 +4,19 @@
 //! interpreted ones. The IR machine (vm.rs) uses it today; native code will call it.
 
 use crate::error::GanitError;
+use crate::types::{ddiv, describe, dmul, dpow, Dims, ZERO};
 use std::cell::RefCell;
 use std::rc::Rc;
+
+/// A number with a physical dimension, as units.Quantity: `value` is in SI base
+/// units; `label` and `scale` remember the unit it was written in (km: 1000).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Qty {
+    pub value: f64,
+    pub dims: Dims,
+    pub label: Option<Rc<str>>,
+    pub scale: f64,
+}
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -19,6 +30,7 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Fn(usize),
     Builtin(&'static str),
+    Qty(Rc<Qty>),
 }
 
 pub type RtResult<T> = Result<T, GanitError>;
@@ -36,7 +48,7 @@ impl Value {
     }
 
     /// The interpreter's type_name().
-    pub fn type_name(&self) -> &'static str {
+    pub fn type_name(&self) -> String {
         match self {
             Value::None => "none",
             Value::Bool(_) => "bool",
@@ -47,7 +59,22 @@ impl Value {
             Value::Fn(_) => "fn",
             Value::Builtin("push" | "remove" | "add") => "text",
             Value::Builtin(_) => "fn",
+            Value::Qty(q) => return describe(&q.dims),
         }
+        .to_string()
+    }
+
+    /// Quantity(value, dims, label, scale)
+    pub fn qty(value: f64, dims: Dims, label: Option<Rc<str>>, scale: f64) -> Value {
+        Value::Qty(Rc::new(Qty { value, dims, label, scale }))
+    }
+
+    /// Quantity.make: when all units cancel, a plain number again.
+    pub fn make_qty(value: f64, dims: Dims, label: Option<Rc<str>>, scale: f64) -> Value {
+        if dims == ZERO && label.is_none() {
+            return Value::Float(value);
+        }
+        Value::qty(value, dims, label, scale)
     }
 
     /// A copy that shares nothing with the original: binding a value never aliases.
@@ -85,6 +112,11 @@ impl PartialEq for Value {
             (List(a), List(b)) => *a.borrow() == *b.borrow(),
             (Fn(a), Fn(b)) => a == b,
             (Builtin(a), Builtin(b)) => a == b,
+            // math.isclose(rel_tol=1e-12, abs_tol=1e-300)
+            (Qty(a), Qty(b)) => {
+                a.dims == b.dims
+                    && (a.value - b.value).abs() <= (1e-12 * a.value.abs().max(b.value.abs())).max(1e-300)
+            }
             _ => false,
         }
     }
@@ -138,7 +170,23 @@ pub fn show(v: &Value) -> String {
         Value::List(l) => format!("[{}]", l.borrow().iter().map(show_inner).collect::<Vec<_>>().join(", ")),
         Value::Fn(_) => "<fn>".into(),
         Value::Builtin(n) => format!("<built-in {}>", n),
+        Value::Qty(q) => format!("{} {}", show(&amount(q)), unit_text(q)),
     }
+}
+
+/// The number as shown, in the quantity's own unit.
+pub fn amount(q: &Qty) -> Value {
+    Value::Float(if q.label.is_some() { q.value / q.scale } else { q.value })
+}
+
+pub fn unit_text(q: &Qty) -> String {
+    if let Some(l) = &q.label {
+        return l.to_string();
+    }
+    if let Some((_, n)) = crate::units::DISPLAY.iter().find(|(d, _)| *d == q.dims) {
+        return n.to_string();
+    }
+    crate::types::base_formula(&q.dims)
 }
 
 /// Inside a list, text is shown with its quotes.
@@ -256,6 +304,9 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
     if op == "+" && (matches!(a, Value::Text(_)) || matches!(b, Value::Text(_))) {
         return Ok(Value::text(&(show(a) + &show(b))));
     }
+    if matches!(a, Value::Qty(_)) || matches!(b, Value::Qty(_)) {
+        return quantity_op(op, a, b, line);
+    }
     let cmp = ["<", "<=", ">", ">="].contains(&op);
     if cmp && matches!(a, Value::Bool(_)) && !matches!(b, Value::Bool(_)) {
         return Err(err("comparisons cannot be chained like a < b < c", line).hint("write it as a < b and b < c"));
@@ -301,6 +352,106 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
     }
 }
 
+fn unit_error(msg: String, line: usize) -> GanitError {
+    err(msg, line).hint("both sides must measure the same kind of thing")
+}
+
+/// _same(): the other side must have the same dimension (0 is allowed for + and -).
+fn same(q: &Qty, other: &Value, op: &str, line: usize) -> RtResult<f64> {
+    let (dims, v) = match other {
+        Value::Qty(o) => (o.dims, o.value),
+        o => (ZERO, o.as_f64()),
+    };
+    if dims != q.dims {
+        if !matches!(other, Value::Qty(_)) && v == 0.0 && (op == "+" || op == "-") {
+            return Ok(0.0);
+        }
+        let what = if "<>=".contains(op) { "compare".to_string() } else { format!("use '{}' on", op) };
+        return Err(unit_error(format!("cannot {} {} and {}", what, describe(&q.dims), describe(&dims)), line));
+    }
+    Ok(v)
+}
+
+/// The interpreter's quantity_op, with Python's reflected operators (3 + 5 kg runs
+/// as (5 kg).__radd__(3)).
+fn quantity_op(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
+    for v in [a, b] {
+        if !matches!(v, Value::Qty(_)) {
+            need_num(v, op, line)?;
+        }
+    }
+    let with = |q: &Qty, value: f64| Value::qty(value, q.dims, q.label.clone(), q.scale);
+    match (a, b, op) {
+        (Value::Qty(q), _, "+") => Ok(with(q, q.value + same(q, b, "+", line)?)),
+        (_, Value::Qty(q), "+") => Ok(with(q, q.value + same(q, a, "+", line)?)),
+        (Value::Qty(q), _, "-") => Ok(with(q, q.value - same(q, b, "-", line)?)),
+        (_, Value::Qty(q), "-") => Ok(with(q, -q.value + same(q, a, "+", line)?)),
+        (Value::Qty(x), Value::Qty(y), "*") => Ok(Value::make_qty(x.value * y.value, dmul(&x.dims, &y.dims), None, 1.0)),
+        (Value::Qty(q), n, "*") | (n, Value::Qty(q), "*") => Ok(with(q, q.value * n.as_f64())),
+        (Value::Qty(x), Value::Qty(y), "/") => {
+            if y.value == 0.0 {
+                return Err(zero_div(line));
+            }
+            Ok(Value::make_qty(x.value / y.value, ddiv(&x.dims, &y.dims), None, 1.0))
+        }
+        (Value::Qty(q), n, "/") => {
+            if n.as_f64() == 0.0 {
+                return Err(zero_div(line));
+            }
+            Ok(with(q, q.value / n.as_f64()))
+        }
+        (n, Value::Qty(q), "/") => {
+            if q.value == 0.0 {
+                return Err(zero_div(line));
+            }
+            Ok(Value::make_qty(n.as_f64() / q.value, dpow(&q.dims, -1), None, 1.0))
+        }
+        (Value::Qty(_), Value::Qty(_), "^") => Err(err("a power must be a plain number, not a quantity with units", line)),
+        (Value::Qty(q), n, "^") => {
+            let n = n.as_f64();
+            if n != n.trunc() {
+                return Err(err("quantities with units can only be raised to whole-number powers", line)
+                    .hint("use sqrt() for square roots"));
+            }
+            Ok(Value::make_qty(q.value.powf(n), dpow(&q.dims, n as i32), None, 1.0))
+        }
+        (Value::Qty(q), _, "<" | "<=" | ">" | ">=") => {
+            let o = same(q, b, if op.starts_with('<') { "<" } else { ">" }, line)?;
+            Ok(Value::Bool(match op {
+                "<" => q.value < o,
+                "<=" => q.value <= o,
+                ">" => q.value > o,
+                _ => q.value >= o,
+            }))
+        }
+        (_, Value::Qty(q), "<" | "<=" | ">" | ">=") => {
+            // a < q runs as q > a
+            let o = same(q, a, if op.starts_with('<') { ">" } else { "<" }, line)?;
+            Ok(Value::Bool(match op {
+                "<" => o < q.value,
+                "<=" => o <= q.value,
+                ">" => o > q.value,
+                _ => o >= q.value,
+            }))
+        }
+        _ => Err(err(format!("'{}' does not work on quantities with units", op), line)),
+    }
+}
+
+/// speed to km/h
+pub fn convert(v: &Value, dims: Dims, label: &str, scale: f64, line: usize) -> RtResult<Value> {
+    match v {
+        Value::Qty(q) => {
+            if q.dims != dims {
+                return Err(err(format!("cannot convert {} to {}", describe(&q.dims), describe(&dims)), line));
+            }
+            Ok(Value::qty(q.value, dims, Some(Rc::from(label)), scale))
+        }
+        other => Err(err(format!("cannot convert a {} to {}", other.type_name(), label), line)
+            .hint("only quantities with units can be converted")),
+    }
+}
+
 pub fn truthy(v: &Value, line: usize) -> RtResult<bool> {
     match v {
         Value::Bool(b) => Ok(*b),
@@ -313,6 +464,7 @@ pub fn negate(v: &Value, line: usize) -> RtResult<Value> {
     match v {
         Value::Int(i) => i.checked_neg().map(Value::Int).ok_or_else(|| too_big(line)),
         Value::Float(f) => Ok(Value::Float(-f)),
+        Value::Qty(q) => Ok(Value::qty(-q.value, q.dims, q.label.clone(), q.scale)),
         Value::List(l) => {
             let items: RtResult<Vec<Value>> = l.borrow().iter().map(|x| negate(x, line)).collect();
             Ok(Value::list(items?))
@@ -393,8 +545,34 @@ fn type_text(t: &str) -> String {
 
 /// The interpreter's check_type, for the types compiled programs use.
 pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<String>) -> RtResult<()> {
+    let decl = who.is_none();
     let who = who.unwrap_or_else(|| format!("'{}'", name));
     let (base, args) = crate::types::split_type(typ);
+    if let Some(want) = crate::types::kind_dims(base) {
+        let got = match v {
+            Value::Qty(q) => Some(q.dims),
+            v if v.is_num() => Some(ZERO),
+            _ => None,
+        };
+        if got == Some(want) {
+            return Ok(());
+        }
+        let what = match got {
+            Some(d) => describe(&d),
+            None => format!("a {}", v.type_name()),
+        };
+        return Err(err(format!("{} should be a {} but this is {}", who, base.to_lowercase(), what), line)
+            .hint(if decl { "check the units on the right-hand side" } else { "check the units of the value" }));
+    }
+    if let (Value::Qty(q), "int" | "f64" | "f32") = (v, base) {
+        let kind = crate::types::capitalize(&describe(&q.dims));
+        return Err(err(format!("{} should be a plain {} but this is a {}", who, base, describe(&q.dims)), line)
+            .hint(if decl {
+                format!("declare it as let {}: {} = ...", name, kind)
+            } else {
+                format!("pass a plain number, or change the type to {}", kind)
+            }));
+    }
     let ok = match base {
         "int" => matches!(v, Value::Int(_)),
         "f64" | "f32" => v.is_num(),
@@ -419,7 +597,7 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
 /// The built-ins compiled programs can call so far.
 pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
-    "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper",
+    "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
 ];
 
 fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
@@ -447,6 +625,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             _ => return Err(bad()),
         },
         "abs" => match one()? {
+            Value::Qty(q) => Value::qty(q.value.abs(), q.dims, q.label.clone(), q.scale),
             Value::Int(i) => Value::Int(i.checked_abs().ok_or_else(|| too_big(line))?),
             Value::Float(f) => float(f.abs()),
             _ => return Err(bad()),
@@ -461,10 +640,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             let mut best = items[0].clone();
             for x in &items[1..] {
-                need_num(x, "<", line).map_err(|_| bad())?;
-                need_num(&best, "<", line).map_err(|_| bad())?;
-                let better = if name == "min" { x.as_f64() < best.as_f64() } else { x.as_f64() > best.as_f64() };
-                if better {
+                let quantities = matches!(x, Value::Qty(_)) || matches!(best, Value::Qty(_));
+                if !quantities && (!x.is_num() || !best.is_num()) {
+                    return Err(bad());
+                }
+                let better = binop(if name == "min" { "<" } else { ">" }, x, &best, line).map_err(|e| prefixed(name, e))?;
+                if better == Value::Bool(true) {
                     best = x.clone();
                 }
             }
@@ -474,14 +655,22 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::List(l) => {
                 let mut t = Value::Int(0);
                 for x in l.borrow().iter() {
-                    if !x.is_num() {
+                    if !x.is_num() && !matches!(x, Value::Qty(_)) {
                         return Err(bad());
                     }
-                    t = binop("+", &t, x, line)?;
+                    t = binop("+", &t, x, line).map_err(|e| prefixed(name, e))?;
                 }
                 t
             }
             _ => return Err(bad()),
+        },
+        "value" => match one()? {
+            Value::Qty(q) => amount(q),
+            v => v.clone(),
+        },
+        "unit" => match one()? {
+            Value::Qty(q) => Value::text(&unit_text(q)),
+            _ => Value::text(""),
         },
         "mean" => match one()? {
             Value::List(l) => {
@@ -501,6 +690,14 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             [a, b] => binop("·", a, b, line)?,
             _ => return Err(bad()),
         },
+        "sqrt" if matches!(one()?, Value::Qty(_)) => {
+            let Value::Qty(q) = one()? else { unreachable!() };
+            if q.dims.iter().any(|p| p % 2 != 0) {
+                return Err(err(format!("sqrt(): cannot take the square root of {}", describe(&q.dims)), line)
+                    .hint("every unit inside the root must have an even power, like m²"));
+            }
+            Value::make_qty(q.value.sqrt(), q.dims.map(|p| p.div_euclid(2)), None, 1.0)
+        }
         "sqrt" | "sin" | "cos" | "tan" | "log" | "exp" => {
             let x = one()?;
             if !x.is_num() {
@@ -544,7 +741,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             _ => return Err(bad()),
         },
         "text" => Value::text(&show(one()?)),
-        "type" => Value::text(one()?.type_name()),
+        "type" => Value::text(&one()?.type_name()),
         "int" => match one()? {
             Value::Int(i) => Value::Int(*i),
             Value::Float(f) => Value::Int(f.trunc() as i64),
@@ -581,6 +778,13 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         }
         _ => return Err(err(format!("{}() is not in the compiler yet", name), line)),
     })
+}
+
+/// A built-in's unit mistakes are reported as "name(): message".
+fn prefixed(name: &str, e: GanitError) -> GanitError {
+    let mut e = e;
+    e.msg = format!("{}(): {}", name, e.msg);
+    e
 }
 
 /// Python's round(): halves go to the even neighbour.

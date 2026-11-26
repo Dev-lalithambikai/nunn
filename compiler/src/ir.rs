@@ -102,6 +102,8 @@ pub enum Inst {
     NoResult(String, String),
     /// counts the passes of a while loop and stops it after 10 million
     LoopGuard(Reg, usize),
+    /// dst = src to a unit (dimensions, label, scale)
+    Convert(Reg, Reg, crate::types::Dims, String, f64, usize),
 }
 
 #[derive(Debug, Clone)]
@@ -189,6 +191,7 @@ impl fmt::Display for Inst {
             FnRef(d, func) => write!(f, "{} = fn #{}", r(d), func),
             NoResult(name, _) => write!(f, "fail {}() ended without a result", name),
             LoopGuard(g, _) => write!(f, "loopguard {}", r(g)),
+            Convert(d, s, _, label, _, _) => write!(f, "{} = to {} {}", r(d), r(s), label),
         }
     }
 }

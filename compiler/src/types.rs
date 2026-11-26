@@ -192,7 +192,7 @@ pub fn describe(d: &Dims) -> String {
     base_formula(d)
 }
 
-fn base_formula(d: &Dims) -> String {
+pub fn base_formula(d: &Dims) -> String {
     let sup = |n: i32| -> String {
         n.abs()
             .to_string()

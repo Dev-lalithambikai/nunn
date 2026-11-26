@@ -243,6 +243,9 @@ impl<'a> Vm<'a> {
                 return Err(err(format!("{}() should give back {} but ended without a result", name, typ), call_line)
                     .hint(format!("end every path through {}() with return ...", name)));
             }
+            Convert(d, s, dims, label, scale, line) => {
+                regs[*d] = R::V(runtime::convert(&Self::val(regs, *s), *dims, label, *scale, *line)?)
+            }
             LoopGuard(g, line) => {
                 let n = Self::int(regs, *g) + 1;
                 if n > 10_000_000 {

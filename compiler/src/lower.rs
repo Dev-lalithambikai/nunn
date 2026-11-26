@@ -86,6 +86,7 @@ fn decl_ir(t: &str, line: usize) -> LResult<IrTy> {
         "f64" | "f32" => Ok(IrTy::F64),
         "bool" => Ok(IrTy::Bool),
         "text" | "list" => Ok(IrTy::Val),
+        b if crate::types::kind_dims(b).is_some() => Ok(IrTy::Val),
         _ => unsupported(&format!("values of type {}", t), line),
     }
 }
@@ -649,7 +650,22 @@ impl Lowerer {
             Expr::Binary(line, op, a, b) => self.binary(*line, op, a, b)?,
             Expr::Sum(line, var, iter, body) => self.sum(*line, var, iter, body)?,
             Expr::Call(line, f, args, named) => self.call(*line, f, args, named)?,
-            Expr::Quantity(line, ..) | Expr::Convert(line, ..) => return unsupported("units", *line),
+            Expr::Quantity(_, num, atoms) => {
+                let v = match &**num {
+                    Expr::Int(_, s) => s.replace('_', "").parse::<f64>().unwrap_or(f64::NAN),
+                    Expr::Float(_, f) => *f,
+                    _ => f64::NAN,
+                };
+                let (dims, label, scale) = unit_scale(atoms);
+                let q = Value::make_qty(v * scale, dims, Some(label.into()), scale);
+                self.konst(IrTy::Val, |r| Inst::ConstV(r, q))
+            }
+            Expr::Convert(line, x, atoms) => {
+                let (r, t) = self.expr(x)?;
+                let v = self.boxed(r, t, *line);
+                let (dims, label, scale) = unit_scale(atoms);
+                self.konst(IrTy::Val, |d| Inst::Convert(d, v, dims, label, scale, *line))
+            }
             Expr::Map(line, _) => return unsupported("maps", *line),
             Expr::Field(line, ..) => return unsupported("fields", *line),
         })
@@ -765,15 +781,19 @@ impl Lowerer {
                         return unsupported("named options for built-ins", line);
                     }
                     let mut regs = vec![];
+                    let mut numeric = true;
                     for a in args {
                         let (r, t) = self.expr(a)?;
+                        numeric &= t == IrTy::I64 || t == IrTy::F64;
                         regs.push(self.boxed(r, t, line));
                     }
                     let (r, _) = self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, b, regs, line));
-                    // results whose type never depends on the values
+                    // results whose type is sure (a quantity's square root is a quantity)
                     let known = match (*b, args.len()) {
-                        ("len", 1) | ("floor", 1) | ("ceil", 1) | ("round", 1) => Some(IrTy::I64),
-                        ("sqrt" | "sin" | "cos" | "tan" | "log" | "exp" | "mean" | "norm", 1) => Some(IrTy::F64),
+                        ("len", 1) => Some(IrTy::I64),
+                        ("floor" | "ceil" | "round", 1) if numeric => Some(IrTy::I64),
+                        ("sqrt" | "sin" | "cos" | "tan" | "log" | "exp", 1) if numeric => Some(IrTy::F64),
+                        ("mean" | "norm", 1) => Some(IrTy::F64),
                         _ => None,
                     };
                     return Ok(match known {
@@ -854,6 +874,18 @@ impl Lowerer {
         self.b.emit(Inst::Push(l, v, item, line));
         Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)))
     }
+}
+
+/// parse_unit_atoms: dimensions, label and scale of km/h, m/s², ...
+fn unit_scale(atoms: &[UnitAtom]) -> (crate::types::Dims, String, f64) {
+    let (dims, label) = crate::types::unit_expr(atoms);
+    let mut scale = 1.0f64;
+    for a in atoms {
+        let i = crate::units::UNIT_NAMES.iter().position(|u| *u == a.name).unwrap_or(0);
+        let s = crate::units::UNIT_SCALES[i].powf(a.power as f64);
+        if a.divide { scale /= s } else { scale *= s }
+    }
+    (dims, label, scale)
 }
 
 fn sig_ret(s: &FnSig) -> Option<String> {

@@ -80,3 +80,9 @@ pub const KINDS: &[(&str, [i32; 8])] = &[
 
 /// Everything the interpreter defines before a program starts, in its order.
 pub const BUILTIN_NAMES: &[&str] = &["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min", "max", "sum", "sqrt", "value", "unit", "sin", "cos", "tan", "log", "exp", "floor", "ceil", "round", "text", "int", "float", "type", "dot", "sizeof", "mean", "keys", "values", "has", "norm", "tensor", "zeros", "ones", "eye", "rand", "seed", "reshape", "quantize", "dequantize", "transpose", "relu", "softmax", "argmax", "read", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words", "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "store", "vectors", "search", "embed", "get", "memory_used", "power_mode", "push", "remove", "add"];
+
+/// How many SI base units each unit above is (km = 1000 m).
+pub const UNIT_SCALES: &[f64] = &[1.0, 1000.0, 0.01, 0.001, 1e-09, 1.0, 0.001, 1e-06, 1.0, 0.001, 60.0, 3600.0, 86400.0, 1.0, 1.0, 1.0, 1.0, 0.001, 1e-06, 1.0, 1.0, 1000.0, 3600.0, 3600000.0, 1.0, 1000.0, 1.0, 1000.0, 1.0, 1000.0, 1000000.0, 1000000000.0, 1.0, 1.0, 1.0, 1000.0, 1000000.0, 1000000000.0, 1000000000000.0, 1024.0, 1048576.0, 1073741824.0, 1099511627776.0];
+
+/// How a result with no unit of its own is shown, for familiar dimensions.
+pub const DISPLAY: &[([i32; 8], &str)] = &[([1, 1, -2, 0, 0, 0, 0, 0], "N"), ([2, 1, -2, 0, 0, 0, 0, 0], "J"), ([2, 1, -3, 0, 0, 0, 0, 0], "W"), ([-1, 1, -2, 0, 0, 0, 0, 0], "Pa"), ([0, 0, -1, 0, 0, 0, 0, 0], "Hz"), ([0, 0, 1, 1, 0, 0, 0, 0], "C"), ([2, 1, -3, -1, 0, 0, 0, 0], "V"), ([0, 0, 0, 0, 0, 0, 0, 1], "B")];

@@ -18,7 +18,7 @@ checks the program, lowers it to IR (`lower.rs`) and runs the IR (`vm.rs`).
 | `i64` | whole numbers | a CPU register |
 | `f64` | decimals | a floating-point register |
 | `bool` | true / false | a CPU register |
-| `val` | anything whose type is only known while running (text, lists, a number that may be whole or not) | a pointer, operated on by the runtime library (`runtime.rs`) |
+| `val` | anything whose type is only known while running (text, lists, quantities with units, a number that may be whole or not) | a pointer, operated on by the runtime library (`runtime.rs`) |
 
 - A variable is a register (or a global) of one type for its whole life. It is `i64`,
   `f64` or `bool` when every value it ever holds has that type; otherwise `val`.
@@ -67,6 +67,10 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
 - Whole numbers are 64-bit. Going past 2⁶³ is an error ("this whole number is too big
   for 64 bits") where the interpreter would keep going; this is the one intended
   difference.
-- Not yet compiled (the compiler says so and points to the interpreter): units, maps,
+- Quantities with units are `val`s that carry their dimensions and the unit they were
+  written in, exactly as in the interpreter (`5 km + 300 m` prints `5.3 km`); `to`
+  is the `to` instruction. Declared kinds (`Force`, `Length`) are checked like any
+  declared type.
+- Not yet compiled (the compiler says so and points to the interpreter): maps,
   records, modules, tasks, tensors, images, audio, stores, functions inside blocks,
   named options for built-ins.

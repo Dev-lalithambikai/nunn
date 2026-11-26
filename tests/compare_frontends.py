@@ -27,8 +27,13 @@ def check_units_list():
     kinds = [(k, tuple(int(x) for x in d.split(","))) for k, d in
              __import__("re").findall(r'\("(\w+)", \[([-\d, ]+)\]\)', table("KINDS"))]
     builtins = __import__("re").findall(r'"([^"]+)"', table("BUILTIN_NAMES"))
+    scales = [float(x) for x in table("UNIT_SCALES").split(", ")]
+    from units import DISPLAY
+    display = [(tuple(int(x) for x in d.split(",")), n) for d, n in
+               __import__("re").findall(r'\(\[([-\d, ]+)\], "(\w+)"\)', table("DISPLAY"))]
     if (names != list(UNITS) or dims != [d for _, d in UNITS.values()] or kinds != list(KINDS.items())
-            or builtins != list(ganit.Interpreter().base.vars)):
+            or builtins != list(ganit.Interpreter().base.vars)
+            or scales != [float(sc) for sc, _ in UNITS.values()] or display != list(DISPLAY.items())):
         sys.exit("compiler/src/units.rs is out of date with interpreter/units.py or ganit.py")
 
 def run(cmd, path):
