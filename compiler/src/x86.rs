@@ -58,8 +58,142 @@ fn unsupported(what: String) -> GanitError {
 
 const INT_ARGS: [&str; 6] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"];
 
+thread_local! {
+    /// The function being generated: which IR registers live in machine registers.
+    static IN_REG: std::cell::RefCell<HashMap<Reg, String>> = std::cell::RefCell::new(HashMap::new());
+    /// Comparisons whose result only decides the branch right after them: no setcc.
+    static FUSED: std::cell::RefCell<HashSet<Reg>> = std::cell::RefCell::new(HashSet::new());
+}
+
+/// Where an IR register lives: a callee-saved machine register, or its stack slot.
 fn slot(r: Reg) -> String {
+    if let Some(m) = IN_REG.with(|m| m.borrow().get(&r).cloned()) {
+        return m;
+    }
     format!("-{}(%rbp)", (r + 1) * 8)
+}
+
+/// Callee-saved registers, which calls (to the runtime or to Ganit functions) keep.
+const SAVED: [&str; 5] = ["%rbx", "%r12", "%r13", "%r14", "%r15"];
+
+/// Whole-number constants that need no register: every use reads them with an
+/// instruction that takes an immediate (mov, add, sub, imul, cmp).
+fn constants(f: &Func, live: &[bool], lazy: &HashMap<Reg, Origin>) -> HashMap<Reg, i64> {
+    let mut defs: HashMap<Reg, usize> = HashMap::new();
+    let mut value: HashMap<Reg, i64> = HashMap::new();
+    let mut bad: HashSet<Reg> = f.params.iter().copied().collect();
+    for (b, block) in f.blocks.iter().enumerate() {
+        if !live[b] {
+            continue;
+        }
+        for inst in &block.insts {
+            for w in writes(inst) {
+                *defs.entry(w).or_default() += 1;
+            }
+            if let Inst::ConstI(d, v) = inst {
+                if i32::try_from(*v).is_ok() {
+                    value.insert(*d, *v);
+                }
+            }
+            let fine = match inst {
+                Inst::BinI(..) | Inst::CmpI(..) | Inst::Copy(..) | Inst::Call(..) => true,
+                Inst::Box(d, _) => !lazy.contains_key(d),
+                Inst::Charge(ChargeKind::Span(..), ..) => true,
+                _ => false,
+            };
+            if !fine {
+                bad.extend(reads(inst));
+            }
+        }
+        if let Term::Br(r, _, _) = &block.term {
+            bad.insert(*r);
+        }
+    }
+    value.retain(|r, _| defs.get(r) == Some(&1) && !bad.contains(r) && f.regs[*r] == IrTy::I64);
+    value
+}
+
+/// Comparisons used only by the branch that ends their block.
+fn fusable(f: &Func, live: &[bool]) -> HashSet<Reg> {
+    let mut uses: HashMap<Reg, usize> = HashMap::new();
+    for (b, block) in f.blocks.iter().enumerate() {
+        if !live[b] {
+            continue;
+        }
+        for inst in &block.insts {
+            for r in reads(inst).into_iter().chain(writes(inst)) {
+                *uses.entry(r).or_default() += 1;
+            }
+        }
+        if let Term::Br(r, _, _) | Term::Ret(Some(r)) = &block.term {
+            *uses.entry(*r).or_default() += 1;
+        }
+    }
+    let mut out = HashSet::new();
+    for (b, block) in f.blocks.iter().enumerate() {
+        if !live[b] {
+            continue;
+        }
+        if let (Some(Inst::CmpI(d, ..)), Term::Br(c, _, _)) = (block.insts.last(), &block.term) {
+            if d == c && uses.get(d) == Some(&2) {
+                out.insert(*d);
+            }
+        }
+    }
+    out
+}
+
+/// Register allocation, simplest useful form: the whole-number and true/false IR
+/// registers used most (inside loops counting more) get a callee-saved machine
+/// register for the whole function; the rest stay in stack slots.
+fn allocate(f: &Func, live: &[bool], skip: &HashSet<Reg>) -> HashMap<Reg, String> {
+    // loop depth of each block, from the jumps that go back
+    let mut depth = vec![0u32; f.blocks.len()];
+    for (b, block) in f.blocks.iter().enumerate() {
+        if !live[b] {
+            continue;
+        }
+        let targets = match &block.term {
+            Term::Jmp(t) => vec![*t],
+            Term::Br(_, t, e) => vec![*t, *e],
+            Term::Ret(_) => vec![],
+        };
+        for t in targets {
+            if t <= b {
+                for d in depth.iter_mut().take(b + 1).skip(t) {
+                    *d += 1;
+                }
+            }
+        }
+    }
+    let mut weight: HashMap<Reg, u64> = HashMap::new();
+    for (b, block) in f.blocks.iter().enumerate() {
+        if !live[b] {
+            continue;
+        }
+        let w = 8u64.pow(depth[b].min(6));
+        let mut touch = |r: Reg| {
+            if matches!(f.regs[r], IrTy::I64 | IrTy::Bool) && !skip.contains(&r) {
+                *weight.entry(r).or_default() += w;
+            }
+        };
+        for inst in &block.insts {
+            for r in reads(inst).into_iter().chain(writes(inst)) {
+                touch(r);
+            }
+        }
+        if let Term::Br(r, _, _) | Term::Ret(Some(r)) = &block.term {
+            touch(*r);
+        }
+    }
+    for p in &f.params {
+        if matches!(f.regs[*p], IrTy::I64 | IrTy::Bool) {
+            *weight.entry(*p).or_default() += 1;
+        }
+    }
+    let mut ranked: Vec<(Reg, u64)> = weight.into_iter().filter(|(_, w)| *w > 1).collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    ranked.into_iter().take(SAVED.len()).enumerate().map(|(i, (r, _))| (r, SAVED[i].to_string())).collect()
 }
 
 pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError> {
@@ -398,7 +532,19 @@ impl<'a> Gen<'a> {
         // slots: registers, saved call line, return value, scratch array, dims array
         let scratch_off = (n + 2) * 8 + scratch * 8;
         let dims_off = scratch_off + 8 * 8;
-        let frame = (dims_off + 8 + 15) / 16 * 16;
+        let save_off = dims_off + 8; // the callee-saved registers this function uses
+        let frame = (save_off + 8 * SAVED.len() + 15) / 16 * 16;
+        let consts = constants(f, &live, &lazy);
+        let fused = fusable(f, &live);
+        let skip: HashSet<Reg> = consts.keys().chain(fused.iter()).copied().collect();
+        let mut regs = allocate(f, &live, &skip);
+        let mut used: Vec<String> = regs.values().cloned().collect();
+        used.sort();
+        IN_REG.with(|m| *m.borrow_mut() = HashMap::new());
+        for (r, v) in &consts {
+            regs.insert(*r, format!("${}", v));
+        }
+        FUSED.with(|x| *x.borrow_mut() = fused.clone());
         let ctx = Ctx {
             saved_line: format!("-{}(%rbp)", (n + 1) * 8),
             retval: format!("-{}(%rbp)", (n + 2) * 8),
@@ -410,6 +556,10 @@ impl<'a> Gen<'a> {
         self.emit("pushq %rbp");
         self.emit("movq %rsp, %rbp");
         self.emit(&format!("subq ${}, %rsp", frame));
+        for (k, m) in used.iter().enumerate() {
+            self.emit(&format!("movq {}, -{}(%rbp)", m, save_off + 8 * k));
+        }
+        IN_REG.with(|m| *m.borrow_mut() = regs.clone());
         for r in 0..n {
             if f.regs[r] == IrTy::Val {
                 self.emit(&format!("movq $0, {}", slot(r)));
@@ -463,8 +613,18 @@ impl<'a> Gen<'a> {
             match &block.term {
                 Term::Jmp(t) => self.emit(&format!("jmp .L{}_{}", id, t)),
                 Term::Br(c, t, e) => {
-                    self.emit(&format!("cmpq $0, {}", slot(*c)));
-                    self.emit(&format!("jne .L{}_{}", id, t));
+                    match block.insts.last() {
+                        Some(Inst::CmpI(d, op, ..)) if d == c && fused.contains(c) => {
+                            let j = match *op {
+                                "==" => "je", "!=" => "jne", "<" => "jl", "<=" => "jle", ">" => "jg", _ => "jge",
+                            };
+                            self.emit(&format!("{} .L{}_{}", j, id, t));
+                        }
+                        _ => {
+                            self.emit(&format!("cmpq $0, {}", slot(*c)));
+                            self.emit(&format!("jne .L{}_{}", id, t));
+                        }
+                    }
                     self.emit(&format!("jmp .L{}_{}", id, e));
                 }
                 Term::Ret(r) => {
@@ -497,6 +657,11 @@ impl<'a> Gen<'a> {
         self.emit(&format!("movq {}, %rax", ctx.retval));
         self.emit("movq %rax, %xmm0");
         self.emit("decq gn_depth(%rip)");
+        for (k, m) in used.iter().enumerate() {
+            self.emit(&format!("movq -{}(%rbp), {}", save_off + 8 * k, m));
+        }
+        IN_REG.with(|m| m.borrow_mut().clear());
+        FUSED.with(|x| x.borrow_mut().clear());
         self.emit("leave");
         self.emit("ret");
         Ok(())
@@ -554,6 +719,7 @@ impl<'a> Gen<'a> {
             }
         }
         match inst {
+            ConstI(d, _) if slot(*d).starts_with('$') => {} // used as an immediate
             ConstI(d, v) => {
                 self.emit(&format!("movabsq ${}, %rax", v));
                 self.emit(&format!("movq %rax, {}", slot(*d)));
@@ -730,6 +896,9 @@ impl<'a> Gen<'a> {
                 };
                 self.emit(&format!("movq {}, %rax", slot(*a)));
                 self.emit(&format!("cmpq {}, %rax", slot(*b)));
+                if FUSED.with(|x| x.borrow().contains(d)) {
+                    return Ok(()); // the branch after it jumps on the flags
+                }
                 self.emit(&format!("{} %al", set));
                 self.emit("movzbq %al, %rax");
                 self.emit(&format!("movq %rax, {}", slot(*d)));

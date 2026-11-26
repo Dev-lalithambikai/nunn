@@ -119,8 +119,11 @@ prints the assembly.
   `print("x =", x)` prints straight from the machine register.
 - Whole-number `/` keeps the interpreter's rule (whole when exact); with a declared
   `int` it is a machine division plus a check.
-- Every register lives in a stack slot; there is no register allocator or optimiser
-  yet. Even so, fib(27) takes 0.005 s native, 0.07 s on the IR machine and 6 s in the
+- Registers: the five whole-number or true/false IR registers used most (uses inside
+  loops count 8x per level) live in the callee-saved machine registers rbx, r12-r15 for
+  the whole function; constants that only feed mov/add/sub/imul/cmp become immediates; a
+  comparison that only decides the branch after it jumps on the flags (no setcc). Other
+  registers live in stack slots; there is no optimiser yet. Even so, fib(27) takes 0.005 s native, 0.07 s on the IR machine and 6 s in the
   interpreter.
 - Errors are the interpreter's, with the same lines and hints.
 - Imported modules run their top level once; a mistake while it runs names the
