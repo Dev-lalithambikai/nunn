@@ -159,7 +159,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     and value. `int` is accepted where `f64` is asked for; a kind (`Length`, `Force`)
     needs a quantity with those units. Lower-case type names are checked when the
     program is read, so `x: flaot` is an error even in a function that never runs.
-    Leaving the type off still accepts anything.
+    Leaving the type off still accepts anything. `ganitc check` finds many of these
+    mistakes before the program runs (see docs/README.md, decision 14).
 12. **Stores** are searchable collections: `store(dim: 256)` makes an empty one and
     `vectors("folder")` indexes every text, image and WAV file in a folder. `add(s, value,
     details?, vector: t)` needs a `var` store, like `push`. `search(s, query, top: 5,

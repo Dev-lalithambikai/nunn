@@ -15,7 +15,7 @@ quantum machines.
 | `examples/` | Ganit programs (`.gn`) |
 | `aios/` | AIOS components, starting with the hardware planner |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
-| `compiler/` | `ganitc`, the Rust compiler (Phase 2): front end done, checked against the interpreter |
+| `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser and type checker, both checked against the interpreter |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it
@@ -29,8 +29,9 @@ python3 interpreter/ganit.py                     # interactive mode
 python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
 python3 tests/run_tests.py                       # run the test suite
 cd compiler && cargo build --release && cd ..    # build the Rust compiler front end
-compiler/target/release/ganitc check examples/physics.gn
+compiler/target/release/ganitc check examples/physics.gn   # find mistakes before running
 python3 tests/compare_frontends.py               # Rust and Python must agree on every program
+python3 tests/compare_checker.py                 # the checker never raises a false alarm
 ```
 
 ## A taste of Ganit

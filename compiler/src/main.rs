@@ -1,22 +1,25 @@
-//! ganitc - the Ganit compiler. Phase 2, step 1: the front end.
+//! ganitc - the Ganit compiler. Phase 2: the front end.
 //!
-//!   ganitc check program.gn   read and check the syntax; prints "ok" or the error
+//!   ganitc check program.gn   check syntax and types before running; prints "ok" or the error
+//!   ganitc parse program.gn   check the syntax only
 //!   ganitc ast program.gn     print the syntax tree
 //!   ganitc tokens program.gn  print the tokens
 
 mod ast;
+mod check;
 mod error;
 mod lexer;
 mod parser;
 mod similar;
+mod types;
 mod units;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 || !["check", "ast", "tokens"].contains(&args[1].as_str()) {
-        eprintln!("usage: ganitc check|ast|tokens <program.gn>");
+    if args.len() != 3 || !["check", "parse", "ast", "tokens"].contains(&args[1].as_str()) {
+        eprintln!("usage: ganitc check|parse|ast|tokens <program.gn>");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -37,7 +40,12 @@ fn main() -> ExitCode {
                 println!("{:#?}", st);
             }
         }),
-        _ => parser::parse(&src).map(|_| println!("ok")),
+        "parse" => parser::parse(&src).map(|_| println!("ok")),
+        _ => parser::parse(&src).and_then(|prog| {
+            let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
+            let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
+            check::check_program(&prog, root).map(|_| println!("ok"))
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

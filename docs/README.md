@@ -41,3 +41,21 @@ Key decisions so far:
     program and thousands of broken variants; they must agree exactly. Fixed on the way:
     names may contain combining marks (Hindi/Tamil vowel signs), and errors at the end of
     a file say "the end of the program" instead of 'None'.
+14. Type checker (`ganitc check`, compiler/src/check.rs), 26 Nov 2026. It finds mistakes
+    before the program runs and prints exactly the interpreter's message: unit mismatches,
+    wrong values for declared types (including list and map items written out), undeclared
+    names with "did you mean", changing a `let`, wrong arguments to functions, records,
+    built-ins (tone, trim, tensor, zeros, store, search options), unknown fields, module
+    names, non-boolean conditions, division by a literal 0. Rule: report only what is
+    certain whenever that line runs; a value whose type depends on the run is Unknown and
+    never reported. Function bodies are checked when defined and again for each call with
+    the argument types (so `add(1, none)` is caught inside add), which also gives result
+    types. Loops are re-checked until variable types settle. tests/compare_checker.py runs
+    every program and ~1100 variants with realistic mistakes through both; any checker error
+    that differs from the interpreter's on the same line fails the test.
+    `ganitc parse` is the old syntax-only check.
+15. `break`/`continue` outside a loop and `return` outside a function are syntax errors
+    (they used to crash the interpreter). A wrong result type is reported at the `return`
+    line rather than the call. `·` on two lists checks each item, and tensor arithmetic
+    with any non-number gives a friendly error (both used to crash).
+

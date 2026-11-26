@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks that the Rust compiler front end (ganitc check) and the Python
+"""Checks that the Rust compiler front end (ganitc parse) and the Python
 interpreter (ganit.py --check) accept exactly the same programs and report the
 same syntax errors, on every program in the repository plus thousands of
 deliberately broken variants of them.
@@ -15,12 +15,21 @@ sys.path.insert(0, str(ROOT / "interpreter"))
 import ganit  # noqa: E402
 
 def check_units_list():
-    from units import UNITS
-    rust = (ROOT / "compiler" / "src" / "units.rs").read_text()
-    body = rust[rust.index("= &[") + 4:]
-    names = body[:body.index("]")].replace('"', "").split(", ")
-    if names != list(UNITS):
-        sys.exit("compiler/src/units.rs is out of date with interpreter/units.py")
+    """compiler/src/units.rs copies the interpreter's tables; they must match."""
+    from units import UNITS, KINDS
+    rust = (ROOT / "compiler" / "src" / "units.rs").read_text(encoding="utf-8")
+    def table(name):
+        body = rust[rust.index(f"pub const {name}"):]
+        return body[body.index("= &[") + 4:body.index("];")]
+    names = table("UNIT_NAMES").replace('"', "").split(", ")
+    dims = [tuple(int(x) for x in row.split(",")) for row in
+            table("UNIT_DIMS").replace(" ", "").replace("\n", "").strip("[],").split("],[")]
+    kinds = [(k, tuple(int(x) for x in d.split(","))) for k, d in
+             __import__("re").findall(r'\("(\w+)", \[([-\d, ]+)\]\)', table("KINDS"))]
+    builtins = __import__("re").findall(r'"([^"]+)"', table("BUILTIN_NAMES"))
+    if (names != list(UNITS) or dims != [d for _, d in UNITS.values()] or kinds != list(KINDS.items())
+            or builtins != list(ganit.Interpreter().base.vars)):
+        sys.exit("compiler/src/units.rs is out of date with interpreter/units.py or ganit.py")
 
 def run(cmd, path):
     r = subprocess.run(cmd + [str(path)], capture_output=True, text=True, timeout=30)
@@ -65,7 +74,7 @@ def main():
             src = f.read_text(encoding="utf-8")
             for k, text in enumerate([src] + list(variants(src, rng))):
                 probe.write_text(text, encoding="utf-8")
-                a, b = python_check(text), run([str(GANITC), "check"], probe)
+                a, b = python_check(text), run([str(GANITC), "parse"], probe)
                 if a == b:
                     same += 1
                     continue

@@ -1,0 +1,3 @@
+32
+Error on line 3: '*' needs numbers, but got text
+    3 | print(a · ["x", 5.0, 6.0])

@@ -1,0 +1,3 @@
+[2, 4]
+Error on line 3: cannot use '/' on a tensor and a fn
+    3 | print(t / len)

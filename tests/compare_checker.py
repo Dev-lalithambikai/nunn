@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Holds the Rust type checker (ganitc check) to its promise: it only reports an
+error when the program would really fail there, and with exactly the
+interpreter's message.
+
+For every program in the repository, plus thousands of variants with realistic
+mistakes (a wrong unit, a number replaced by text, a wrong declared type, let
+instead of var, a misspelt name), it runs the program with the interpreter and
+checks it with ganitc:
+
+  - ganitc says ok                          -> fine (an error it does not catch yet)
+  - ganitc reports the interpreter's error  -> caught before running
+  - both fail, on different lines           -> ganitc found another real mistake that the
+                                               run never reached (a function body checked
+                                               before it is called, or a later line)
+  - anything else                           -> a false alarm: the test fails
+
+    python3 tests/compare_checker.py          # build ganitc first: cargo build --release
+"""
+import contextlib, io, os, pathlib, random, re, signal, subprocess, sys, tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
+sys.path.insert(0, str(ROOT / "interpreter"))
+import ganit  # noqa: E402
+sys.setrecursionlimit(4000)
+
+class Timeout(Exception):
+    pass
+
+def _alarm(*_):
+    raise Timeout()
+
+def interpret(src, path):
+    """Runs a program in this process; returns its error text, or None if it ran."""
+    err = io.StringIO()
+    signal.signal(signal.SIGALRM, _alarm)
+    signal.alarm(5)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            result = ganit.run_source(src, path=str(path))
+    except Timeout:
+        return "timeout"
+    except Exception as e:          # a crash inside the interpreter: not a Ganit error
+        return f"crash: {type(e).__name__}"
+    finally:
+        signal.alarm(0)
+    return err.getvalue().strip() if result is ganit.GanitError else None
+
+def check(path):
+    r = subprocess.run([str(GANITC), "check", str(path)], capture_output=True, text=True, timeout=30)
+    return None if r.returncode == 0 else r.stderr.strip()
+
+UNITS_BY_KIND = [["m", "km", "cm"], ["kg", "g"], ["s", "ms", "min", "h"], ["N"], ["J", "kWh"], ["W"],
+                 ["KB", "MB", "GB"], ["Hz"]]
+TYPES = ["int", "f64", "text", "bool", "list", "Length", "Mass", "Time", "Force", "list<int>", "map<text,int>"]
+
+def variants(src, rng):
+    """Realistic mistakes, each on its own."""
+    out = []
+    # a unit of another kind: 5 kg -> 5 m
+    for m in re.finditer(r"(?<=\d )(m|km|cm|kg|g|s|ms|min|h|N|J|W|KB|MB|GB|Hz)\b", src):
+        group = next(g for g in UNITS_BY_KIND if m.group(1) in g)
+        other = rng.choice([u for g in UNITS_BY_KIND if g is not group for u in g])
+        out.append(src[:m.start()] + other + src[m.end():])
+    # a number replaced by text, a bool, or a float
+    for m in re.finditer(r"(?<![\w.])\d+(\.\d+)?(?![\w.])", src):
+        repl = rng.choice(['"x"', "true", "2.5", "none", "[1]"])
+        out.append(src[:m.start()] + repl + src[m.end():])
+    # a declared type changed: let x: int -> let x: text
+    for m in re.finditer(r"(?<=: )(int|f64|f32|text|bool|list|map|Length|Mass|Time|Force|Energy|Speed)\b(<[^>]*>)?", src):
+        out.append(src[:m.start()] + rng.choice(TYPES) + src[m.end():])
+    # var -> let
+    for m in re.finditer(r"\bvar\b", src):
+        out.append(src[:m.start()] + "let" + src[m.end():])
+    # a name misspelt: drop its last letter
+    for m in re.finditer(r"\b[a-z_][a-z_0-9]{3,}\b", src):
+        if m.group() in ganit.KEYWORDS:
+            continue
+        out.append(src[:m.end() - 1] + src[m.end():])
+    # an operator changed
+    for m in re.finditer(r" ([+\-*/]) ", src):
+        out.append(src[:m.start(1)] + rng.choice("+-*/<") + src[m.end(1):])
+    rng.shuffle(out)
+    return out[:60]
+
+def main():
+    if not GANITC.exists():
+        sys.exit("build the compiler first: cd compiler && cargo build --release")
+    quick = "--quick" in sys.argv
+    files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn"))
+    rng = random.Random(7)
+    total = caught = elsewhere = alarms = 0
+    for f in files:
+        src = f.read_text(encoding="utf-8")
+        texts = [src] + ([] if quick else variants(src, rng))
+        for k, text in enumerate(texts):
+            # variants sit next to the original, so imports and data files still resolve
+            fd, name = tempfile.mkstemp(suffix=".gn", dir=f.parent)
+            probe = pathlib.Path(name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                ran, checked = interpret(text, probe), check(probe)
+            finally:
+                probe.unlink()
+            total += 1
+            if checked is None:
+                if ran and "--missed" in sys.argv:
+                    print("MISSED", f.name, k, "|", ran.splitlines()[0], "|", ran.splitlines()[1].strip() if len(ran.splitlines()) > 1 else "")
+                continue
+            if ran == checked:
+                caught += 1
+                continue
+            line = lambda t: re.match(r"Error(?: in \S+)? on line (\d+)", t or "")
+            if ran and line(ran) and line(checked) and line(ran).group(1) != line(checked).group(1):
+                elsewhere += 1
+                continue
+            alarms += 1
+            if "-v" in sys.argv:
+                print("ALARM", f.name, k, "| interp:", (ran or "ok").splitlines()[0], "| check:", checked.splitlines()[0])
+                continue
+            if alarms <= 8:
+                print(f"FALSE ALARM: {f.relative_to(ROOT)} variant {k}\n--- program ---\n{text}\n"
+                      f"--- interpreter ---\n{ran}\n--- ganitc check ---\n{checked}\n")
+    print(f"{total} programs: {caught} errors caught before running (same message), "
+          f"{elsewhere} with another mistake found first, {alarms} false alarms")
+    sys.exit(1 if alarms else 0)
+
+if __name__ == "__main__":
+    main()

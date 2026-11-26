@@ -532,7 +532,7 @@ class Parser:
 
 # ============================================================ interpreter
 class ReturnSignal(Exception):
-    def __init__(self, value): self.value = value
+    def __init__(self, value, line=None): self.value, self.line = value, line
 class BreakSignal(Exception): pass
 class ContinueSignal(Exception): pass
 
@@ -983,7 +983,7 @@ class Interpreter:
             env.vars[st[3]], env.mut[st[3]] = self.load_module(st[2], line), False
             return None
         if kind == "return":
-            raise ReturnSignal(None if st[2] is None else self.eval(st[2], env))
+            raise ReturnSignal(None if st[2] is None else self.eval(st[2], env), line)
         if kind == "break": raise BreakSignal()
         if kind == "continue": raise ContinueSignal()
         if kind == "if":
@@ -1388,16 +1388,16 @@ class Interpreter:
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()")
             inner.vars[p], inner.mut[p] = a, False
             if typ: inner.types[p] = typ
-        result = None
+        result, rline = None, line
         try:
             self.exec_block(f.body, inner)
         except ReturnSignal as r:
-            result = r.value
+            result, rline = r.value, r.line   # a wrong result is reported at its return
         if f.ret:
             if result is None:
                 raise GanitError(f"{f.name}() should give back {type_text(f.ret)} but ended without a result", line,
                                  f"end every path through {f.name}() with return ...")
-            result = self.check_type(result, f.ret, f.name, line, f"the result of {f.name}()")
+            result = self.check_type(result, f.ret, f.name, rline, f"the result of {f.name}()")
         return result
 
     def call_task(self, t, args, line):
@@ -1452,9 +1452,9 @@ class Interpreter:
             if isinstance(v, Quantity):
                 raise GanitError("tensors with units are not supported yet", line,
                                  "use value() to take the plain number first")
-            if isinstance(v, (list, dict, str, Record)) or isinstance(v, bool) or v is None:
+            if not isinstance(v, (Tensor, int, float)) or isinstance(v, bool):
                 raise GanitError(f"cannot use '{op}' on a tensor and a {type_name(v)}", line,
-                                 "turn a list into a tensor with tensor([...])")
+                                 "turn a list into a tensor with tensor([...])" if isinstance(v, list) else None)
         if op in ("<", "<=", ">", ">="):
             raise GanitError("tensors cannot be compared with '" + op + "'", line,
                              "compare a single value, e.g. max(t) > 1, or use ==")
@@ -1490,8 +1490,12 @@ class Interpreter:
         # vector maths: list (op) list, list (op) number
         if op == "·":
             if isinstance(a, list) and isinstance(b, list):
-                try: return _dot(a, b)
-                except GanitError as err: err.line = line; raise
+                if len(a) != len(b):
+                    raise GanitError(f"vectors must be the same length for · (got {len(a)} and {len(b)})", line)
+                total = 0   # element by element, so mixed-up items get a proper message
+                for x, y in zip(a, b):
+                    total = self.binop("+", total, self.binop("*", x, y, line), line)
+                return total
             op = "*"
         if isinstance(a, list) or isinstance(b, list):
             if op == "+" and isinstance(a, list) and isinstance(b, list) and len(a) != len(b):

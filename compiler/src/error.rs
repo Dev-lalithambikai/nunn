@@ -5,11 +5,13 @@ pub struct GanitError {
     pub msg: String,
     pub line: usize,
     pub hint: Option<String>,
+    /// Set when the error is inside an imported module: its file name and source.
+    pub file: Option<(String, String)>,
 }
 
 impl GanitError {
     pub fn new(msg: impl Into<String>, line: usize) -> Self {
-        GanitError { msg: msg.into(), line, hint: None }
+        GanitError { msg: msg.into(), line, hint: None, file: None }
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -17,9 +19,18 @@ impl GanitError {
         self
     }
 
+    pub fn maybe_hint(mut self, hint: Option<String>) -> Self {
+        self.hint = hint;
+        self
+    }
+
     /// "Error on line 3: ...", the source line, then the hint.
     pub fn pretty(&self, src: &str) -> String {
-        let mut out = format!("Error on line {}: {}", self.line, self.msg);
+        let (place, src) = match &self.file {
+            Some((name, text)) => (format!(" in {}", name), text.as_str()),
+            None => (String::new(), src),
+        };
+        let mut out = format!("Error{} on line {}: {}", place, self.line, self.msg);
         if let Some(text) = src.lines().nth(self.line.wrapping_sub(1)) {
             out.push_str(&format!("\n    {} | {}", self.line, text.trim()));
         }
