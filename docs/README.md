@@ -128,3 +128,8 @@ Key decisions so far:
     compiles to Ganit IR and to x86-64 with output identical to the interpreter's.
     tests/compare_stores.py checks random store programs (text in several scripts, vectors,
     tones, images, copies, every search mode and filter), including graph sizes.
+24. Closures compiled (27 Nov 2026): functions inside functions and blocks share the variables
+    around them through cells, exactly like the interpreter's environments (counters, a
+    function made in each loop pass, recursion, three levels deep). The checker no longer
+    re-checks a returned nested function's body where its variables are out of sight (it
+    used to report "'n' has not been declared" for a working counter).

@@ -204,7 +204,9 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
     }
     // functions used as values get a boxed entry, called by gn_v_callval
     let referenced: Vec<usize> = (0..m.funcs.len())
-        .filter(|&i| m.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|x| matches!(x, Inst::FnRef(_, k) if *k == i)))))
+        .filter(|&i| m.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|x| {
+            matches!(x, Inst::FnRef(_, k) | Inst::Closure(_, k, _) if *k == i)
+        }))))
         .collect();
     for &i in &referenced {
         g.boxed_entry(i, &m.funcs[i])?;
@@ -239,8 +241,8 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
         let _ = writeln!(g.out, "gn_ptypes{}: .quad {}", i, list(types));
         let _ = writeln!(g.out, "gn_pnames{}: .quad {}", i, list(names));
         let _ = writeln!(g.out, "gn_pdecls{}: .quad {}", i, list(decls));
-        let _ = writeln!(g.out, "gn_sig{}: .quad {}, {}, gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}", i, nm,
-                         f.params.len(), i, i, i, i);
+        let _ = writeln!(g.out, "gn_sig{}: .quad {}, {}, gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}, {}", i, nm,
+                         f.params.len(), i, i, i, i, f.captures);
     }
     g.out.push_str("    .globl gn_fn_sigs\ngn_fn_sigs:\n");
     for i in 0..m.funcs.len() {
@@ -355,6 +357,9 @@ fn reads(i: &Inst) -> Vec<Reg> {
             v
         }
         NewKey(_, m, k) => vec![*m, *k],
+        NewCell(_, v) | CellGet(_, v) => vec![*v],
+        CellSet(c, v) => vec![*c, *v],
+        Closure(_, _, cells) => cells.clone(),
         TaskEnter(_, b, l, _) => b.iter().chain(l.iter()).map(|(r, _)| *r).collect(),
         _ => vec![],
     }
@@ -369,7 +374,7 @@ fn writes(i: &Inst) -> Vec<Reg> {
         | Not(d, _) | NegI(d, ..) | NegF(d, _) | BinV(d, ..) | NegV(d, ..) | Truthy(d, ..) | MakeList(d, _)
         | Range(d, ..) | Items(d, ..) | Len(d, _) | Index(d, ..) | GlobalGet(d, ..) | Call(d, ..)
         | CallBuiltin(d, ..) | CallVal(d, ..) | FnRef(d, _) | NewMap(d) | MakeRec(d, ..) | GetField(d, ..)
-        | Convert(d, ..) | NewKey(d, ..) | CheckConv(d, ..) => vec![*d],
+        | Convert(d, ..) | NewKey(d, ..) | CheckConv(d, ..) | NewCell(d, _) | CellGet(d, _) | Closure(d, ..) => vec![*d],
         LoopGuard(g, _) => vec![*g],
         _ => vec![],
     }
@@ -521,7 +526,7 @@ impl<'a> Gen<'a> {
             if live[b] {
                 for inst in &block.insts {
                     if let Inst::MakeList(_, xs) | Inst::MakeRec(_, _, xs) | Inst::CallBuiltin(_, _, xs, _)
-                    | Inst::Call(_, _, xs, _) | Inst::CallVal(_, _, xs, _) = inst
+                    | Inst::Call(_, _, xs, _) | Inst::CallVal(_, _, xs, _) | Inst::Closure(_, _, xs) = inst
                     {
                         scratch = scratch.max(xs.len());
                     }
@@ -1145,6 +1150,21 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("cmpq $10000000, {}", slot(*g)));
                 self.guard("jle", *line, "this loop ran 10 million times and was stopped",
                            "check that the loop condition eventually becomes false");
+            }
+            NewCell(d, v) => self.call_val(*d, "gn_v_cell", &[*v], None),
+            CellGet(d, c) => self.call_val(*d, "gn_v_cell_get", &[*c], None),
+            CellSet(c, v) => {
+                self.emit(&format!("movq {}, %rdi", slot(*c)));
+                self.emit(&format!("movq {}, %rsi", slot(*v)));
+                self.emit("call gn_v_cell_set");
+            }
+            Closure(d, fi, cells) => {
+                self.scratch_array(cells, ctx, f, lazy)?;
+                self.emit("movq %rsi, %rdx");
+                self.emit(&format!("movq ${}, %rsi", cells.len()));
+                self.emit(&format!("movq ${}, %rdi", fi));
+                self.emit("call gn_v_closure");
+                self.set_val(*d);
             }
             FnRef(d, fi) => {
                 self.emit(&format!("movq ${}, %rdi", fi));

@@ -37,6 +37,8 @@ fn unsupported<T>(what: &str, line: usize) -> LResult<T> {
 enum Place {
     Local(Reg),
     Global(usize),
+    /// a variable a nested function uses: the register holds a shared cell
+    Cell(Reg),
 }
 
 #[derive(Clone)]
@@ -68,6 +70,8 @@ struct Builder {
     is_main: bool,
     /// a task's body: every return closes its memory region first
     in_task: bool,
+    /// names that nested functions use: variables with these names live in cells
+    celled: HashSet<String>,
 }
 
 /// The names one file defines at its top level.
@@ -122,6 +126,102 @@ fn decl_ir(t: &str, line: usize) -> LResult<IrTy> {
         b if b.chars().next().is_some_and(|c| c.is_uppercase()) => Ok(IrTy::Val), // a record
         _ => unsupported(&format!("values of type {}", t), line),
     }
+}
+
+/// Names that functions nested in `body` use (at any depth): a variable with one of
+/// these names lives in a cell, which the nested function shares. At the top level
+/// (`all` false) only functions inside blocks count: top-level functions see globals.
+fn celled_names(body: &[Stmt], all: bool) -> HashSet<String> {
+    let mut out = HashSet::new();
+    fn walk(body: &[Stmt], all: bool, out: &mut HashSet<String>) {
+        for st in body {
+            match st {
+                Stmt::Fn { body: inner, .. } if all => out.extend(names_used(inner)),
+                Stmt::If { then, other, .. } => {
+                    walk(then, true, out);
+                    if let Some(o) = other {
+                        walk(o, true, out);
+                    }
+                }
+                Stmt::While { body: b, .. } | Stmt::For { body: b, .. } => walk(b, true, out),
+                _ => {}
+            }
+        }
+    }
+    walk(body, all, &mut out);
+    out
+}
+
+/// Every name an expression or statement list mentions, nested functions included.
+fn names_used(body: &[Stmt]) -> HashSet<String> {
+    fn expr(e: &Expr, out: &mut HashSet<String>) {
+        match e {
+            Expr::Name(_, n) => {
+                out.insert(n.clone());
+            }
+            Expr::Quantity(_, x, _) | Expr::Convert(_, x, _) | Expr::Unary(_, _, x) | Expr::Field(_, x, _) => expr(x, out),
+            Expr::List(_, xs) => xs.iter().for_each(|x| expr(x, out)),
+            Expr::Map(_, kv) => kv.iter().for_each(|(k, v)| {
+                expr(k, out);
+                expr(v, out)
+            }),
+            Expr::Range(_, a, b) | Expr::Binary(_, _, a, b) | Expr::Index(_, a, b) => {
+                expr(a, out);
+                expr(b, out)
+            }
+            Expr::Call(_, f, args, named) => {
+                expr(f, out);
+                args.iter().for_each(|x| expr(x, out));
+                named.iter().for_each(|(_, x)| expr(x, out));
+            }
+            Expr::Sum(_, v, it, b) => {
+                out.insert(v.clone());
+                expr(it, out);
+                expr(b, out)
+            }
+            _ => {}
+        }
+    }
+    fn stmts(body: &[Stmt], out: &mut HashSet<String>) {
+        for st in body {
+            match st {
+                Stmt::Decl { name, value, .. } => {
+                    out.insert(name.clone());
+                    expr(value, out)
+                }
+                Stmt::Assign { target, value, .. } => {
+                    expr(target, out);
+                    expr(value, out)
+                }
+                Stmt::Fn { name, body, .. } | Stmt::Task { name, body, .. } => {
+                    out.insert(name.clone());
+                    stmts(body, out)
+                }
+                Stmt::Return { value: Some(v), .. } => expr(v, out),
+                Stmt::If { cond, then, other, .. } => {
+                    expr(cond, out);
+                    stmts(then, out);
+                    if let Some(o) = other {
+                        stmts(o, out);
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    expr(cond, out);
+                    stmts(body, out)
+                }
+                Stmt::For { var, iter, body, .. } => {
+                    out.insert(var.clone());
+                    expr(iter, out);
+                    stmts(body, out)
+                }
+                Stmt::Expr { expr: e, .. } => expr(e, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    stmts(body, &mut out);
+    out
 }
 
 /// Built-ins that can give back one of their own arguments (value(xs), max(a, b)),
@@ -274,6 +374,7 @@ impl Lowerer {
         let file = self.ns.file.clone();
         // the top level
         self.b = Builder::new("main", None, IrTy::Val, true);
+        self.b.celled = celled_names(prog, false);
         self.block(prog)?;
         self.b.term(Term::Ret(None));
         self.finish_func(init, vec![], &file);
@@ -285,9 +386,10 @@ impl Lowerer {
                 // contracts are worked out where the task was defined, before its parameters exist
                 self.task_enter(&sig.name, &contracts)?;
             }
+            self.b.celled = celled_names(&body, true);
             for ((p, decl, t), reg) in sig.params.iter().zip(&regs) {
                 let key = format!("{}:{}:param:{}", self.ns.id, sig.name, p);
-                self.b.scopes[0].insert(p.clone(), Slot { place: Place::Local(*reg), ty: *t, declared: decl.clone(), key });
+                self.bind(p, *reg, *t, decl.clone(), key);
             }
             self.block(&body)?;
             // reaching the end
@@ -315,6 +417,81 @@ impl Lowerer {
             self.b.term(Term::Ret(Some(v)));
             self.finish_func(id, vec![], &file);
         }
+        Ok(())
+    }
+
+    /// fn inside a block or another function: a closure. The variables it uses from
+    /// around it live in cells, which it receives as hidden first parameters.
+    fn nested_fn(&mut self, line: usize, name: &str, params: &[Param], ret: &Option<String>, body: &[Stmt])
+                 -> LResult<()> {
+        let mut ps = vec![];
+        for p in params {
+            let t = match &p.ty {
+                Some(t) => decl_ir(t, line)?,
+                None => IrTy::Val,
+            };
+            ps.push((p.name.clone(), p.ty.clone(), t));
+        }
+        let ret_ty = match ret {
+            Some(t) => decl_ir(t, line)?,
+            None => IrTy::Val,
+        };
+        // its own name first, so its body can call it
+        let own = self.new_slot(name, IrTy::Val, None, line);
+        let used = names_used(body);
+        let mut caps: Vec<(String, Reg, Slot)> = vec![];
+        for scope in self.b.scopes.iter().rev() {
+            for (n, slot) in scope {
+                if let Place::Cell(c) = slot.place {
+                    if used.contains(n) && !caps.iter().any(|(x, _, _)| x == n) {
+                        caps.push((n.clone(), c, slot.clone()));
+                    }
+                }
+            }
+        }
+        caps.sort_by(|a, b| a.0.cmp(&b.0));
+        let id = self.funcs.len();
+        self.funcs.push(None);
+        self.sigs.push(Some(FnSig { name: name.to_string(), params: ps.clone(), ret: ret.clone(), ret_ty }));
+        let file = self.ns.file.clone();
+        let outer = std::mem::replace(&mut self.b, Builder::new(name, ret.clone(), ret_ty, false));
+        self.b.celled = celled_names(body, true);
+        let mut regs = vec![];
+        for (n, _, slot) in &caps {
+            let r = self.b.reg(IrTy::Val);
+            regs.push(r);
+            self.b.scopes[0].insert(n.clone(), Slot { place: Place::Cell(r), ..slot.clone() });
+        }
+        for (p, decl, t) in &ps {
+            let r = self.b.reg(*t);
+            regs.push(r);
+            let key = format!("{}:{}:{}:param:{}", self.ns.id, name, line, p);
+            self.bind(p, r, *t, decl.clone(), key);
+        }
+        let r = self.block(body);
+        if r.is_ok() {
+            match ret {
+                Some(t) => {
+                    self.b.emit(Inst::NoResult(name.to_string(), t.replace(',', ", ")));
+                    self.b.term(Term::Ret(None));
+                }
+                None => {
+                    let v = self.b.reg(IrTy::Val);
+                    self.b.emit(Inst::ConstV(v, Value::None));
+                    self.b.term(Term::Ret(Some(v)));
+                }
+            }
+            self.finish_func(id, regs, &file);
+            let f = self.funcs[id].as_mut().unwrap();
+            f.captures = caps.len();
+            f.param_decls = caps.iter().map(|_| (String::new(), None))
+                .chain(ps.iter().map(|(p, d, _)| (p.clone(), d.clone()))).collect();
+        }
+        self.b = outer;
+        r?;
+        let cells: Vec<Reg> = caps.iter().map(|(_, c, _)| *c).collect();
+        let (v, _) = self.konst(IrTy::Val, |d| Inst::Closure(d, id, cells));
+        self.write(&own, v);
         Ok(())
     }
 
@@ -403,22 +580,48 @@ impl Lowerer {
             format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, name)
         };
         let ty = if declared.is_none() && self.forced.contains(&key) { IrTy::Val } else { ty };
-        let place = if at_top {
+        let (place, ty) = if at_top {
             let g = self.globals.len();
             self.globals.push(Global { name: name.to_string(), ty });
             self.ns.global_index.insert(name.to_string(), g);
-            Place::Global(g)
+            (Place::Global(g), ty)
+        } else if self.b.celled.contains(name) {
+            // each time the declaration runs it makes a new cell, as the interpreter makes
+            // a new binding
+            let c = self.b.reg(IrTy::Val);
+            let none = self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)).0;
+            self.b.emit(Inst::NewCell(c, none));
+            (Place::Cell(c), IrTy::Val)
         } else {
-            Place::Local(self.b.reg(ty))
+            (Place::Local(self.b.reg(ty)), ty)
         };
         let slot = Slot { place, ty, declared, key };
         self.b.scopes.last_mut().unwrap().insert(name.to_string(), slot.clone());
         slot
     }
 
+    /// Binds a name in the innermost scope to a value already in a register (a
+    /// parameter, a loop variable): in a cell when a nested function uses the name.
+    fn bind(&mut self, name: &str, r: Reg, ty: IrTy, declared: Option<String>, key: String) {
+        let slot = if self.b.celled.contains(name) {
+            let v = self.boxed(r, ty, 0);
+            let c = self.b.reg(IrTy::Val);
+            self.b.emit(Inst::NewCell(c, v));
+            Slot { place: Place::Cell(c), ty: IrTy::Val, declared, key }
+        } else {
+            Slot { place: Place::Local(r), ty, declared, key }
+        };
+        self.b.scopes.last_mut().unwrap().insert(name.to_string(), slot);
+    }
+
     fn read(&mut self, slot: &Slot, line: usize) -> Reg {
         match slot.place {
             Place::Local(r) => r,
+            Place::Cell(c) => {
+                let r = self.b.reg(IrTy::Val);
+                self.b.emit(Inst::CellGet(r, c));
+                r
+            }
             Place::Global(g) => {
                 let r = self.b.reg(slot.ty);
                 self.b.emit(Inst::GlobalGet(r, g, line));
@@ -431,6 +634,7 @@ impl Lowerer {
         match slot.place {
             Place::Local(r) => self.b.emit(Inst::Copy(r, value)),
             Place::Global(g) => self.b.emit(Inst::GlobalSet(g, value)),
+            Place::Cell(c) => self.b.emit(Inst::CellSet(c, value)),
         }
     }
 
@@ -598,9 +802,9 @@ impl Lowerer {
                 self.write(&slot, v);
             }
             Stmt::Assign { line, target, value } => self.assign(*line, target, value)?,
-            Stmt::Fn { line, .. } => {
+            Stmt::Fn { line, name, params, ret, body } => {
                 if !(self.b.is_main && self.b.scopes.len() == 1) {
-                    return unsupported("a function inside a block or another function", *line);
+                    self.nested_fn(*line, name, params, ret, body)?;
                 }
             }
             Stmt::Task { line, .. } => {
@@ -713,8 +917,7 @@ impl Lowerer {
                 let x = self.b.reg(IrTy::I64);
                 self.b.emit(Inst::Copy(x, i));
                 let key = format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, var);
-                self.b.scopes.last_mut().unwrap().insert(var.to_string(),
-                    Slot { place: Place::Local(x), ty: IrTy::I64, declared: None, key });
+                self.bind(var, x, IrTy::I64, None, key);
                 self.b.loops.push((step, done));
                 let r = self.block(body);
                 self.b.loops.pop();
@@ -761,8 +964,7 @@ impl Lowerer {
         self.b.emit(Inst::Index(x, items, iv, line));
         self.b.scopes.push(HashMap::new());
         let key = format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, var);
-        self.b.scopes.last_mut().unwrap().insert(var.to_string(),
-            Slot { place: Place::Local(x), ty: IrTy::Val, declared: None, key });
+        self.bind(var, x, IrTy::Val, None, key);
         self.b.loops.push((step, done));
         let r = self.block(body);
         self.b.loops.pop();
@@ -1390,6 +1592,7 @@ impl Builder {
             ret_ty,
             is_main,
             in_task: false,
+            celled: HashSet::new(),
         }
     }
     fn reg(&mut self, t: IrTy) -> Reg {
@@ -1415,7 +1618,7 @@ impl Builder {
         self.cur = b;
     }
     fn finish(self, params: Vec<Reg>) -> Func {
-        Func { name: self.name, file: None, params, param_decls: vec![], ret: self.ret_ty, regs: self.regs,
-               blocks: self.blocks }
+        Func { name: self.name, file: None, params, param_decls: vec![], captures: 0, ret: self.ret_ty,
+               regs: self.regs, blocks: self.blocks }
     }
 }

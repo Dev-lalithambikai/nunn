@@ -379,6 +379,7 @@ pub struct FnSig {
     entry: unsafe extern "C" fn(*const V, i64) -> V,
     names: *const *const c_char,
     decls: *const *const c_char,
+    captures: i64,
 }
 
 extern "C" {
@@ -401,12 +402,23 @@ pub unsafe extern "C" fn gn_v_callval(f: V, n: i64, args: *const V, line: i64) -
             emit(&out);
             new(ok(r))
         }
-        Value::Fn(fi) => {
-            let sig = &**gn_fn_sigs.as_ptr().add(*fi);
+        f @ (Value::Fn(_) | Value::Closure(..)) => {
+            let (fi, cells) = match f {
+                Value::Closure(fi, cells) => (*fi, cells.to_vec()),
+                Value::Fn(fi) => (*fi, vec![]),
+                _ => unreachable!(),
+            };
+            let sig = &**gn_fn_sigs.as_ptr().add(fi);
             let name = text(sig.name);
-            if n != sig.nparams {
-                fail(runtime::err(format!("{}() takes {} value(s) but got {}", name, sig.nparams, n), line as usize));
+            if n + sig.captures != sig.nparams {
+                fail(runtime::err(format!("{}() takes {} value(s) but got {}", name, sig.nparams - sig.captures, n),
+                                  line as usize));
             }
+            // the shared cells come first, then the values given
+            let full: Vec<Value> = cells.into_iter().chain(a).collect();
+            let a = full;
+            let boxed: Vec<V> = a.iter().map(|v| new(v.clone())).collect();
+            let args = boxed.as_ptr();
             for (i, v) in a.iter().enumerate() {
                 let decl = *sig.decls.add(i);
                 if !decl.is_null() {
@@ -425,7 +437,11 @@ pub unsafe extern "C" fn gn_v_callval(f: V, n: i64, args: *const V, line: i64) -
                     fail(runtime::err(format!("{}() was given a {}", name, v.type_name()), line as usize));
                 }
             }
-            (sig.entry)(args, line)
+            let r = (sig.entry)(args, line);
+            for b in boxed {
+                gn_v_drop(b);
+            }
+            r
         }
         other => fail(runtime::err(format!("a {} is not a function", other.type_name()), line as usize)),
     }
@@ -440,4 +456,28 @@ pub unsafe extern "C" fn gn_v_conv(v: V, typ: *const c_char) -> V {
         Ok(Some(c)) => new(c),
         _ => new(value.clone()),
     }
+}
+
+// ------------------------------------------------------------------ closures
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_cell(v: V) -> V {
+    new(Value::Cell(std::rc::Rc::new(std::cell::RefCell::new(get(v).clone()))))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_cell_get(c: V) -> V {
+    match get(c) {
+        Value::Cell(x) => new(x.borrow().clone()),
+        other => new(other.clone()),
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_cell_set(c: V, v: V) {
+    if let Value::Cell(x) = get(c) {
+        *x.borrow_mut() = get(v).clone();
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_closure(f: i64, n: i64, cells: *const V) -> V {
+    let cells: Vec<Value> = (0..n as usize).map(|i| get(*cells.add(i)).clone()).collect();
+    new(Value::Closure(f as usize, std::rc::Rc::new(cells)))
 }

@@ -717,6 +717,7 @@ impl Checker {
             params: params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect(),
             ret: ret.clone(),
             body: body.to_vec(),
+            depth: self.scopes.len(),
         });
         // a function replaces any earlier value of its name, as in the interpreter
         self.declare(name, Ty::Fn(info), false, None);
@@ -1591,7 +1592,7 @@ impl Checker {
         for (i, s) in self.scopes.iter().enumerate().rev() {
             if let Some(v) = s.get(name) {
                 return match &v.ty {
-                    Ty::Fn(f) if Rc::ptr_eq(f, info) => Some(i + 1),
+                    Ty::Fn(f) if Rc::ptr_eq(f, info) && i + 1 == info.depth => Some(i + 1),
                     _ => None,
                 };
             }

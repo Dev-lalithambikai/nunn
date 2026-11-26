@@ -104,8 +104,13 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
   put in their places when compiling, with the defaults filled in.
 - A built-in's new result is bound without a copy, as in the interpreter (except
   value/max/min, which can give back an argument).
-- Not yet compiled (the compiler says so and points to the interpreter): functions and
-  records inside blocks, imports inside blocks, a task used as a value. Every program in
+- Functions inside functions and blocks are closures: every variable a nested function
+  uses lives in a cell (`cell`, `cell.get`, `cell.set`), shared by reference as the
+  interpreter's environments are; the nested function takes the cells as hidden first
+  parameters, and `closure #n(cells)` makes it a value. A variable declared in a loop
+  gets a new cell each pass.
+- Not yet compiled (the compiler says so and points to the interpreter): records and
+  imports inside blocks, tasks inside blocks, a task used as a value. Every program in
   examples/ and tests/cases/ compiles.
 
 ## Native code (x86-64), v0.2

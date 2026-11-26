@@ -41,6 +41,10 @@ pub enum Value {
     Audio(Rc<crate::media::Audio>),
     /// A vector store changes in place with add(), and is copied on binding.
     Store(Rc<RefCell<crate::store::Store>>),
+    /// A variable shared between a function and the functions nested in it.
+    Cell(Rc<RefCell<Value>>),
+    /// A nested function as a value: its number and the cells it shares.
+    Closure(usize, Rc<Vec<Value>>),
 }
 
 /// A record value: its type's number and name, and its fields in order.
@@ -87,6 +91,8 @@ impl Value {
             Value::Image(_) => "image",
             Value::Audio(_) => "audio",
             Value::Store(_) => "store",
+            Value::Cell(c) => return c.borrow().type_name(),
+            Value::Closure(..) => "fn",
         }
         .to_string()
     }
@@ -163,6 +169,7 @@ impl PartialEq for Value {
             (Image(a), Image(b)) => a == b,
             (Audio(a), Audio(b)) => b.equal(a),
             (Store(a), Store(b)) => a.borrow().equal(&b.borrow()),
+            (Closure(f, a), Closure(g, b)) => f == g && Rc::ptr_eq(a, b),
             (Qty(a), Qty(b)) => {
                 a.dims == b.dims
                     && (a.value - b.value).abs() <= (1e-12 * a.value.abs().max(b.value.abs())).max(1e-300)
@@ -229,6 +236,8 @@ pub fn show(v: &Value) -> String {
         Value::Image(i) => i.describe(),
         Value::Audio(a) => a.describe(),
         Value::Store(st) => st.borrow().describe(),
+        Value::Cell(c) => show(&c.borrow()),
+        Value::Closure(..) => "<fn>".into(),
     }
 }
 
@@ -1349,6 +1358,8 @@ fn py_type(v: &Value) -> &'static str {
         Value::Image(_) => "Image",
         Value::Audio(_) => "Audio",
         Value::Store(_) => "Store",
+        Value::Cell(_) => "cell",
+        Value::Closure(..) => "function",
     }
 }
 

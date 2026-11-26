@@ -143,6 +143,14 @@ pub enum Inst {
     TaskEnter(String, Option<(Reg, usize)>, Option<(Reg, usize)>, Option<&'static str>),
     /// closes the innermost region; checks the latency limit against the call line
     TaskLeave,
+    /// dst = a new cell holding src (a variable a nested function shares)
+    NewCell(Reg, Reg),
+    /// dst = what the cell holds
+    CellGet(Reg, Reg),
+    /// the cell now holds the value
+    CellSet(Reg, Reg),
+    /// dst = function #n as a value, with the cells it shares
+    Closure(Reg, usize, Vec<Reg>),
 }
 
 /// What an allocation costs, in the interpreter's memory model.
@@ -193,6 +201,9 @@ pub struct Func {
     pub params: Vec<Reg>,
     /// each parameter's name and declared type, for calls through a function value
     pub param_decls: Vec<(String, Option<String>)>,
+    /// a nested function's first parameters are the cells it shares with the code
+    /// around it (given by its closure value, not by the caller)
+    pub captures: usize,
     pub ret: IrTy,
     pub regs: Vec<IrTy>,
     pub blocks: Vec<Block>,
@@ -297,6 +308,10 @@ impl fmt::Display for Inst {
                 write!(f, "task.enter {}{}{}", name, if parts.is_empty() { "" } else { " " }, parts.join(", "))
             }
             TaskLeave => write!(f, "task.leave"),
+            NewCell(d, v) => write!(f, "{} = cell {}", r(d), r(v)),
+            CellGet(d, c) => write!(f, "{} = cell.get {}", r(d), r(c)),
+            CellSet(c, v) => write!(f, "cell.set {}, {}", r(c), r(v)),
+            Closure(d, func, cells) => write!(f, "{} = closure #{}({})", r(d), func, regs(cells)),
         }
     }
 }

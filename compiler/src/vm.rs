@@ -288,12 +288,18 @@ impl<'a> Vm<'a> {
                 let a: Vec<Value> = args.iter().map(|x| Self::val(regs, *x)).collect();
                 regs[*d] = R::V(match Self::val(regs, *f) {
                     Value::Builtin(name) => runtime::call_builtin(name, &a, *line, &mut self.out)?,
-                    Value::Fn(fi) => {
+                    f @ (Value::Fn(_) | Value::Closure(..)) => {
+                        let (fi, cells) = match f {
+                            Value::Closure(fi, cells) => (fi, cells.to_vec()),
+                            Value::Fn(fi) => (fi, vec![]),
+                            _ => unreachable!(),
+                        };
                         let func = &self.m.funcs[fi];
-                        if a.len() != func.params.len() {
-                            return Err(err(format!("{}() takes {} value(s) but got {}", func.name, func.params.len(),
-                                                   a.len()), *line));
+                        if a.len() + func.captures != func.params.len() {
+                            return Err(err(format!("{}() takes {} value(s) but got {}", func.name,
+                                                   func.params.len() - func.captures, a.len()), *line));
                         }
+                        let a: Vec<Value> = cells.into_iter().chain(a).collect();
                         for ((p, decl), v) in func.param_decls.iter().zip(&a) {
                             if let Some(t) = decl {
                                 runtime::check_type(v, t, p, *line, Some(format!("'{}' in {}()", p, func.name)))?;
@@ -355,6 +361,21 @@ impl<'a> Vm<'a> {
                 runtime::task_enter(name, b.as_ref().map(|(v, l)| (v, *l)), l.as_ref().map(|(v, l)| (v, *l)), *power)?;
             }
             TaskLeave => runtime::task_leave(call_line)?,
+            NewCell(d, v) => regs[*d] = R::V(Value::Cell(Rc::new(RefCell::new(Self::val(regs, *v))))),
+            CellGet(d, c) => {
+                regs[*d] = R::V(match Self::val(regs, *c) {
+                    Value::Cell(x) => x.borrow().clone(),
+                    other => other,
+                })
+            }
+            CellSet(c, v) => {
+                if let Value::Cell(x) = Self::val(regs, *c) {
+                    *x.borrow_mut() = Self::val(regs, *v);
+                }
+            }
+            Closure(d, f, cells) => {
+                regs[*d] = R::V(Value::Closure(*f, Rc::new(cells.iter().map(|c| Self::val(regs, *c)).collect())))
+            }
             LoopGuard(g, line) => {
                 let n = Self::int(regs, *g) + 1;
                 if n > 10_000_000 {
