@@ -4,3 +4,4 @@ models/
 *.gguf
 .DS_Store
 examples/out/
+compiler/target/

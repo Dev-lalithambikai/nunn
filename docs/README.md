@@ -35,3 +35,9 @@ Key decisions so far:
     Text files are split into chunks that keep whole sentences. A store follows value
     semantics like every other value. Spec syntax `store library = vectors(...)` became
     `let library = vectors(...)`.
+13. Rust compiler front end (`compiler/`, no outside crates): lexer, parser and syntax tree
+    mirroring interpreter/ganit.py rule for rule, including error messages and "did you
+    mean" suggestions (a port of difflib). tests/compare_frontends.py runs both on every
+    program and thousands of broken variants; they must agree exactly. Fixed on the way:
+    names may contain combining marks (Hindi/Tamil vowel signs), and errors at the end of
+    a file say "the end of the program" instead of 'None'.

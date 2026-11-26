@@ -1,0 +1,605 @@
+//! Tokens -> syntax tree. Follows docs/grammar.md and mirrors interpreter/ganit.py's
+//! Parser rule for rule, so both accept the same programs and report the same errors.
+
+use crate::ast::*;
+use crate::error::{GanitError, Result};
+use crate::lexer::{Kind, Tok};
+use crate::similar::closest;
+use crate::units::UNIT_NAMES;
+
+const SCALAR_TYPES: &[&str] = &["bool", "f32", "f64", "int", "list", "map", "text"];
+const TENSOR_TYPES: &[&str] = &["Tensor", "Matrix", "Vector"];
+/// Type names from other languages, so the error can say what Ganit calls them.
+const TYPE_ALIASES: &[(&str, &str)] = &[
+    ("array", "list"), ("boolean", "bool"), ("dict", "map"), ("double", "f64"), ("float", "f64"),
+    ("float32", "f32"), ("float64", "f64"), ("hashmap", "map"), ("i32", "int"), ("i64", "int"),
+    ("integer", "int"), ("number", "f64"), ("str", "text"), ("string", "text"), ("vec", "list"),
+];
+
+pub struct Parser {
+    t: Vec<Tok>,
+    p: usize,
+}
+
+impl Parser {
+    pub fn new(toks: Vec<Tok>) -> Self {
+        Parser { t: toks, p: 0 }
+    }
+
+    // ------------------------------------------------------------ token helpers
+    fn peek(&self) -> &Tok {
+        &self.t[self.p.min(self.t.len() - 1)]
+    }
+    fn peek_at(&self, k: usize) -> &Tok {
+        &self.t[(self.p + k).min(self.t.len() - 1)]
+    }
+    fn next(&mut self) -> Tok {
+        let tok = self.peek().clone();
+        self.p += 1;
+        tok
+    }
+    /// A keyword or symbol with this text.
+    fn at(&self, val: &str) -> bool {
+        matches!(&self.peek().kind, Kind::Op(s) | Kind::Kw(s) if s == val)
+    }
+    fn op_in(&self, vals: &[&str]) -> bool {
+        matches!(&self.peek().kind, Kind::Op(s) if vals.contains(&s.as_str()))
+    }
+    fn expect(&mut self, val: &str, hint: Option<&str>) -> Result<Tok> {
+        if !self.at(val) {
+            let tok = self.peek();
+            let mut e = GanitError::new(format!("expected '{}' but found {}", val, tok.found()), tok.line);
+            if let Some(h) = hint {
+                e = e.hint(h);
+            }
+            return Err(e);
+        }
+        Ok(self.next())
+    }
+    fn ident(&mut self, what: &str) -> Result<String> {
+        let tok = self.peek();
+        match &tok.kind {
+            Kind::Id(s) => {
+                let s = s.clone();
+                self.p += 1;
+                Ok(s)
+            }
+            _ => Err(GanitError::new(format!("expected {} but found {}", what, tok.found()), tok.line)),
+        }
+    }
+    fn is_id(&self, tok: &Tok, val: &str) -> bool {
+        matches!(&tok.kind, Kind::Id(s) if s == val)
+    }
+
+    // ------------------------------------------------------------ statements
+    pub fn program(&mut self) -> Result<Vec<Stmt>> {
+        let mut body = Vec::new();
+        while self.peek().kind != Kind::Eof {
+            body.push(self.statement()?);
+        }
+        Ok(body)
+    }
+
+    fn block(&mut self) -> Result<Vec<Stmt>> {
+        self.expect("{", Some("blocks of code go inside { }"))?;
+        let mut body = Vec::new();
+        while !self.at("}") {
+            if self.peek().kind == Kind::Eof {
+                return Err(GanitError::new("a block was opened with { but never closed", self.peek().line)
+                    .hint("add a closing }"));
+            }
+            body.push(self.statement()?);
+        }
+        self.next();
+        Ok(body)
+    }
+
+    /// int, f64, Length, Point, list<f64>, map<text, int>, Matrix<f64, n, n>
+    fn parse_type(&mut self) -> Result<String> {
+        let line = self.peek().line;
+        let name = self.ident("a type")?;
+        let first = name.chars().next().unwrap();
+        if first.is_lowercase() && !SCALAR_TYPES.contains(&name.as_str()) {
+            let alias = TYPE_ALIASES.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
+            let suggestion = alias.or_else(|| {
+                let mut all: Vec<&str> = SCALAR_TYPES.to_vec();
+                all.extend(TYPE_ALIASES.iter().map(|(k, _)| *k));
+                closest(&name, &all, 0.5)
+                    .map(|c| TYPE_ALIASES.iter().find(|(k, _)| *k == c).map(|(_, v)| *v).unwrap_or(c))
+            });
+            let hint = match suggestion {
+                Some(s) => format!("did you mean '{}'?", s),
+                None => "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name".into(),
+            };
+            return Err(GanitError::new(format!("unknown type '{}'", name), line).hint(hint));
+        }
+        if !self.at("<") {
+            return Ok(name);
+        }
+        if name == "list" || name == "map" {
+            self.next();
+            let mut args = vec![self.parse_type()?];
+            while self.at(",") {
+                self.next();
+                args.push(self.parse_type()?);
+            }
+            let example = if name == "list" { "list<f64>" } else { "map<text, int>" };
+            self.expect(">", Some(&format!("close the type with >, e.g. {}", example)))?;
+            let want = if name == "list" { 1 } else { 2 };
+            if args.len() != want {
+                return Err(GanitError::new(
+                    format!("{} takes {} type{} inside < >, not {}", name, want, if want > 1 { "s" } else { "" }, args.len()),
+                    line,
+                )
+                .hint("e.g. list<f64> or map<text, int>"));
+            }
+            return Ok(format!("{}<{}>", name, args.join(",")));
+        }
+        if !TENSOR_TYPES.contains(&name.as_str()) {
+            return Err(GanitError::new(format!("the type {} does not take anything inside < >", name), line)
+                .hint("only list, map, Vector, Matrix and Tensor do"));
+        }
+        let (mut depth, mut args) = (0i32, Vec::new());
+        loop {
+            let tok = self.next();
+            match &tok.kind {
+                Kind::Op(s) if s == "<" => depth += 1,
+                Kind::Op(s) if s == ">" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                Kind::Eof => return Err(GanitError::new("type is missing its closing >", tok.line)),
+                Kind::Op(s) if s == "," => {}
+                _ => args.push(tok.text()),
+            }
+        }
+        Ok(if args.is_empty() { name } else { format!("{}<{}>", name, args.join(",")) })
+    }
+
+    fn statement(&mut self) -> Result<Stmt> {
+        let line = self.peek().line;
+        if self.at("record") {
+            return self.record_decl();
+        }
+        if self.at("import") {
+            self.next();
+            let mut parts = vec![self.ident("a module name")?];
+            while self.at(".") && !self.peek().nl {
+                self.next();
+                parts.push(self.ident("a module name after '.'")?);
+            }
+            let mut alias = parts.last().unwrap().clone();
+            if self.is_id(self.peek(), "as") && !self.peek().nl {
+                self.next();
+                alias = self.ident("a short name for the module")?;
+            }
+            return Ok(Stmt::Import { line, path: parts.join("."), alias });
+        }
+        if self.at("let") || self.at("var") {
+            let mutable = self.next().text() == "var";
+            let name = self.ident("a variable name")?;
+            let mut ty = None;
+            if self.at(":") {
+                self.next();
+                ty = Some(self.parse_type()?);
+            }
+            self.expect("=", Some(&format!("give {} a value, e.g. let {} = 0", name, name)))?;
+            let value = self.expr()?;
+            return Ok(Stmt::Decl { line, name, ty, value, mutable });
+        }
+        if self.at("fn") || self.at("task") {
+            let is_task = self.next().text() == "task";
+            let name = self.ident(if is_task { "a task name" } else { "a function name" })?;
+            self.expect("(", None)?;
+            let mut params = Vec::new();
+            while !self.at(")") {
+                let pname = self.ident("a parameter name")?;
+                let mut ty = None;
+                if self.at(":") {
+                    self.next();
+                    ty = Some(self.parse_type()?);
+                }
+                params.push(Param { name: pname, ty });
+                if !self.at(")") {
+                    self.expect(",", Some("separate parameters with commas"))?;
+                }
+            }
+            self.next();
+            let mut ret = None;
+            if self.at("->") {
+                self.next();
+                ret = Some(self.parse_type()?);
+            }
+            if !is_task {
+                let body = self.block()?;
+                return Ok(Stmt::Fn { line, name, params, ret, body });
+            }
+            let contracts = self.contracts()?;
+            let body = self.block()?;
+            return Ok(Stmt::Task { line, name, params, ret, contracts, body });
+        }
+        if self.at("return") {
+            self.next();
+            if self.at("}") {
+                return Ok(Stmt::Return { line, value: None });
+            }
+            return Ok(Stmt::Return { line, value: Some(self.expr()?) });
+        }
+        if self.at("break") {
+            self.next();
+            return Ok(Stmt::Break(line));
+        }
+        if self.at("continue") {
+            self.next();
+            return Ok(Stmt::Continue(line));
+        }
+        if self.at("if") {
+            return self.if_stmt();
+        }
+        if self.at("while") {
+            self.next();
+            let cond = self.expr()?;
+            let body = self.block()?;
+            return Ok(Stmt::While { line, cond, body });
+        }
+        if self.at("for") {
+            self.next();
+            let var = self.ident("a loop variable")?;
+            self.expect("in", Some("write: for item in list { ... }"))?;
+            let iter = self.expr()?;
+            let body = self.block()?;
+            return Ok(Stmt::For { line, var, iter, body });
+        }
+        let e = self.expr()?;
+        if self.at("=") {
+            self.next();
+            if !matches!(e, Expr::Name(..) | Expr::Index(..) | Expr::Field(..)) {
+                return Err(GanitError::new("you can only assign to a variable or a list item", line));
+            }
+            let value = self.expr()?;
+            return Ok(Stmt::Assign { line, target: e, value });
+        }
+        Ok(Stmt::Expr { line, expr: e })
+    }
+
+    fn record_decl(&mut self) -> Result<Stmt> {
+        let line = self.next().line;
+        let name = self.ident("a record name")?;
+        self.expect("{", Some("list the fields inside { }"))?;
+        let mut fields: Vec<Field> = Vec::new();
+        while !self.at("}") {
+            if self.peek().kind == Kind::Eof {
+                return Err(GanitError::new(format!("record {} was opened with {{ but never closed", name), line)
+                    .hint("add a closing }"));
+            }
+            let fline = self.peek().line;
+            let fname = self.ident("a field name")?;
+            if fields.iter().any(|f| f.name == fname) {
+                return Err(GanitError::new(format!("field '{}' appears twice in record {}", fname, name), fline));
+            }
+            self.expect(":", Some(&format!("give the field a type, e.g. {}: f64", fname)))?;
+            let ty = self.parse_type()?;
+            let mut default = None;
+            if self.at("=") {
+                self.next();
+                default = Some(self.expr()?);
+            }
+            fields.push(Field { name: fname, ty, default });
+            if self.at(",") {
+                self.next();
+            }
+        }
+        self.next();
+        Ok(Stmt::Record { line, name, fields })
+    }
+
+    /// memory <= 2 MB      latency < 200 ms      power eco
+    fn contracts(&mut self) -> Result<Vec<Contract>> {
+        let mut out: Vec<Contract> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        while !self.at("{") {
+            let tok = self.peek().clone();
+            let word = match &tok.kind {
+                Kind::Id(s) if s == "memory" || s == "latency" || s == "power" => s.clone(),
+                _ => {
+                    return Err(GanitError::new(
+                        format!("expected a contract (memory, latency or power) or '{{' but found {}", tok.found()),
+                        tok.line,
+                    )
+                    .hint("e.g. memory <= 1 MB, latency < 200 ms, power eco"))
+                }
+            };
+            self.next();
+            if seen.contains(&word) {
+                return Err(GanitError::new(format!("'{}' is given twice for this task", word), tok.line));
+            }
+            seen.push(word.clone());
+            if word == "power" {
+                let mode = self.ident("a power mode")?;
+                if !["eco", "balanced", "max"].contains(&mode.as_str()) {
+                    return Err(GanitError::new(format!("unknown power mode '{}'", mode), tok.line)
+                        .hint("use eco, balanced or max"));
+                }
+                out.push(Contract::Power(tok.line, mode));
+            } else {
+                if !(self.at("<=") || self.at("<")) {
+                    let hint = if word == "memory" { "e.g. memory <= 1 MB" } else { "e.g. latency < 200 ms" };
+                    return Err(GanitError::new(format!("write the limit as {} <= amount", word), tok.line).hint(hint));
+                }
+                self.next();
+                let limit = self.add()?;
+                out.push(if word == "memory" { Contract::Memory(tok.line, limit) } else { Contract::Latency(tok.line, limit) });
+            }
+        }
+        Ok(out)
+    }
+
+    fn if_stmt(&mut self) -> Result<Stmt> {
+        let line = self.next().line;
+        let cond = self.expr()?;
+        let then = self.block()?;
+        let mut other = None;
+        if self.at("else") {
+            self.next();
+            other = Some(if self.at("if") { vec![self.if_stmt()?] } else { self.block()? });
+        }
+        Ok(Stmt::If { line, cond, then, other })
+    }
+
+    // ------------------------------------------------------------ expressions
+    pub fn expr(&mut self) -> Result<Expr> {
+        self.or()
+    }
+
+    fn or(&mut self) -> Result<Expr> {
+        let mut e = self.and()?;
+        while self.at("or") {
+            let line = self.next().line;
+            e = Expr::Binary(line, "or".into(), Box::new(e), Box::new(self.and()?));
+        }
+        Ok(e)
+    }
+
+    fn and(&mut self) -> Result<Expr> {
+        let mut e = self.not()?;
+        while self.at("and") {
+            let line = self.next().line;
+            e = Expr::Binary(line, "and".into(), Box::new(e), Box::new(self.not()?));
+        }
+        Ok(e)
+    }
+
+    fn not(&mut self) -> Result<Expr> {
+        if self.at("not") {
+            let line = self.next().line;
+            return Ok(Expr::Unary(line, "not".into(), Box::new(self.not()?)));
+        }
+        self.cmp()
+    }
+
+    fn cmp(&mut self) -> Result<Expr> {
+        let mut e = self.range()?;
+        while self.op_in(&["==", "!=", "<", "<=", ">", ">="]) {
+            let tok = self.next();
+            e = Expr::Binary(tok.line, tok.text(), Box::new(e), Box::new(self.range()?));
+        }
+        Ok(e)
+    }
+
+    fn range(&mut self) -> Result<Expr> {
+        let mut e = self.add()?;
+        if self.at("..") {
+            let line = self.next().line;
+            e = Expr::Range(line, Box::new(e), Box::new(self.add()?));
+        }
+        let tok = self.peek().clone();
+        if self.is_id(&tok, "to") && !tok.nl {
+            self.next();
+            if !self.is_unit(self.peek()) {
+                return Err(GanitError::new(format!("{} is not a unit I know", self.peek().found()), tok.line)
+                    .hint("e.g. distance to km, speed to km/h"));
+            }
+            let units = self.unit_atoms();
+            e = Expr::Convert(tok.line, Box::new(e), units);
+        }
+        Ok(e)
+    }
+
+    fn is_unit(&self, tok: &Tok) -> bool {
+        matches!(&tok.kind, Kind::Id(s) if UNIT_NAMES.contains(&s.as_str()))
+    }
+
+    /// 5 kg, 9.8 m/s², 3 km/h, 4 GB
+    fn unit_atoms(&mut self) -> Vec<UnitAtom> {
+        let (mut atoms, mut divide) = (Vec::new(), false);
+        loop {
+            let name = self.next().text();
+            let mut power = 1i64;
+            if self.at("²") || self.at("³") {
+                power = if self.next().text() == "²" { 2 } else { 3 };
+            } else if self.at("^") && matches!(self.peek_at(1).kind, Kind::Int(_) | Kind::Float(_)) {
+                self.next();
+                power = match self.next().kind {
+                    Kind::Int(s) => s.parse().unwrap_or(i64::MAX),
+                    Kind::Float(f) => f.trunc() as i64,
+                    _ => 1,
+                };
+            }
+            atoms.push(UnitAtom { divide, name, power });
+            let nxt = self.peek().clone();
+            if matches!(&nxt.kind, Kind::Op(s) if s == "/" || s == "*" || s == "·")
+                && !nxt.nl
+                && self.is_unit(self.peek_at(1))
+            {
+                divide = self.next().text() == "/";
+                continue;
+            }
+            return atoms;
+        }
+    }
+
+    fn add(&mut self) -> Result<Expr> {
+        let mut e = self.mul()?;
+        while self.op_in(&["+", "-"]) && !self.peek().nl {
+            let tok = self.next();
+            e = Expr::Binary(tok.line, tok.text(), Box::new(e), Box::new(self.mul()?));
+        }
+        Ok(e)
+    }
+
+    fn mul(&mut self) -> Result<Expr> {
+        let mut e = self.unary()?;
+        while self.op_in(&["*", "/", "%", "·"]) {
+            let tok = self.next();
+            e = Expr::Binary(tok.line, tok.text(), Box::new(e), Box::new(self.unary()?));
+        }
+        Ok(e)
+    }
+
+    fn unary(&mut self) -> Result<Expr> {
+        if self.at("-") {
+            let line = self.next().line;
+            return Ok(Expr::Unary(line, "-".into(), Box::new(self.unary()?)));
+        }
+        if self.at("√") {
+            let line = self.next().line;
+            let arg = self.unary()?;
+            return Ok(Expr::Call(line, Box::new(Expr::Name(line, "sqrt".into())), vec![arg], vec![]));
+        }
+        self.power()
+    }
+
+    fn power(&mut self) -> Result<Expr> {
+        let e = self.postfix()?;
+        if self.at("^") {
+            let line = self.next().line;
+            return Ok(Expr::Binary(line, "^".into(), Box::new(e), Box::new(self.unary()?)));
+        }
+        Ok(e)
+    }
+
+    fn postfix(&mut self) -> Result<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            let tok = self.peek().clone();
+            if self.at("(") && !tok.nl {
+                self.next();
+                let (mut args, mut named): (Vec<Expr>, Vec<(String, Expr)>) = (vec![], vec![]);
+                while !self.at(")") {
+                    let is_named = matches!(self.peek().kind, Kind::Id(_))
+                        && matches!(&self.peek_at(1).kind, Kind::Op(s) if s == ":");
+                    if is_named {
+                        let aline = self.peek().line;
+                        let key = self.next().text();
+                        self.next();
+                        if named.iter().any(|(k, _)| *k == key) {
+                            return Err(GanitError::new(format!("'{}' is given twice", key), aline));
+                        }
+                        let v = self.expr()?;
+                        named.push((key, v));
+                    } else {
+                        if !named.is_empty() {
+                            return Err(GanitError::new("positional values must come before named ones", self.peek().line)
+                                .hint("e.g. Point(1, y: 2)"));
+                        }
+                        args.push(self.expr()?);
+                    }
+                    if !self.at(")") {
+                        self.expect(",", Some("separate arguments with commas"))?;
+                    }
+                }
+                self.next();
+                e = Expr::Call(tok.line, Box::new(e), args, named);
+            } else if self.at(".") && !tok.nl {
+                self.next();
+                let name = self.ident("a field name after '.'")?;
+                e = Expr::Field(tok.line, Box::new(e), name);
+            } else if self.at("[") && !tok.nl {
+                self.next();
+                let idx = self.expr()?;
+                self.expect("]", None)?;
+                e = Expr::Index(tok.line, Box::new(e), Box::new(idx));
+            } else if self.at("²") || self.at("³") {
+                self.next();
+                let p = if tok.text() == "²" { "2" } else { "3" };
+                e = Expr::Binary(tok.line, "^".into(), Box::new(e), Box::new(Expr::Int(tok.line, p.into())));
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn primary(&mut self) -> Result<Expr> {
+        let tok = self.next();
+        let line = tok.line;
+        match &tok.kind {
+            Kind::Int(_) | Kind::Float(_) => {
+                let num = match &tok.kind {
+                    Kind::Int(s) => Expr::Int(line, s.clone()),
+                    Kind::Float(f) => Expr::Float(line, *f),
+                    _ => unreachable!(),
+                };
+                if self.is_unit(self.peek()) && !self.peek().nl {
+                    let units = self.unit_atoms();
+                    return Ok(Expr::Quantity(line, Box::new(num), units));
+                }
+                return Ok(num);
+            }
+            Kind::Str(s) => return Ok(Expr::Str(line, s.clone())),
+            Kind::Id(s) => return Ok(Expr::Name(line, s.clone())),
+            _ => {}
+        }
+        match tok.text().as_str() {
+            "true" if matches!(tok.kind, Kind::Kw(_)) => Ok(Expr::Bool(line, true)),
+            "false" if matches!(tok.kind, Kind::Kw(_)) => Ok(Expr::Bool(line, false)),
+            "none" if matches!(tok.kind, Kind::Kw(_)) => Ok(Expr::None(line)),
+            "(" if matches!(tok.kind, Kind::Op(_)) => {
+                let e = self.expr()?;
+                self.expect(")", Some("every ( needs a matching )"))?;
+                Ok(e)
+            }
+            "[" if matches!(tok.kind, Kind::Op(_)) => {
+                let mut items = Vec::new();
+                while !self.at("]") {
+                    items.push(self.expr()?);
+                    if !self.at("]") {
+                        self.expect(",", Some("separate list items with commas"))?;
+                    }
+                }
+                self.next();
+                Ok(Expr::List(line, items))
+            }
+            "{" if matches!(tok.kind, Kind::Op(_)) => {
+                let mut pairs = Vec::new();
+                while !self.at("}") {
+                    let key = self.expr()?;
+                    self.expect(":", Some("write map entries as key: value, e.g. {\"a\": 1}"))?;
+                    let value = self.expr()?;
+                    pairs.push((key, value));
+                    if !self.at("}") {
+                        self.expect(",", Some("separate map entries with commas"))?;
+                    }
+                }
+                self.next();
+                Ok(Expr::Map(line, pairs))
+            }
+            "∑" if matches!(tok.kind, Kind::Op(_)) => {
+                self.expect("(", None)?;
+                let var = self.ident("a name")?;
+                self.expect("in", None)?;
+                let iter = self.expr()?;
+                self.expect(")", None)?;
+                let body = self.unary()?;
+                Ok(Expr::Sum(line, var, Box::new(iter), Box::new(body)))
+            }
+            _ => Err(GanitError::new(format!("expected a value but found {}", tok.found()), line)),
+        }
+    }
+}
+
+pub fn parse(src: &str) -> Result<Vec<Stmt>> {
+    let toks = crate::lexer::lex(src)?;
+    Parser::new(toks).program()
+}

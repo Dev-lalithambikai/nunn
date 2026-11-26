@@ -9,7 +9,7 @@ finally by a compiler written in Ganit itself (self-hosting).
 Run a file:   python3 ganit.py program.gn
 Interactive:  python3 ganit.py
 """
-import difflib, math, re, sys, time
+import difflib, math, re, sys, time, unicodedata
 import tensors as T
 from tensors import Tensor, TensorError
 try:
@@ -54,6 +54,10 @@ ALIASES = {"≤": "<=", "≥": ">=", "≠": "!=", "×": "*", "÷": "/", "**": "^
 
 DIGITS = "0123456789"
 
+def is_mark(c):
+    """Combining marks (Devanagari and Tamil vowel signs, virama...) belong inside names."""
+    return unicodedata.category(c).startswith("M")
+
 SCALAR_TYPES = {"int", "f64", "f32", "text", "bool", "list", "map"}
 TENSOR_TYPES = ("Tensor", "Matrix", "Vector")
 # Type names from other languages, so the error can say what Ganit calls them.
@@ -83,6 +87,10 @@ def type_text(typ):
 class Tok:
     def __init__(self, kind, val, line, nl):
         self.kind, self.val, self.line, self.nl = kind, val, line, nl
+
+    def found(self):
+        """How an error message names this token."""
+        return "the end of the program" if self.kind == "eof" else f"'{self.val}'"
     def __repr__(self):
         return f"{self.kind}:{self.val!r}"
 
@@ -124,7 +132,7 @@ def lex(src):
             toks.append(Tok("str", "".join(buf), line, nl)); i, nl = j + 1, False; continue
         if c.isalpha() or c == "_" or c in "πτ∞":
             j = i + 1
-            while j < len(src) and (src[j].isalnum() or src[j] == "_") and src[j] not in "²³":
+            while j < len(src) and (src[j].isalnum() or src[j] == "_" or is_mark(src[j])) and src[j] not in "²³":
                 j += 1
             word = src[i:j]
             toks.append(Tok("kw" if word in KEYWORDS else "id", word, line, nl))
@@ -159,7 +167,7 @@ class Parser:
     def ident(self, what="a name"):
         tok = self.peek()
         if tok.kind != "id":
-            raise GanitError(f"expected {what} but found '{tok.val}'", tok.line)
+            raise GanitError(f"expected {what} but found {tok.found()}", tok.line)
         return self.next().val
 
     def program(self):
@@ -382,7 +390,7 @@ class Parser:
         if tok.kind == "id" and tok.val == "to" and not tok.nl:
             self.next()
             if not self.is_unit(self.peek()):
-                raise GanitError(f"'{self.peek().val}' is not a unit I know", tok.line,
+                raise GanitError(f"{self.peek().found()} is not a unit I know", tok.line,
                                  "e.g. distance to km, speed to km/h")
             e = ("convert", tok.line, e, *parse_unit_atoms(self.unit_atoms()))
         return e
@@ -1537,6 +1545,16 @@ def repl():
         buf = ""
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--check":
+        with open(sys.argv[2], encoding="utf-8") as f:
+            src = f.read()
+        try:
+            Parser(lex(src)).program()
+            print("ok")
+        except GanitError as e:
+            print(e.pretty(src.splitlines()), file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     if len(sys.argv) > 1:
         with open(sys.argv[1], encoding="utf-8") as f:
             sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is GanitError else 0)

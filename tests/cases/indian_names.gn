@@ -1,0 +1,4 @@
+// names in Indian scripts work
+let गणित = 108
+let கணிதம் = 2
+print(गणित * கணிதம்)

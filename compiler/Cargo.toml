@@ -1,0 +1,10 @@
+[package]
+name = "ganitc"
+version = "0.1.0"
+edition = "2021"
+description = "The Ganit compiler (front end: lexer, parser, syntax checks)"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3

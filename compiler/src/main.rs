@@ -1,0 +1,101 @@
+//! ganitc - the Ganit compiler. Phase 2, step 1: the front end.
+//!
+//!   ganitc check program.gn   read and check the syntax; prints "ok" or the error
+//!   ganitc ast program.gn     print the syntax tree
+//!   ganitc tokens program.gn  print the tokens
+
+mod ast;
+mod error;
+mod lexer;
+mod parser;
+mod similar;
+mod units;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 3 || !["check", "ast", "tokens"].contains(&args[1].as_str()) {
+        eprintln!("usage: ganitc check|ast|tokens <program.gn>");
+        return ExitCode::from(2);
+    }
+    let src = match std::fs::read_to_string(&args[2]) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error: cannot read {} ({})", args[2], e);
+            return ExitCode::from(2);
+        }
+    };
+    let result = match args[1].as_str() {
+        "tokens" => lexer::lex(&src).map(|toks| {
+            for t in toks {
+                println!("{:>4}{} {:?}", t.line, if t.nl { "*" } else { " " }, t.kind);
+            }
+        }),
+        "ast" => parser::parse(&src).map(|prog| {
+            for st in prog {
+                println!("{:#?}", st);
+            }
+        }),
+        _ => parser::parse(&src).map(|_| println!("ok")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", e.pretty(&src));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn err(src: &str) -> String {
+        parser::parse(src).unwrap_err().msg
+    }
+
+    #[test]
+    fn parses_maths_and_units() {
+        let prog = parser::parse("let F: Force = 70 kg * 9.8 m/s²\nprint(F to N)").unwrap();
+        assert_eq!(prog.len(), 2);
+    }
+
+    #[test]
+    fn power_is_right_associative() {
+        let prog = parser::parse("2^3^2").unwrap();
+        match &prog[0] {
+            ast::Stmt::Expr { expr: ast::Expr::Binary(_, op, _, rhs), .. } => {
+                assert_eq!(op, "^");
+                assert!(matches!(**rhs, ast::Expr::Binary(_, ref o, _, _) if o == "^"));
+            }
+            other => panic!("unexpected {:?}", other),
+        }
+    }
+
+    #[test]
+    fn newline_minus_starts_a_statement() {
+        assert_eq!(parser::parse("let y = 5\n-3").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn friendly_errors() {
+        assert_eq!(err("let x: float = 1"), "unknown type 'float'");
+        assert_eq!(err("let"), "expected a variable name but found the end of the program");
+        assert_eq!(err("print(\"hi)"), "text is missing its closing quote");
+        assert_eq!(err("task t() speed fast { }"),
+                   "expected a contract (memory, latency or power) or '{' but found 'speed'");
+    }
+
+    #[test]
+    fn indian_script_names() {
+        assert!(parser::parse("let गणित = 1\nlet கணிதம் = 2\nprint(गणित + கணிதம்)").is_ok());
+    }
+
+    #[test]
+    fn suggestion_matches_difflib() {
+        assert_eq!(similar::closest("flaot", &["float", "f64", "list"], 0.5), Some("float"));
+        assert!((similar::ratio("abcd", "bcde") - 0.75).abs() < 1e-12);
+    }
+}
