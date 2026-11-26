@@ -106,7 +106,7 @@ impl Value {
                 name: r.name.clone(),
                 fields: RefCell::new(r.fields.borrow().iter().map(|(k, v)| (k.clone(), v.owned())).collect()),
             })),
-            Value::Tensor(t) => Value::Tensor(Rc::new(RefCell::new(t.borrow().clone()))),
+            Value::Tensor(t) => Value::Tensor(Rc::new(RefCell::new(t.borrow().copy()))),
             v => v.clone(),
         }
     }

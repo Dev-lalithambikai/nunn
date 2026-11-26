@@ -183,11 +183,15 @@ pub enum Data {
 
 /// A tensor. A quantized one stores i8 values with `bits` (8 or 4) and `scale`:
 /// real value = stored integer × scale.
+///
+/// t[i] is a view, as in numpy: it shares its parent's storage (`store`, from
+/// `offset`), so `t[i][j] = x` changes t. Binding a view to a name copies it.
 #[derive(Clone, Debug)]
 pub struct Tensor {
     pub dtype: DType,
     pub shape: Vec<usize>,
-    pub data: Data,
+    store: Rc<RefCell<Data>>,
+    offset: usize,
     pub bits: Option<u8>,
     pub scale: Option<f64>,
 }
@@ -206,19 +210,23 @@ impl Tensor {
                 Num::F(f) => float_to_int(dtype, f),
             }).collect())
         };
-        Tensor { dtype, shape, data, bits: None, scale: None }
+        Tensor { dtype, shape, store: Rc::new(RefCell::new(data)), offset: 0, bits: None, scale: None }
     }
     pub fn size(&self) -> usize {
-        match &self.data {
-            Data::F(v) => v.len(),
-            Data::I(v) => v.len(),
-        }
+        self.shape.iter().product()
     }
     fn get(&self, i: usize) -> Num {
-        match &self.data {
-            Data::F(v) => Num::F(v[i]),
-            Data::I(v) => Num::I(v[i]),
+        match &*self.store.borrow() {
+            Data::F(v) => Num::F(v[self.offset + i]),
+            Data::I(v) => Num::I(v[self.offset + i]),
         }
+    }
+    /// A copy that shares nothing (value semantics on binding).
+    pub fn copy(&self) -> Tensor {
+        let mut t = Tensor::new(self.dtype, self.shape.clone(), self.nums());
+        t.bits = self.bits;
+        t.scale = self.scale;
+        t
     }
     fn nums(&self) -> Vec<Num> {
         (0..self.size()).map(|i| self.get(i)).collect()
@@ -243,7 +251,7 @@ impl Tensor {
                 let vals = self.nums().into_iter().map(|v| Num::F((v.f() as f32 * s) as f64)).collect();
                 Tensor::new(F32, self.shape.clone(), vals)
             }
-            None => Tensor { bits: None, scale: None, ..self.clone() },
+            None => self.copy(),
         }
     }
     fn astype(&self, dt: DType) -> Tensor {
@@ -251,11 +259,15 @@ impl Tensor {
     }
     /// The tensor's rows: what t[i] is for each i (a quantized tensor's real values).
     fn row(&self, i: usize) -> Value {
-        let t = if self.scale.is_some() { self.real() } else { self.clone() };
-        let inner: Vec<usize> = t.shape[1..].to_vec();
+        let inner: Vec<usize> = self.shape[1..].to_vec();
         let n: usize = inner.iter().product();
-        let vals = (i * n..(i + 1) * n).map(|k| t.get(k)).collect();
-        wrap(Tensor::new(t.dtype, inner, vals))
+        if self.scale.is_some() {
+            let t = self.real();
+            let vals = (i * n..(i + 1) * n).map(|k| t.get(k)).collect();
+            return wrap(Tensor::new(t.dtype, inner, vals));
+        }
+        wrap(Tensor { dtype: self.dtype, shape: inner, store: self.store.clone(), offset: self.offset + i * n,
+                      bits: None, scale: None })
     }
 }
 
@@ -689,9 +701,11 @@ pub fn set_index(t: &mut Tensor, i: &Value, v: &Value) -> TRes<()> {
     }
     let w = vals.len();
     let row = Tensor::new(t.dtype, target, vals);
-    match (&mut t.data, row.data) {
-        (Data::F(d), Data::F(r)) => d[i * w..(i + 1) * w].copy_from_slice(&r),
-        (Data::I(d), Data::I(r)) => d[i * w..(i + 1) * w].copy_from_slice(&r),
+    let at = t.offset + i * w;
+    let new = row.store.borrow();
+    match (&mut *t.store.borrow_mut(), &*new) {
+        (Data::F(d), Data::F(r)) => d[at..at + w].copy_from_slice(r),
+        (Data::I(d), Data::I(r)) => d[at..at + w].copy_from_slice(r),
         _ => unreachable!(),
     }
     Ok(())
@@ -821,9 +835,12 @@ pub fn reduce(name: &str, t: &Tensor) -> Value {
     let v = r.floats();
     let n = v.len();
     match name {
-        "sum" => match &r.data {
-            Data::I(xs) => Value::Int(xs.iter().fold(0i64, |s, x| s.wrapping_add(*x))),
-            Data::F(_) => Value::Float(round_f(dt, float_sum(dt, &v))),
+        "sum" => match dt.is_float() {
+            false => Value::Int(r.nums().iter().fold(0i64, |s, x| match x {
+                Num::I(i) => s.wrapping_add(*i),
+                Num::F(_) => s,
+            })),
+            true => Value::Float(round_f(dt, float_sum(dt, &v))),
         },
         "mean" => match dt {
             F64 => Value::Float(float_sum(F64, &v) / n as f64),
@@ -961,7 +978,7 @@ pub fn reshape(t: &Tensor, shape: &Value) -> TRes<Value> {
                             dims_text, want));
     }
     let r = t.real();
-    Ok(wrap(Tensor { shape: dims.iter().map(|d| *d as usize).collect(), ..r }))
+    Ok(wrap(Tensor { shape: dims.iter().map(|d| *d as usize).collect(), ..r }))  // real() is a fresh copy
 }
 
 /// Store as 8-bit or 4-bit integers with one scale.
