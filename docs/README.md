@@ -61,4 +61,12 @@ Key decisions so far:
     (they used to crash the interpreter). A wrong result type is reported at the `return`
     line rather than the call. `·` on two lists checks each item, and tensor arithmetic
     with any non-number gives a friendly error (both used to crash).
+16. Ganit IR (docs/ir.md), 26 Nov 2026: basic blocks over numbered registers, each register
+    one of i64, f64, bool (plain machine values) or val (known only while running, handled
+    by the runtime library). Variables get the narrowest type that holds every value they
+    ever take; lowering retries with `val` when a later assignment disagrees. Not SSA yet.
+    `ganitc run` runs the IR on a reference machine (vm.rs); it prints exactly what the
+    interpreter prints (tests/compare_run.py, 0 differences) and runs fib(24) ~50x faster.
+    Decision: compiled whole numbers are 64-bit, and overflow is an error.
+    Not compiled yet: units, maps, records, modules, tasks, tensors, media, stores.
 

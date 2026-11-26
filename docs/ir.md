@@ -1,0 +1,72 @@
+# Ganit IR, v0.1
+
+Ganit IR is the chip-independent code between the syntax tree and machine code
+(`compiler/src/ir.rs`). `ganitc ir program.gn` prints it; `ganitc run program.gn`
+checks the program, lowers it to IR (`lower.rs`) and runs the IR (`vm.rs`).
+
+## Shape
+
+- A **module** is a list of functions and globals. Function `#0` runs the top level;
+  variables the top level declares are globals (`@0`, `@1`, ...) so functions can see them.
+- A **function** has numbered virtual registers (`%0`, `%1`, ...) and basic blocks
+  (`b0`, `b1`, ...). Each block is a list of instructions and ends with exactly one
+  `jmp`, `br` (branch on a bool) or `ret`.
+- Every register has one **IR type**:
+
+| Type | Holds | In machine code |
+| --- | --- | --- |
+| `i64` | whole numbers | a CPU register |
+| `f64` | decimals | a floating-point register |
+| `bool` | true / false | a CPU register |
+| `val` | anything whose type is only known while running (text, lists, a number that may be whole or not) | a pointer, operated on by the runtime library (`runtime.rs`) |
+
+- A variable is a register (or a global) of one type for its whole life. It is `i64`,
+  `f64` or `bool` when every value it ever holds has that type; otherwise `val`.
+  Registers may be written more than once; conversion to SSA is the optimiser's job.
+
+## Instructions
+
+Typed (one machine instruction each): `const.i64/f64/bool`, `add/sub/mul/mod.i64`
+(overflow and division by zero checked), `add/sub/mul/div/mod/pow.f64`,
+`eq/ne/lt/le/gt/ge` on `i64`, `f64` and `bool`, `not`, `neg`, `i64.to.f64`.
+
+Moving between worlds: `box` (typed -> `val`), `unbox` (`val` -> typed, checked against
+a declared type with the interpreter's message), `own` (a copy that shares nothing:
+value semantics), `check` (a `val` against a declared type such as `list<int>`).
+
+Runtime operations on `val`: any operator (`add.val`, `dot.val`, ...), `truthy`
+(a condition must be true or false), `list`, `range`, `items` (what a for loop goes
+through), `len`, `index`, `setindex`, `push`, calls to built-ins and to function values.
+
+Calls: `call #n(...)` to a known function with typed arguments, `call name(...)` to a
+built-in, `call %r(...)` to a function value. `global @n` reads and writes globals
+(reading one before the top level has set it is the interpreter's "has not been
+declared" error). `loopguard` stops a while loop after 10 million passes, and
+`fail f() ended without a result` is what reaching the end of a function with a
+declared result does.
+
+## Example
+
+```
+fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
+    if k < 2 { return k }              b0: %1 = const.i64 2
+    return fib(k - 1) + fib(k - 2)         %2 = lt.i64 %0, %1
+}                                          br %2, b1, b2
+                                       b1: ret %0
+                                       b3: %4 = sub.i64 %0, %3
+                                           %5 = call #2(%4)  ...
+                                           %9 = add.i64 %5, %8
+                                           ret %9
+```
+
+## Rules
+
+- Compiled programs print exactly what the interpreter prints, errors included
+  (`tests/compare_run.py`). The IR machine is the reference the native code generators
+  must match.
+- Whole numbers are 64-bit. Going past 2⁶³ is an error ("this whole number is too big
+  for 64 bits") where the interpreter would keep going; this is the one intended
+  difference.
+- Not yet compiled (the compiler says so and points to the interpreter): units, maps,
+  records, modules, tasks, tensors, images, audio, stores, functions inside blocks,
+  named options for built-ins.

@@ -2,12 +2,18 @@
 //!
 //!   ganitc check program.gn   check syntax and types before running; prints "ok" or the error
 //!   ganitc parse program.gn   check the syntax only
+//!   ganitc ir program.gn      print the program as Ganit IR
+//!   ganitc run program.gn     check, compile to IR and run it
 //!   ganitc ast program.gn     print the syntax tree
 //!   ganitc tokens program.gn  print the tokens
 
 mod ast;
 mod check;
 mod error;
+mod ir;
+mod lower;
+mod runtime;
+mod vm;
 mod lexer;
 mod parser;
 mod similar;
@@ -18,8 +24,8 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 || !["check", "parse", "ast", "tokens"].contains(&args[1].as_str()) {
-        eprintln!("usage: ganitc check|parse|ast|tokens <program.gn>");
+    if args.len() != 3 || !["check", "parse", "ir", "run", "ast", "tokens"].contains(&args[1].as_str()) {
+        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -41,6 +47,20 @@ fn main() -> ExitCode {
             }
         }),
         "parse" => parser::parse(&src).map(|_| println!("ok")),
+        "ir" | "run" => parser::parse(&src).and_then(|prog| {
+            let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
+            let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
+            check::check_program(&prog, root)?;
+            let module = lower::lower(&prog)?;
+            if args[1] == "ir" {
+                print!("{}", module);
+                return Ok(());
+            }
+            let mut machine = vm::Vm::new(&module);
+            let result = machine.run();
+            print!("{}", machine.out);
+            result
+        }),
         _ => parser::parse(&src).and_then(|prog| {
             let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };

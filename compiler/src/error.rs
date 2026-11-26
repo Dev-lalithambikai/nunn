@@ -41,6 +41,14 @@ impl GanitError {
             Some((name, text)) => (format!(" in {}", name), text.as_str()),
             None => (String::new(), src),
         };
+        if self.line == 0 {
+            // not tied to a line, e.g. recursion that never stops
+            let mut out = format!("Error{}: {}", place, self.msg);
+            if let Some(h) = &self.hint {
+                out.push_str(&format!("\n  Hint: {}", h));
+            }
+            return out;
+        }
         let mut out = format!("Error{} on line {}: {}", place, self.line, self.msg);
         if let Some(text) = src.lines().nth(self.line.wrapping_sub(1)) {
             out.push_str(&format!("\n    {} | {}", self.line, text.trim()));

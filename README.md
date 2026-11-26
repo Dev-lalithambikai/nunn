@@ -15,7 +15,7 @@ quantum machines.
 | `examples/` | Ganit programs (`.gn`) |
 | `aios/` | AIOS components, starting with the hardware planner |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
-| `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser and type checker, both checked against the interpreter |
+| `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR and an IR machine, all checked against the interpreter |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it
@@ -32,6 +32,9 @@ cd compiler && cargo build --release && cd ..    # build the Rust compiler front
 compiler/target/release/ganitc check examples/physics.gn   # find mistakes before running
 python3 tests/compare_frontends.py               # Rust and Python must agree on every program
 python3 tests/compare_checker.py                 # the checker never raises a false alarm
+compiler/target/release/ganitc ir examples/hello.gn    # the program as Ganit IR (docs/ir.md)
+compiler/target/release/ganitc run examples/hello.gn   # compile to IR and run it
+python3 tests/compare_run.py                     # compiled programs print what interpreted ones print
 ```
 
 ## A taste of Ganit

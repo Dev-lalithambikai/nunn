@@ -1,0 +1,239 @@
+//! Ganit IR: the chip-independent intermediate code between the syntax tree and
+//! machine code.
+//!
+//! A program is a list of functions (function 0 runs the top level). A function is
+//! a list of basic blocks; each block is a list of instructions on numbered virtual
+//! registers and ends with one jump, branch or return. Every register has one IR
+//! type: `i64`, `f64` and `bool` are plain machine values that native code keeps in
+//! CPU registers; `val` is a value whose type is only known while the program runs
+//! (text, lists, or a number of either kind), handled by the runtime library.
+//! Typed instructions (add.i64, lt.f64) become single machine instructions;
+//! `val` instructions become runtime calls.
+//!
+//! Registers may be written more than once (a variable is a register); conversion
+//! to SSA form is left to the optimiser.
+
+use crate::runtime::Value;
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IrTy {
+    I64,
+    F64,
+    Bool,
+    Val,
+}
+
+impl fmt::Display for IrTy {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            IrTy::I64 => "i64",
+            IrTy::F64 => "f64",
+            IrTy::Bool => "bool",
+            IrTy::Val => "val",
+        })
+    }
+}
+
+pub type Reg = usize;
+pub type BlockId = usize;
+
+/// How a value is checked when it arrives at a declared type, and how the
+/// mistake is described: who = "'x'", "'r' in area()", "the result of f()".
+#[derive(Debug, Clone)]
+pub struct TypeCheck {
+    pub typ: String,
+    pub name: String,
+    pub who: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Inst {
+    ConstI(Reg, i64),
+    ConstF(Reg, f64),
+    ConstB(Reg, bool),
+    ConstV(Reg, Value),
+    /// dst = src, same type
+    Copy(Reg, Reg),
+    /// dst = a copy of src that shares nothing (value semantics for lists)
+    Own(Reg, Reg),
+    /// typed -> val
+    Box(Reg, Reg),
+    /// val -> typed; the runtime checks the value really has that type
+    Unbox(Reg, Reg, Option<TypeCheck>, usize),
+    IntToF64(Reg, Reg),
+    /// + - * % on i64, overflow and division by zero checked
+    BinI(Reg, &'static str, Reg, Reg, usize),
+    /// + - * / % ^ on f64
+    BinF(Reg, &'static str, Reg, Reg, usize),
+    /// == != < <= > >= on i64 / f64 / bool
+    CmpI(Reg, &'static str, Reg, Reg),
+    CmpF(Reg, &'static str, Reg, Reg),
+    CmpB(Reg, &'static str, Reg, Reg),
+    Not(Reg, Reg),
+    NegI(Reg, Reg, usize),
+    NegF(Reg, Reg),
+    /// any operator on runtime values
+    BinV(Reg, String, Reg, Reg, usize),
+    NegV(Reg, Reg, usize),
+    /// val -> bool, which must be true or false
+    Truthy(Reg, Reg, usize),
+    MakeList(Reg, Vec<Reg>),
+    Range(Reg, Reg, Reg, usize),
+    /// dst = the items a for loop goes through (a list)
+    Items(Reg, Reg, usize),
+    /// dst = len of a list known to be a list
+    Len(Reg, Reg),
+    Index(Reg, Reg, Reg, usize),
+    /// obj[idx] = value; `item_of` names the place for a declared list<T>
+    SetIndex(Reg, Reg, Reg, Option<(String, String)>, usize),
+    /// push(list, value)
+    Push(Reg, Reg, Option<(String, String)>, usize),
+    /// value must match a declared type (for values kept as `val`)
+    CheckType(Reg, TypeCheck, usize),
+    GlobalGet(Reg, usize, usize),
+    GlobalSet(usize, Reg),
+    Call(Reg, usize, Vec<Reg>, usize),
+    CallBuiltin(Reg, &'static str, Vec<Reg>, usize),
+    /// call a function value (fn or built-in held in a val)
+    CallVal(Reg, Reg, Vec<Reg>, usize),
+    FnRef(Reg, usize),
+    /// a function with a declared result reached its end without return
+    NoResult(String, String),
+    /// counts the passes of a while loop and stops it after 10 million
+    LoopGuard(Reg, usize),
+}
+
+#[derive(Debug, Clone)]
+pub enum Term {
+    Jmp(BlockId),
+    Br(Reg, BlockId, BlockId),
+    Ret(Option<Reg>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub insts: Vec<Inst>,
+    pub term: Term,
+}
+
+#[derive(Debug, Clone)]
+pub struct Func {
+    pub name: String,
+    pub params: Vec<Reg>,
+    pub ret: IrTy,
+    pub regs: Vec<IrTy>,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Global {
+    pub name: String,
+    pub ty: IrTy,
+}
+
+#[derive(Debug, Clone)]
+pub struct Module {
+    pub funcs: Vec<Func>,
+    pub globals: Vec<Global>,
+}
+
+// ------------------------------------------------------------------ text form
+
+fn r(x: &Reg) -> String {
+    format!("%{}", x)
+}
+
+fn regs(xs: &[Reg]) -> String {
+    xs.iter().map(r).collect::<Vec<_>>().join(", ")
+}
+
+impl fmt::Display for Inst {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        use Inst::*;
+        match self {
+            ConstI(d, v) => write!(f, "{} = const.i64 {}", r(d), v),
+            ConstF(d, v) => write!(f, "{} = const.f64 {:?}", r(d), v),
+            ConstB(d, v) => write!(f, "{} = const.bool {}", r(d), v),
+            ConstV(d, v) => write!(f, "{} = const.val {}", r(d), crate::runtime::show_inner(v)),
+            Copy(d, s) => write!(f, "{} = {}", r(d), r(s)),
+            Own(d, s) => write!(f, "{} = own {}", r(d), r(s)),
+            Box(d, s) => write!(f, "{} = box {}", r(d), r(s)),
+            Unbox(d, s, c, _) => write!(f, "{} = unbox {}{}", r(d), r(s),
+                                        c.as_ref().map(|c| format!(" as {}", c.typ)).unwrap_or_default()),
+            IntToF64(d, s) => write!(f, "{} = i64.to.f64 {}", r(d), r(s)),
+            BinI(d, op, a, b, _) => write!(f, "{} = {}.i64 {}, {}", r(d), opname(op), r(a), r(b)),
+            BinF(d, op, a, b, _) => write!(f, "{} = {}.f64 {}, {}", r(d), opname(op), r(a), r(b)),
+            CmpI(d, op, a, b) => write!(f, "{} = {}.i64 {}, {}", r(d), opname(op), r(a), r(b)),
+            CmpF(d, op, a, b) => write!(f, "{} = {}.f64 {}, {}", r(d), opname(op), r(a), r(b)),
+            CmpB(d, op, a, b) => write!(f, "{} = {}.bool {}, {}", r(d), opname(op), r(a), r(b)),
+            Not(d, s) => write!(f, "{} = not {}", r(d), r(s)),
+            NegI(d, s, _) => write!(f, "{} = neg.i64 {}", r(d), r(s)),
+            NegF(d, s) => write!(f, "{} = neg.f64 {}", r(d), r(s)),
+            BinV(d, op, a, b, _) => write!(f, "{} = {}.val {}, {}", r(d), opname(op), r(a), r(b)),
+            NegV(d, s, _) => write!(f, "{} = neg.val {}", r(d), r(s)),
+            Truthy(d, s, _) => write!(f, "{} = truthy {}", r(d), r(s)),
+            MakeList(d, xs) => write!(f, "{} = list [{}]", r(d), regs(xs)),
+            Range(d, a, b, _) => write!(f, "{} = range {}, {}", r(d), r(a), r(b)),
+            Items(d, s, _) => write!(f, "{} = items {}", r(d), r(s)),
+            Len(d, s) => write!(f, "{} = len {}", r(d), r(s)),
+            Index(d, a, i, _) => write!(f, "{} = index {}, {}", r(d), r(a), r(i)),
+            SetIndex(a, i, v, _, _) => write!(f, "setindex {}, {}, {}", r(a), r(i), r(v)),
+            Push(a, v, _, _) => write!(f, "push {}, {}", r(a), r(v)),
+            CheckType(s, c, _) => write!(f, "check {} as {}", r(s), c.typ),
+            GlobalGet(d, g, _) => write!(f, "{} = global @{}", r(d), g),
+            GlobalSet(g, s) => write!(f, "global @{} = {}", g, r(s)),
+            Call(d, func, args, _) => write!(f, "{} = call #{}({})", r(d), func, regs(args)),
+            CallBuiltin(d, name, args, _) => write!(f, "{} = call {}({})", r(d), name, regs(args)),
+            CallVal(d, fv, args, _) => write!(f, "{} = call {}({})", r(d), r(fv), regs(args)),
+            FnRef(d, func) => write!(f, "{} = fn #{}", r(d), func),
+            NoResult(name, _) => write!(f, "fail {}() ended without a result", name),
+            LoopGuard(g, _) => write!(f, "loopguard {}", r(g)),
+        }
+    }
+}
+
+fn opname(op: &str) -> &str {
+    match op {
+        "+" => "add",
+        "-" => "sub",
+        "*" => "mul",
+        "/" => "div",
+        "%" => "mod",
+        "^" => "pow",
+        "==" => "eq",
+        "!=" => "ne",
+        "<" => "lt",
+        "<=" => "le",
+        ">" => "gt",
+        ">=" => "ge",
+        "·" => "dot",
+        other => other,
+    }
+}
+
+impl fmt::Display for Module {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for (i, g) in self.globals.iter().enumerate() {
+            writeln!(f, "global @{} {}: {}", i, g.name, g.ty)?;
+        }
+        for (i, func) in self.funcs.iter().enumerate() {
+            let params: Vec<String> = func.params.iter().map(|p| format!("%{}: {}", p, func.regs[*p])).collect();
+            writeln!(f, "\nfn #{} {}({}) -> {} {{", i, func.name, params.join(", "), func.ret)?;
+            for (b, block) in func.blocks.iter().enumerate() {
+                writeln!(f, "b{}:", b)?;
+                for inst in &block.insts {
+                    writeln!(f, "    {}", inst)?;
+                }
+                match &block.term {
+                    Term::Jmp(t) => writeln!(f, "    jmp b{}", t)?,
+                    Term::Br(c, a, b) => writeln!(f, "    br %{}, b{}, b{}", c, a, b)?,
+                    Term::Ret(Some(v)) => writeln!(f, "    ret %{}", v)?,
+                    Term::Ret(None) => writeln!(f, "    ret")?,
+                }
+            }
+            writeln!(f, "}}")?;
+        }
+        Ok(())
+    }
+}

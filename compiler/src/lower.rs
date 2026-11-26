@@ -1,0 +1,902 @@
+//! Syntax tree -> Ganit IR.
+//!
+//! Each variable gets one IR type for its whole life: `i64`, `f64` or `bool` when
+//! every value it ever holds has that type, otherwise `val`. A variable's type is
+//! first guessed from its first value; when a later assignment disagrees, lowering
+//! starts again with that variable as `val` (a few rounds at most).
+//!
+//! Lowering assumes the type checker has already run, so it does not report the
+//! mistakes the checker finds; mistakes that depend on the run become checks in the
+//! IR that fail with the interpreter's messages. Parts of the language the compiler
+//! cannot build yet (units, maps, records, modules, tasks, tensors, media, stores,
+//! functions inside blocks) are reported as such.
+
+use crate::ast::*;
+use crate::error::GanitError;
+use crate::ir::*;
+use crate::runtime::{Value, BUILTINS};
+use crate::types::split_type;
+use std::collections::{HashMap, HashSet};
+
+enum LErr {
+    Fail(GanitError),
+    /// a variable turned out to hold more than one type: try again with it as `val`
+    Restart(String),
+}
+
+type LResult<T> = Result<T, LErr>;
+
+fn unsupported<T>(what: &str, line: usize) -> LResult<T> {
+    Err(LErr::Fail(
+        GanitError::new(format!("the compiler cannot build {} yet", what), line)
+            .hint("run this program with the interpreter: python3 interpreter/ganit.py"),
+    ))
+}
+
+#[derive(Clone)]
+enum Place {
+    Local(Reg),
+    Global(usize),
+}
+
+#[derive(Clone)]
+struct Slot {
+    place: Place,
+    ty: IrTy,
+    declared: Option<String>,
+    key: String,
+}
+
+struct FnSig {
+    name: String,
+    params: Vec<(String, Option<String>, IrTy)>,
+    ret: Option<String>,
+    ret_ty: IrTy,
+}
+
+struct Builder {
+    name: String,
+    regs: Vec<IrTy>,
+    blocks: Vec<Block>,
+    cur: BlockId,
+    scopes: Vec<HashMap<String, Slot>>,
+    /// (continue target, break target) of the loops we are in
+    loops: Vec<(BlockId, BlockId)>,
+    ret: Option<String>,
+    ret_ty: IrTy,
+    is_main: bool,
+}
+
+struct Lowerer {
+    forced: HashSet<String>,
+    sigs: Vec<FnSig>,
+    fn_index: HashMap<String, usize>,
+    globals: Vec<Global>,
+    global_index: HashMap<String, usize>,
+    /// names the top level declares with let/var: the globals
+    top_names: HashSet<String>,
+    b: Builder,
+}
+
+/// The IR type a declared type is kept in.
+fn decl_ir(t: &str, line: usize) -> LResult<IrTy> {
+    let (base, _) = split_type(t);
+    match base {
+        "int" => Ok(IrTy::I64),
+        "f64" | "f32" => Ok(IrTy::F64),
+        "bool" => Ok(IrTy::Bool),
+        "text" | "list" => Ok(IrTy::Val),
+        _ => unsupported(&format!("values of type {}", t), line),
+    }
+}
+
+/// Expressions whose value is brand new, so binding it needs no copy (FRESH).
+fn fresh(e: &Expr) -> bool {
+    matches!(e, Expr::List(..) | Expr::Map(..) | Expr::Range(..) | Expr::Binary(..) | Expr::Int(..)
+        | Expr::Float(..) | Expr::Str(..) | Expr::Quantity(..) | Expr::Sum(..) | Expr::Unary(..) | Expr::Convert(..))
+}
+
+pub fn lower(prog: &[Stmt]) -> Result<Module, GanitError> {
+    let mut forced = HashSet::new();
+    for _ in 0..200 {
+        let mut l = Lowerer::new(forced.clone());
+        match l.program(prog) {
+            Ok(m) => return Ok(m),
+            Err(LErr::Fail(e)) => return Err(e),
+            Err(LErr::Restart(key)) => {
+                forced.insert(key);
+            }
+        }
+    }
+    Err(GanitError::new("the compiler could not settle the types of this program", 1))
+}
+
+impl Lowerer {
+    fn new(forced: HashSet<String>) -> Self {
+        Lowerer {
+            forced,
+            sigs: vec![],
+            fn_index: HashMap::new(),
+            globals: vec![],
+            global_index: HashMap::new(),
+            top_names: HashSet::new(),
+            b: Builder::new("main", None, IrTy::Val, true),
+        }
+    }
+
+    fn program(&mut self, prog: &[Stmt]) -> LResult<Module> {
+        // every top-level function first, so calls can name functions defined later
+        let mut bodies = vec![];
+        for st in prog {
+            match st {
+                Stmt::Fn { line, name, params, ret, body } => {
+                    if self.fn_index.contains_key(name) {
+                        return unsupported("a function defined twice", *line);
+                    }
+                    let mut ps = vec![];
+                    for p in params {
+                        let t = match &p.ty {
+                            Some(t) => decl_ir(t, *line)?,
+                            None => IrTy::Val,
+                        };
+                        ps.push((p.name.clone(), p.ty.clone(), t));
+                    }
+                    let ret_ty = match ret {
+                        Some(t) => decl_ir(t, *line)?,
+                        None => IrTy::Val,
+                    };
+                    self.fn_index.insert(name.clone(), self.sigs.len() + 1);
+                    self.sigs.push(FnSig { name: name.clone(), params: ps, ret: ret.clone(), ret_ty });
+                    bodies.push((name.clone(), body.clone()));
+                }
+                Stmt::Decl { name, .. } => {
+                    self.top_names.insert(name.clone());
+                }
+                _ => {}
+            }
+        }
+        // the top level
+        let main_body: Vec<Stmt> = prog.to_vec();
+        self.b = Builder::new("main", None, IrTy::Val, true);
+        self.block(&main_body)?;
+        self.b.term(Term::Ret(None));
+        let main = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false)).finish(vec![]);
+        let mut funcs = vec![main];
+        for (i, (name, body)) in bodies.iter().enumerate() {
+            let sig = &self.sigs[i];
+            let (ret, ret_ty) = (sig.ret.clone(), sig.ret_ty);
+            let params = sig.params.clone();
+            self.b = Builder::new(name, ret, ret_ty, false);
+            let mut regs = vec![];
+            for (p, decl, t) in &params {
+                let reg = self.b.reg(*t);
+                regs.push(reg);
+                let key = format!("{}:param:{}", name, p);
+                self.b.scopes[0].insert(p.clone(), Slot { place: Place::Local(reg), ty: *t, declared: decl.clone(), key });
+            }
+            self.block(body)?;
+            // reaching the end
+            match &sig_ret(&self.sigs[i]) {
+                Some(t) => {
+                    self.b.emit(Inst::NoResult(name.clone(), t.replace(',', ", ")));
+                    self.b.term(Term::Ret(None));
+                }
+                None => {
+                    let r = self.b.reg(IrTy::Val);
+                    self.b.emit(Inst::ConstV(r, Value::None));
+                    self.b.term(Term::Ret(Some(r)));
+                }
+            }
+            let f = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false)).finish(regs);
+            funcs.push(f);
+        }
+        Ok(Module { funcs, globals: self.globals.clone() })
+    }
+
+    // -------------------------------------------------------------- names
+    fn find(&self, name: &str) -> Option<Slot> {
+        for s in self.b.scopes.iter().rev() {
+            if let Some(slot) = s.get(name) {
+                return Some(slot.clone());
+            }
+        }
+        if let Some(&g) = self.global_index.get(name) {
+            let gl = &self.globals[g];
+            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared: None, key: format!("global:{}", name) });
+        }
+        None
+    }
+
+    /// A variable is about to be declared: its register or global, and its type.
+    fn new_slot(&mut self, name: &str, ty: IrTy, declared: Option<String>, line: usize) -> Slot {
+        let at_top = self.b.is_main && self.b.scopes.len() == 1;
+        let key = if at_top { format!("global:{}", name) } else { format!("{}:{}:{}", self.b.name, line, name) };
+        let ty = if declared.is_none() && self.forced.contains(&key) { IrTy::Val } else { ty };
+        let place = if at_top {
+            let g = self.globals.len();
+            self.globals.push(Global { name: name.to_string(), ty });
+            self.global_index.insert(name.to_string(), g);
+            Place::Global(g)
+        } else {
+            Place::Local(self.b.reg(ty))
+        };
+        let slot = Slot { place, ty, declared, key };
+        self.b.scopes.last_mut().unwrap().insert(name.to_string(), slot.clone());
+        slot
+    }
+
+    fn read(&mut self, slot: &Slot, line: usize) -> Reg {
+        match slot.place {
+            Place::Local(r) => r,
+            Place::Global(g) => {
+                let r = self.b.reg(slot.ty);
+                self.b.emit(Inst::GlobalGet(r, g, line));
+                r
+            }
+        }
+    }
+
+    fn write(&mut self, slot: &Slot, value: Reg) {
+        match slot.place {
+            Place::Local(r) => self.b.emit(Inst::Copy(r, value)),
+            Place::Global(g) => self.b.emit(Inst::GlobalSet(g, value)),
+        }
+    }
+
+    // -------------------------------------------------------------- conversions
+    /// Brings a value to the IR type `to`, checking it against a declared type.
+    fn coerce(&mut self, r: Reg, from: IrTy, to: IrTy, check: Option<TypeCheck>, line: usize) -> Reg {
+        if from == to {
+            if to == IrTy::Val {
+                if let Some(c) = check {
+                    self.b.emit(Inst::CheckType(r, c, line));
+                }
+            }
+            return r;
+        }
+        match (from, to) {
+            (IrTy::I64, IrTy::F64) => {
+                let d = self.b.reg(IrTy::F64);
+                self.b.emit(Inst::IntToF64(d, r));
+                d
+            }
+            (_, IrTy::Val) => {
+                let d = self.b.reg(IrTy::Val);
+                self.b.emit(Inst::Box(d, r));
+                if let Some(c) = check {
+                    self.b.emit(Inst::CheckType(d, c, line));
+                }
+                d
+            }
+            (IrTy::Val, _) => {
+                let d = self.b.reg(to);
+                self.b.emit(Inst::Unbox(d, r, check, line));
+                d
+            }
+            _ => {
+                // a plain value of the wrong kind: let the runtime report it
+                let v = self.coerce(r, from, IrTy::Val, None, line);
+                self.coerce(v, IrTy::Val, to, check, line)
+            }
+        }
+    }
+
+    fn boxed(&mut self, r: Reg, t: IrTy, line: usize) -> Reg {
+        self.coerce(r, t, IrTy::Val, None, line)
+    }
+
+    fn owned(&mut self, r: Reg, t: IrTy, e: &Expr) -> Reg {
+        if t != IrTy::Val || fresh(e) {
+            return r;
+        }
+        let d = self.b.reg(IrTy::Val);
+        self.b.emit(Inst::Own(d, r));
+        d
+    }
+
+    fn truthy(&mut self, r: Reg, t: IrTy, line: usize) -> Reg {
+        if t == IrTy::Bool {
+            return r;
+        }
+        let v = self.boxed(r, t, line);
+        let d = self.b.reg(IrTy::Bool);
+        self.b.emit(Inst::Truthy(d, v, line));
+        d
+    }
+
+    // -------------------------------------------------------------- statements
+    fn block(&mut self, body: &[Stmt]) -> LResult<()> {
+        for st in body {
+            self.stmt(st)?;
+        }
+        Ok(())
+    }
+
+    fn scoped(&mut self, body: &[Stmt]) -> LResult<()> {
+        self.b.scopes.push(HashMap::new());
+        let r = self.block(body);
+        self.b.scopes.pop();
+        r
+    }
+
+    fn stmt(&mut self, st: &Stmt) -> LResult<()> {
+        match st {
+            Stmt::Expr { expr, .. } => {
+                self.expr(expr)?;
+            }
+            Stmt::Decl { line, name, ty, value, .. } => {
+                let (r, t) = self.expr(value)?;
+                let r = self.owned(r, t, value);
+                let (target, check) = match ty {
+                    Some(d) => (decl_ir(d, *line)?, Some(TypeCheck { typ: d.clone(), name: name.clone(), who: None })),
+                    None => (t, None),
+                };
+                let slot = self.new_slot(name, target, ty.clone(), *line);
+                let v = self.coerce(r, t, slot.ty, check, *line);
+                self.write(&slot, v);
+            }
+            Stmt::Assign { line, target, value } => self.assign(*line, target, value)?,
+            Stmt::Fn { line, .. } => {
+                if !(self.b.is_main && self.b.scopes.len() == 1) {
+                    return unsupported("a function inside a block or another function", *line);
+                }
+            }
+            Stmt::Task { line, .. } => return unsupported("tasks", *line),
+            Stmt::Record { line, .. } => return unsupported("records", *line),
+            Stmt::Import { line, .. } => return unsupported("imports", *line),
+            Stmt::Return { line, value } => {
+                let check = self.b.ret.clone().map(|t| TypeCheck {
+                    typ: t,
+                    name: self.b.name.clone(),
+                    who: Some(format!("the result of {}()", self.b.name)),
+                });
+                match value {
+                    Some(v) if !matches!(v, Expr::None(_)) => {
+                        let (r, t) = self.expr(v)?;
+                        let to = self.b.ret_ty;
+                        let r = self.coerce(r, t, to, check, *line);
+                        self.b.term(Term::Ret(Some(r)));
+                    }
+                    _ => {
+                        if let Some(t) = self.b.ret.clone() {
+                            let name = self.b.name.clone();
+                            self.b.emit(Inst::NoResult(name, t.replace(',', ", ")));
+                            self.b.term(Term::Ret(None));
+                        } else {
+                            let r = self.b.reg(IrTy::Val);
+                            self.b.emit(Inst::ConstV(r, Value::None));
+                            self.b.term(Term::Ret(Some(r)));
+                        }
+                    }
+                }
+                self.b.start_dead();
+            }
+            Stmt::Break(_) => {
+                let (_, brk) = *self.b.loops.last().unwrap();
+                self.b.term(Term::Jmp(brk));
+                self.b.start_dead();
+            }
+            Stmt::Continue(_) => {
+                let (cont, _) = *self.b.loops.last().unwrap();
+                self.b.term(Term::Jmp(cont));
+                self.b.start_dead();
+            }
+            Stmt::If { line, cond, then, other } => {
+                let (c, t) = self.expr(cond)?;
+                let c = self.truthy(c, t, *line);
+                let (bt, be, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
+                self.b.term(Term::Br(c, bt, be));
+                self.b.switch(bt);
+                self.scoped(then)?;
+                self.b.term(Term::Jmp(done));
+                self.b.switch(be);
+                if let Some(o) = other {
+                    self.scoped(o)?;
+                }
+                self.b.term(Term::Jmp(done));
+                self.b.switch(done);
+            }
+            Stmt::While { line, cond, body } => {
+                let guard = self.b.reg(IrTy::I64);
+                self.b.emit(Inst::ConstI(guard, 0));
+                let (head, inner, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
+                self.b.term(Term::Jmp(head));
+                self.b.switch(head);
+                let (c, t) = self.expr(cond)?;
+                let c = self.truthy(c, t, *line);
+                self.b.term(Term::Br(c, inner, done));
+                self.b.switch(inner);
+                self.b.emit(Inst::LoopGuard(guard, *line));
+                self.b.loops.push((head, done));
+                self.scoped(body)?;
+                self.b.loops.pop();
+                self.b.term(Term::Jmp(head));
+                self.b.switch(done);
+            }
+            Stmt::For { line, var, iter, body } => self.for_loop(*line, var, iter, body)?,
+        }
+        Ok(())
+    }
+
+    fn for_loop(&mut self, line: usize, var: &str, iter: &Expr, body: &[Stmt]) -> LResult<()> {
+        // a range of whole numbers counts in a machine register
+        if let Expr::Range(rl, a, b) = iter {
+            let (ra, ta) = self.expr(a)?;
+            let (rb, tb) = self.expr(b)?;
+            if ta == IrTy::I64 && tb == IrTy::I64 {
+                let i = self.b.reg(IrTy::I64);
+                self.b.emit(Inst::Copy(i, ra));
+                let end = self.b.reg(IrTy::I64);
+                self.b.emit(Inst::Copy(end, rb));
+                let (head, inner, step, done) =
+                    (self.b.new_block(), self.b.new_block(), self.b.new_block(), self.b.new_block());
+                self.b.term(Term::Jmp(head));
+                self.b.switch(head);
+                let c = self.b.reg(IrTy::Bool);
+                self.b.emit(Inst::CmpI(c, "<=", i, end));
+                self.b.term(Term::Br(c, inner, done));
+                self.b.switch(inner);
+                self.b.scopes.push(HashMap::new());
+                let x = self.b.reg(IrTy::I64);
+                self.b.emit(Inst::Copy(x, i));
+                let key = format!("{}:{}:{}", self.b.name, line, var);
+                self.b.scopes.last_mut().unwrap().insert(var.to_string(),
+                    Slot { place: Place::Local(x), ty: IrTy::I64, declared: None, key });
+                self.b.loops.push((step, done));
+                let r = self.block(body);
+                self.b.loops.pop();
+                self.b.scopes.pop();
+                r?;
+                self.b.term(Term::Jmp(step));
+                self.b.switch(step);
+                let one = self.b.reg(IrTy::I64);
+                self.b.emit(Inst::ConstI(one, 1));
+                self.b.emit(Inst::BinI(i, "+", i, one, line));
+                self.b.term(Term::Jmp(head));
+                self.b.switch(done);
+                return Ok(());
+            }
+            let (va, vb) = (self.boxed(ra, ta, *rl), self.boxed(rb, tb, *rl));
+            let list = self.b.reg(IrTy::Val);
+            self.b.emit(Inst::Range(list, va, vb, *rl));
+            return self.items_loop(line, var, list, body);
+        }
+        let (r, t) = self.expr(iter)?;
+        let v = self.boxed(r, t, line);
+        self.items_loop(line, var, v, body)
+    }
+
+    /// for x in list/text: go through a snapshot of the items by position.
+    fn items_loop(&mut self, line: usize, var: &str, value: Reg, body: &[Stmt]) -> LResult<()> {
+        let items = self.b.reg(IrTy::Val);
+        self.b.emit(Inst::Items(items, value, line));
+        let n = self.b.reg(IrTy::I64);
+        self.b.emit(Inst::Len(n, items));
+        let i = self.b.reg(IrTy::I64);
+        self.b.emit(Inst::ConstI(i, 0));
+        let (head, inner, step, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block(), self.b.new_block());
+        self.b.term(Term::Jmp(head));
+        self.b.switch(head);
+        let c = self.b.reg(IrTy::Bool);
+        self.b.emit(Inst::CmpI(c, "<", i, n));
+        self.b.term(Term::Br(c, inner, done));
+        self.b.switch(inner);
+        let iv = self.b.reg(IrTy::Val);
+        self.b.emit(Inst::Box(iv, i));
+        let x = self.b.reg(IrTy::Val);
+        self.b.emit(Inst::Index(x, items, iv, line));
+        self.b.scopes.push(HashMap::new());
+        let key = format!("{}:{}:{}", self.b.name, line, var);
+        self.b.scopes.last_mut().unwrap().insert(var.to_string(),
+            Slot { place: Place::Local(x), ty: IrTy::Val, declared: None, key });
+        self.b.loops.push((step, done));
+        let r = self.block(body);
+        self.b.loops.pop();
+        self.b.scopes.pop();
+        r?;
+        self.b.term(Term::Jmp(step));
+        self.b.switch(step);
+        let one = self.b.reg(IrTy::I64);
+        self.b.emit(Inst::ConstI(one, 1));
+        self.b.emit(Inst::BinI(i, "+", i, one, line));
+        self.b.term(Term::Jmp(head));
+        self.b.switch(done);
+        Ok(())
+    }
+
+    /// The declared type of a place: xs -> list<int>, xs[0] -> int.
+    fn declared_type(&self, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Name(_, n) => self.find(n).and_then(|s| s.declared),
+            Expr::Index(_, x, _) => {
+                let d = self.declared_type(x)?;
+                match split_type(&d) {
+                    ("list", args) if args.len() == 1 => Some(args[0].clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn place_text(e: &Expr) -> String {
+        match e {
+            Expr::Name(_, n) => n.clone(),
+            Expr::Index(_, x, _) => format!("{}[…]", Self::place_text(x)),
+            Expr::Field(_, x, f) => format!("{}.{}", Self::place_text(x), f),
+            _ => "it".into(),
+        }
+    }
+
+    fn assign(&mut self, line: usize, target: &Expr, value: &Expr) -> LResult<()> {
+        let (r, t) = self.expr(value)?;
+        let r = self.owned(r, t, value);
+        match target {
+            Expr::Name(_, name) => {
+                let Some(slot) = self.find(name) else { return unsupported("this assignment", line) };
+                let v = match &slot.declared {
+                    Some(d) => {
+                        let check = TypeCheck { typ: d.clone(), name: name.clone(), who: None };
+                        self.coerce(r, t, slot.ty, Some(check), line)
+                    }
+                    None if t == slot.ty => r,
+                    None => return Err(LErr::Restart(slot.key)),
+                };
+                self.write(&slot, v);
+            }
+            Expr::Index(_, obj, idx) => {
+                let (o, ot) = self.expr(obj)?;
+                let o = self.boxed(o, ot, line);
+                let (i, it) = self.expr(idx)?;
+                let i = self.boxed(i, it, line);
+                let v = self.boxed(r, t, line);
+                let item = self.declared_type(obj).and_then(|d| match split_type(&d) {
+                    ("list", args) if args.len() == 1 => Some((args[0].clone(), format!("'{}'", Self::place_text(obj)))),
+                    _ => None,
+                });
+                self.b.emit(Inst::SetIndex(o, i, v, item, line));
+            }
+            _ => return unsupported("changing a field", line),
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------- expressions
+    fn konst(&mut self, t: IrTy, f: impl FnOnce(Reg) -> Inst) -> (Reg, IrTy) {
+        let r = self.b.reg(t);
+        self.b.emit(f(r));
+        (r, t)
+    }
+
+    fn expr(&mut self, e: &Expr) -> LResult<(Reg, IrTy)> {
+        Ok(match e {
+            Expr::Int(line, s) => match s.replace('_', "").parse::<i64>() {
+                Ok(v) => self.konst(IrTy::I64, |r| Inst::ConstI(r, v)),
+                Err(_) => return unsupported("whole numbers this large", *line),
+            },
+            Expr::Float(_, f) => {
+                let f = *f;
+                self.konst(IrTy::F64, |r| Inst::ConstF(r, f))
+            }
+            Expr::Bool(_, b) => {
+                let b = *b;
+                self.konst(IrTy::Bool, |r| Inst::ConstB(r, b))
+            }
+            Expr::Str(_, s) => {
+                let v = Value::text(s);
+                self.konst(IrTy::Val, |r| Inst::ConstV(r, v))
+            }
+            Expr::None(_) => self.konst(IrTy::Val, |r| Inst::ConstV(r, Value::None)),
+            Expr::Name(line, n) => {
+                if let Some(slot) = self.find(n) {
+                    let r = self.read(&slot, *line);
+                    return Ok((r, slot.ty));
+                }
+                if self.top_names.contains(n) {
+                    // a global used by a function before the top level reaches it
+                    return unsupported("a function that uses a variable declared after it", *line);
+                }
+                if let Some(&f) = self.fn_index.get(n) {
+                    return Ok(self.konst(IrTy::Val, |r| Inst::FnRef(r, f)));
+                }
+                match n.as_str() {
+                    "π" | "pi" => self.konst(IrTy::F64, |r| Inst::ConstF(r, std::f64::consts::PI)),
+                    "τ" => self.konst(IrTy::F64, |r| Inst::ConstF(r, std::f64::consts::TAU)),
+                    "e" => self.konst(IrTy::F64, |r| Inst::ConstF(r, std::f64::consts::E)),
+                    "∞" => self.konst(IrTy::F64, |r| Inst::ConstF(r, f64::INFINITY)),
+                    _ => match BUILTINS.iter().find(|b| **b == n.as_str()) {
+                        Some(b) => self.konst(IrTy::Val, |r| Inst::ConstV(r, Value::Builtin(b))),
+                        None => return unsupported(&format!("the built-in '{}'", n), *line),
+                    },
+                }
+            }
+            Expr::List(line, items) => {
+                let mut regs = vec![];
+                for it in items {
+                    let (r, t) = self.expr(it)?;
+                    let r = self.owned(r, t, it);
+                    regs.push(self.boxed(r, t, *line));
+                }
+                self.konst(IrTy::Val, |d| Inst::MakeList(d, regs))
+            }
+            Expr::Range(line, a, b) => {
+                let (ra, ta) = self.expr(a)?;
+                let (rb, tb) = self.expr(b)?;
+                let (va, vb) = (self.boxed(ra, ta, *line), self.boxed(rb, tb, *line));
+                self.konst(IrTy::Val, |d| Inst::Range(d, va, vb, *line))
+            }
+            Expr::Index(line, x, i) => {
+                let (rx, tx) = self.expr(x)?;
+                let (ri, ti) = self.expr(i)?;
+                let (vx, vi) = (self.boxed(rx, tx, *line), self.boxed(ri, ti, *line));
+                self.konst(IrTy::Val, |d| Inst::Index(d, vx, vi, *line))
+            }
+            Expr::Unary(line, op, x) => {
+                let (r, t) = self.expr(x)?;
+                if op == "not" {
+                    let c = self.truthy(r, t, *line);
+                    return Ok(self.konst(IrTy::Bool, |d| Inst::Not(d, c)));
+                }
+                match t {
+                    IrTy::I64 => self.konst(IrTy::I64, |d| Inst::NegI(d, r, *line)),
+                    IrTy::F64 => self.konst(IrTy::F64, |d| Inst::NegF(d, r)),
+                    _ => {
+                        let v = self.boxed(r, t, *line);
+                        self.konst(IrTy::Val, |d| Inst::NegV(d, v, *line))
+                    }
+                }
+            }
+            Expr::Binary(line, op, a, b) => self.binary(*line, op, a, b)?,
+            Expr::Sum(line, var, iter, body) => self.sum(*line, var, iter, body)?,
+            Expr::Call(line, f, args, named) => self.call(*line, f, args, named)?,
+            Expr::Quantity(line, ..) | Expr::Convert(line, ..) => return unsupported("units", *line),
+            Expr::Map(line, _) => return unsupported("maps", *line),
+            Expr::Field(line, ..) => return unsupported("fields", *line),
+        })
+    }
+
+    fn binary(&mut self, line: usize, op: &str, a: &Expr, b: &Expr) -> LResult<(Reg, IrTy)> {
+        if op == "and" || op == "or" {
+            // short-circuit: the right side runs only when it decides the answer
+            let (ra, ta) = self.expr(a)?;
+            let ca = self.truthy(ra, ta, line);
+            let result = self.b.reg(IrTy::Bool);
+            self.b.emit(Inst::Copy(result, ca));
+            let (rhs, done) = (self.b.new_block(), self.b.new_block());
+            if op == "and" {
+                self.b.term(Term::Br(ca, rhs, done));
+            } else {
+                self.b.term(Term::Br(ca, done, rhs));
+            }
+            self.b.switch(rhs);
+            let (rb, tb) = self.expr(b)?;
+            let cb = self.truthy(rb, tb, line);
+            self.b.emit(Inst::Copy(result, cb));
+            self.b.term(Term::Jmp(done));
+            self.b.switch(done);
+            return Ok((result, IrTy::Bool));
+        }
+        let (ra, ta) = self.expr(a)?;
+        let (rb, tb) = self.expr(b)?;
+        let cmp = ["==", "!=", "<", "<=", ">", ">="].contains(&op);
+        let num = |t: IrTy| t == IrTy::I64 || t == IrTy::F64;
+        let sop: &'static str = match op {
+            "+" => "+", "-" => "-", "*" => "*", "/" => "/", "%" => "%", "^" => "^",
+            "==" => "==", "!=" => "!=", "<" => "<", "<=" => "<=", ">" => ">", ">=" => ">=",
+            _ => "",
+        };
+        if ta == IrTy::I64 && tb == IrTy::I64 && !sop.is_empty() {
+            if cmp {
+                return Ok(self.konst(IrTy::Bool, |d| Inst::CmpI(d, sop, ra, rb)));
+            }
+            if ["+", "-", "*", "%"].contains(&sop) {
+                return Ok(self.konst(IrTy::I64, |d| Inst::BinI(d, sop, ra, rb, line)));
+            }
+        } else if num(ta) && num(tb) && !sop.is_empty() {
+            let fa = self.coerce(ra, ta, IrTy::F64, None, line);
+            let fb = self.coerce(rb, tb, IrTy::F64, None, line);
+            if cmp {
+                return Ok(self.konst(IrTy::Bool, |d| Inst::CmpF(d, sop, fa, fb)));
+            }
+            return Ok(self.konst(IrTy::F64, |d| Inst::BinF(d, sop, fa, fb, line)));
+        } else if ta == IrTy::Bool && tb == IrTy::Bool && (sop == "==" || sop == "!=") {
+            return Ok(self.konst(IrTy::Bool, |d| Inst::CmpB(d, sop, ra, rb)));
+        }
+        let (va, vb) = (self.boxed(ra, ta, line), self.boxed(rb, tb, line));
+        let (r, _) = self.konst(IrTy::Val, |d| Inst::BinV(d, op.to_string(), va, vb, line));
+        if op == "==" || op == "!=" {
+            // always true or false
+            return Ok(self.konst(IrTy::Bool, |d| Inst::Unbox(d, r, None, line)));
+        }
+        Ok((r, IrTy::Val))
+    }
+
+    fn sum(&mut self, line: usize, var: &str, iter: &Expr, body: &Expr) -> LResult<(Reg, IrTy)> {
+        let (r, t) = self.expr(iter)?;
+        let v = self.boxed(r, t, line);
+        let items = self.b.reg(IrTy::Val);
+        self.b.emit(Inst::Items(items, v, line));
+        let total = self.b.reg(IrTy::Val);
+        self.b.emit(Inst::ConstV(total, Value::Int(0)));
+        let n = self.b.reg(IrTy::I64);
+        self.b.emit(Inst::Len(n, items));
+        let i = self.b.reg(IrTy::I64);
+        self.b.emit(Inst::ConstI(i, 0));
+        let (head, inner, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
+        self.b.term(Term::Jmp(head));
+        self.b.switch(head);
+        let c = self.b.reg(IrTy::Bool);
+        self.b.emit(Inst::CmpI(c, "<", i, n));
+        self.b.term(Term::Br(c, inner, done));
+        self.b.switch(inner);
+        let iv = self.b.reg(IrTy::Val);
+        self.b.emit(Inst::Box(iv, i));
+        let x = self.b.reg(IrTy::Val);
+        self.b.emit(Inst::Index(x, items, iv, line));
+        self.b.scopes.push(HashMap::new());
+        let key = format!("{}:{}:sum:{}", self.b.name, line, var);
+        self.b.scopes.last_mut().unwrap().insert(var.to_string(),
+            Slot { place: Place::Local(x), ty: IrTy::Val, declared: None, key });
+        let res = self.expr(body);
+        self.b.scopes.pop();
+        let (rb, tb) = res?;
+        let vb = self.boxed(rb, tb, line);
+        self.b.emit(Inst::BinV(total, "+".into(), total, vb, line));
+        let one = self.b.reg(IrTy::I64);
+        self.b.emit(Inst::ConstI(one, 1));
+        self.b.emit(Inst::BinI(i, "+", i, one, line));
+        self.b.term(Term::Jmp(head));
+        self.b.switch(done);
+        Ok((total, IrTy::Val))
+    }
+
+    fn call(&mut self, line: usize, f: &Expr, args: &[Expr], named: &[(String, Expr)]) -> LResult<(Reg, IrTy)> {
+        if let Expr::Name(_, n) = f {
+            let shadowed = self.find(n).is_some();
+            if !shadowed {
+                if let Some(&fi) = self.fn_index.get(n) {
+                    return self.call_fn(line, fi, args, named);
+                }
+                if n == "push" {
+                    return self.push(line, args);
+                }
+                if let Some(b) = BUILTINS.iter().find(|b| **b == n.as_str()) {
+                    if !named.is_empty() {
+                        return unsupported("named options for built-ins", line);
+                    }
+                    let mut regs = vec![];
+                    for a in args {
+                        let (r, t) = self.expr(a)?;
+                        regs.push(self.boxed(r, t, line));
+                    }
+                    let (r, _) = self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, b, regs, line));
+                    // results whose type never depends on the values
+                    let known = match (*b, args.len()) {
+                        ("len", 1) | ("floor", 1) | ("ceil", 1) | ("round", 1) => Some(IrTy::I64),
+                        ("sqrt" | "sin" | "cos" | "tan" | "log" | "exp" | "mean" | "norm", 1) => Some(IrTy::F64),
+                        _ => None,
+                    };
+                    return Ok(match known {
+                        Some(t) => self.konst(t, |d| Inst::Unbox(d, r, None, line)),
+                        None => (r, IrTy::Val),
+                    });
+                }
+                if !self.top_names.contains(n) {
+                    return unsupported(&format!("the built-in {}()", n), line);
+                }
+            }
+        }
+        if !named.is_empty() {
+            return unsupported("named values for this call", line);
+        }
+        let (rf, tf) = self.expr(f)?;
+        let vf = self.boxed(rf, tf, line);
+        let mut regs = vec![];
+        for a in args {
+            let (r, t) = self.expr(a)?;
+            let r = self.owned(r, t, a);
+            regs.push(self.boxed(r, t, line));
+        }
+        Ok(self.konst(IrTy::Val, |d| Inst::CallVal(d, vf, regs, line)))
+    }
+
+    fn call_fn(&mut self, line: usize, fi: usize, args: &[Expr], named: &[(String, Expr)]) -> LResult<(Reg, IrTy)> {
+        let mut vals = vec![];
+        for a in args {
+            let (r, t) = self.expr(a)?;
+            vals.push((self.owned(r, t, a), t));
+        }
+        let mut nvals = vec![];
+        for (k, a) in named {
+            let (r, t) = self.expr(a)?;
+            nvals.push((k.clone(), self.owned(r, t, a), t));
+        }
+        let sig = &self.sigs[fi - 1];
+        let (fname, params, ret_ty) = (sig.name.clone(), sig.params.clone(), sig.ret_ty);
+        // bind_named: named values fill the parameters after the positional ones
+        for (p, _, _) in params.iter().skip(args.len()) {
+            match nvals.iter().position(|(k, _, _)| k == p) {
+                Some(j) => {
+                    let (_, r, t) = nvals.remove(j);
+                    vals.push((r, t));
+                }
+                None => break,
+            }
+        }
+        if !nvals.is_empty() || vals.len() != params.len() {
+            return unsupported("this call (its values do not match the function)", line);
+        }
+        let mut regs = vec![];
+        for ((p, decl, pt), (r, t)) in params.iter().zip(vals) {
+            let check = decl.as_ref().map(|d| TypeCheck {
+                typ: d.clone(),
+                name: p.clone(),
+                who: Some(format!("'{}' in {}()", p, fname)),
+            });
+            regs.push(self.coerce(r, t, *pt, check, line));
+        }
+        Ok(self.konst(ret_ty, |d| Inst::Call(d, fi, regs, line)))
+    }
+
+    fn push(&mut self, line: usize, args: &[Expr]) -> LResult<(Reg, IrTy)> {
+        if args.len() != 2 {
+            return unsupported("this push()", line);
+        }
+        let (rl, tl) = self.expr(&args[0])?;
+        let l = self.boxed(rl, tl, line);
+        let (rv, tv) = self.expr(&args[1])?;
+        let rv = self.owned(rv, tv, &args[1]);
+        let v = self.boxed(rv, tv, line);
+        let item = self.declared_type(&args[0]).and_then(|d| match split_type(&d) {
+            ("list", a) if a.len() == 1 => Some((a[0].clone(), format!("'{}'", Self::place_text(&args[0])))),
+            _ => None,
+        });
+        self.b.emit(Inst::Push(l, v, item, line));
+        Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)))
+    }
+}
+
+fn sig_ret(s: &FnSig) -> Option<String> {
+    s.ret.clone()
+}
+
+impl Builder {
+    fn new(name: &str, ret: Option<String>, ret_ty: IrTy, is_main: bool) -> Self {
+        Builder {
+            name: name.to_string(),
+            regs: vec![],
+            blocks: vec![Block { insts: vec![], term: Term::Ret(None) }],
+            cur: 0,
+            scopes: vec![HashMap::new()],
+            loops: vec![],
+            ret,
+            ret_ty,
+            is_main,
+        }
+    }
+    fn reg(&mut self, t: IrTy) -> Reg {
+        self.regs.push(t);
+        self.regs.len() - 1
+    }
+    fn emit(&mut self, i: Inst) {
+        self.blocks[self.cur].insts.push(i);
+    }
+    fn new_block(&mut self) -> BlockId {
+        self.blocks.push(Block { insts: vec![], term: Term::Ret(None) });
+        self.blocks.len() - 1
+    }
+    fn switch(&mut self, b: BlockId) {
+        self.cur = b;
+    }
+    fn term(&mut self, t: Term) {
+        self.blocks[self.cur].term = t;
+    }
+    /// After a return, break or continue: code that follows cannot run.
+    fn start_dead(&mut self) {
+        let b = self.new_block();
+        self.cur = b;
+    }
+    fn finish(self, params: Vec<Reg>) -> Func {
+        Func { name: self.name, params, ret: self.ret_ty, regs: self.regs, blocks: self.blocks }
+    }
+}

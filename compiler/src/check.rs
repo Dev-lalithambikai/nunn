@@ -1233,7 +1233,7 @@ impl Checker {
         }
     }
 
-    fn binop(&mut self, op: &str, a: &Ty, b: &Ty, aexpr: &Expr, bexpr: &Expr, line: usize) -> Ty {
+    fn binop<'e>(&mut self, op: &str, a: &Ty, b: &Ty, aexpr: &'e Expr, bexpr: &'e Expr, line: usize) -> Ty {
         if op == "==" || op == "!=" {
             return Ty::Bool;
         }
@@ -1276,15 +1276,41 @@ impl Checker {
             op = "*";
         }
         if let (Ty::List(x), _) | (_, Ty::List(x)) = (a, b) {
-            // element by element; an empty list never fails, so stay quiet
+            // element by element. An empty list never fails, so stay quiet unless the
+            // list is written out with items; then the first pair shows what happens.
             let (ea, eb) = match (a, b) {
                 (Ty::List(p), Ty::List(q)) => ((**p).clone(), (**q).clone()),
                 (Ty::List(p), other) => ((**p).clone(), other.clone()),
                 (other, _) => (other.clone(), (**x).clone()),
             };
-            self.silent += 1;
-            let r = self.binop(op, &ea, &eb, aexpr, bexpr, line);
-            self.silent -= 1;
+            let items = |t: &Ty, e: &Expr| -> Option<usize> {
+                match (t, e) {
+                    (Ty::List(_), Expr::List(_, xs)) if !xs.is_empty() => Some(xs.len()),
+                    (Ty::List(_), _) => None,
+                    _ => Some(0),
+                }
+            };
+            let first = |e: &'e Expr| -> &'e Expr {
+                match e {
+                    Expr::List(_, xs) if !xs.is_empty() => &xs[0],
+                    other => other,
+                }
+            };
+            let certain = items(a, aexpr).is_some() && items(b, bexpr).is_some();
+            if certain && op == "+" {
+                if let (Some(n), Some(m)) = (items(a, aexpr), items(b, bexpr)) {
+                    if n > 0 && m > 0 && n != m {
+                        return self.err(GanitError::new(format!("cannot add vectors of length {} and {}", n, m), line));
+                    }
+                }
+            }
+            if !certain {
+                self.silent += 1;
+            }
+            let r = self.binop(op, &ea, &eb, first(aexpr), first(bexpr), line);
+            if !certain {
+                self.silent -= 1;
+            }
             return Ty::List(Box::new(r));
         }
         if op == "+" && (*a == Ty::Text || *b == Ty::Text) {

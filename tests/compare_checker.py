@@ -31,6 +31,22 @@ class Timeout(Exception):
 def _alarm(*_):
     raise Timeout()
 
+def interpret_full(src, path):
+    """Runs a program in this process; returns (what it printed, its error text)."""
+    out, err = io.StringIO(), io.StringIO()
+    signal.signal(signal.SIGALRM, _alarm)
+    signal.alarm(5)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            ganit.run_source(src, path=str(path))
+    except Timeout:
+        return out.getvalue(), "timeout\n"
+    except Exception as e:
+        return out.getvalue(), f"crash: {type(e).__name__}\n"
+    finally:
+        signal.alarm(0)
+    return out.getvalue(), err.getvalue()
+
 def interpret(src, path):
     """Runs a program in this process; returns its error text, or None if it ran."""
     err = io.StringIO()
