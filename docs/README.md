@@ -70,4 +70,12 @@ Key decisions so far:
     Decision: compiled whole numbers are 64-bit, and overflow is an error.
     Units, maps, records and modules compile too. Not compiled yet: tasks, tensors,
     media, stores.
+17. Native code, 26 Nov 2026: `ganitc build` emits x86-64 assembly (System V) and links it
+    with compiler/runtime/ganit_rt.c through the system C compiler, so no new Rust crates
+    and no assembler of our own yet. First version covers programs of whole numbers,
+    decimals and booleans (functions, loops, maths built-ins, printing); fib(27) runs
+    ~1200x faster than the interpreter. Whole-number `/` keeps the interpreter's rule
+    (whole when exact): with a declared `int` it compiles to a machine division plus a
+    check. Open question for the founder: an explicit whole-number division operator
+    (like `div`) would let more integer code compile without checks.
 

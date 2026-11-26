@@ -15,7 +15,7 @@ quantum machines.
 | `examples/` | Ganit programs (`.gn`) |
 | `aios/` | AIOS components, starting with the hardware planner |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
-| `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR and an IR machine, all checked against the interpreter |
+| `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR, an IR machine and a first x86-64 code generator, all checked against the interpreter |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it
@@ -35,6 +35,8 @@ python3 tests/compare_checker.py                 # the checker never raises a fa
 compiler/target/release/ganitc ir examples/hello.gn    # the program as Ganit IR (docs/ir.md)
 compiler/target/release/ganitc run examples/hello.gn   # compile to IR and run it
 python3 tests/compare_run.py                     # compiled programs print what interpreted ones print
+compiler/target/release/ganitc build tests/cases/native_numbers.gn -o numbers && ./numbers   # x86-64 machine code
+python3 tests/compare_native.py                  # native programs print what interpreted ones print
 ```
 
 ## A taste of Ganit

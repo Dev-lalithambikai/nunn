@@ -4,6 +4,7 @@
 //!   ganitc parse program.gn   check the syntax only
 //!   ganitc ir program.gn      print the program as Ganit IR
 //!   ganitc run program.gn     check, compile to IR and run it
+//!   ganitc build program.gn [-o out]   compile to an x86-64 program (needs a C compiler: cc)
 //!   ganitc ast program.gn     print the syntax tree
 //!   ganitc tokens program.gn  print the tokens
 
@@ -14,6 +15,7 @@ mod ir;
 mod lower;
 mod runtime;
 mod vm;
+mod x86;
 mod lexer;
 mod parser;
 mod similar;
@@ -24,8 +26,11 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 || !["check", "parse", "ir", "run", "ast", "tokens"].contains(&args[1].as_str()) {
-        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>");
+    let build_out = (args.len() == 5 && args[1] == "build" && args[3] == "-o").then(|| args[4].clone());
+    if !(args.len() == 3 || build_out.is_some())
+        || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens"].contains(&args[1].as_str())
+    {
+        eprintln!("usage: ganitc check|parse|ir|run|asm|ast|tokens <program.gn>\n       ganitc build <program.gn> [-o out]");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -47,6 +52,22 @@ fn main() -> ExitCode {
             }
         }),
         "parse" => parser::parse(&src).map(|_| println!("ok")),
+        "build" | "asm" => parser::parse(&src).and_then(|prog| {
+            let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
+            let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
+            check::check_program(&prog, root)?;
+            let module = lower::lower(&prog, root)?;
+            let asm = x86::generate(&module, &src)?;
+            if args[1] == "asm" {
+                print!("{}", asm);
+                return Ok(());
+            }
+            let out = build_out.clone().unwrap_or_else(|| {
+                let p = std::path::Path::new(&args[2]);
+                p.with_extension("").to_string_lossy().into_owned()
+            });
+            build(&asm, &out)
+        }),
         "ir" | "run" => parser::parse(&src).and_then(|prog| {
             let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
@@ -74,6 +95,28 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Assembles the program and links it with the runtime library (runtime/ganit_rt.c).
+fn build(asm: &str, out: &str) -> error::Result<()> {
+    let fail = |msg: String| error::GanitError::new(msg, 0);
+    let dir = std::env::temp_dir().join(format!("ganitc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| fail(format!("cannot make a work folder ({})", e)))?;
+    let (s, c) = (dir.join("program.s"), dir.join("ganit_rt.c"));
+    std::fs::write(&s, asm).map_err(|e| fail(format!("cannot write {} ({})", s.display(), e)))?;
+    std::fs::write(&c, include_str!("../runtime/ganit_rt.c")).map_err(|e| fail(format!("cannot write ({})", e)))?;
+    let status = std::process::Command::new("cc")
+        .args(["-O2", "-o", out])
+        .arg(&s)
+        .arg(&c)
+        .arg("-lm")
+        .status()
+        .map_err(|e| fail(format!("cannot run the C compiler 'cc' ({})", e)).hint("install gcc or clang"))?;
+    let _ = std::fs::remove_dir_all(&dir);
+    if !status.success() {
+        return Err(fail("assembling or linking the program failed".into()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -79,3 +79,24 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
 - Not yet compiled (the compiler says so and points to the interpreter): tasks,
   tensors, images, audio, stores, functions and records inside blocks, imports inside
   blocks, named options for built-ins.
+
+## Native code (x86-64), v0.1
+
+`ganitc build program.gn -o program` turns the IR into x86-64 assembly
+(`compiler/src/x86.rs`, System V calling convention: Linux and BSD) and links it with
+the small runtime library `compiler/runtime/ganit_rt.c` using the system C compiler
+(`cc`). `ganitc asm program.gn` prints the assembly.
+
+- First version: programs whose values are whole numbers, decimals and true/false,
+  printing them with text, functions calling each other, the maths built-ins (sqrt,
+  sin, cos, tan, exp, log, floor, ceil) and whole-number division (`n / 2` is whole
+  when exact; a declared `int` refuses a decimal, as in the interpreter). Anything
+  else is reported as not supported yet; `ganitc run` still runs it.
+- Every register lives in a stack slot; there is no register allocator or optimiser
+  yet. Even so, fib(27) takes 0.005 s native, 0.07 s on the IR machine and 6 s in the
+  interpreter.
+- Errors are the interpreter's, with the same lines and hints: overflow, division by
+  zero, the 10-million-pass loop guard, unending recursion (900 calls deep), a
+  function ending without its declared result.
+- `tests/compare_native.py` builds every program it can (and variants with mistakes)
+  and compares the native output with the interpreter's: 0 differences.

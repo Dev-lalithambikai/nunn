@@ -1,0 +1,3 @@
+4
+Error on line 2: 'h' should be int but got f64
+    2 | var h: int = n / 2
