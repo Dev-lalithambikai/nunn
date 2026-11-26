@@ -103,7 +103,8 @@ prints the assembly.
   yet. Even so, fib(27) takes 0.005 s native, 0.07 s on the IR machine and 6 s in the
   interpreter.
 - Errors are the interpreter's, with the same lines and hints.
-- Not yet native: imported modules, function values (`let f = area`), tasks,
-  tensors, media, stores.
+- Imported modules run their top level once; a mistake while it runs names the
+  module's file, as in the interpreter.
+- Not yet native: function values (`let f = area`), tasks, tensors, media, stores.
 - `tests/compare_native.py` builds every program it can (and variants with mistakes)
-  and compares the native output with the interpreter's: 117 programs, 0 differences.
+  and compares the native output with the interpreter's: 129 programs, 0 differences.

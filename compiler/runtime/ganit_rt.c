@@ -16,6 +16,10 @@ extern long gn_src_count;
 extern void gn_f0(void);           /* the program's top level */
 
 long gn_call_line;                 /* line of the call being made, for "ended without a result" */
+
+/* A module whose top level is running: mistakes name its file and show its lines. */
+struct gn_file { const char *name; const char **lines; long count; };
+const struct gn_file *gn_cur_file;
 long gn_depth;                     /* how deep the calls are */
 
 void gn_print_i64(long v) { printf("%ld", v); }
@@ -34,8 +38,10 @@ void gn_print_f64(double v) {
 }
 
 static void source_line(long line) {
-    if (line < 1 || line > gn_src_count) return;
-    const char *s = gn_src_lines[line - 1];
+    const char **lines = gn_cur_file ? gn_cur_file->lines : gn_src_lines;
+    long count = gn_cur_file ? gn_cur_file->count : gn_src_count;
+    if (line < 1 || line > count) return;
+    const char *s = lines[line - 1];
     while (*s == ' ' || *s == '\t' || *s == '\r') s++;
     size_t n = strlen(s);
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) n--;
@@ -45,7 +51,10 @@ static void source_line(long line) {
 /* A run-time mistake: the interpreter's message, the line, and a hint. */
 void gn_fail(long line, const char *msg, const char *hint) {
     fflush(stdout);
-    if (line > 0) {
+    if (line > 0 && gn_cur_file) {
+        fprintf(stderr, "Error in %s on line %ld: %s\n", gn_cur_file->name, line, msg);
+        source_line(line);
+    } else if (line > 0) {
         fprintf(stderr, "Error on line %ld: %s\n", line, msg);
         source_line(line);
     } else {

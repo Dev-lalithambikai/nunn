@@ -61,9 +61,6 @@ fn slot(r: Reg) -> String {
 }
 
 pub fn generate(m: &Module, src: &str) -> Result<String, GanitError> {
-    if m.funcs.iter().any(|f| f.file.is_some()) {
-        return Err(unsupported("imported modules".into()));
-    }
     let mut g = Gen { m, out: String::new(), strings: vec![], label: 0 };
     g.out.push_str("    .text\n");
     for (i, f) in m.funcs.iter().enumerate() {
@@ -73,6 +70,11 @@ pub fn generate(m: &Module, src: &str) -> Result<String, GanitError> {
     g.out.push_str("\n    .data\n    .p2align 3\n");
     for i in 0..m.globals.len() {
         let _ = writeln!(g.out, "gn_g{}: .quad 0\ngn_ginit{}: .quad 0", i, i);
+    }
+    for (i, f) in m.funcs.iter().enumerate() {
+        if f.file.is_some() {
+            let _ = writeln!(g.out, "gn_imported{}: .quad 0", i);
+        }
     }
     for (i, rec) in m.records.iter().enumerate() {
         let names: Vec<String> = rec.fields.iter().map(|(n, _, _)| g.string(n)).collect();
@@ -90,6 +92,23 @@ pub fn generate(m: &Module, src: &str) -> Result<String, GanitError> {
         let _ = writeln!(g.out, "    .quad gn_line{}", i);
     }
     let _ = writeln!(g.out, "    .globl gn_src_count\ngn_src_count: .quad {}", lines.len());
+    // each imported module's name and lines, for its mistakes
+    for (i, f) in m.funcs.iter().enumerate() {
+        let Some((name, text)) = &f.file else { continue };
+        if !m.funcs.iter().any(|g| g.blocks.iter().any(|b| b.insts.iter().any(|x| matches!(x, Inst::Import(k) if *k == i)))) {
+            continue;
+        }
+        let mlines: Vec<&str> = text.lines().collect();
+        for (j, l) in mlines.iter().enumerate() {
+            let _ = writeln!(g.out, "gn_m{}_line{}: .asciz \"{}\"", i, j, escape(l));
+        }
+        let _ = writeln!(g.out, "    .p2align 3\ngn_m{}_lines:", i);
+        for j in 0..mlines.len() {
+            let _ = writeln!(g.out, "    .quad gn_m{}_line{}", i, j);
+        }
+        let nm = g.string(name);
+        let _ = writeln!(g.out, "gn_file{}: .quad {}, gn_m{}_lines, {}", i, nm, i, mlines.len());
+    }
     for i in 0..g.strings.len() {
         let s = escape(&g.strings[i]);
         let _ = writeln!(g.out, "gn_str{}: .asciz \"{}\"", i, s);
@@ -875,6 +894,21 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("movq %rax, gn_g{}(%rip)", g));
                 }
                 self.emit(&format!("movq $1, gn_ginit{}(%rip)", g));
+            }
+            Import(init) => {
+                // run the module's top level once; its mistakes name its file
+                let done = self.next_label();
+                self.emit(&format!("cmpq $0, gn_imported{}(%rip)", init));
+                self.emit(&format!("jne {}", done));
+                self.emit(&format!("movq $1, gn_imported{}(%rip)", init));
+                self.emit("pushq gn_cur_file(%rip)");
+                self.emit("subq $8, %rsp");
+                self.emit(&format!("leaq gn_file{}(%rip), %rax", init));
+                self.emit("movq %rax, gn_cur_file(%rip)");
+                self.emit(&format!("call gn_f{}", init));
+                self.emit("addq $8, %rsp");
+                self.emit("popq gn_cur_file(%rip)");
+                self.here(&done);
             }
             LoopGuard(g, line) => {
                 self.emit(&format!("incq {}", slot(*g)));

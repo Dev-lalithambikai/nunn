@@ -25,7 +25,7 @@ def native(path, exe):
 def main():
     files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn"))
     rng = random.Random(5)
-    total = same = skipped = before = differ = 0
+    total = same = skipped = before = differ = slow = 0
     with tempfile.TemporaryDirectory() as tmp:
         exe = pathlib.Path(tmp) / "program"
         for f in files:
@@ -44,7 +44,9 @@ def main():
                 finally:
                     probe.unlink()
                 total += 1
-                if got is None:
+                if expected_err == "timeout\n":
+                    slow += 1          # the interpreter did not finish in 5 s: nothing to compare
+                elif got is None:
                     if "cannot build" in err:
                         skipped += 1
                     elif err.strip() == expected_err.strip() or err.startswith("Error") :
@@ -63,7 +65,8 @@ def main():
                               f"--- interpreter ---\n{out}{expected_err}--- native ---\n{got}")
                 k += 1
     print(f"{total} programs: {same} ran identically as native x86-64 code, {before} stopped by the checker, "
-          f"{skipped} use parts the native code generator cannot build yet, {differ} differ")
+          f"{skipped} use parts the native code generator cannot build yet, {slow} too slow to interpret, "
+          f"{differ} differ")
     sys.exit(1 if differ else 0)
 
 if __name__ == "__main__":

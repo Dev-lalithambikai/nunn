@@ -52,13 +52,7 @@ impl<'a> Vm<'a> {
         }
         let r = self.exec(func, &mut regs, line);
         self.depth -= 1;
-        r.map_err(|mut e| {
-            // a mistake inside an imported module names its file
-            if e.file.is_none() && e.line != 0 {
-                e.file = func.file.clone();
-            }
-            e
-        })
+        r
     }
 
     fn val(regs: &[R], r: Reg) -> Value {
@@ -252,7 +246,15 @@ impl<'a> Vm<'a> {
             Import(init) => {
                 if !self.imported[*init] {
                     self.imported[*init] = true;
-                    self.call(*init, vec![], 0)?;
+                    // a mistake while a module's top level runs names the module's file,
+                    // as the interpreter does (later calls into it report plain lines)
+                    let file = self.m.funcs[*init].file.clone();
+                    self.call(*init, vec![], 0).map_err(|mut e| {
+                        if e.file.is_none() && e.line != 0 {
+                            e.file = file;
+                        }
+                        e
+                    })?;
                 }
             }
             CheckType(s, c, line) => {
