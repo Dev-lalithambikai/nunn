@@ -160,7 +160,13 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     needs a quantity with those units. Lower-case type names are checked when the
     program is read, so `x: flaot` is an error even in a function that never runs.
     Leaving the type off still accepts anything.
-12. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
+12. **Stores** are searchable collections: `store(dim: 256)` makes an empty one and
+    `vectors("folder")` indexes every text, image and WAV file in a folder. `add(s, value,
+    details?, vector: t)` needs a `var` store, like `push`. `search(s, query, top: 5,
+    where: {...}, mode: "hybrid" | "meaning" | "keyword", vector: t)` returns a list of
+    maps with `id`, `score`, `type`, the details and `value`. Built-in functions take
+    named options like these; an unknown option is an error.
+13. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
    which is an error. Write `a < b and b < c`.
 
 ## 5. Open questions

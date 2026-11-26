@@ -86,6 +86,16 @@ let melody = tone(440 Hz, 500 ms) + silence(250 ms) + tone(660 Hz, 500 ms)
 write("melody.wav", melody)            // melody.duration is 1.25 s
 ```
 
+A built-in vector store searches text, images and audio by meaning:
+
+```
+let library = vectors("data/library")            // index every file in a folder
+search(library, "how to water the crop", top: 2)  // hybrid meaning + keyword search
+var media = store()
+add(media, tone(440 Hz, 500 ms), {"note": 440})
+search(media, tone(450 Hz, 500 ms), top: 1)       // search with a sound
+```
+
 Units cover length, mass, time, SI base units, volume, force, energy, power,
 pressure, frequency, charge, voltage and data sizes (B, KB, MB, GB, GiB...).
 

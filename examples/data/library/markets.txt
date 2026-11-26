@@ -1,0 +1,4 @@
+The Nifty 50 index tracks fifty large companies listed on the National Stock Exchange of India.
+TCS and Infosys are the largest IT services companies by market value.
+A stock's price to earnings ratio compares its share price with the profit it earns per share.
+Mutual funds pool money from many investors and buy a mix of shares and bonds.

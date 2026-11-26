@@ -1,0 +1,2 @@
+Error on line 3: search(): top: must be a whole number of results, 1 or more
+    3 | print(search(s, "x", top: 0))

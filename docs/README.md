@@ -26,3 +26,12 @@ Key decisions so far:
 11. Text, images and audio: PNG and WAV are read and written by Ganit's own code
     (zlib only), checked pixel for pixel against Pillow; Pillow is optional, for JPEG and
     other formats. Images and audio are immutable values; durations and rates carry units.
+12. Vector store: a built-in deterministic embedder (hashed words and letter-trigrams for
+    text, layout + colour for images, frequency bands for audio) so search works with no
+    model files; real models plug in via store(dim: n) and vector:. Vectors are kept as
+    8-bit (graph search) and f16 (re-check of the best). HNSW index with the diverse-
+    neighbour heuristic (recall@10 0.999 on 3000 clustered vectors), BM25 keywords with
+    filler words ignored, hybrid = reciprocal rank fusion, `where:` filters on details.
+    Text files are split into chunks that keep whole sentences. A store follows value
+    semantics like every other value. Spec syntax `store library = vectors(...)` became
+    `let library = vectors(...)`.

@@ -1,0 +1,3 @@
+Error on line 1: vectors(): folder not found: no_such_folder
+    1 | let v = vectors("no_such_folder")
+  Hint: paths start from the program's folder

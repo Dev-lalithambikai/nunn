@@ -1,0 +1,3 @@
+Error on line 2: 's' was declared with let, so it cannot change
+    2 | add(s, "text")
+  Hint: declare it with var s = ... if it should change

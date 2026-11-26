@@ -1,0 +1,2 @@
+Error on line 3: search() has no option 'limit'
+    3 | print(search(s, "x", limit: 3))

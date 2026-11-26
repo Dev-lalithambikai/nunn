@@ -15,11 +15,15 @@ from tensors import Tensor, TensorError
 try:
     import media as M
     from media import Image, Audio, MediaError
+    import vectors as VS
+    from vectors import Store
 except ImportError:           # numpy missing: text still works, images and audio do not
     M = None
     class Image: pass
     class Audio: pass
     class MediaError(Exception): pass
+    class Store: pass
+    VS = None
 from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, describe
 
 # ============================================================ errors
@@ -561,8 +565,8 @@ FRESH = {"list", "map", "range", "bin", "num", "str", "qty", "sum", "un", "conve
 
 def heap_size(v):
     """Bytes a value occupies, in the model the compiler will use."""
-    if isinstance(v, (Tensor, Image, Audio)): return v.nbytes + 64
-    nested = (list, str, dict, Record, Tensor, Image, Audio)
+    if isinstance(v, (Tensor, Image, Audio, Store)): return v.nbytes + 64
+    nested = (list, str, dict, Record, Tensor, Image, Audio, Store)
     if isinstance(v, dict):
         return 48 + 16 * len(v) + sum(heap_size(x) for kv in v.items() for x in kv if isinstance(x, nested))
     if isinstance(v, Record):
@@ -574,7 +578,7 @@ def heap_size(v):
     return 0
 
 def value_size(v):
-    if isinstance(v, (Tensor, Image, Audio)): return v.nbytes + 64
+    if isinstance(v, (Tensor, Image, Audio, Store)): return v.nbytes + 64
     if isinstance(v, (list, str, dict, Record)): return heap_size(v)
     if isinstance(v, Quantity): return 16
     if v is None: return 0
@@ -585,7 +589,7 @@ def copy_value(v):
     if isinstance(v, list): return [copy_value(x) for x in v]
     if isinstance(v, dict): return {k: copy_value(x) for k, x in v.items()}
     if isinstance(v, Record): return Record(v.rtype, {k: copy_value(x) for k, x in v.fields.items()})
-    if isinstance(v, Tensor): return v.copy()
+    if isinstance(v, (Tensor, Store)): return v.copy()
     return v
 
 def type_name(v):
@@ -599,6 +603,7 @@ def type_name(v):
     if isinstance(v, Tensor): return "tensor"
     if isinstance(v, Image): return "image"
     if isinstance(v, Audio): return "audio"
+    if isinstance(v, Store): return "store"
     if isinstance(v, Record): return v.rtype.name
     if isinstance(v, RecordType): return "record type"
     if isinstance(v, Module): return "module"
@@ -611,7 +616,7 @@ def show(v):
         return f"{show(v.amount())} {v.unit_text()}"
     if isinstance(v, Tensor):
         return T.show(v, show)
-    if isinstance(v, (Image, Audio)):
+    if isinstance(v, (Image, Audio, Store)):
         return v.describe()
     if v is True: return "true"
     if v is False: return "false"
@@ -629,15 +634,20 @@ def show_inner(v):
     return '"' + v.replace('"', '\\"') + '"' if isinstance(v, str) else show(v)
 
 def _builtin(fn, name):
-    def wrapped(line, *args):
+    def wrapped(line, *args, **kw):
         try:
-            return fn(*args)
+            return fn(*args, **kw)
         except GanitError:
             raise
         except UnitError as e:
             raise GanitError(f"{name}(): {e.msg}", line, e.hint)
         except (TensorError, MediaError) as e:
             raise GanitError(f"{name}(): {e.msg}", line, e.hint)
+        except TypeError as e:
+            m = re.search(r"unexpected keyword argument '(\w+)'", str(e))
+            if m:
+                raise GanitError(f"{name}() has no option '{m.group(1)}'", line)
+            raise GanitError(f"{name}() could not use those values ({e})", line)
         except (TypeError, ValueError) as e:
             raise GanitError(f"{name}() could not use those values ({e})", line)
     return wrapped
@@ -775,6 +785,34 @@ MEDIA_BUILTINS = {
 }
 BUILTINS.update(MEDIA_BUILTINS)
 
+def _need_store(fn):
+    def f(st, *a, **kw):
+        if not isinstance(st, Store):
+            raise TensorError(f"this needs a store, not a {type_name(st)}",
+                              "make one with store() or vectors(\"folder/\")")
+        return fn(st, *a, **kw)
+    return f
+
+def _embed(v, dim=256):
+    _need_media()
+    return Tensor(VS.embed(v, dim))
+
+def _get(st, i):
+    if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(st):
+        raise TensorError(f"no item {show(i)} in this store (it has {len(st)})")
+    return st.values[i]
+
+STORE_BUILTINS = {
+    "store": lambda dim=256: (_need_media(), VS.Store(dim))[1],
+    "vectors": lambda folder, words=64, piece=None, dim=256:
+        (_need_media(), VS.from_folder(M.ROOT, folder, words, piece, dim))[1],
+    "search": _need_store(lambda st, q, top=5, where=None, mode="hybrid", vector=None:
+                          st.search(q, top, where, mode, vector)),
+    "embed": _embed,
+    "get": _need_store(_get),
+}
+BUILTINS.update(STORE_BUILTINS)
+
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
 class Interpreter:
@@ -790,6 +828,7 @@ class Interpreter:
         base.vars["power_mode"], base.mut["power_mode"] = self.power_mode, False
         base.vars["push"], base.mut["push"] = "push", False  # handled in eval: they change their argument
         base.vars["remove"], base.mut["remove"] = "remove", False
+        base.vars["add"], base.mut["add"] = "add", False
         self.base = base
         self.modules = {}        # path -> Module, so each file runs once
         self.loading = []        # import chain, to catch circular imports
@@ -816,7 +855,7 @@ class Interpreter:
 
     def own(self, node, val, line):
         """Bind a value: copy it unless it is already brand-new (value semantics)."""
-        if node[0] in FRESH or not isinstance(val, (list, dict, Record, Tensor)):
+        if node[0] in FRESH or not isinstance(val, (list, dict, Record, Tensor, Store)):
             return val
         if val is self.last_fresh:  # just made by a built-in or a record constructor: nobody else has it
             self.last_fresh = None
@@ -1138,6 +1177,25 @@ class Interpreter:
                     raise GanitError(f"{show_inner(k)} is not in the map", line)
                 del m[k]
                 return None
+            if f == "add":
+                # add(store, value, details?, vector: t) changes its store, like push()
+                if not 2 <= len(e[3]) <= 3 or any(k != "vector" for k, _ in named):
+                    raise GanitError("add() takes a store, a value and optional details", line,
+                                     'e.g. add(docs, "some text", {"source": "notes.txt"})')
+                self.check_mutable(e[3][0], env, line, "add()")
+                st = self.eval(e[3][0], env)
+                if not isinstance(st, Store):
+                    raise GanitError(f"add() needs a store, not a {type_name(st)}", line,
+                                     "make one with: var docs = store()")
+                vals = [self.own(a, self.eval(a, env), line) for a in e[3][1:]]
+                vec = self.eval(named[0][1], env) if named else None
+                before = st.nbytes
+                try:
+                    i = st.add(*vals, vector=vec)
+                except MediaError as err:
+                    raise GanitError(f"add(): {err.msg}", line, err.hint)
+                self.alloc(st.nbytes - before, line)
+                return i
             if f == "push":
                 if len(e[3]) != 2:
                     raise GanitError("push() takes a list and a value", line, "e.g. push(items, 5)")
@@ -1159,14 +1217,14 @@ class Interpreter:
                 return self.construct(f, args, kw, line)
             if isinstance(f, Function):
                 args = self.bind_named(f, args, kw, line)
-            elif kw:
-                raise GanitError("this built-in function does not take named values", line)
+            elif kw and not callable(f):
+                raise GanitError("this does not take named values", line)
             if isinstance(f, Task):
                 return self.call_task(f, args, line)
             if isinstance(f, Function):
                 return self.call_function(f, args, line)
             if callable(f):
-                result = f(line, *args)
+                result = f(line, *args, **kw)
                 if not any(result is a for a in args):
                     self.last_fresh = result
                     if isinstance(result, (Tensor, Image, Audio)):
@@ -1211,6 +1269,10 @@ class Interpreter:
         return v
 
     def field_of(self, obj, name, line):
+        if isinstance(obj, Store):
+            if name == "dim": return obj.dim
+            if name == "count": return len(obj)
+            raise GanitError(f"a store has no field '{name}'", line, "fields: dim, count")
         if isinstance(obj, Image):
             fields = {"width": obj.width, "height": obj.height, "channels": obj.channels,
                       "mode": M.MODES.get(obj.channels)}

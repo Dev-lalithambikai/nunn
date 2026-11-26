@@ -1,0 +1,2 @@
+Error on line 2: add(): a store holds text, images, audio or vectors, not this value
+    2 | add(s, 42)

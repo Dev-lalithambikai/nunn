@@ -1,0 +1,3 @@
+Force equals mass times acceleration, so a heavier object needs more force to speed up.
+A pendulum's period depends on its length and on gravity, not on how heavy the bob is.
+Energy is measured in joules, and power is energy used per second, measured in watts.

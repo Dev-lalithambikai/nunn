@@ -1,0 +1,3 @@
+Error on line 5: task 'index_all' went over its memory budget (2.635 KB needed, 2 KB allowed)
+    5 | for i in 1..20 { add(s, "note number " + i) }
+  Hint: raise the budget, or process the data in smaller pieces
