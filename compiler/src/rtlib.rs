@@ -8,6 +8,7 @@ mod error;
 mod lexer;
 mod runtime;
 mod similar;
+mod store;
 mod media;
 mod tensor;
 mod wordchars;

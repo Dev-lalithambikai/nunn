@@ -124,9 +124,37 @@ fn decl_ir(t: &str, line: usize) -> LResult<IrTy> {
     }
 }
 
+/// Built-ins that can give back one of their own arguments (value(xs), max(a, b)),
+/// whose result must still be copied when it is bound.
+fn returns_argument(e: &Expr) -> bool {
+    matches!(e, Expr::Call(_, f, _, _) if matches!(&**f, Expr::Name(_, n) if ["value", "max", "min"].contains(&n.as_str())))
+}
+
 fn is_tensor_type(t: &str) -> bool {
     ["Tensor", "Matrix", "Vector"].contains(&split_type(t).0)
 }
+
+/// A built-in option's default.
+#[derive(Clone, Copy)]
+enum Opt {
+    Required,
+    None,
+    Int(i64),
+    Text(&'static str),
+}
+
+/// The built-ins that take named options: their parameters in order, with defaults.
+const OPTIONS: &[(&str, &[(&str, Opt)])] = &[
+    ("store", &[("dim", Opt::Int(256))]),
+    ("vectors", &[("folder", Opt::Required), ("words", Opt::Int(64)), ("piece", Opt::None), ("dim", Opt::Int(256))]),
+    ("search", &[("st", Opt::Required), ("q", Opt::Required), ("top", Opt::Int(5)), ("where", Opt::None),
+                 ("mode", Opt::Text("hybrid")), ("vector", Opt::None)]),
+    ("embed", &[("v", Opt::Required), ("dim", Opt::Int(256))]),
+    ("tone", &[("freq", Opt::Required), ("duration", Opt::Required), ("rate", Opt::Int(16000))]),
+    ("silence", &[("duration", Opt::Required), ("rate", Opt::Int(16000))]),
+    ("tensor", &[("v", Opt::Required), ("dtype", Opt::None)]),
+    ("round", &[("x", Opt::Required), ("n", Opt::Int(0))]),
+];
 
 /// Built-ins that make a new tensor, image or audio, which a running task's budget pays for.
 const TENSOR_MAKERS: &[&str] = &["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose",
@@ -456,6 +484,11 @@ impl Lowerer {
 
     fn owned(&mut self, r: Reg, t: IrTy, e: &Expr, line: usize) -> Reg {
         if t != IrTy::Val || fresh(e) {
+            return r;
+        }
+        if self.made_by_call(e) && !returns_argument(e) {
+            // a new value nobody else has: the interpreter does not copy it either (and
+            // a copied store would reseed its graph's random numbers)
             return r;
         }
         let d = self.b.reg(IrTy::Val);
@@ -1115,13 +1148,14 @@ impl Lowerer {
                 if n == "push" {
                     return self.push(line, args);
                 }
+                if n == "add" {
+                    return self.add_to_store(line, args, named);
+                }
                 if let Some(b) = BUILTINS.iter().find(|b| **b == n.as_str()) {
-                    if !named.is_empty() {
-                        return unsupported("named options for built-ins", line);
-                    }
                     let mut regs = vec![];
                     let mut numeric = true;
-                    for a in args {
+                    let all: Vec<&Expr> = args.iter().chain(named.iter().map(|(_, e)| e)).collect();
+                    for a in all {
                         let (r, t) = self.expr(a)?;
                         numeric &= t == IrTy::I64 || t == IrTy::F64;
                         if t == IrTy::Val && !fresh(a) && !self.made_by_call(a) {
@@ -1130,12 +1164,18 @@ impl Lowerer {
                         }
                         regs.push(self.boxed(r, t, line));
                     }
+                    if !named.is_empty() {
+                        // named options go to their places; the ones left out take their defaults
+                        let names: Vec<&str> = named.iter().map(|(k, _)| k.as_str()).collect();
+                        regs = self.bind_options(b, regs, args.len(), &names, line)?;
+                    }
+                    let nregs = regs.len();
                     let (r, _) = self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, b, regs, line));
                     if TENSOR_MAKERS.contains(b) {
                         self.charge(ChargeKind::Made(r), None, line);
                     }
                     // results whose type is sure (a quantity's square root is a quantity)
-                    let known = match (*b, args.len()) {
+                    let known = match (*b, nregs) {
                         ("len", 1) => Some(IrTy::I64),
                         ("floor" | "ceil" | "round", 1) if numeric => Some(IrTy::I64),
                         ("sqrt" | "sin" | "cos" | "tan" | "log" | "exp", 1) if numeric => Some(IrTy::F64),
@@ -1245,6 +1285,67 @@ impl Lowerer {
             regs.push(self.coerce(r, t, *pt, check, line));
         }
         Ok(self.konst(ret_ty, |d| Inst::Call(d, fi, regs, line)))
+    }
+
+    /// Puts a built-in's named options in their positions (Python's keyword binding),
+    /// filling the gaps before the last one given with the defaults.
+    fn bind_options(&mut self, name: &str, regs: Vec<Reg>, npos: usize, names: &[&str], line: usize)
+                    -> LResult<Vec<Reg>> {
+        let Some((_, params)) = OPTIONS.iter().find(|(n, _)| *n == name) else {
+            return unsupported(&format!("named options for {}()", name), line);
+        };
+        let mut slots: Vec<Option<Reg>> = vec![None; params.len().max(npos)];
+        for (i, r) in regs.iter().take(npos).enumerate() {
+            slots[i] = Some(*r);
+        }
+        for (k, r) in names.iter().zip(regs.iter().skip(npos)) {
+            match params.iter().position(|(p, _)| p == k) {
+                Some(i) if slots[i].is_none() => slots[i] = Some(*r),
+                _ => return unsupported(&format!("the option '{}' for {}()", k, name), line),
+            }
+        }
+        let last = slots.iter().rposition(|s| s.is_some()).unwrap_or(0);
+        let mut out = vec![];
+        for (i, s) in slots.into_iter().take(last + 1).enumerate() {
+            out.push(match s {
+                Some(r) => r,
+                None => {
+                    let v = match params.get(i).map(|(_, d)| *d) {
+                        Some(Opt::Int(n)) => Value::Int(n),
+                        Some(Opt::Text(t)) => Value::text(t),
+                        Some(Opt::None) => Value::None,
+                        _ => return unsupported(&format!("this call to {}()", name), line),
+                    };
+                    self.konst(IrTy::Val, |d| Inst::ConstV(d, v)).0
+                }
+            });
+        }
+        Ok(out)
+    }
+
+    /// add(store, value, details?, vector: t): changes the store in place, like push().
+    fn add_to_store(&mut self, line: usize, args: &[Expr], named: &[(String, Expr)]) -> LResult<(Reg, IrTy)> {
+        if !(2..=3).contains(&args.len()) || named.iter().any(|(k, _)| k != "vector") || named.len() > 1 {
+            return unsupported("this add()", line);
+        }
+        let (rs, ts) = self.expr(&args[0])?;
+        let mut regs = vec![self.boxed(rs, ts, line)];
+        for a in &args[1..] {
+            let (r, t) = self.expr(a)?;
+            let r = self.owned(r, t, a, line);
+            regs.push(self.boxed(r, t, line));
+        }
+        if regs.len() == 2 {
+            regs.push(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)).0);
+        }
+        match named.first() {
+            Some((_, e)) => {
+                let (r, t) = self.expr(e)?;
+                regs.push(self.boxed(r, t, line));
+            }
+            None => regs.push(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)).0),
+        }
+        Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "add", regs, line)))
     }
 
     fn push(&mut self, line: usize, args: &[Expr]) -> LResult<(Reg, IrTy)> {

@@ -42,6 +42,7 @@ compiler/target/release/ganitc build tests/cases/native_numbers.gn -o numbers &&
 python3 tests/compare_native.py                  # native programs print what interpreted ones print
 python3 tests/compare_tensors.py                 # random tensor programs: compiled = interpreted
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
+python3 tests/compare_stores.py                  # random vector-store programs: same results
 ```
 
 ## A taste of Ganit

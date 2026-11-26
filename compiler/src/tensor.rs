@@ -124,6 +124,11 @@ pub fn pairwise_sum(a: &[f64]) -> f64 {
     pairwise(a, false)
 }
 
+/// numpy's pairwise sum of f32 values, added in f32.
+pub fn pairwise_f32(a: &[f64]) -> f32 {
+    pairwise(a, true) as f32
+}
+
 /// A float rounded to a float type.
 fn round_f(dt: DType, x: f64) -> f64 {
     match dt {

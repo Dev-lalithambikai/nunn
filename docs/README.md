@@ -124,3 +124,7 @@ Key decisions so far:
     "दुनिया" and "தமிழ்" are one token each instead of being split at their vowel signs;
     gray() adds r·0.299 + g·0.587 + b·0.114 in f32 in that order (no BLAS), the same on
     every machine; crop() and resize() say plainly when they are not given whole pixels.
+23. Vector stores compiled (27 Nov 2026), native too: every program in the repository now
+    compiles to Ganit IR and to x86-64 with output identical to the interpreter's.
+    tests/compare_stores.py checks random store programs (text in several scripts, vectors,
+    tones, images, copies, every search mode and filter), including graph sizes.

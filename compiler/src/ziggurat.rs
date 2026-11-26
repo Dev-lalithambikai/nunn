@@ -11,7 +11,7 @@ const NOR_R: f64 = 3.6541528853610088;
 const NOR_INV_R: f64 = 0.27366123732975828;
 
 pub struct Pcg64 {
-    state: u128,
+    pub state: u128,
     inc: u128,
 }
 
@@ -83,6 +83,13 @@ impl Pcg64 {
         g.step();
         g
     }
+    /// A generator from a saved state (state, increment).
+    pub fn from_parts(state: u128, inc: u128) -> Pcg64 {
+        Pcg64 { state, inc }
+    }
+    pub fn inc(&self) -> u128 {
+        self.inc
+    }
     fn step(&mut self) {
         self.state = self.state.wrapping_mul(MULT).wrapping_add(self.inc);
     }
@@ -92,7 +99,8 @@ impl Pcg64 {
         let lo = self.state as u64;
         (hi ^ lo).rotate_right((hi >> 58) as u32)
     }
-    fn next_double(&mut self) -> f64 {
+    /// rng.random(): a double in [0, 1).
+    pub fn next_double(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 * (1.0 / 9007199254740992.0)
     }
     /// One standard normal value (random_standard_normal).

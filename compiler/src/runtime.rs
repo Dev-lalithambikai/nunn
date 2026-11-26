@@ -39,6 +39,8 @@ pub enum Value {
     /// Images and audio never change, so they are shared freely.
     Image(Rc<crate::media::Image>),
     Audio(Rc<crate::media::Audio>),
+    /// A vector store changes in place with add(), and is copied on binding.
+    Store(Rc<RefCell<crate::store::Store>>),
 }
 
 /// A record value: its type's number and name, and its fields in order.
@@ -84,6 +86,7 @@ impl Value {
             Value::Tensor(_) => "tensor",
             Value::Image(_) => "image",
             Value::Audio(_) => "audio",
+            Value::Store(_) => "store",
         }
         .to_string()
     }
@@ -112,6 +115,7 @@ impl Value {
                 fields: RefCell::new(r.fields.borrow().iter().map(|(k, v)| (k.clone(), v.owned())).collect()),
             })),
             Value::Tensor(t) => Value::Tensor(Rc::new(RefCell::new(t.borrow().copy()))),
+            Value::Store(st) => Value::Store(Rc::new(RefCell::new(st.borrow().copy()))),
             v => v.clone(),
         }
     }
@@ -158,6 +162,7 @@ impl PartialEq for Value {
             (Tensor(a), Tensor(b)) => crate::tensor::equal(&a.borrow(), &b.borrow()),
             (Image(a), Image(b)) => a == b,
             (Audio(a), Audio(b)) => b.equal(a),
+            (Store(a), Store(b)) => a.borrow().equal(&b.borrow()),
             (Qty(a), Qty(b)) => {
                 a.dims == b.dims
                     && (a.value - b.value).abs() <= (1e-12 * a.value.abs().max(b.value.abs())).max(1e-300)
@@ -223,6 +228,7 @@ pub fn show(v: &Value) -> String {
         Value::Tensor(t) => crate::tensor::show_tensor(&t.borrow()),
         Value::Image(i) => i.describe(),
         Value::Audio(a) => a.describe(),
+        Value::Store(st) => st.borrow().describe(),
     }
 }
 
@@ -259,7 +265,7 @@ fn missing_key(m: &[(Value, Value)], k: &Value, line: usize) -> GanitError {
 pub fn heap_size(v: &Value) -> usize {
     let nested = |x: &Value| {
         matches!(x, Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_) | Value::Image(_)
-                 | Value::Audio(_))
+                 | Value::Audio(_) | Value::Store(_))
     };
     match v {
         Value::Map(m) => {
@@ -279,6 +285,7 @@ pub fn heap_size(v: &Value) -> usize {
         Value::Tensor(t) => t.borrow().nbytes() + 64,
         Value::Image(i) => i.nbytes() + 64,
         Value::Audio(a) => a.nbytes() + 64,
+        Value::Store(st) => st.borrow().nbytes() + 64,
         _ => 0,
     }
 }
@@ -286,7 +293,7 @@ pub fn heap_size(v: &Value) -> usize {
 pub fn value_size(v: &Value) -> usize {
     match v {
         Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_) | Value::Image(_)
-        | Value::Audio(_) => heap_size(v),
+        | Value::Audio(_) | Value::Store(_) => heap_size(v),
         Value::Qty(_) => 16,
         Value::None => 0,
         _ => 8,
@@ -298,6 +305,7 @@ pub fn field(v: &Value, name: &str, line: usize) -> RtResult<Value> {
     match v {
         Value::Tensor(t) => crate::tensor::field(&t.borrow(), name).map_err(|e| terr(e, line)),
         Value::Image(_) | Value::Audio(_) => crate::media::field(v, name).unwrap().map_err(|e| terr(e, line)),
+        Value::Store(st) => crate::store::field(&st.borrow(), name).map_err(|e| terr(e, line)),
         Value::Rec(r) => {
             let f = r.fields.borrow();
             if let Some((_, x)) = f.iter().find(|(k, _)| &**k == name) {
@@ -863,8 +871,74 @@ pub const BUILTINS: &[&str] = &[
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
     "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
-    "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens",
+    "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
+    "get", "add",
 ];
+
+/// Built-ins on vector stores; None when `name` is not one of them.
+fn store_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
+    use crate::store as S;
+    let fail = |e: S::SErr| terr((format!("{}(): {}", name, e.0), e.1), line);
+    let bad = || err(format!("{}() could not use those values", name), line);
+    let arg = |i: usize, d: Value| args.get(i).cloned().unwrap_or(d);
+    let need = |v: &Value| -> RtResult<Rc<RefCell<S::Store>>> {
+        match v {
+            Value::Store(st) => Ok(st.clone()),
+            other => Err(fail((format!("this needs a store, not a {}", other.type_name()),
+                               Some("make one with store() or vectors(\"folder/\")".into())))),
+        }
+    };
+    Ok(Some(match name {
+        "store" if args.len() <= 1 => {
+            Value::Store(Rc::new(RefCell::new(S::Store::new(&arg(0, Value::Int(256))).map_err(fail)?)))
+        }
+        "vectors" if (1..=4).contains(&args.len()) => {
+            let root = ROOT.lock().unwrap().clone();
+            let root = std::path::PathBuf::from(if root.is_empty() { "." } else { &root });
+            let st = S::from_folder(&root, &args[0], &arg(1, Value::Int(64)), &arg(2, Value::None),
+                                    &arg(3, Value::Int(256))).map_err(fail)?;
+            Value::Store(Rc::new(RefCell::new(st)))
+        }
+        "search" if (2..=6).contains(&args.len()) => {
+            let st = need(&args[0])?;
+            let st = st.borrow();
+            st.search(&args[1], &arg(2, Value::Int(5)), &arg(3, Value::None), &arg(4, Value::text("hybrid")),
+                      &arg(5, Value::None)).map_err(fail)?
+        }
+        "embed" if (1..=2).contains(&args.len()) => {
+            let dim = match arg(1, Value::Int(256)) {
+                Value::Int(d) if d >= 0 => d as usize,
+                _ => return Err(bad()),
+            };
+            let x = S::embed(&args[0], dim).map_err(fail)?;
+            crate::tensor::wrap(crate::tensor::Tensor::from_floats(crate::tensor::DType::F32, vec![x.len()],
+                                                                   x.iter().map(|v| *v as f64).collect()))
+        }
+        "get" if args.len() == 2 => {
+            let st = need(&args[0])?;
+            let v = st.borrow().get(&args[1]).map_err(fail)?;
+            v
+        }
+        "add" if args.len() == 4 => {
+            let Value::Store(st) = &args[0] else {
+                return Err(err(format!("add() needs a store, not a {}", args[0].type_name()), line)
+                    .hint("make one with: var docs = store()"));
+            };
+            let before = st.borrow().nbytes();
+            let i = st.borrow_mut().add(&args[1], &args[2], &args[3]).map_err(fail)?;
+            let after = st.borrow().nbytes();
+            charge(after.saturating_sub(before), line)?;
+            Value::Int(i as i64)
+        }
+        "store" | "vectors" | "search" | "embed" | "get" | "add" => return Err(bad()),
+        "len" if matches!(args, [Value::Store(_)]) => {
+            let Value::Store(st) = &args[0] else { unreachable!() };
+            let n = st.borrow().len();
+            Value::Int(n as i64)
+        }
+        _ => return Ok(None),
+    }))
+}
 
 /// Built-ins on tensors; None when the call is not about tensors.
 fn tensor_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
@@ -972,6 +1046,9 @@ fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
 
 pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -> RtResult<Value> {
     if let Some(v) = tensor_builtin(name, args, line)? {
+        return Ok(v);
+    }
+    if let Some(v) = store_builtin(name, args, line)? {
         return Ok(v);
     }
     if let Some(r) = crate::media::builtin(name, args) {
@@ -1271,6 +1348,7 @@ fn py_type(v: &Value) -> &'static str {
         Value::Tensor(_) => "Tensor",
         Value::Image(_) => "Image",
         Value::Audio(_) => "Audio",
+        Value::Store(_) => "Store",
     }
 }
 
@@ -1413,7 +1491,7 @@ pub fn charge(n: usize, line: usize) -> RtResult<()> {
 pub fn charge_size(kind: u8, v: &Value) -> usize {
     match (kind, v) {
         // a copy made when binding (own): only lists, maps and records are copied
-        (CHARGE_OWNED, Value::List(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_)) => heap_size(v),
+        (CHARGE_OWNED, Value::List(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_) | Value::Store(_)) => heap_size(v),
         (CHARGE_RESULT | CHARGE_MADE, Value::Tensor(t)) => t.borrow().nbytes(),
         (CHARGE_MADE, Value::Image(i)) => i.nbytes(),
         (CHARGE_MADE, Value::Audio(a)) => a.nbytes(),

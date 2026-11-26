@@ -19,6 +19,7 @@ mod x86;
 mod lexer;
 mod parser;
 mod similar;
+mod store;
 mod media;
 mod tensor;
 mod wordchars;

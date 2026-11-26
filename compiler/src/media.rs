@@ -640,7 +640,7 @@ fn image_from(t: &Value) -> MRes<Value> {
     Ok(image(shape[1], shape[0], c, px))
 }
 
-fn gray(i: &Image) -> Value {
+pub fn gray(i: &Image) -> Value {
     let n = i.w * i.h;
     let px = (0..n).map(|k| {
         let p = &i.px[k * i.c..(k + 1) * i.c];
@@ -654,7 +654,7 @@ fn gray(i: &Image) -> Value {
     image(i.w, i.h, 1, px)
 }
 
-fn resize(i: &Image, w: &Value, h: &Value) -> MRes<Value> {
+pub fn resize(i: &Image, w: &Value, h: &Value) -> MRes<Value> {
     let (Some(w), Some(h)) = (whole(w), whole(h)) else {
         return merr_h("the width and height must be whole pixels", "e.g. resize(img, 64, 64)");
     };
@@ -781,7 +781,7 @@ fn volume(a: &Audio, f: &Value) -> MRes<Value> {
     Ok(audio(a.channels, a.rate, a.s.iter().map(|x| (x * f).clamp(-1.0, 1.0)).collect()))
 }
 
-fn chunks(v: &Value, size: &Value) -> MRes<Value> {
+pub fn chunks(v: &Value, size: &Value) -> MRes<Value> {
     match v {
         Value::Text(t) => {
             let Some(n) = whole(size).filter(|n| *n > 0) else {

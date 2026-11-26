@@ -97,8 +97,16 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
   decompressor; written as stored deflate blocks, which every PNG reader accepts), PPM/PGM
   and WAV, and every image, audio and text built-in, with the interpreter's arithmetic and
   messages. JPEG and other formats still need the interpreter with Pillow.
-- Not yet compiled (the compiler says so and points to the interpreter): images, audio, stores, functions and records inside blocks, imports inside
-  blocks, named options for built-ins.
+- Vector stores compile (`compiler/src/store.rs`): the built-in embedders, 8-bit and f16
+  storage, the HNSW graph (with Python's heapq order and numpy's generator, so the graph
+  is link for link the interpreter's), BM25, hybrid ranking, filters and `vectors()`
+  folders. Named options for built-ins (`search(s, q, top: 2, mode: "keyword")`) are
+  put in their places when compiling, with the defaults filled in.
+- A built-in's new result is bound without a copy, as in the interpreter (except
+  value/max/min, which can give back an argument).
+- Not yet compiled (the compiler says so and points to the interpreter): functions and
+  records inside blocks, imports inside blocks, a task used as a value. Every program in
+  examples/ and tests/cases/ compiles.
 
 ## Native code (x86-64), v0.2
 
@@ -135,6 +143,8 @@ prints the assembly.
   `gn_v_callval` checks the number and declared types of the values (the
   interpreter's messages) and calls it, or calls the built-in.
 - Tensors are native too (the same runtime behind the C interface).
-- Not yet native: vector stores.
-- `tests/compare_native.py` builds every program it can (and variants with mistakes)
-  and compares the native output with the interpreter's: 129 programs, 0 differences.
+- Everything the IR compiles is native too.
+- `tests/compare_native.py` builds every program (and variants with mistakes) and
+  compares the native output with the interpreter's: 713 programs, 0 differences.
+  tests/compare_tensors.py, compare_tasks.py and compare_stores.py do the same for
+  random programs (add --native).
