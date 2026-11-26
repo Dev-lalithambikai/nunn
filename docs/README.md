@@ -90,3 +90,12 @@ Key decisions so far:
     the text built-ins (split, lines, replace, find, trim); paths start from the
     program's folder, as in the interpreter.
 
+19. Tasks compiled, 27 Nov 2026: `ganitc run` and `ganitc build` now compile tasks with their
+    memory, latency and power contracts. The interpreter's memory model (what each list,
+    map, record, copy and joined text costs, and when a copy is made) is reproduced
+    exactly with IR `charge` instructions, emitted only in programs that have tasks, so
+    plain programs pay nothing. Checked by tests/cases/task_memory.gn and a random-program
+    comparison of interpreter, IR machine and native code (memory_used() after every
+    step). Known corner the compiler does not copy: when a function returns a built-in's
+    result unchanged, the interpreter skips the copy on binding; the compiler counts it.
+    Also fixed: `round(x, true)` (Python treats true as 1 digit) in the compiled runtime.

@@ -131,6 +131,41 @@ pub enum Inst {
     LoopGuard(Reg, usize),
     /// dst = src to a unit (dimensions, label, scale)
     Convert(Reg, Reg, crate::types::Dims, String, f64, usize),
+    /// counts an allocation against the running tasks' memory budgets; only emitted
+    /// when the program has tasks. With a condition, only when that bool is true.
+    Charge(ChargeKind, Option<Reg>, usize),
+    /// dst = obj is a map that does not have key yet (setting it will grow the map)
+    NewKey(Reg, Reg, Reg),
+    /// opens a task's memory region: name, memory budget and latency limit (each a
+    /// val with its contract's line), power mode
+    TaskEnter(String, Option<(Reg, usize)>, Option<(Reg, usize)>, Option<&'static str>),
+    /// closes the innermost region; checks the latency limit against the call line
+    TaskLeave,
+}
+
+/// What an allocation costs, in the interpreter's memory model.
+#[derive(Debug, Clone, Copy)]
+pub enum ChargeKind {
+    /// a fixed number of bytes (a list or map literal, a record, a push)
+    Fixed(usize),
+    /// a copy made by `own`: the size of the list, map or record
+    Owned(Reg),
+    /// a new list (range)
+    List(Reg),
+    /// the result of an operator, when it is a list or text
+    Result(Reg),
+    /// the list a..b would be (two i64 registers), for loops that never build it
+    Span(Reg, Reg),
+}
+
+impl ChargeKind {
+    pub fn reg(&self) -> Option<Reg> {
+        match self {
+            ChargeKind::Fixed(_) => None,
+            ChargeKind::Owned(r) | ChargeKind::List(r) | ChargeKind::Result(r) => Some(*r),
+            ChargeKind::Span(..) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +264,31 @@ impl fmt::Display for Inst {
             SetField(o, name, v, _) => write!(f, "setfield {}.{} = {}", r(o), name, r(v)),
             Import(init) => write!(f, "import #{}", init),
             Convert(d, s, _, label, _, _) => write!(f, "{} = to {} {}", r(d), r(s), label),
+            Charge(k, c, _) => {
+                let what = match k {
+                    ChargeKind::Fixed(n) => format!("{}", n),
+                    ChargeKind::Owned(x) => format!("owned {}", r(x)),
+                    ChargeKind::List(x) => format!("list {}", r(x)),
+                    ChargeKind::Result(x) => format!("result {}", r(x)),
+                    ChargeKind::Span(a, b) => format!("range {}, {}", r(a), r(b)),
+                };
+                write!(f, "charge {}{}", what, c.map(|c| format!(" if {}", r(&c))).unwrap_or_default())
+            }
+            NewKey(d, m, k) => write!(f, "{} = newkey {}, {}", r(d), r(m), r(k)),
+            TaskEnter(name, b, l, p) => {
+                let mut parts = vec![];
+                if let Some((x, _)) = b {
+                    parts.push(format!("memory {}", r(x)));
+                }
+                if let Some((x, _)) = l {
+                    parts.push(format!("latency {}", r(x)));
+                }
+                if let Some(p) = p {
+                    parts.push(format!("power {}", p));
+                }
+                write!(f, "task.enter {}{}{}", name, if parts.is_empty() { "" } else { " " }, parts.join(", "))
+            }
+            TaskLeave => write!(f, "task.leave"),
         }
     }
 }

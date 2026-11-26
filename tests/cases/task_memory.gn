@@ -1,0 +1,43 @@
+// Tasks compiled to Ganit IR and native code keep the interpreter's memory
+// accounting exactly: every list, map, record, copy and joined text counts.
+record Point { x: int, y: int = 2 }
+
+fn grown(xs: list) -> list {
+    var c = xs          // a copy: counted inside whichever task calls this
+    push(c, 9)
+    return c
+}
+
+task inner(k: int) -> int
+    memory <= 500 B
+{
+    let a = 1..k        // 24 + 8 bytes per item
+    print("inner:", memory_used())
+    return len(a)
+}
+
+task work(xs: list, n: int) -> int
+    memory <= 4 KB
+    latency < 10 s
+    power eco
+{
+    var total = 0
+    for i in 1..n { total = total + i }      // the range counts even though it is never built
+    print("after loop:", memory_used())
+    let copy = xs                            // a real copy
+    var m = {"a": 1}
+    m["b"] = 2                               // a new key grows the map
+    m["a"] = 3                               // an old key does not
+    var ys = [1, 2, 3]
+    push(ys, 4)
+    let s = "ab" + "cd"
+    let p = Point(x: 1)
+    let g = grown(ys)
+    print(len(copy), power_mode(), memory_used())
+    print("nested:", inner(5))
+    print("after inner:", memory_used())
+    return total
+}
+
+print(work([1, 2, 3], 10))
+print(power_mode(), memory_used())           // outside any task

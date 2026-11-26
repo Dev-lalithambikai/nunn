@@ -326,3 +326,44 @@ pub unsafe extern "C" fn gn_v_field_type(o: V, name: *const c_char) -> *const c_
 pub unsafe extern "C" fn gn_v_set_root(path: *const c_char) {
     runtime::set_root(text(path));
 }
+
+// ------------------------------------------------------------------ tasks
+/// Counts an allocation against the running tasks (kind: runtime::CHARGE_*, or 0
+/// for a fixed `n` bytes).
+#[no_mangle]
+pub unsafe extern "C" fn gn_charge(kind: i64, v: V, n: i64, line: i64) {
+    let size = if kind == 0 { n as usize } else { runtime::charge_size(kind as u8, get(v)) };
+    ok(runtime::charge(size, line as usize));
+}
+#[no_mangle]
+pub extern "C" fn gn_charge_span(a: i64, b: i64, line: i64) {
+    ok(runtime::charge(runtime::span_size(a, b), line as usize));
+}
+/// 1 when `m` is a map without the key `k` (setting it will grow the map).
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_newkey(m: V, k: V) -> i64 {
+    match get(m) {
+        Value::Map(e) => {
+            let key = get(k);
+            (!e.borrow().iter().any(|(x, _)| x == key)) as i64
+        }
+        _ => 0,
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_task_enter(name: *const c_char, budget: V, bline: i64, latency: V, lline: i64,
+                                       power: *const c_char) {
+    let b = (!budget.is_null()).then(|| (get(budget), bline as usize));
+    let l = (!latency.is_null()).then(|| (get(latency), lline as usize));
+    let p = match text(power) {
+        "eco" => Some("eco"),
+        "max" => Some("max"),
+        "balanced" => Some("balanced"),
+        _ => None,
+    };
+    ok(runtime::task_enter(text(name), b, l, p));
+}
+#[no_mangle]
+pub extern "C" fn gn_task_leave(line: i64) {
+    ok(runtime::task_leave(line as usize));
+}

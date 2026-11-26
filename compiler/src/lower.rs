@@ -66,6 +66,8 @@ struct Builder {
     ret: Option<String>,
     ret_ty: IrTy,
     is_main: bool,
+    /// a task's body: every return closes its memory region first
+    in_task: bool,
 }
 
 /// The names one file defines at its top level.
@@ -95,6 +97,10 @@ struct Lowerer {
     module_paths: HashMap<std::path::PathBuf, (usize, usize)>,
     root: std::path::PathBuf,
     b: Builder,
+    /// the program has tasks somewhere, so allocations are counted (Charge)
+    tasks: bool,
+    /// function number -> the task's contracts
+    task_contracts: HashMap<usize, Vec<Contract>>,
 }
 
 enum Member {
@@ -124,6 +130,9 @@ fn fresh(e: &Expr) -> bool {
         | Expr::Float(..) | Expr::Str(..) | Expr::Quantity(..) | Expr::Sum(..) | Expr::Unary(..) | Expr::Convert(..))
 }
 
+/// Restart key meaning "this program has tasks": lower again counting allocations.
+const TASKS_KEY: &str = "@tasks";
+
 /// Lowers a program; `root` is its folder, where imports start.
 pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, GanitError> {
     let mut forced = HashSet::new();
@@ -146,7 +155,7 @@ pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, GanitError
 impl Lowerer {
     fn new(forced: HashSet<String>, root: &std::path::Path) -> Self {
         Lowerer {
-            forced,
+            forced: forced.clone(),
             funcs: vec![None],
             sigs: vec![None],
             globals: vec![],
@@ -156,6 +165,8 @@ impl Lowerer {
             module_paths: HashMap::new(),
             root: root.to_path_buf(),
             b: Builder::new("main", None, IrTy::Val, true),
+            tasks: forced.contains(TASKS_KEY),
+            task_contracts: HashMap::new(),
         }
     }
 
@@ -174,7 +185,13 @@ impl Lowerer {
         let mut defaults = vec![];
         for st in prog {
             match st {
-                Stmt::Fn { line, name, params, ret, body } => {
+                Stmt::Fn { line, name, params, ret, body } | Stmt::Task { line, name, params, ret, body, .. } => {
+                    if let Stmt::Task { contracts, .. } = st {
+                        if !self.tasks {
+                            return Err(LErr::Restart(TASKS_KEY.to_string()));
+                        }
+                        self.task_contracts.insert(self.funcs.len(), contracts.clone());
+                    }
                     if self.ns.fn_index.contains_key(name) {
                         return unsupported("a function defined twice", *line);
                     }
@@ -226,12 +243,14 @@ impl Lowerer {
         for (id, body) in bodies {
             let sig = self.sigs[id].clone().unwrap();
             self.b = Builder::new(&sig.name, sig.ret.clone(), sig.ret_ty, false);
-            let mut regs = vec![];
-            for (p, decl, t) in &sig.params {
-                let reg = self.b.reg(*t);
-                regs.push(reg);
+            let regs: Vec<Reg> = sig.params.iter().map(|(_, _, t)| self.b.reg(*t)).collect();
+            if let Some(contracts) = self.task_contracts.get(&id).cloned() {
+                // contracts are worked out where the task was defined, before its parameters exist
+                self.task_enter(&sig.name, &contracts)?;
+            }
+            for ((p, decl, t), reg) in sig.params.iter().zip(&regs) {
                 let key = format!("{}:{}:param:{}", self.ns.id, sig.name, p);
-                self.b.scopes[0].insert(p.clone(), Slot { place: Place::Local(reg), ty: *t, declared: decl.clone(), key });
+                self.b.scopes[0].insert(p.clone(), Slot { place: Place::Local(*reg), ty: *t, declared: decl.clone(), key });
             }
             self.block(&body)?;
             // reaching the end
@@ -243,6 +262,7 @@ impl Lowerer {
                 None => {
                     let r = self.b.reg(IrTy::Val);
                     self.b.emit(Inst::ConstV(r, Value::None));
+                    self.leave_task();
                     self.b.term(Term::Ret(Some(r)));
                 }
             }
@@ -417,13 +437,73 @@ impl Lowerer {
         self.coerce(r, t, IrTy::Val, None, line)
     }
 
-    fn owned(&mut self, r: Reg, t: IrTy, e: &Expr) -> Reg {
+    fn owned(&mut self, r: Reg, t: IrTy, e: &Expr, line: usize) -> Reg {
         if t != IrTy::Val || fresh(e) {
             return r;
         }
         let d = self.b.reg(IrTy::Val);
         self.b.emit(Inst::Own(d, r));
+        if !self.made_by_call(e) {
+            self.charge(ChargeKind::Owned(d), None, line);
+        }
         d
+    }
+
+    /// A built-in's result or a new record: the interpreter knows nobody else has
+    /// it (last_fresh), so binding it is not counted as a copy.
+    fn made_by_call(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Call(_, f, _, _) => match &**f {
+                Expr::Name(_, n) => self.find(n).is_none() && !self.ns.fn_index.contains_key(n),
+                Expr::Field(_, obj, name) => matches!(self.member(obj, name), Some((_, Member::Record(_)))),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Counts an allocation against running tasks' budgets (only in programs with tasks).
+    fn charge(&mut self, k: ChargeKind, cond: Option<Reg>, line: usize) {
+        if self.tasks {
+            self.b.emit(Inst::Charge(k, cond, line));
+        }
+    }
+
+    /// The start of a task's body: work out its contracts and open its region.
+    fn task_enter(&mut self, name: &str, contracts: &[Contract]) -> LResult<()> {
+        let (mut budget, mut latency, mut power) = (None, None, None);
+        // the memory limit is worked out (and checked) before the latency limit
+        for c in contracts {
+            if let Contract::Memory(l, e) = c {
+                let (r, t) = self.expr(e)?;
+                budget = Some((self.boxed(r, t, *l), *l));
+            }
+        }
+        for c in contracts {
+            match c {
+                Contract::Latency(l, e) => {
+                    let (r, t) = self.expr(e)?;
+                    latency = Some((self.boxed(r, t, *l), *l));
+                }
+                Contract::Power(_, p) => {
+                    power = Some(match p.as_str() {
+                        "eco" => "eco",
+                        "max" => "max",
+                        _ => "balanced",
+                    })
+                }
+                Contract::Memory(..) => {}
+            }
+        }
+        self.b.emit(Inst::TaskEnter(name.to_string(), budget, latency, power));
+        self.b.in_task = true;
+        Ok(())
+    }
+
+    fn leave_task(&mut self) {
+        if self.b.in_task {
+            self.b.emit(Inst::TaskLeave);
+        }
     }
 
     fn truthy(&mut self, r: Reg, t: IrTy, line: usize) -> Reg {
@@ -458,7 +538,7 @@ impl Lowerer {
             }
             Stmt::Decl { line, name, ty, value, .. } => {
                 let (r, t) = self.expr(value)?;
-                let r = self.owned(r, t, value);
+                let r = self.owned(r, t, value, *line);
                 let (target, check) = match ty {
                     Some(d) => (decl_ir(d, *line)?, Some(TypeCheck { typ: d.clone(), name: name.clone(), who: None })),
                     None => (t, None),
@@ -473,7 +553,11 @@ impl Lowerer {
                     return unsupported("a function inside a block or another function", *line);
                 }
             }
-            Stmt::Task { line, .. } => return unsupported("tasks", *line),
+            Stmt::Task { line, .. } => {
+                if !(self.b.is_main && self.b.scopes.len() == 1) {
+                    return unsupported("a task inside a block or another function", *line);
+                }
+            }
             Stmt::Record { line, .. } => {
                 if !(self.b.is_main && self.b.scopes.len() == 1) {
                     return unsupported("a record inside a block or function", *line);
@@ -491,6 +575,7 @@ impl Lowerer {
                         let (r, t) = self.expr(v)?;
                         let to = self.b.ret_ty;
                         let r = self.coerce(r, t, to, check, *line);
+                        self.leave_task();
                         self.b.term(Term::Ret(Some(r)));
                     }
                     _ => {
@@ -501,6 +586,7 @@ impl Lowerer {
                         } else {
                             let r = self.b.reg(IrTy::Val);
                             self.b.emit(Inst::ConstV(r, Value::None));
+                            self.leave_task();
                             self.b.term(Term::Ret(Some(r)));
                         }
                     }
@@ -564,6 +650,7 @@ impl Lowerer {
                 self.b.emit(Inst::Copy(i, ra));
                 let end = self.b.reg(IrTy::I64);
                 self.b.emit(Inst::Copy(end, rb));
+                self.charge(ChargeKind::Span(i, end), None, *rl);
                 let (head, inner, step, done) =
                     (self.b.new_block(), self.b.new_block(), self.b.new_block(), self.b.new_block());
                 self.b.term(Term::Jmp(head));
@@ -595,6 +682,7 @@ impl Lowerer {
             let (va, vb) = (self.boxed(ra, ta, *rl), self.boxed(rb, tb, *rl));
             let list = self.b.reg(IrTy::Val);
             self.b.emit(Inst::Range(list, va, vb, *rl));
+            self.charge(ChargeKind::List(list), None, *rl);
             return self.items_loop(line, var, list, body);
         }
         let (r, t) = self.expr(iter)?;
@@ -687,7 +775,7 @@ impl Lowerer {
 
     fn assign(&mut self, line: usize, target: &Expr, value: &Expr) -> LResult<()> {
         let (r, t) = self.expr(value)?;
-        let r = self.owned(r, t, value);
+        let r = self.owned(r, t, value, line);
         match target {
             Expr::Name(_, name) => {
                 let Some(slot) = self.find(name) else { return unsupported("this assignment", line) };
@@ -709,7 +797,17 @@ impl Lowerer {
                 let i = self.boxed(i, it, line);
                 let v = self.boxed(r, t, line);
                 let item = self.container_type(obj, o);
+                let grows = if self.tasks {
+                    let g = self.b.reg(IrTy::Bool);
+                    self.b.emit(Inst::NewKey(g, o, i));
+                    Some(g)
+                } else {
+                    None
+                };
                 self.b.emit(Inst::SetIndex(o, i, v, item, line));
+                if grows.is_some() {
+                    self.charge(ChargeKind::Fixed(16), grows, line);
+                }
             }
             Expr::Field(_, obj, field) => {
                 if self.member(obj, field).is_some() {
@@ -761,6 +859,9 @@ impl Lowerer {
                     return unsupported("a function that uses a variable declared after it", *line);
                 }
                 if let Some(&f) = self.ns.fn_index.get(n) {
+                    if self.task_contracts.contains_key(&f) {
+                        return unsupported("a task used as a value", *line);
+                    }
                     return Ok(self.konst(IrTy::Val, |r| Inst::FnRef(r, f)));
                 }
                 match n.as_str() {
@@ -778,16 +879,21 @@ impl Lowerer {
                 let mut regs = vec![];
                 for it in items {
                     let (r, t) = self.expr(it)?;
-                    let r = self.owned(r, t, it);
+                    let r = self.owned(r, t, it, *line);
                     regs.push(self.boxed(r, t, *line));
                 }
-                self.konst(IrTy::Val, |d| Inst::MakeList(d, regs))
+                let n = regs.len();
+                let r = self.konst(IrTy::Val, |d| Inst::MakeList(d, regs));
+                self.charge(ChargeKind::Fixed(24 + 8 * n), None, *line);
+                r
             }
             Expr::Range(line, a, b) => {
                 let (ra, ta) = self.expr(a)?;
                 let (rb, tb) = self.expr(b)?;
                 let (va, vb) = (self.boxed(ra, ta, *line), self.boxed(rb, tb, *line));
-                self.konst(IrTy::Val, |d| Inst::Range(d, va, vb, *line))
+                let r = self.konst(IrTy::Val, |d| Inst::Range(d, va, vb, *line));
+                self.charge(ChargeKind::List(r.0), None, *line);
+                r
             }
             Expr::Index(line, x, i) => {
                 let (rx, tx) = self.expr(x)?;
@@ -836,10 +942,11 @@ impl Lowerer {
                     let vk = self.boxed(rk, tk, *line);
                     self.b.emit(Inst::CheckKey(vk, *line));
                     let (rv, tv) = self.expr(v)?;
-                    let rv = self.owned(rv, tv, v);
+                    let rv = self.owned(rv, tv, v, *line);
                     let vv = self.boxed(rv, tv, *line);
                     self.b.emit(Inst::SetIndex(m, vk, vv, None, *line));
                 }
+                self.charge(ChargeKind::Fixed(48 + 16 * pairs.len()), None, *line);
                 (m, IrTy::Val)
             }
             Expr::Field(line, obj, name) => {
@@ -849,6 +956,9 @@ impl Lowerer {
                         Member::Global(g) => {
                             let t = self.globals[g].ty;
                             Ok(self.konst(t, |d| Inst::GlobalGet(d, g, *line)))
+                        }
+                        Member::Fn(f) if self.task_contracts.contains_key(&f) => {
+                            unsupported("a task used as a value", *line)
                         }
                         Member::Fn(f) => Ok(self.konst(IrTy::Val, |d| Inst::FnRef(d, f))),
                         Member::Record(_) => unsupported("a record type used as a value", *line),
@@ -913,6 +1023,9 @@ impl Lowerer {
         if op == "==" || op == "!=" {
             // always true or false
             return Ok(self.konst(IrTy::Bool, |d| Inst::Unbox(d, r, None, line)));
+        }
+        if !cmp {
+            self.charge(ChargeKind::Result(r), None, line);
         }
         Ok((r, IrTy::Val))
     }
@@ -993,6 +1106,10 @@ impl Lowerer {
                     for a in args {
                         let (r, t) = self.expr(a)?;
                         numeric &= t == IrTy::I64 || t == IrTy::F64;
+                        if t == IrTy::Val && !fresh(a) && !self.made_by_call(a) {
+                            // the interpreter hands built-ins a copy; count it without making one
+                            self.charge(ChargeKind::Owned(r), None, line);
+                        }
                         regs.push(self.boxed(r, t, line));
                     }
                     let (r, _) = self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, b, regs, line));
@@ -1022,7 +1139,7 @@ impl Lowerer {
         let mut regs = vec![];
         for a in args {
             let (r, t) = self.expr(a)?;
-            let r = self.owned(r, t, a);
+            let r = self.owned(r, t, a, line);
             regs.push(self.boxed(r, t, line));
         }
         Ok(self.konst(IrTy::Val, |d| Inst::CallVal(d, vf, regs, line)))
@@ -1033,13 +1150,13 @@ impl Lowerer {
         let mut vals = vec![];
         for a in args {
             let (r, t) = self.expr(a)?;
-            let r = self.owned(r, t, a);
+            let r = self.owned(r, t, a, line);
             vals.push(self.boxed(r, t, line));
         }
         let mut nvals = vec![];
         for (k, a) in named {
             let (r, t) = self.expr(a)?;
-            let r = self.owned(r, t, a);
+            let r = self.owned(r, t, a, line);
             nvals.push((k.clone(), self.boxed(r, t, line)));
         }
         let rec = self.records[rid].clone();
@@ -1065,19 +1182,22 @@ impl Lowerer {
             self.b.emit(Inst::CheckType(v, check, line));
             regs.push(v);
         }
-        Ok(self.konst(IrTy::Val, |d| Inst::MakeRec(d, rid, regs)))
+        let n = regs.len();
+        let r = self.konst(IrTy::Val, |d| Inst::MakeRec(d, rid, regs));
+        self.charge(ChargeKind::Fixed(24 + 8 * n), None, line);
+        Ok(r)
     }
 
     fn call_fn(&mut self, line: usize, fi: usize, args: &[Expr], named: &[(String, Expr)]) -> LResult<(Reg, IrTy)> {
         let mut vals = vec![];
         for a in args {
             let (r, t) = self.expr(a)?;
-            vals.push((self.owned(r, t, a), t));
+            vals.push((self.owned(r, t, a, line), t));
         }
         let mut nvals = vec![];
         for (k, a) in named {
             let (r, t) = self.expr(a)?;
-            nvals.push((k.clone(), self.owned(r, t, a), t));
+            nvals.push((k.clone(), self.owned(r, t, a, line), t));
         }
         let sig = self.sigs[fi].as_ref().unwrap();
         let (fname, params, ret_ty) = (sig.name.clone(), sig.params.clone(), sig.ret_ty);
@@ -1113,10 +1233,11 @@ impl Lowerer {
         let (rl, tl) = self.expr(&args[0])?;
         let l = self.boxed(rl, tl, line);
         let (rv, tv) = self.expr(&args[1])?;
-        let rv = self.owned(rv, tv, &args[1]);
+        let rv = self.owned(rv, tv, &args[1], line);
         let v = self.boxed(rv, tv, line);
         let item = self.container_type(&args[0], l);
         self.b.emit(Inst::Push(l, v, item, line));
+        self.charge(ChargeKind::Fixed(8), None, line);
         Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)))
     }
 }
@@ -1146,6 +1267,7 @@ impl Builder {
             ret,
             ret_ty,
             is_main,
+            in_task: false,
         }
     }
     fn reg(&mut self, t: IrTy) -> Reg {

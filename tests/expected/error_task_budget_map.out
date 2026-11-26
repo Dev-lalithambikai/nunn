@@ -1,0 +1,4 @@
+{"": 0, "a": 1, "b": 1, "c": 1}
+Error on line 7: task 'index' went over its memory budget (208 B needed, 200 B allowed)
+    7 | counts[w] = 1
+  Hint: raise the budget, or process the data in smaller pieces

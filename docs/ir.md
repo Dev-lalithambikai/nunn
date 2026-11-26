@@ -76,7 +76,17 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
   declared order; a default is a small function run each time it is needed. A
   module's top level is a function that `import` runs the first time; its names live
   in its own namespace and `geo.distance(...)` is a direct call.
-- Not yet compiled (the compiler says so and points to the interpreter): tasks,
+- Tasks compile to an ordinary function whose body starts with `task.enter` (the
+  contracts, worked out where the task was defined) and closes its region with
+  `task.leave` before every return; the latency limit is checked against the call
+  line. In a program with tasks, every allocation the interpreter counts gets a
+  `charge` instruction (`charge 48`, `charge owned %3`, `charge list %5`,
+  `charge result %7`, `charge range %1, %2` for a loop over a..b that is never built,
+  `charge 16 if %9` after `%9 = newkey m, k`), so `memory_used()` and budget errors
+  are byte for byte the interpreter's. Programs without tasks get no charges. Values
+  handed to built-ins are counted as the copies the interpreter makes, without
+  making them. A task used as a value (`let f = work`) is not compiled yet.
+- Not yet compiled (the compiler says so and points to the interpreter):
   tensors, images, audio, stores, functions and records inside blocks, imports inside
   blocks, named options for built-ins.
 
@@ -105,6 +115,8 @@ prints the assembly.
 - Errors are the interpreter's, with the same lines and hints.
 - Imported modules run their top level once; a mistake while it runs names the
   module's file, as in the interpreter.
-- Not yet native: function values (`let f = area`), tasks, tensors, media, stores.
+- Tasks are native too: `gn_task_enter`, `gn_task_leave` and `gn_charge` in the runtime
+  library keep the same region stack the IR machine uses.
+- Not yet native: function values (`let f = area`), tensors, media, stores.
 - `tests/compare_native.py` builds every program it can (and variants with mistakes)
   and compares the native output with the interpreter's: 129 programs, 0 differences.

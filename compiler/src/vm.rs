@@ -318,6 +318,32 @@ impl<'a> Vm<'a> {
             Convert(d, s, dims, label, scale, line) => {
                 regs[*d] = R::V(runtime::convert(&Self::val(regs, *s), *dims, label, *scale, *line)?)
             }
+            Charge(kind, cond, line) => {
+                if cond.is_some_and(|c| !Self::boolean(regs, c)) {
+                    return Ok(());
+                }
+                let n = match kind {
+                    ChargeKind::Fixed(n) => *n,
+                    ChargeKind::Owned(x) => runtime::charge_size(runtime::CHARGE_OWNED, &Self::val(regs, *x)),
+                    ChargeKind::List(x) => runtime::charge_size(runtime::CHARGE_LIST, &Self::val(regs, *x)),
+                    ChargeKind::Result(x) => runtime::charge_size(runtime::CHARGE_RESULT, &Self::val(regs, *x)),
+                    ChargeKind::Span(a, b) => runtime::span_size(Self::int(regs, *a), Self::int(regs, *b)),
+                };
+                runtime::charge(n, *line)?;
+            }
+            NewKey(d, m, k) => {
+                let key = Self::val(regs, *k);
+                regs[*d] = R::B(match Self::val(regs, *m) {
+                    Value::Map(e) => !e.borrow().iter().any(|(x, _)| *x == key),
+                    _ => false,
+                });
+            }
+            TaskEnter(name, budget, latency, power) => {
+                let b = budget.map(|(r, l)| (Self::val(regs, r), l));
+                let l = latency.map(|(r, l)| (Self::val(regs, r), l));
+                runtime::task_enter(name, b.as_ref().map(|(v, l)| (v, *l)), l.as_ref().map(|(v, l)| (v, *l)), *power)?;
+            }
+            TaskLeave => runtime::task_leave(call_line)?,
             LoopGuard(g, line) => {
                 let n = Self::int(regs, *g) + 1;
                 if n > 10_000_000 {

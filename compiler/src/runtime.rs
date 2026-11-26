@@ -757,6 +757,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
+    "memory_used", "power_mode",
 ];
 
 /// The program's folder: file paths start here, as in the interpreter.
@@ -897,6 +898,8 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 _ => return Err(bad()),
             }
         }
+        "memory_used" if args.is_empty() => memory_used(),
+        "power_mode" if args.is_empty() => power_mode(),
         "sizeof" => Value::qty(value_size(one()?) as f64, crate::types::DATA, Some(Rc::from("B")), 1.0),
         "value" => match one()? {
             Value::Qty(q) => amount(q),
@@ -975,6 +978,8 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             [x] | [x, Value::None | Value::Bool(false) | Value::Int(0)] if x.is_num() => {
                 Value::Int(round_half_even(x.as_f64()) as i64)
             }
+            // Python treats true as 1 digit
+            [x, Value::Bool(true)] if x.is_num() => return call_builtin("round", &[x.clone(), Value::Int(1)], line, out),
             [x, Value::Int(n)] if x.is_num() => {
                 if *n == 0 {
                     return Ok(Value::Int(round_half_even(x.as_f64()) as i64));
@@ -1083,4 +1088,128 @@ mod tests {
         assert_eq!(round_half_even(2.5), 2.0);
         assert_eq!(round_half_even(3.5), 4.0);
     }
+}
+
+// ------------------------------------------------------------------ task regions
+/// A running task's memory region: what it may use, what it has used, its power
+/// mode and latency limit (call_task in the interpreter). Regions nest; every one
+/// open is charged for each allocation.
+struct Region {
+    name: String,
+    budget: Option<f64>,
+    used: f64,
+    power: Option<&'static str>,
+    latency: Option<f64>,
+    start: std::time::Instant,
+}
+
+thread_local! {
+    static REGIONS: RefCell<Vec<Region>> = const { RefCell::new(Vec::new()) };
+}
+
+fn pick_unit(n: f64) -> (&'static str, f64) {
+    for (u, s) in [("GB", 1e9), ("MB", 1e6), ("KB", 1e3)] {
+        if n >= s {
+            return (u, s);
+        }
+    }
+    ("B", 1.0)
+}
+
+fn bytes_text(n: f64) -> String {
+    let (u, s) = pick_unit(n);
+    show(&Value::qty(n, crate::types::DATA, Some(Rc::from(u)), s))
+}
+
+/// Opens a task's region. `budget` and `latency` are the contract values (checked
+/// here, with the contract's line), `power` its power mode.
+pub fn task_enter(name: &str, budget: Option<(&Value, usize)>, latency: Option<(&Value, usize)>,
+                  power: Option<&'static str>) -> RtResult<()> {
+    let limit = |v: &Value, dims: crate::types::Dims| match v {
+        Value::Qty(q) if q.dims == dims => Some(q.value),
+        _ => None,
+    };
+    let budget = match budget {
+        Some((v, l)) => Some(limit(v, crate::types::DATA)
+            .ok_or_else(|| err("a memory limit must be a data size", l).hint("e.g. memory <= 512 KB"))?),
+        None => None,
+    };
+    let latency = match latency {
+        Some((v, l)) => Some(limit(v, crate::types::TIME)
+            .ok_or_else(|| err("a latency limit must be a time", l).hint("e.g. latency < 200 ms"))?),
+        None => None,
+    };
+    REGIONS.with(|r| r.borrow_mut().push(Region {
+        name: name.to_string(),
+        budget,
+        used: 0.0,
+        power,
+        latency,
+        start: std::time::Instant::now(),
+    }));
+    Ok(())
+}
+
+/// Closes the innermost region in one step and checks the latency limit; `line`
+/// is where the task was called.
+pub fn task_leave(line: usize) -> RtResult<()> {
+    let Some(r) = REGIONS.with(|r| r.borrow_mut().pop()) else { return Ok(()) };
+    let took = r.start.elapsed().as_secs_f64();
+    match r.latency {
+        Some(l) if took > l => Err(err(format!("task '{}' took {:.0} ms, over its {:.0} ms limit", r.name,
+                                               took * 1000.0, l * 1000.0), line)
+            .hint("make the work smaller or raise the latency limit")),
+        _ => Ok(()),
+    }
+}
+
+/// Counts `n` bytes against every open region (alloc in the interpreter).
+pub fn charge(n: usize, line: usize) -> RtResult<()> {
+    if n == 0 {
+        return Ok(());
+    }
+    REGIONS.with(|rs| {
+        for r in rs.borrow_mut().iter_mut() {
+            r.used += n as f64;
+            if let Some(b) = r.budget {
+                if r.used > b {
+                    return Err(err(format!("task '{}' went over its memory budget ({} needed, {} allowed)", r.name,
+                                           bytes_text(r.used), bytes_text(b)), line)
+                        .hint("raise the budget, or process the data in smaller pieces"));
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// What an allocation of this kind costs, in the interpreter's model.
+pub fn charge_size(kind: u8, v: &Value) -> usize {
+    match (kind, v) {
+        // a copy made when binding (own): only lists, maps and records are copied
+        (CHARGE_OWNED, Value::List(_) | Value::Map(_) | Value::Rec(_)) => heap_size(v),
+        // a new list (range, list literal) or the result of an operator
+        (CHARGE_LIST | CHARGE_RESULT, Value::List(l)) => 24 + 8 * l.borrow().len(),
+        (CHARGE_RESULT, Value::Text(_)) => heap_size(v),
+        _ => 0,
+    }
+}
+/// The size of the list a..b, which a for loop goes through without building.
+pub fn span_size(a: i64, b: i64) -> usize {
+    24 + 8 * (b as i128 - a as i128 + 1).max(0) as usize
+}
+pub const CHARGE_OWNED: u8 = 1;
+pub const CHARGE_LIST: u8 = 2;
+pub const CHARGE_RESULT: u8 = 3;
+
+/// memory_used(): bytes the innermost task has used (0 B outside tasks).
+pub fn memory_used() -> Value {
+    let n = REGIONS.with(|r| r.borrow().last().map(|r| r.used).unwrap_or(0.0));
+    Value::qty(n, crate::types::DATA, Some(Rc::from("B")), 1.0)
+}
+
+/// power_mode(): the innermost task's power mode, or "balanced".
+pub fn power_mode() -> Value {
+    let p = REGIONS.with(|r| r.borrow().iter().rev().find_map(|r| r.power));
+    Value::text(p.unwrap_or("balanced"))
 }
