@@ -31,6 +31,17 @@ pub enum Value {
     Fn(usize),
     Builtin(&'static str),
     Qty(Rc<Qty>),
+    /// Keys in the order they were added, like the interpreter's dict.
+    Map(Rc<RefCell<Vec<(Value, Value)>>>),
+    Rec(Rc<RecVal>),
+}
+
+/// A record value: its type's number and name, and its fields in order.
+#[derive(Debug)]
+pub struct RecVal {
+    pub rtype: usize,
+    pub name: Rc<str>,
+    pub fields: RefCell<Vec<(Rc<str>, Value)>>,
 }
 
 pub type RtResult<T> = Result<T, GanitError>;
@@ -46,6 +57,9 @@ impl Value {
     pub fn list(items: Vec<Value>) -> Value {
         Value::List(Rc::new(RefCell::new(items)))
     }
+    pub fn map(items: Vec<(Value, Value)>) -> Value {
+        Value::Map(Rc::new(RefCell::new(items)))
+    }
 
     /// The interpreter's type_name().
     pub fn type_name(&self) -> String {
@@ -60,6 +74,8 @@ impl Value {
             Value::Builtin("push" | "remove" | "add") => "text",
             Value::Builtin(_) => "fn",
             Value::Qty(q) => return describe(&q.dims),
+            Value::Map(_) => "map",
+            Value::Rec(r) => return r.name.to_string(),
         }
         .to_string()
     }
@@ -81,6 +97,12 @@ impl Value {
     pub fn owned(&self) -> Value {
         match self {
             Value::List(l) => Value::list(l.borrow().iter().map(|v| v.owned()).collect()),
+            Value::Map(m) => Value::map(m.borrow().iter().map(|(k, v)| (k.clone(), v.owned())).collect()),
+            Value::Rec(r) => Value::Rec(Rc::new(RecVal {
+                rtype: r.rtype,
+                name: r.name.clone(),
+                fields: RefCell::new(r.fields.borrow().iter().map(|(k, v)| (k.clone(), v.owned())).collect()),
+            })),
             v => v.clone(),
         }
     }
@@ -113,6 +135,17 @@ impl PartialEq for Value {
             (Fn(a), Fn(b)) => a == b,
             (Builtin(a), Builtin(b)) => a == b,
             // math.isclose(rel_tol=1e-12, abs_tol=1e-300)
+            // dicts are equal whatever the order; records need the same type
+            (Map(a), Map(b)) => {
+                let (a, b) = (a.borrow(), b.borrow());
+                a.len() == b.len() && a.iter().all(|(k, v)| b.iter().any(|(k2, v2)| k == k2 && v == v2))
+            }
+            (Rec(a), Rec(b)) => {
+                a.rtype == b.rtype && {
+                    let (x, y) = (a.fields.borrow(), b.fields.borrow());
+                    x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && v == v2))
+                }
+            }
             (Qty(a), Qty(b)) => {
                 a.dims == b.dims
                     && (a.value - b.value).abs() <= (1e-12 * a.value.abs().max(b.value.abs())).max(1e-300)
@@ -171,7 +204,101 @@ pub fn show(v: &Value) -> String {
         Value::Fn(_) => "<fn>".into(),
         Value::Builtin(n) => format!("<built-in {}>", n),
         Value::Qty(q) => format!("{} {}", show(&amount(q)), unit_text(q)),
+        Value::Map(m) => format!("{{{}}}", m.borrow().iter()
+            .map(|(k, v)| format!("{}: {}", show_inner(k), show_inner(v))).collect::<Vec<_>>().join(", ")),
+        Value::Rec(r) => format!("{}({})", r.name, r.fields.borrow().iter()
+            .map(|(k, v)| format!("{}: {}", k, show_inner(v))).collect::<Vec<_>>().join(", ")),
     }
+}
+
+/// Python's str() of a map key, for "did you mean" suggestions.
+fn key_text(k: &Value) -> String {
+    match k {
+        Value::Float(f) => crate::lexer::py_float(*f),
+        other => show(other),
+    }
+}
+
+pub fn check_key(k: &Value, line: usize) -> RtResult<()> {
+    match k {
+        Value::Text(_) | Value::Int(_) | Value::Float(_) => Ok(()),
+        other => Err(err(format!("a map key must be text or a number, not {}", other.type_name()), line)),
+    }
+}
+
+fn missing_key(m: &[(Value, Value)], k: &Value, line: usize) -> GanitError {
+    let texts: Vec<String> = m.iter().map(|(x, _)| key_text(x)).collect();
+    let refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
+    let hint = match crate::similar::closest(&key_text(k), &refs, 0.6) {
+        Some(c) => {
+            // the last key with that text, as a dict built from the keys would keep
+            let key = m.iter().rev().find(|(x, _)| key_text(x) == c).map(|(x, _)| x.clone()).unwrap();
+            format!("did you mean {}?", show_inner(&key))
+        }
+        None => "check first with has(map, key)".into(),
+    };
+    err(format!("{} is not in the map", show_inner(k)), line).hint(hint)
+}
+
+/// Bytes a value occupies, in the model the compiler will use (heap_size).
+pub fn heap_size(v: &Value) -> usize {
+    let nested = |x: &Value| matches!(x, Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_));
+    match v {
+        Value::Map(m) => {
+            let m = m.borrow();
+            48 + 16 * m.len() + m.iter().flat_map(|(k, x)| [k, x]).filter(|x| nested(x)).map(heap_size).sum::<usize>()
+        }
+        Value::Rec(r) => {
+            let f = r.fields.borrow();
+            24 + 8 * f.len() + f.iter().map(|(_, x)| x).filter(|x| nested(x)).map(heap_size).sum::<usize>()
+        }
+        Value::List(l) => {
+            let l = l.borrow();
+            24 + 8 * l.len()
+                + l.iter().filter(|x| matches!(x, Value::List(_) | Value::Text(_))).map(heap_size).sum::<usize>()
+        }
+        Value::Text(s) => 24 + s.len(),
+        _ => 0,
+    }
+}
+
+pub fn value_size(v: &Value) -> usize {
+    match v {
+        Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) => heap_size(v),
+        Value::Qty(_) => 16,
+        Value::None => 0,
+        _ => 8,
+    }
+}
+
+/// field_of: a record's field.
+pub fn field(v: &Value, name: &str, line: usize) -> RtResult<Value> {
+    match v {
+        Value::Rec(r) => {
+            let f = r.fields.borrow();
+            if let Some((_, x)) = f.iter().find(|(k, _)| &**k == name) {
+                return Ok(x.clone());
+            }
+            let names: Vec<&str> = f.iter().map(|(k, _)| &**k).collect();
+            let hint = match crate::similar::closest(name, &names, 0.6) {
+                Some(c) => format!("did you mean '{}'?", c),
+                None => format!("fields: {}", names.join(", ")),
+            };
+            Err(err(format!("{} has no field '{}'", r.name, name), line).hint(hint))
+        }
+        other => Err(err(format!("a {} has no fields", other.type_name()), line)
+            .hint("only records and modules have fields")),
+    }
+}
+
+pub fn set_field(v: &Value, name: &str, x: Value, line: usize) -> RtResult<()> {
+    field(v, name, line)?;
+    if let Value::Rec(r) = v {
+        if let Some(slot) = r.fields.borrow_mut().iter_mut().find(|(k, _)| &**k == name) {
+            slot.1 = x;
+        }
+    }
+    Ok(())
 }
 
 /// The number as shown, in the quantity's own unit.
@@ -489,6 +616,13 @@ pub fn check_index(len: usize, idx: &Value, line: usize) -> RtResult<usize> {
 
 pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
     match v {
+        Value::Map(m) => {
+            let m = m.borrow();
+            match m.iter().find(|(k, _)| k == idx) {
+                Some((_, x)) => Ok(x.clone()),
+                None => Err(missing_key(&m, idx, line)),
+            }
+        }
         Value::List(l) => {
             let l = l.borrow();
             let i = check_index(l.len(), idx, line)?;
@@ -505,6 +639,15 @@ pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
 
 pub fn set_index(v: &Value, idx: &Value, item: Value, line: usize) -> RtResult<()> {
     match v {
+        Value::Map(m) => {
+            check_key(idx, line)?;
+            let mut m = m.borrow_mut();
+            match m.iter_mut().find(|(k, _)| k == idx) {
+                Some(slot) => slot.1 = item,
+                None => m.push((idx.clone(), item)),
+            }
+            Ok(())
+        }
         Value::List(l) => {
             let n = l.borrow().len();
             let i = check_index(n, idx, line)?;
@@ -520,6 +663,7 @@ pub fn items(v: &Value, line: usize) -> RtResult<Vec<Value>> {
     match v {
         Value::List(l) => Ok(l.borrow().clone()),
         Value::Text(s) => Ok(s.chars().map(|c| Value::text(&c.to_string())).collect()),
+        Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| k.clone()).collect()),
         other => Err(err(format!("cannot loop over a {}", other.type_name()), line)
             .hint("loop over a list, text or range like 1..10")),
     }
@@ -579,6 +723,14 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
         "text" => matches!(v, Value::Text(_)),
         "bool" => matches!(v, Value::Bool(_)),
         "list" => matches!(v, Value::List(_)),
+        "map" => matches!(v, Value::Map(_)),
+        b if b.chars().next().is_some_and(|c| c.is_uppercase()) => {
+            let got = v.type_name();
+            if got != b {
+                return Err(err(format!("{} should be a {} but this is a {}", who, b, got), line));
+            }
+            true
+        }
         _ => true,
     };
     if !ok {
@@ -587,6 +739,12 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
     if let (Value::List(l), "list", [item]) = (v, base, args.as_slice()) {
         for (i, x) in l.borrow().iter().enumerate() {
             check_type(x, item, &format!("{}[{}]", name, i), line, Some(format!("item {} of {}", i, who)))?;
+        }
+    }
+    if let (Value::Map(m), "map", [kt, vt]) = (v, base, args.as_slice()) {
+        for (k, x) in m.borrow().iter() {
+            check_type(k, kt, name, line, Some(format!("the key {} in {}", show_inner(k), who)))?;
+            check_type(x, vt, name, line, Some(format!("the value for {} in {}", show_inner(k), who)))?;
         }
     }
     Ok(())
@@ -598,6 +756,7 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
 pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
+    "has", "keys", "values", "sizeof",
 ];
 
 fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
@@ -621,6 +780,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         }
         "len" => match one()? {
             Value::List(l) => Value::Int(l.borrow().len() as i64),
+            Value::Map(m) => Value::Int(m.borrow().len() as i64),
             Value::Text(s) => Value::Int(s.chars().count() as i64),
             _ => return Err(bad()),
         },
@@ -664,6 +824,21 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             _ => return Err(bad()),
         },
+        "has" => match args {
+            [Value::Map(m), k] => Value::Bool(m.borrow().iter().any(|(x, _)| x == k)),
+            [Value::List(l), k] => Value::Bool(l.borrow().iter().any(|x| x == k)),
+            [Value::Text(t), Value::Text(k)] => Value::Bool(t.contains(&**k)),
+            _ => return Err(bad()),
+        },
+        "keys" => match one()? {
+            Value::Map(m) => Value::list(m.borrow().iter().map(|(k, _)| k.clone()).collect()),
+            _ => return Err(bad()),
+        },
+        "values" => match one()? {
+            Value::Map(m) => Value::list(m.borrow().iter().map(|(_, v)| v.clone()).collect()),
+            _ => return Err(bad()),
+        },
+        "sizeof" => Value::qty(value_size(one()?) as f64, crate::types::DATA, Some(Rc::from("B")), 1.0),
         "value" => match one()? {
             Value::Qty(q) => amount(q),
             v => v.clone(),

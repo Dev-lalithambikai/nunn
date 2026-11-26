@@ -5,3 +5,4 @@ models/
 .DS_Store
 examples/out/
 compiler/target/
+tmp*.gn

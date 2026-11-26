@@ -47,6 +47,22 @@ pub struct TypeCheck {
     pub who: Option<String>,
 }
 
+/// A list or map changed in place, whose declared type checks what goes in:
+/// either known when compiling, or the declared type of a record's field.
+#[derive(Debug, Clone)]
+pub struct Container {
+    pub typ: Option<String>,
+    pub field_of: Option<(Reg, String)>,
+    pub place: String,
+}
+
+/// A record type: its name and fields (name, declared type, function giving the default).
+#[derive(Debug, Clone)]
+pub struct RecordType {
+    pub name: String,
+    pub fields: Vec<(String, String, Option<usize>)>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Inst {
     ConstI(Reg, i64),
@@ -85,10 +101,21 @@ pub enum Inst {
     /// dst = len of a list known to be a list
     Len(Reg, Reg),
     Index(Reg, Reg, Reg, usize),
-    /// obj[idx] = value; `item_of` names the place for a declared list<T>
-    SetIndex(Reg, Reg, Reg, Option<(String, String)>, usize),
+    /// obj[idx] = value, for lists and maps
+    SetIndex(Reg, Reg, Reg, Option<Container>, usize),
     /// push(list, value)
-    Push(Reg, Reg, Option<(String, String)>, usize),
+    Push(Reg, Reg, Option<Container>, usize),
+    /// dst = an empty map
+    NewMap(Reg),
+    /// a map key must be text or a number
+    CheckKey(Reg, usize),
+    /// remove(map, key)
+    Remove(Reg, Reg, usize),
+    MakeRec(Reg, usize, Vec<Reg>),
+    GetField(Reg, Reg, String, usize),
+    SetField(Reg, String, Reg, usize),
+    /// runs a module's top level, the first time it is imported
+    Import(usize),
     /// value must match a declared type (for values kept as `val`)
     CheckType(Reg, TypeCheck, usize),
     GlobalGet(Reg, usize, usize),
@@ -122,6 +149,8 @@ pub struct Block {
 #[derive(Debug, Clone)]
 pub struct Func {
     pub name: String,
+    /// the module file it comes from (name, source), for error messages
+    pub file: Option<(String, String)>,
     pub params: Vec<Reg>,
     pub ret: IrTy,
     pub regs: Vec<IrTy>,
@@ -138,6 +167,7 @@ pub struct Global {
 pub struct Module {
     pub funcs: Vec<Func>,
     pub globals: Vec<Global>,
+    pub records: Vec<RecordType>,
 }
 
 // ------------------------------------------------------------------ text form
@@ -191,6 +221,13 @@ impl fmt::Display for Inst {
             FnRef(d, func) => write!(f, "{} = fn #{}", r(d), func),
             NoResult(name, _) => write!(f, "fail {}() ended without a result", name),
             LoopGuard(g, _) => write!(f, "loopguard {}", r(g)),
+            NewMap(d) => write!(f, "{} = map {{}}", r(d)),
+            CheckKey(k, _) => write!(f, "checkkey {}", r(k)),
+            Remove(m, k, _) => write!(f, "remove {}, {}", r(m), r(k)),
+            MakeRec(d, t, xs) => write!(f, "{} = record #{}({})", r(d), t, regs(xs)),
+            GetField(d, o, name, _) => write!(f, "{} = field {}.{}", r(d), r(o), name),
+            SetField(o, name, v, _) => write!(f, "setfield {}.{} = {}", r(o), name, r(v)),
+            Import(init) => write!(f, "import #{}", init),
             Convert(d, s, _, label, _, _) => write!(f, "{} = to {} {}", r(d), r(s), label),
         }
     }
@@ -219,6 +256,10 @@ impl fmt::Display for Module {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         for (i, g) in self.globals.iter().enumerate() {
             writeln!(f, "global @{} {}: {}", i, g.name, g.ty)?;
+        }
+        for (i, rec) in self.records.iter().enumerate() {
+            let fields: Vec<String> = rec.fields.iter().map(|(n, t, _)| format!("{}: {}", n, t)).collect();
+            writeln!(f, "record #{} {} {{ {} }}", i, rec.name, fields.join(", "))?;
         }
         for (i, func) in self.funcs.iter().enumerate() {
             let params: Vec<String> = func.params.iter().map(|p| format!("%{}: {}", p, func.regs[*p])).collect();

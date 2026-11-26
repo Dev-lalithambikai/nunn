@@ -68,6 +68,6 @@ Key decisions so far:
     `ganitc run` runs the IR on a reference machine (vm.rs); it prints exactly what the
     interpreter prints (tests/compare_run.py, 0 differences) and runs fib(24) ~50x faster.
     Decision: compiled whole numbers are 64-bit, and overflow is an error.
-    Units compile too (quantities are run-time values with dimensions, label and scale).
-    Not compiled yet: maps, records, modules, tasks, tensors, media, stores.
+    Units, maps, records and modules compile too. Not compiled yet: tasks, tensors,
+    media, stores.
 

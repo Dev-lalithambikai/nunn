@@ -51,7 +51,7 @@ fn main() -> ExitCode {
             let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
             check::check_program(&prog, root)?;
-            let module = lower::lower(&prog)?;
+            let module = lower::lower(&prog, root)?;
             if args[1] == "ir" {
                 print!("{}", module);
                 return Ok(());

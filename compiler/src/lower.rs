@@ -47,6 +47,7 @@ struct Slot {
     key: String,
 }
 
+#[derive(Clone)]
 struct FnSig {
     name: String,
     params: Vec<(String, Option<String>, IrTy)>,
@@ -67,15 +68,39 @@ struct Builder {
     is_main: bool,
 }
 
-struct Lowerer {
-    forced: HashSet<String>,
-    sigs: Vec<FnSig>,
+/// The names one file defines at its top level.
+#[derive(Default, Clone)]
+struct Ns {
+    id: usize,
     fn_index: HashMap<String, usize>,
-    globals: Vec<Global>,
     global_index: HashMap<String, usize>,
     /// names the top level declares with let/var: the globals
     top_names: HashSet<String>,
+    rec_index: HashMap<String, usize>,
+    /// import alias -> the namespace of that module
+    imports: HashMap<String, usize>,
+    file: Option<(String, String)>,
+}
+
+struct Lowerer {
+    forced: HashSet<String>,
+    /// by function number; function 0 is the main program's top level
+    funcs: Vec<Option<Func>>,
+    sigs: Vec<Option<FnSig>>,
+    globals: Vec<Global>,
+    records: Vec<RecordType>,
+    /// the namespace being lowered, and every module's when it is done
+    ns: Ns,
+    modules: Vec<Ns>,
+    module_paths: HashMap<std::path::PathBuf, (usize, usize)>,
+    root: std::path::PathBuf,
     b: Builder,
+}
+
+enum Member {
+    Global(usize),
+    Fn(usize),
+    Record(usize),
 }
 
 /// The IR type a declared type is kept in.
@@ -85,8 +110,10 @@ fn decl_ir(t: &str, line: usize) -> LResult<IrTy> {
         "int" => Ok(IrTy::I64),
         "f64" | "f32" => Ok(IrTy::F64),
         "bool" => Ok(IrTy::Bool),
-        "text" | "list" => Ok(IrTy::Val),
+        "text" | "list" | "map" => Ok(IrTy::Val),
         b if crate::types::kind_dims(b).is_some() => Ok(IrTy::Val),
+        b if ["Tensor", "Matrix", "Vector"].contains(&b) => unsupported("tensors", line),
+        b if b.chars().next().is_some_and(|c| c.is_uppercase()) => Ok(IrTy::Val), // a record
         _ => unsupported(&format!("values of type {}", t), line),
     }
 }
@@ -97,10 +124,11 @@ fn fresh(e: &Expr) -> bool {
         | Expr::Float(..) | Expr::Str(..) | Expr::Quantity(..) | Expr::Sum(..) | Expr::Unary(..) | Expr::Convert(..))
 }
 
-pub fn lower(prog: &[Stmt]) -> Result<Module, GanitError> {
+/// Lowers a program; `root` is its folder, where imports start.
+pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, GanitError> {
     let mut forced = HashSet::new();
     for _ in 0..200 {
-        let mut l = Lowerer::new(forced.clone());
+        let mut l = Lowerer::new(forced.clone(), root);
         match l.program(prog) {
             Ok(m) => return Ok(m),
             Err(LErr::Fail(e)) => return Err(e),
@@ -113,25 +141,38 @@ pub fn lower(prog: &[Stmt]) -> Result<Module, GanitError> {
 }
 
 impl Lowerer {
-    fn new(forced: HashSet<String>) -> Self {
+    fn new(forced: HashSet<String>, root: &std::path::Path) -> Self {
         Lowerer {
             forced,
-            sigs: vec![],
-            fn_index: HashMap::new(),
+            funcs: vec![None],
+            sigs: vec![None],
             globals: vec![],
-            global_index: HashMap::new(),
-            top_names: HashSet::new(),
+            records: vec![],
+            ns: Ns::default(),
+            modules: vec![],
+            module_paths: HashMap::new(),
+            root: root.to_path_buf(),
             b: Builder::new("main", None, IrTy::Val, true),
         }
     }
 
     fn program(&mut self, prog: &[Stmt]) -> LResult<Module> {
-        // every top-level function first, so calls can name functions defined later
+        self.ns = Ns { id: usize::MAX, ..Default::default() };
+        self.lower_file(prog, 0)?;
+        let funcs = std::mem::take(&mut self.funcs).into_iter().map(|f| f.expect("every function lowered")).collect();
+        Ok(Module { funcs, globals: self.globals.clone(), records: self.records.clone() })
+    }
+
+    /// Lowers one file: its functions, record defaults and top-level code, which
+    /// becomes function `init`.
+    fn lower_file(&mut self, prog: &[Stmt], init: usize) -> LResult<()> {
+        // every top-level function and record first, so code can name ones defined later
         let mut bodies = vec![];
+        let mut defaults = vec![];
         for st in prog {
             match st {
                 Stmt::Fn { line, name, params, ret, body } => {
-                    if self.fn_index.contains_key(name) {
+                    if self.ns.fn_index.contains_key(name) {
                         return unsupported("a function defined twice", *line);
                     }
                     let mut ps = vec![];
@@ -146,40 +187,54 @@ impl Lowerer {
                         Some(t) => decl_ir(t, *line)?,
                         None => IrTy::Val,
                     };
-                    self.fn_index.insert(name.clone(), self.sigs.len() + 1);
-                    self.sigs.push(FnSig { name: name.clone(), params: ps, ret: ret.clone(), ret_ty });
-                    bodies.push((name.clone(), body.clone()));
+                    let id = self.funcs.len();
+                    self.funcs.push(None);
+                    self.sigs.push(Some(FnSig { name: name.clone(), params: ps, ret: ret.clone(), ret_ty }));
+                    self.ns.fn_index.insert(name.clone(), id);
+                    bodies.push((id, body.clone()));
+                }
+                Stmt::Record { name, fields, .. } => {
+                    let mut fs = vec![];
+                    for f in fields {
+                        let d = f.default.as_ref().map(|d| {
+                            let id = self.funcs.len();
+                            self.funcs.push(None);
+                            self.sigs.push(None);
+                            defaults.push((id, format!("{}.{}", name, f.name), d.clone()));
+                            id
+                        });
+                        fs.push((f.name.clone(), f.ty.clone(), d));
+                    }
+                    self.ns.rec_index.insert(name.clone(), self.records.len());
+                    self.records.push(RecordType { name: name.clone(), fields: fs });
                 }
                 Stmt::Decl { name, .. } => {
-                    self.top_names.insert(name.clone());
+                    self.ns.top_names.insert(name.clone());
                 }
                 _ => {}
             }
         }
+        let file = self.ns.file.clone();
         // the top level
-        let main_body: Vec<Stmt> = prog.to_vec();
         self.b = Builder::new("main", None, IrTy::Val, true);
-        self.block(&main_body)?;
+        self.block(prog)?;
         self.b.term(Term::Ret(None));
-        let main = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false)).finish(vec![]);
-        let mut funcs = vec![main];
-        for (i, (name, body)) in bodies.iter().enumerate() {
-            let sig = &self.sigs[i];
-            let (ret, ret_ty) = (sig.ret.clone(), sig.ret_ty);
-            let params = sig.params.clone();
-            self.b = Builder::new(name, ret, ret_ty, false);
+        self.finish_func(init, vec![], &file);
+        for (id, body) in bodies {
+            let sig = self.sigs[id].clone().unwrap();
+            self.b = Builder::new(&sig.name, sig.ret.clone(), sig.ret_ty, false);
             let mut regs = vec![];
-            for (p, decl, t) in &params {
+            for (p, decl, t) in &sig.params {
                 let reg = self.b.reg(*t);
                 regs.push(reg);
-                let key = format!("{}:param:{}", name, p);
+                let key = format!("{}:{}:param:{}", self.ns.id, sig.name, p);
                 self.b.scopes[0].insert(p.clone(), Slot { place: Place::Local(reg), ty: *t, declared: decl.clone(), key });
             }
-            self.block(body)?;
+            self.block(&body)?;
             // reaching the end
-            match &sig_ret(&self.sigs[i]) {
+            match &sig.ret {
                 Some(t) => {
-                    self.b.emit(Inst::NoResult(name.clone(), t.replace(',', ", ")));
+                    self.b.emit(Inst::NoResult(sig.name.clone(), t.replace(',', ", ")));
                     self.b.term(Term::Ret(None));
                 }
                 None => {
@@ -188,10 +243,79 @@ impl Lowerer {
                     self.b.term(Term::Ret(Some(r)));
                 }
             }
-            let f = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false)).finish(regs);
-            funcs.push(f);
+            self.finish_func(id, regs, &file);
         }
-        Ok(Module { funcs, globals: self.globals.clone() })
+        // record defaults: worked out each time a record is built, like a function body
+        for (id, name, d) in defaults {
+            self.b = Builder::new(&name, None, IrTy::Val, false);
+            let (r, t) = self.expr(&d)?;
+            let v = self.boxed(r, t, 0);
+            self.b.term(Term::Ret(Some(v)));
+            self.finish_func(id, vec![], &file);
+        }
+        Ok(())
+    }
+
+    fn finish_func(&mut self, id: usize, params: Vec<Reg>, file: &Option<(String, String)>) {
+        let b = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false));
+        let mut f = b.finish(params);
+        f.file = file.clone();
+        self.funcs[id] = Some(f);
+    }
+
+    /// import lib.geometry as geo: lowers the module once and runs its top level here.
+    fn import(&mut self, line: usize, path: &str, alias: &str) -> LResult<()> {
+        if !(self.b.is_main && self.b.scopes.len() == 1) {
+            return unsupported("an import inside a block", line);
+        }
+        let rel: std::path::PathBuf = path.split('.').collect::<std::path::PathBuf>().with_extension("gn");
+        let full = self.root.join(&rel);
+        let key = std::fs::canonicalize(&full).unwrap_or(full.clone());
+        let (ns_index, init) = match self.module_paths.get(&key) {
+            Some(x) => *x,
+            None => {
+                let src = std::fs::read_to_string(&full).map_err(|_| {
+                    LErr::Fail(GanitError::new(format!("cannot find module '{}'", path), line))
+                })?;
+                let prog = crate::parser::parse(&src).map_err(LErr::Fail)?;
+                let init = self.funcs.len();
+                self.funcs.push(None);
+                self.sigs.push(None);
+                let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let id = self.modules.len();
+                let outer = std::mem::replace(&mut self.ns, Ns { id, file: Some((file, src)), ..Default::default() });
+                let outer_b = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false));
+                let r = self.lower_file(&prog, init);
+                self.b = outer_b;
+                let done = std::mem::replace(&mut self.ns, outer);
+                r?;
+                self.modules.push(done);
+                self.module_paths.insert(key, (id, init));
+                (id, init)
+            }
+        };
+        self.b.emit(Inst::Import(init));
+        self.ns.imports.insert(alias.to_string(), ns_index);
+        Ok(())
+    }
+
+    /// geo.name: what a module's top level defines under that name.
+    fn member(&self, obj: &Expr, name: &str) -> Option<(Ns, Member)> {
+        let Expr::Name(_, alias) = obj else { return None };
+        if self.b.scopes.iter().any(|s| s.contains_key(alias)) || self.ns.global_index.contains_key(alias) {
+            return None;
+        }
+        let m = self.modules.get(*self.ns.imports.get(alias)?)?;
+        let member = if let Some(&g) = m.global_index.get(name) {
+            Member::Global(g)
+        } else if let Some(&f) = m.fn_index.get(name) {
+            Member::Fn(f)
+        } else if let Some(&r) = m.rec_index.get(name) {
+            Member::Record(r)
+        } else {
+            return None;
+        };
+        Some((m.clone(), member))
     }
 
     // -------------------------------------------------------------- names
@@ -201,9 +325,9 @@ impl Lowerer {
                 return Some(slot.clone());
             }
         }
-        if let Some(&g) = self.global_index.get(name) {
+        if let Some(&g) = self.ns.global_index.get(name) {
             let gl = &self.globals[g];
-            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared: None, key: format!("global:{}", name) });
+            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared: None, key: format!("global:{}:{}", self.ns.id, name) });
         }
         None
     }
@@ -211,12 +335,16 @@ impl Lowerer {
     /// A variable is about to be declared: its register or global, and its type.
     fn new_slot(&mut self, name: &str, ty: IrTy, declared: Option<String>, line: usize) -> Slot {
         let at_top = self.b.is_main && self.b.scopes.len() == 1;
-        let key = if at_top { format!("global:{}", name) } else { format!("{}:{}:{}", self.b.name, line, name) };
+        let key = if at_top {
+            format!("global:{}:{}", self.ns.id, name)
+        } else {
+            format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, name)
+        };
         let ty = if declared.is_none() && self.forced.contains(&key) { IrTy::Val } else { ty };
         let place = if at_top {
             let g = self.globals.len();
             self.globals.push(Global { name: name.to_string(), ty });
-            self.global_index.insert(name.to_string(), g);
+            self.ns.global_index.insert(name.to_string(), g);
             Place::Global(g)
         } else {
             Place::Local(self.b.reg(ty))
@@ -343,8 +471,12 @@ impl Lowerer {
                 }
             }
             Stmt::Task { line, .. } => return unsupported("tasks", *line),
-            Stmt::Record { line, .. } => return unsupported("records", *line),
-            Stmt::Import { line, .. } => return unsupported("imports", *line),
+            Stmt::Record { line, .. } => {
+                if !(self.b.is_main && self.b.scopes.len() == 1) {
+                    return unsupported("a record inside a block or function", *line);
+                }
+            }
+            Stmt::Import { line, path, alias } => self.import(*line, path, alias)?,
             Stmt::Return { line, value } => {
                 let check = self.b.ret.clone().map(|t| TypeCheck {
                     typ: t,
@@ -440,7 +572,7 @@ impl Lowerer {
                 self.b.scopes.push(HashMap::new());
                 let x = self.b.reg(IrTy::I64);
                 self.b.emit(Inst::Copy(x, i));
-                let key = format!("{}:{}:{}", self.b.name, line, var);
+                let key = format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, var);
                 self.b.scopes.last_mut().unwrap().insert(var.to_string(),
                     Slot { place: Place::Local(x), ty: IrTy::I64, declared: None, key });
                 self.b.loops.push((step, done));
@@ -487,7 +619,7 @@ impl Lowerer {
         let x = self.b.reg(IrTy::Val);
         self.b.emit(Inst::Index(x, items, iv, line));
         self.b.scopes.push(HashMap::new());
-        let key = format!("{}:{}:{}", self.b.name, line, var);
+        let key = format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, var);
         self.b.scopes.last_mut().unwrap().insert(var.to_string(),
             Slot { place: Place::Local(x), ty: IrTy::Val, declared: None, key });
         self.b.loops.push((step, done));
@@ -518,6 +650,27 @@ impl Lowerer {
             }
             _ => None,
         }
+    }
+
+    /// The declared type of a list or map that is changed in place, and how the
+    /// place is named in messages. A record field's type is looked up while running.
+    fn container_type(&mut self, e: &Expr, value: Reg) -> Option<Container> {
+        let place = format!("'{}'", Self::place_text(e));
+        if let Some(d) = self.declared_type(e) {
+            return Some(Container { typ: Some(d), field_of: None, place });
+        }
+        if let Expr::Field(_, obj, f) = e {
+            let _ = value;
+            let (o, ot) = self.expr_quiet(obj).ok()?;
+            let o = self.boxed(o, ot, 0);
+            return Some(Container { typ: None, field_of: Some((o, f.clone())), place });
+        }
+        None
+    }
+
+    /// An expression that was already lowered once (a place): lower it again to read it.
+    fn expr_quiet(&mut self, e: &Expr) -> LResult<(Reg, IrTy)> {
+        self.expr(e)
     }
 
     fn place_text(e: &Expr) -> String {
@@ -551,13 +704,19 @@ impl Lowerer {
                 let (i, it) = self.expr(idx)?;
                 let i = self.boxed(i, it, line);
                 let v = self.boxed(r, t, line);
-                let item = self.declared_type(obj).and_then(|d| match split_type(&d) {
-                    ("list", args) if args.len() == 1 => Some((args[0].clone(), format!("'{}'", Self::place_text(obj)))),
-                    _ => None,
-                });
+                let item = self.container_type(obj, o);
                 self.b.emit(Inst::SetIndex(o, i, v, item, line));
             }
-            _ => return unsupported("changing a field", line),
+            Expr::Field(_, obj, field) => {
+                if self.member(obj, field).is_some() {
+                    return unsupported("changing a module's names", line);
+                }
+                let (o, ot) = self.expr(obj)?;
+                let o = self.boxed(o, ot, line);
+                let v = self.boxed(r, t, line);
+                self.b.emit(Inst::SetField(o, field.clone(), v, line));
+            }
+            _ => return unsupported("this assignment", line),
         }
         Ok(())
     }
@@ -593,11 +752,11 @@ impl Lowerer {
                     let r = self.read(&slot, *line);
                     return Ok((r, slot.ty));
                 }
-                if self.top_names.contains(n) {
+                if self.ns.top_names.contains(n) {
                     // a global used by a function before the top level reaches it
                     return unsupported("a function that uses a variable declared after it", *line);
                 }
-                if let Some(&f) = self.fn_index.get(n) {
+                if let Some(&f) = self.ns.fn_index.get(n) {
                     return Ok(self.konst(IrTy::Val, |r| Inst::FnRef(r, f)));
                 }
                 match n.as_str() {
@@ -666,8 +825,35 @@ impl Lowerer {
                 let (dims, label, scale) = unit_scale(atoms);
                 self.konst(IrTy::Val, |d| Inst::Convert(d, v, dims, label, scale, *line))
             }
-            Expr::Map(line, _) => return unsupported("maps", *line),
-            Expr::Field(line, ..) => return unsupported("fields", *line),
+            Expr::Map(line, pairs) => {
+                let (m, _) = self.konst(IrTy::Val, Inst::NewMap);
+                for (k, v) in pairs {
+                    let (rk, tk) = self.expr(k)?;
+                    let vk = self.boxed(rk, tk, *line);
+                    self.b.emit(Inst::CheckKey(vk, *line));
+                    let (rv, tv) = self.expr(v)?;
+                    let rv = self.owned(rv, tv, v);
+                    let vv = self.boxed(rv, tv, *line);
+                    self.b.emit(Inst::SetIndex(m, vk, vv, None, *line));
+                }
+                (m, IrTy::Val)
+            }
+            Expr::Field(line, obj, name) => {
+                if let Some((m, member)) = self.member(obj, name) {
+                    let _ = m;
+                    return match member {
+                        Member::Global(g) => {
+                            let t = self.globals[g].ty;
+                            Ok(self.konst(t, |d| Inst::GlobalGet(d, g, *line)))
+                        }
+                        Member::Fn(f) => Ok(self.konst(IrTy::Val, |d| Inst::FnRef(d, f))),
+                        Member::Record(_) => unsupported("a record type used as a value", *line),
+                    };
+                }
+                let (o, ot) = self.expr(obj)?;
+                let o = self.boxed(o, ot, *line);
+                self.konst(IrTy::Val, |d| Inst::GetField(d, o, name.clone(), *line))
+            }
         })
     }
 
@@ -750,7 +936,7 @@ impl Lowerer {
         let x = self.b.reg(IrTy::Val);
         self.b.emit(Inst::Index(x, items, iv, line));
         self.b.scopes.push(HashMap::new());
-        let key = format!("{}:{}:sum:{}", self.b.name, line, var);
+        let key = format!("{}:{}:{}:sum:{}", self.ns.id, self.b.name, line, var);
         self.b.scopes.last_mut().unwrap().insert(var.to_string(),
             Slot { place: Place::Local(x), ty: IrTy::Val, declared: None, key });
         let res = self.expr(body);
@@ -767,11 +953,29 @@ impl Lowerer {
     }
 
     fn call(&mut self, line: usize, f: &Expr, args: &[Expr], named: &[(String, Expr)]) -> LResult<(Reg, IrTy)> {
+        if let Expr::Field(_, obj, name) = f {
+            match self.member(obj, name) {
+                Some((_, Member::Fn(fi))) => return self.call_fn(line, fi, args, named),
+                Some((_, Member::Record(r))) => return self.construct(line, r, args, named),
+                _ => {}
+            }
+        }
         if let Expr::Name(_, n) = f {
             let shadowed = self.find(n).is_some();
             if !shadowed {
-                if let Some(&fi) = self.fn_index.get(n) {
+                if let Some(&fi) = self.ns.fn_index.get(n) {
                     return self.call_fn(line, fi, args, named);
+                }
+                if let Some(&r) = self.ns.rec_index.get(n) {
+                    return self.construct(line, r, args, named);
+                }
+                if n == "remove" && args.len() == 2 && named.is_empty() {
+                    let (rm, tm) = self.expr(&args[0])?;
+                    let m = self.boxed(rm, tm, line);
+                    let (rk, tk) = self.expr(&args[1])?;
+                    let k = self.boxed(rk, tk, line);
+                    self.b.emit(Inst::Remove(m, k, line));
+                    return Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)));
                 }
                 if n == "push" {
                     return self.push(line, args);
@@ -801,7 +1005,7 @@ impl Lowerer {
                         None => (r, IrTy::Val),
                     });
                 }
-                if !self.top_names.contains(n) {
+                if !self.ns.top_names.contains(n) {
                     return unsupported(&format!("the built-in {}()", n), line);
                 }
             }
@@ -820,6 +1024,46 @@ impl Lowerer {
         Ok(self.konst(IrTy::Val, |d| Inst::CallVal(d, vf, regs, line)))
     }
 
+    /// Point(1, y: 2): positional values first, then named; missing fields take their default.
+    fn construct(&mut self, line: usize, rid: usize, args: &[Expr], named: &[(String, Expr)]) -> LResult<(Reg, IrTy)> {
+        let mut vals = vec![];
+        for a in args {
+            let (r, t) = self.expr(a)?;
+            let r = self.owned(r, t, a);
+            vals.push(self.boxed(r, t, line));
+        }
+        let mut nvals = vec![];
+        for (k, a) in named {
+            let (r, t) = self.expr(a)?;
+            let r = self.owned(r, t, a);
+            nvals.push((k.clone(), self.boxed(r, t, line)));
+        }
+        let rec = self.records[rid].clone();
+        if args.len() > rec.fields.len() || nvals.iter().any(|(k, _)| !rec.fields.iter().any(|(f, _, _)| f == k)) {
+            return unsupported("this record (its values do not match its fields)", line);
+        }
+        let mut regs = vec![];
+        for (i, (fname, ftype, default)) in rec.fields.iter().enumerate() {
+            let v = if i < vals.len() {
+                if nvals.iter().any(|(k, _)| k == fname) {
+                    return unsupported("a field given twice", line);
+                }
+                vals[i]
+            } else if let Some((_, v)) = nvals.iter().find(|(k, _)| k == fname) {
+                *v
+            } else if let Some(d) = default {
+                let (r, _) = self.konst(IrTy::Val, |dst| Inst::Call(dst, *d, vec![], line));
+                r
+            } else {
+                return unsupported("a record with a field left out", line);
+            };
+            let check = TypeCheck { typ: ftype.clone(), name: format!("{}.{}", rec.name, fname), who: None };
+            self.b.emit(Inst::CheckType(v, check, line));
+            regs.push(v);
+        }
+        Ok(self.konst(IrTy::Val, |d| Inst::MakeRec(d, rid, regs)))
+    }
+
     fn call_fn(&mut self, line: usize, fi: usize, args: &[Expr], named: &[(String, Expr)]) -> LResult<(Reg, IrTy)> {
         let mut vals = vec![];
         for a in args {
@@ -831,7 +1075,7 @@ impl Lowerer {
             let (r, t) = self.expr(a)?;
             nvals.push((k.clone(), self.owned(r, t, a), t));
         }
-        let sig = &self.sigs[fi - 1];
+        let sig = self.sigs[fi].as_ref().unwrap();
         let (fname, params, ret_ty) = (sig.name.clone(), sig.params.clone(), sig.ret_ty);
         // bind_named: named values fill the parameters after the positional ones
         for (p, _, _) in params.iter().skip(args.len()) {
@@ -867,10 +1111,7 @@ impl Lowerer {
         let (rv, tv) = self.expr(&args[1])?;
         let rv = self.owned(rv, tv, &args[1]);
         let v = self.boxed(rv, tv, line);
-        let item = self.declared_type(&args[0]).and_then(|d| match split_type(&d) {
-            ("list", a) if a.len() == 1 => Some((a[0].clone(), format!("'{}'", Self::place_text(&args[0])))),
-            _ => None,
-        });
+        let item = self.container_type(&args[0], l);
         self.b.emit(Inst::Push(l, v, item, line));
         Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)))
     }
@@ -888,9 +1129,6 @@ fn unit_scale(atoms: &[UnitAtom]) -> (crate::types::Dims, String, f64) {
     (dims, label, scale)
 }
 
-fn sig_ret(s: &FnSig) -> Option<String> {
-    s.ret.clone()
-}
 
 impl Builder {
     fn new(name: &str, ret: Option<String>, ret_ty: IrTy, is_main: bool) -> Self {
@@ -929,6 +1167,6 @@ impl Builder {
         self.cur = b;
     }
     fn finish(self, params: Vec<Reg>) -> Func {
-        Func { name: self.name, params, ret: self.ret_ty, regs: self.regs, blocks: self.blocks }
+        Func { name: self.name, file: None, params, ret: self.ret_ty, regs: self.regs, blocks: self.blocks }
     }
 }

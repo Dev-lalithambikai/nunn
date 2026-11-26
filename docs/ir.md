@@ -18,7 +18,7 @@ checks the program, lowers it to IR (`lower.rs`) and runs the IR (`vm.rs`).
 | `i64` | whole numbers | a CPU register |
 | `f64` | decimals | a floating-point register |
 | `bool` | true / false | a CPU register |
-| `val` | anything whose type is only known while running (text, lists, quantities with units, a number that may be whole or not) | a pointer, operated on by the runtime library (`runtime.rs`) |
+| `val` | anything whose type is only known while running (text, lists, maps, records, quantities with units, a number that may be whole or not) | a pointer, operated on by the runtime library (`runtime.rs`) |
 
 - A variable is a register (or a global) of one type for its whole life. It is `i64`,
   `f64` or `bool` when every value it ever holds has that type; otherwise `val`.
@@ -71,6 +71,11 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
   written in, exactly as in the interpreter (`5 km + 300 m` prints `5.3 km`); `to`
   is the `to` instruction. Declared kinds (`Force`, `Length`) are checked like any
   declared type.
-- Not yet compiled (the compiler says so and points to the interpreter): maps,
-  records, modules, tasks, tensors, images, audio, stores, functions inside blocks,
-  named options for built-ins.
+- Maps (`map {}`, `checkkey`, `setindex`, `remove`) keep keys in the order they were
+  added. Records (`record #n(...)`, `field`, `setfield`) are built with their fields in
+  declared order; a default is a small function run each time it is needed. A
+  module's top level is a function that `import` runs the first time; its names live
+  in its own namespace and `geo.distance(...)` is a direct call.
+- Not yet compiled (the compiler says so and points to the interpreter): tasks,
+  tensors, images, audio, stores, functions and records inside blocks, imports inside
+  blocks, named options for built-ins.

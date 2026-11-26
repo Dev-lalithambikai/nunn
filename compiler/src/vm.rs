@@ -5,6 +5,8 @@
 use crate::error::GanitError;
 use crate::ir::*;
 use crate::runtime::{self, err, RtResult, Value};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[derive(Debug, Clone)]
 enum R {
@@ -18,6 +20,7 @@ enum R {
 pub struct Vm<'a> {
     m: &'a Module,
     globals: Vec<Option<R>>,
+    imported: Vec<bool>,
     pub out: String,
     depth: usize,
 }
@@ -27,7 +30,7 @@ const MAX_DEPTH: usize = 900;
 
 impl<'a> Vm<'a> {
     pub fn new(m: &'a Module) -> Self {
-        Vm { m, globals: vec![None; m.globals.len()], out: String::new(), depth: 0 }
+        Vm { m, globals: vec![None; m.globals.len()], imported: vec![false; m.funcs.len()], out: String::new(), depth: 0 }
     }
 
     /// Runs the program. A run-time mistake is returned as the error the interpreter
@@ -49,7 +52,13 @@ impl<'a> Vm<'a> {
         }
         let r = self.exec(func, &mut regs, line);
         self.depth -= 1;
-        r
+        r.map_err(|mut e| {
+            // a mistake inside an imported module names its file
+            if e.file.is_none() && e.line != 0 {
+                e.file = func.file.clone();
+            }
+            e
+        })
     }
 
     fn val(regs: &[R], r: Reg) -> Value {
@@ -165,13 +174,30 @@ impl<'a> Vm<'a> {
             }
             SetIndex(a, i, v, item, line) => {
                 let (obj, idx, value) = (Self::val(regs, *a), Self::val(regs, *i), Self::val(regs, *v));
-                if let Value::List(l) = &obj {
-                    let n = l.borrow().len();
-                    runtime::check_index(n, &idx, *line)?;
-                    if let Some((typ, place)) = item {
-                        let shown = runtime::show(&idx);
-                        runtime::check_type(&value, typ, "", *line, Some(format!("item {} of {}", shown, place)))?;
+                let decl = self.container(item, regs);
+                match &obj {
+                    Value::List(l) => {
+                        let n = l.borrow().len();
+                        runtime::check_index(n, &idx, *line)?;
+                        if let (Some((typ, place)), _) = (&decl, ()) {
+                            if let ("list", [t]) = split(typ).as_slice_pair() {
+                                let shown = runtime::show(&idx);
+                                runtime::check_type(&value, t, "", *line, Some(format!("item {} of {}", shown, place)))?;
+                            }
+                        }
                     }
+                    Value::Map(_) => {
+                        runtime::check_key(&idx, *line)?;
+                        if let Some((typ, place)) = &decl {
+                            if let ("map", [kt, vt]) = split(typ).as_slice_pair() {
+                                let shown = runtime::show_inner(&idx);
+                                runtime::check_type(&idx, kt, "", *line, Some(format!("the key {} in {}", shown, place)))?;
+                                runtime::check_type(&value, vt, "", *line,
+                                                    Some(format!("the value for {} in {}", shown, place)))?;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 runtime::set_index(&obj, &idx, value, *line)?;
             }
@@ -180,10 +206,54 @@ impl<'a> Vm<'a> {
                 let Value::List(items) = &list else {
                     return Err(err(format!("push() needs a list, not a {}", list.type_name()), *line));
                 };
-                if let Some((typ, place)) = item {
-                    runtime::check_type(&value, typ, "", *line, Some(format!("the item pushed onto {}", place)))?;
+                if let Some((typ, place)) = self.container(item, regs) {
+                    if let ("list", [t]) = split(&typ).as_slice_pair() {
+                        runtime::check_type(&value, t, "", *line, Some(format!("the item pushed onto {}", place)))?;
+                    }
                 }
                 items.borrow_mut().push(value);
+            }
+            NewMap(d) => regs[*d] = R::V(Value::map(vec![])),
+            CheckKey(k, line) => runtime::check_key(&Self::val(regs, *k), *line)?,
+            Remove(m, k, line) => {
+                let (map, key) = (Self::val(regs, *m), Self::val(regs, *k));
+                let Value::Map(entries) = &map else {
+                    return Err(err(format!("remove() needs a map, not a {}", map.type_name()), *line));
+                };
+                let pos = entries.borrow().iter().position(|(x, _)| *x == key);
+                match pos {
+                    Some(p) => {
+                        entries.borrow_mut().remove(p);
+                    }
+                    None => return Err(err(format!("{} is not in the map", runtime::show_inner(&key)), *line)),
+                }
+            }
+            MakeRec(d, t, xs) => {
+                let rec = &self.m.records[*t];
+                let fields = rec.fields.iter().zip(xs).map(|((n, _, _), x)| (Rc::from(n.as_str()), Self::val(regs, *x)));
+                regs[*d] = R::V(Value::Rec(Rc::new(runtime::RecVal {
+                    rtype: *t,
+                    name: Rc::from(rec.name.as_str()),
+                    fields: RefCell::new(fields.collect()),
+                })));
+            }
+            GetField(d, o, name, line) => regs[*d] = R::V(runtime::field(&Self::val(regs, *o), name, *line)?),
+            SetField(o, name, v, line) => {
+                let (obj, value) = (Self::val(regs, *o), Self::val(regs, *v));
+                runtime::field(&obj, name, *line)?;
+                if let Value::Rec(r) = &obj {
+                    let rec = &self.m.records[r.rtype];
+                    if let Some((_, typ, _)) = rec.fields.iter().find(|(n, _, _)| n == name) {
+                        runtime::check_type(&value, typ, &format!("{}.{}", rec.name, name), *line, None)?;
+                    }
+                }
+                runtime::set_field(&obj, name, value, *line)?;
+            }
+            Import(init) => {
+                if !self.imported[*init] {
+                    self.imported[*init] = true;
+                    self.call(*init, vec![], 0)?;
+                }
             }
             CheckType(s, c, line) => {
                 runtime::check_type(&Self::val(regs, *s), &c.typ, &c.name, *line, c.who.clone())?;
@@ -258,6 +328,18 @@ impl<'a> Vm<'a> {
         Ok(())
     }
 
+    /// The declared type of the list or map being changed, and the place's name.
+    fn container(&self, c: &Option<Container>, regs: &[R]) -> Option<(String, String)> {
+        let c = c.as_ref()?;
+        if let Some(t) = &c.typ {
+            return Some((t.clone(), c.place.clone()));
+        }
+        let (o, f) = c.field_of.as_ref()?;
+        let Value::Rec(r) = Self::val(regs, *o) else { return None };
+        let rec = &self.m.records[r.rtype];
+        rec.fields.iter().find(|(n, _, _)| n == f).map(|(_, t, _)| (t.clone(), c.place.clone()))
+    }
+
     fn unbox(v: &Value, check: &Option<TypeCheck>, line: usize) -> RtResult<R> {
         // the target type is told by the kind of check, or by the value itself
         if let Some(c) = check {
@@ -276,6 +358,21 @@ impl<'a> Vm<'a> {
             Value::Bool(b) => R::B(*b),
             other => R::V(other.clone()),
         })
+    }
+}
+
+/// 'map<text,int>' -> ("map", ["text", "int"])
+fn split(t: &str) -> (String, Vec<String>) {
+    let (b, a) = crate::types::split_type(t);
+    (b.to_string(), a)
+}
+
+trait PairSlice {
+    fn as_slice_pair(&self) -> (&str, &[String]);
+}
+impl PairSlice for (String, Vec<String>) {
+    fn as_slice_pair(&self) -> (&str, &[String]) {
+        (self.0.as_str(), self.1.as_slice())
     }
 }
 
