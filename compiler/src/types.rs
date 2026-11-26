@@ -6,6 +6,8 @@ use crate::units::{KINDS, UNIT_DIMS, UNIT_NAMES};
 use std::rc::Rc;
 
 pub type Dims = [i32; 8];
+/// Each size of a tensor, None where it depends on the run.
+pub type Shape = Option<Vec<Option<i64>>>;
 pub const ZERO: Dims = [0; 8];
 const DIM_NAMES: [&str; 8] = ["m", "kg", "s", "A", "K", "mol", "cd", "B"];
 pub const TIME: Dims = [0, 0, 1, 0, 0, 0, 0, 0];
@@ -48,7 +50,8 @@ pub enum Ty {
     Qty(Dims),
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
-    Tensor,
+    /// A tensor and its shape, as far as it is known (None: not even the rank).
+    Tensor(Shape),
     Image,
     Audio,
     Store,
@@ -71,6 +74,7 @@ impl PartialEq for Ty {
             (Fn(a), Fn(b)) => Rc::ptr_eq(a, b),
             (Module(a), Module(b)) => Rc::ptr_eq(a, b),
             (Builtin(a), Builtin(b)) => a == b,
+            (Tensor(a), Tensor(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(o),
         }
     }
@@ -79,6 +83,9 @@ impl PartialEq for Ty {
 impl Ty {
     pub fn is_num(&self) -> bool {
         matches!(self, Ty::Int | Ty::F64 | Ty::Num)
+    }
+    pub fn is_tensor(&self) -> bool {
+        matches!(self, Ty::Tensor(_))
     }
     pub fn known(&self) -> bool {
         !matches!(self, Ty::Unknown)
@@ -96,7 +103,7 @@ impl Ty {
             Ty::Qty(d) => describe(d),
             Ty::List(_) => "list".into(),
             Ty::Map(..) => "map".into(),
-            Ty::Tensor => "tensor".into(),
+            Ty::Tensor(_) => "tensor".into(),
             Ty::Image => "image".into(),
             Ty::Audio => "audio".into(),
             Ty::Store => "store".into(),
@@ -121,6 +128,7 @@ pub fn join(a: &Ty, b: &Ty) -> Ty {
         (Ty::List(x), Ty::List(y)) => Ty::List(Box::new(join(x, y))),
         (Ty::Map(k1, v1), Ty::Map(k2, v2)) => Ty::Map(Box::new(join(k1, k2)), Box::new(join(v1, v2))),
         (Ty::Rec(x), Ty::Rec(y)) if x.name == y.name => a.clone(),
+        (Ty::Tensor(_), Ty::Tensor(_)) => Ty::Tensor(None),
         _ => Ty::Unknown,
     }
 }

@@ -142,7 +142,10 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    `remove(m, k)` (which needs a `var` map, like `push`).
 9. **Tensor shapes.** In `Vector<t, n>`, `Matrix<t, r, c>` and `Tensor<t, [dims]>`
    a number must match exactly, a name must be the same size everywhere it appears
-   (`Matrix<f64, n, n>` is square), and `_` matches any size. The value is stored as
+   (`Matrix<f64, n, n>` is square), and `_` matches any size. `ganitc check` follows
+   shapes written as numbers (`zeros(3, 4)`, `tensor([[1, 2], [3, 4]])`, declared
+   types) through `·`, `+ - * /`, `.T`, `transpose` and `reshape` before the program
+   runs. The value is stored as
    the declared number type `t`. `a · b` on tensors is matrix multiplication with the
    inner sizes checked; `+ - * / ^` work element by element.
 10. **Text, images and audio** are values. `read(path)` picks the type from the file
@@ -178,6 +181,5 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
 - Indian-language keyword packs: one grammar with switchable keyword tables.
 - Methods on records (`p.length()`) and interfaces.
 - A standard library folder searched after the program's own folder.
-- Checking tensor shapes before the program runs (needs the Rust type checker).
 - bf16 and 4-bit types as declared storage types, not only through quantize().
 - Whether `≤ ≥ ≠` should print back in symbol form in error messages.

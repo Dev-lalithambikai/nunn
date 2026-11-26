@@ -53,7 +53,10 @@ Key decisions so far:
     types. Loops are re-checked until variable types settle. tests/compare_checker.py runs
     every program and ~1100 variants with realistic mistakes through both; any checker error
     that differs from the interpreter's on the same line fails the test.
-    `ganitc parse` is the old syntax-only check.
+    `ganitc parse` is the old syntax-only check. Tensor shapes known from the program
+    text (zeros(3, 4), tensor literals, Matrix<f32, 4, 3>) are followed through ·,
+    element-wise maths with numpy broadcasting, .T, transpose, reshape and indexing, so
+    shape mistakes are found before running; a shape that depends on the run is unknown.
 15. `break`/`continue` outside a loop and `return` outside a function are syntax errors
     (they used to crash the interpreter). A wrong result type is reported at the `return`
     line rather than the call. `·` on two lists checks each item, and tensor arithmetic

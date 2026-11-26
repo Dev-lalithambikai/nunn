@@ -299,7 +299,7 @@ impl Checker {
                 [k, v] => Ty::Map(Box::new(self.decl_ty(k)), Box::new(self.decl_ty(v))),
                 _ => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
             },
-            b if TENSOR_TYPES.contains(&b) => Ty::Tensor,
+            b if TENSOR_TYPES.contains(&b) => Ty::Tensor(declared_shape(b, &args)),
             b => {
                 if let Some(d) = kind_dims(b) {
                     return qty(d);
@@ -324,14 +324,19 @@ impl Checker {
         }
         let (base, args) = split_type(typ);
         let base = base.to_string();
-        if TENSOR_TYPES.contains(&base.as_str()) || *val == Ty::Tensor {
-            if *val != Ty::Tensor {
+        if TENSOR_TYPES.contains(&base.as_str()) || val.is_tensor() {
+            if !val.is_tensor() {
                 let got = val.name()?;
                 return Some(GanitError::new(format!("{} should be a {} but this is a {}", who, base, got), line)
                     .hint("make one with tensor([...]), zeros(...) or ones(...)"));
             }
             if !TENSOR_TYPES.contains(&base.as_str()) {
                 return Some(GanitError::new(format!("{} should be {} but this is a tensor", who, type_text(typ)), line));
+            }
+            if let Ty::Tensor(Some(shape)) = val {
+                if let Some(e) = shape_error(&base, &args, shape) {
+                    return Some(e.at(line).prefix(&who));
+                }
             }
             return None;
         }
@@ -667,7 +672,7 @@ impl Checker {
                     Ty::List(t) => (**t).clone(),
                     Ty::Text => Ty::Text,
                     Ty::Map(k, _) => (**k).clone(),
-                    Ty::Unknown | Ty::Tensor => Ty::Unknown,
+                    Ty::Unknown | Ty::Tensor(_) => Ty::Unknown,
                     other => {
                         if let Some(n) = other.name() {
                             self.err(GanitError::new(format!("cannot loop over a {}", n), *line)
@@ -779,8 +784,8 @@ impl Checker {
                 }
                 let lt = self.expr(obj);
                 let it = self.expr(idx);
-                if lt == Ty::Tensor {
-                    self.tensor_position(&it, line);
+                if let Ty::Tensor(shape) = &lt {
+                    self.tensor_position(shape, &it, Some(idx), line);
                     return;
                 }
                 if !lt.known() {
@@ -925,11 +930,79 @@ impl Checker {
         }
     }
 
-    fn tensor_position(&mut self, it: &Ty, line: usize) -> Ty {
+    /// t[i]: the position must be a whole number inside the first size.
+    fn tensor_position(&mut self, shape: &Shape, it: &Ty, idx: Option<&Expr>, line: usize) -> Ty {
         if it.known() && !matches!(it, Ty::Int | Ty::Num) {
             return self.err(GanitError::new("tensor positions must be whole numbers", line));
         }
-        Ty::Unknown
+        let Some(sh) = shape else { return Ty::Unknown };
+        if let (Some(Some(n)), Some(i)) = (sh.first(), idx.and_then(literal_number)) {
+            let i = i as i64;
+            if !(-n <= i && i < *n) {
+                return self.err(GanitError::new(format!("position {} is outside the tensor (its first size is {})", i, n), line)
+                    .hint(format!("positions start at 0, so the last one is {}", n - 1)));
+            }
+        }
+        if sh.len() > 1 { Ty::Tensor(Some(sh[1..].to_vec())) } else { Ty::Num }
+    }
+
+    /// + - * / ^ % and · where one side is a tensor and the other a number or tensor.
+    fn tensor_arith(&mut self, op: &str, a: &Ty, b: &Ty, line: usize) -> Ty {
+        let shape = |t: &Ty| -> Shape {
+            match t {
+                Ty::Tensor(s) => s.clone(),
+                _ => Some(vec![]), // a single number
+            }
+        };
+        let (sa, sb) = (shape(a), shape(b));
+        if op == "·" && a.is_tensor() && b.is_tensor() {
+            let (Some(sa), Some(sb)) = (sa, sb) else { return Ty::Unknown };
+            if sa.len() > 2 || sb.len() > 2 {
+                return self.err(GanitError::new("· works on vectors and matrices; use matmul over batches later", line));
+            }
+            if sa.is_empty() || sb.is_empty() {
+                return Ty::Unknown;
+            }
+            let (ia, ib) = (sa[sa.len() - 1], sb[0]);
+            if let (Some(x), Some(y), Some(fa), Some(fb)) = (ia, ib, full(&sa), full(&sb)) {
+                if x != y {
+                    let hint = if (fa.len() == 2 && fa[0] == y) || (fb.len() == 2 && fb[fb.len() - 1] == x) {
+                        "transpose one side with .T"
+                    } else {
+                        "the last size on the left must equal the first size on the right"
+                    };
+                    return self.err(GanitError::new(format!("cannot multiply shapes {} · {}: inner sizes {} and {} differ",
+                                                            shape_text(&fa), shape_text(&fb), x, y), line).hint(hint));
+                }
+            }
+            let mut out: Vec<Option<i64>> = sa[..sa.len() - 1].to_vec();
+            out.extend_from_slice(&sb[1..]);
+            return if out.is_empty() { Ty::Num } else { Ty::Tensor(Some(out)) };
+        }
+        let op = if op == "·" { "*" } else { op };
+        let (Some(sa), Some(sb)) = (sa, sb) else { return Ty::Tensor(None) };
+        // numpy broadcasting: line the sizes up from the right; equal, or one of them 1
+        let n = sa.len().max(sb.len());
+        let mut out = vec![None; n];
+        for k in 0..n {
+            let x = if k < n - sa.len() { Some(1) } else { sa[k - (n - sa.len())] };
+            let y = if k < n - sb.len() { Some(1) } else { sb[k - (n - sb.len())] };
+            out[k] = match (x, y) {
+                (Some(1), y) => y,
+                (x, Some(1)) => x,
+                (Some(x), Some(y)) if x == y => Some(x),
+                (Some(_), Some(_)) => {
+                    if let (Some(fa), Some(fb)) = (full(&sa), full(&sb)) {
+                        return self.err(GanitError::new(
+                            format!("cannot use '{}' on shapes {} and {}", op, shape_text(&fa), shape_text(&fb)), line)
+                            .hint("shapes must match, or one side must be a single number or a row that repeats"));
+                    }
+                    return Ty::Tensor(None);
+                }
+                _ => None,
+            };
+        }
+        Ty::Tensor(Some(out))
     }
 
     fn check_index(&mut self, lt: &Ty, it: &Ty, line: usize) -> bool {
@@ -954,8 +1027,18 @@ impl Checker {
         };
         let r = match ot {
             Ty::Unknown => return Ty::Unknown,
-            Ty::Tensor => fixed(&[("shape", Ty::List(Box::new(Ty::Int))), ("rank", Ty::Int), ("size", Ty::Int),
-                                  ("dtype", Ty::Text), ("T", Ty::Unknown)], "a tensor", "shape, rank, size, dtype, T"),
+            Ty::Tensor(shape) => {
+                if name == "T" {
+                    return match shape {
+                        Some(sh) if sh.len() == 2 => Ty::Tensor(Some(vec![sh[1], sh[0]])),
+                        Some(sh) => self.err(GanitError::new(".T transposes a matrix (2 dimensions)", line)
+                            .hint(format!("this tensor has {}; use transpose()", sh.len()))),
+                        None => Ty::Tensor(None),
+                    };
+                }
+                fixed(&[("shape", Ty::List(Box::new(Ty::Int))), ("rank", Ty::Int), ("size", Ty::Int),
+                        ("dtype", Ty::Text)], "a tensor", "shape, rank, size, dtype, T")
+            }
             Ty::Store => fixed(&[("dim", Ty::Int), ("count", Ty::Int)], "a store", "dim, count"),
             Ty::Image => fixed(&[("width", Ty::Int), ("height", Ty::Int), ("channels", Ty::Int), ("mode", Ty::Unknown)],
                                "an image", "width, height, channels, mode"),
@@ -1091,7 +1174,10 @@ impl Checker {
                 let lt = self.expr(x);
                 let it = self.expr(i);
                 match &lt {
-                    Ty::Tensor => self.tensor_position(&it, *line),
+                    Ty::Tensor(shape) => {
+                        let shape = shape.clone();
+                        self.tensor_position(&shape, &it, Some(i), *line)
+                    }
                     Ty::Unknown => Ty::Unknown,
                     Ty::Map(_, v) => (**v).clone(),
                     _ => {
@@ -1116,7 +1202,7 @@ impl Checker {
                     return Ty::Bool;
                 }
                 match t {
-                    Ty::List(_) | Ty::Qty(_) | Ty::Tensor | Ty::Unknown => t,
+                    Ty::List(_) | Ty::Qty(_) | Ty::Tensor(_) | Ty::Unknown => t,
                     Ty::Int | Ty::F64 | Ty::Num => t,
                     other => self.need_num(&other, "-", *line),
                 }
@@ -1154,13 +1240,13 @@ impl Checker {
         if !a.known() || !b.known() {
             return Ty::Unknown;
         }
-        if *a == Ty::Tensor || *b == Ty::Tensor {
+        if a.is_tensor() || b.is_tensor() {
             for v in [a, b] {
                 if let Ty::Qty(_) = v {
                     return self.err(GanitError::new("tensors with units are not supported yet", line)
                         .hint("use value() to take the plain number first"));
                 }
-                if !v.is_num() && *v != Ty::Tensor {
+                if !v.is_num() && !v.is_tensor() {
                     let n = v.name().unwrap();
                     let hint = matches!(v, Ty::List(_)).then(|| "turn a list into a tensor with tensor([...])".to_string());
                     return self.err(GanitError::new(format!("cannot use '{}' on a tensor and a {}", op, n), line)
@@ -1171,7 +1257,7 @@ impl Checker {
                 return self.err(GanitError::new(format!("tensors cannot be compared with '{}'", op), line)
                     .hint("compare a single value, e.g. max(t) > 1, or use =="));
             }
-            return if op == "·" { Ty::Unknown } else { Ty::Tensor };
+            return self.tensor_arith(op, a, b, line);
         }
         let media = |t: &Ty| matches!(t, Ty::Image | Ty::Audio);
         if media(a) || media(b) {
@@ -1621,7 +1707,7 @@ impl Checker {
             }
             "tensor" if (1..=2).contains(&(args.len() + named.len())) => {
                 if let Some((t, e)) = arg(0, "v") {
-                    if t.known() && !matches!(t, Ty::List(_) | Ty::Tensor) {
+                    if t.known() && !matches!(t, Ty::List(_) | Ty::Tensor(_)) {
                         return fail(self, "tensor() needs a list of numbers, e.g. tensor([[1, 2], [3, 4]])".into(), None);
                     }
                     let literal = matches!(e, Expr::List(..));
@@ -1629,15 +1715,19 @@ impl Checker {
                         let hint = msg.starts_with("rows").then_some("e.g. tensor([[1, 2], [3, 4]])");
                         return fail(self, msg, hint);
                     }
+                    if let Ty::Tensor(shape) = t {
+                        return Ty::Tensor(shape);
+                    }
+                    return Ty::Tensor(if literal { literal_shape(e) } else { None });
                 }
-                return Ty::Tensor;
+                return Ty::Tensor(None);
             }
             "zeros" | "ones" | "eye" | "rand" if named.is_empty() => {
                 let mut sizes = args;
                 let mut types = a;
                 if let Some(last) = args.last() {
                     if a.last() == Some(&Ty::Text) {
-                        let Expr::Str(_, dt) = last else { return Ty::Tensor };
+                        let Expr::Str(_, dt) = last else { return Ty::Tensor(None) };
                         if !["f64", "f32", "f16", "i64", "i32", "i8", "int"].contains(&dt.as_str()) {
                             return fail(self, format!("unknown number type '{}'", dt),
                                         Some("use f64, f32, f16, i64, i32 or i8"));
@@ -1660,8 +1750,57 @@ impl Checker {
                 {
                     return fail(self, format!("{}() needs sizes as whole numbers, e.g. {}(3, 4)", name, name), None);
                 }
-                return Ty::Tensor;
+                // the shape, when the sizes are written as numbers
+                let lits: Option<Vec<i64>> = match sizes {
+                    [Expr::List(_, xs)] => xs.iter().map(|x| literal_number(x).map(|v| v as i64)).collect(),
+                    _ => sizes.iter().map(|x| literal_number(x).map(|v| v as i64)).collect(),
+                };
+                let shape = match (name, lits) {
+                    ("eye", Some(v)) if v.len() == 1 => Some(vec![Some(v[0]), Some(v[0])]),
+                    ("eye", _) => None,
+                    (_, Some(v)) if !v.is_empty() => Some(v.into_iter().map(Some).collect()),
+                    _ => None,
+                };
+                return Ty::Tensor(shape);
             }
+            "transpose" if args.len() == 1 && named.is_empty() => {
+                return match &a[0] {
+                    Ty::Tensor(Some(sh)) => Ty::Tensor(Some(sh.iter().rev().cloned().collect())),
+                    _ => Ty::Tensor(None),
+                };
+            }
+            "reshape" if args.len() == 2 && named.is_empty() && a[0].is_tensor() => {
+                let sizes: Option<Vec<i64>> = match &args[1] {
+                    Expr::List(_, xs) => xs.iter().map(|x| match literal_number(x) {
+                        Some(v) if v.fract() == 0.0 => Some(v as i64),
+                        _ => None,
+                    }).collect(),
+                    _ => None,
+                };
+                if a[1].known() && !matches!(a[1], Ty::List(_)) {
+                    return fail(self, "reshape() needs a list of sizes, e.g. reshape(t, [2, 3])".into(), None);
+                }
+                let Some(sizes) = sizes else { return Ty::Tensor(None) };
+                if let Ty::Tensor(Some(old)) = &a[0] {
+                    if let Some(old) = full(old) {
+                        let (have, want) = (old.iter().product::<i64>(), sizes.iter().product::<i64>());
+                        if have != want {
+                            return fail(self, format!("cannot reshape {} ({} values) to {} ({} values)",
+                                                      shape_text(&old), have, shape_text(&sizes), want), None);
+                        }
+                    }
+                }
+                return Ty::Tensor(Some(sizes.into_iter().map(Some).collect()));
+            }
+            "quantize" if args.len() == 2 && named.is_empty() && a[0].is_tensor() => {
+                if let Some(b) = literal_number(&args[1]) {
+                    if b != 8.0 && b != 4.0 {
+                        return fail(self, "quantize() supports 8 or 4 bits".into(), None);
+                    }
+                }
+                return a[0].clone();
+            }
+            "dequantize" if args.len() == 1 && a[0].is_tensor() => return a[0].clone(),
             "store" if args.len() + named.len() <= 1 => {
                 if let Some((t, e)) = arg(0, "dim") {
                     let bad = match t {
@@ -1711,7 +1850,7 @@ impl Checker {
             return match name {
                 "search" => Ty::List(Box::new(Ty::Map(Box::new(Ty::Text), Box::new(Ty::Unknown)))),
                 "store" | "vectors" => Ty::Store,
-                "tensor" | "embed" => Ty::Tensor,
+                "tensor" | "embed" => Ty::Tensor(None),
                 _ => Ty::Unknown,
             };
         }
@@ -1750,9 +1889,10 @@ impl Checker {
             "floor" | "ceil" if all_num => Ty::Int,
             "round" if a.len() == 1 && all_num => Ty::Int,
             "sin" | "cos" | "tan" if all_num => Ty::F64,
-            "exp" | "log" | "norm" if first == Ty::Tensor => Ty::Unknown,
+            "exp" | "log" if first.is_tensor() => first,
+            "norm" if first.is_tensor() => Ty::Unknown,
             "exp" | "log" if all_num => Ty::F64,
-            "abs" if a.len() == 1 && matches!(first, Ty::Int | Ty::F64 | Ty::Num | Ty::Qty(_) | Ty::Tensor) => first,
+            "abs" if a.len() == 1 && matches!(first, Ty::Int | Ty::F64 | Ty::Num | Ty::Qty(_) | Ty::Tensor(_)) => first,
             "value" if a.len() == 1 => match first {
                 Ty::Qty(_) => Ty::Num,
                 t if t.is_num() => t,
@@ -1767,7 +1907,7 @@ impl Checker {
                     }
                     qty(d.map(|p| p / 2))
                 }
-                Ty::Tensor => Ty::Tensor,
+                Ty::Tensor(_) => first,
                 t if t.is_num() => Ty::F64,
                 _ => Ty::Unknown,
             },
@@ -1780,8 +1920,8 @@ impl Checker {
                 _ => Ty::List(Box::new(Ty::Unknown)),
             },
             "tensor" | "zeros" | "ones" | "eye" | "rand" | "reshape" | "quantize" | "dequantize" | "transpose"
-            | "embed" => Ty::Tensor,
-            "relu" | "softmax" if first == Ty::Tensor => Ty::Tensor,
+            | "embed" => Ty::Tensor(None),
+            "relu" | "softmax" if first.is_tensor() => first,
             "image" | "gray" | "resize" | "crop" | "flip" => Ty::Image,
             "tone" | "silence" | "volume" | "mix" => Ty::Audio,
             "trim" => match first {
@@ -1833,6 +1973,97 @@ impl Checker {
             },
         }
     }
+}
+
+/// Every size, when all of them are known.
+fn full(shape: &[Option<i64>]) -> Option<Vec<i64>> {
+    shape.iter().cloned().collect()
+}
+
+/// [2, 3], as the interpreter shows a shape.
+fn shape_text<T: std::fmt::Display>(shape: &[T]) -> String {
+    format!("[{}]", shape.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "))
+}
+
+/// The shape of tensor([[1, 2], [3, 4]]) when the rows are written out.
+fn literal_shape(e: &Expr) -> Shape {
+    match e {
+        Expr::List(_, items) => {
+            let mut shape = vec![Some(items.len() as i64)];
+            if let Some(first) = items.first() {
+                if let Expr::List(..) = first {
+                    shape.extend(literal_shape(first)?);
+                } else if literal_number(first).is_none() {
+                    return None; // a name may hold a list: the depth is not known
+                }
+            }
+            Some(shape)
+        }
+        _ => None,
+    }
+}
+
+/// The dimension names of Vector<f32, 3>, Matrix<f64, n, n>, Tensor<f16, [2, 3]>.
+fn declared_dims(args: &[String]) -> Vec<String> {
+    let dims: Vec<String> = args.iter().skip(1).cloned().collect();
+    if dims.first().map(|d| d.as_str()) == Some("[") {
+        dims.into_iter().filter(|d| d != "[" && d != "]").collect()
+    } else {
+        dims
+    }
+}
+
+fn declared_shape(base: &str, args: &[String]) -> Shape {
+    if args.is_empty() {
+        return None;
+    }
+    let dims = declared_dims(args);
+    let rank = match base {
+        "Vector" => 1,
+        "Matrix" => 2,
+        _ => dims.len(),
+    };
+    if dims.len() != rank {
+        return None;
+    }
+    Some(dims.iter().map(|d| d.parse::<i64>().ok()).collect())
+}
+
+/// tensors.check_shape: a value's shape against its declared type.
+fn shape_error(base: &str, args: &[String], shape: &[Option<i64>]) -> Option<GanitError> {
+    if args.is_empty() {
+        return None;
+    }
+    let dims = declared_dims(args);
+    let want_rank = match base {
+        "Vector" => 1,
+        "Matrix" => 2,
+        _ => dims.len(),
+    };
+    let got = full(shape)?; // messages show the whole shape
+    if got.len() != want_rank {
+        return Some(GanitError::new(format!("expected a {} with {} dimension(s) but got shape {}",
+                                            base, want_rank, shape_text(&got)), 0));
+    }
+    let mut names: Vec<(&str, i64)> = vec![];
+    for (i, (d, actual)) in dims.iter().zip(got.iter()).enumerate() {
+        if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) {
+            if d.parse::<i64>().ok() != Some(*actual) {
+                return Some(GanitError::new(format!("expected shape {} but got {}", shape_text(&dims), shape_text(&got)), 0)
+                    .hint(format!("dimension {} should be {}, not {}", i, d, actual)));
+            }
+        } else if d != "_" {
+            match names.iter().find(|(n, _)| n == d) {
+                Some((_, first)) if first != actual => {
+                    return Some(GanitError::new(format!("'{}' must be the same size everywhere, but got {} and {} in shape {}",
+                                                        d, first, actual, shape_text(&got)), 0));
+                }
+                Some(_) => {}
+                None => names.push((d.as_str(), *actual)),
+            }
+        }
+    }
+    None
 }
 
 fn builtin_ty(name: &str) -> Ty {

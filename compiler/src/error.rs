@@ -19,6 +19,17 @@ impl GanitError {
         self
     }
 
+    pub fn at(mut self, line: usize) -> Self {
+        self.line = line;
+        self
+    }
+
+    /// "who: message", as the interpreter reports a value's shape mistakes.
+    pub fn prefix(mut self, who: &str) -> Self {
+        self.msg = format!("{}: {}", who, self.msg);
+        self
+    }
+
     pub fn maybe_hint(mut self, hint: Option<String>) -> Self {
         self.hint = hint;
         self
