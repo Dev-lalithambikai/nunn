@@ -921,7 +921,7 @@ class Interpreter:
                 raise GanitError(f"'{name}' is already declared here", line,
                                  f"use {name} = ... to change it (declare it with var)")
             val = self.own(e, self.eval(e, env), line)
-            val = self.check_type(val, typ, name, line)
+            val = self.check_type(val, typ, name, line, place=True)
             env.vars[name], env.mut[name] = val, mut
             if typ: env.types[name] = typ
             return None
@@ -935,7 +935,7 @@ class Interpreter:
                 if not owner.mut[name]:
                     raise GanitError(f"'{name}' was declared with let, so it cannot change", line,
                                      f"declare it with var {name} = ... if it should change")
-                owner.vars[name] = self.check_type(val, owner.types.get(name), name, line)
+                owner.vars[name] = self.check_type(val, owner.types.get(name), name, line, place=True)
             elif target[0] == "field":
                 self.check_mutable(target, env, line, "changing a field")
                 obj = self.eval(target[2], env)
@@ -1045,10 +1045,12 @@ class Interpreter:
         if node[0] == "index": return f"{self.place_text(node[2])}[…]"
         return "it"
 
-    def check_type(self, val, typ, name, line, who=None):
+    def check_type(self, val, typ, name, line, who=None, place=False):
         """Checks a value against its declared type and returns it (tensors are
         stored as the declared number type). `who` names the value in messages when
-        it is not a plain variable: a parameter, a result, a list item."""
+        it is not a plain variable: a parameter, a result, a list item. A whole number
+        kept in a variable, parameter or result declared f64/f32 (`place`) becomes a
+        decimal, as it does in compiled code."""
         if not typ: return val
         decl = who is None  # a let/var or field: hints may suggest how to declare it
         who = who or f"'{name}'"
@@ -1094,6 +1096,8 @@ class Interpreter:
             for k, item in val.items():
                 self.check_type(k, args[0], name, line, f"the key {show_inner(k)} in {who}")
                 self.check_type(item, args[1], name, line, f"the value for {show_inner(k)} in {who}")
+        if place and base in ("f64", "f32") and isinstance(val, int):
+            return float(val)
         return val
 
     def check_index(self, lst, idx, line):
@@ -1385,7 +1389,7 @@ class Interpreter:
             raise GanitError(f"{f.name}() takes {len(f.params)} value(s) but got {len(args)}", line)
         inner = Env(f.closure)
         for p, typ, a in zip(f.params, f.ptypes, args):
-            a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()")
+            a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()", place=True)
             inner.vars[p], inner.mut[p] = a, False
             if typ: inner.types[p] = typ
         result, rline = None, line
@@ -1397,7 +1401,7 @@ class Interpreter:
             if result is None:
                 raise GanitError(f"{f.name}() should give back {type_text(f.ret)} but ended without a result", line,
                                  f"end every path through {f.name}() with return ...")
-            result = self.check_type(result, f.ret, f.name, rline, f"the result of {f.name}()")
+            result = self.check_type(result, f.ret, f.name, rline, f"the result of {f.name}()", place=True)
         return result
 
     def call_task(self, t, args, line):

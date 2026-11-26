@@ -187,6 +187,8 @@ pub struct Func {
     /// the module file it comes from (name, source), for error messages
     pub file: Option<(String, String)>,
     pub params: Vec<Reg>,
+    /// each parameter's name and declared type, for calls through a function value
+    pub param_decls: Vec<(String, Option<String>)>,
     pub ret: IrTy,
     pub regs: Vec<IrTy>,
     pub blocks: Vec<Block>,

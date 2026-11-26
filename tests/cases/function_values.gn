@@ -1,0 +1,20 @@
+// Functions are values: they can be given names, kept in lists and passed to
+// other functions. Built-ins work the same way.
+fn square(x: int) -> int { return x * x }
+fn half(x: f64) -> f64 { return x / 2 }
+fn shout(s: text) -> text { return upper(s) + "!" }
+fn flip(b: bool) -> bool { return not b }
+fn apply(f, x) { return f(x) }
+fn twice(f, x) { return f(f(x)) }
+
+let f = square
+print(f(7), apply(square, 5), twice(square, 3))
+print(apply(half, 5), apply(half, 3.0), apply(shout, "hi"), apply(flip, true))
+let g = sqrt
+print(g(16), apply(len, [1, 2, 3]))
+var ops = [square, half]
+print(ops[0](4), ops[1](4))
+for op in ops {
+    print(op(10))
+}
+print(ops[0]("ten"))

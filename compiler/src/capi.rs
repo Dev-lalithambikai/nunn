@@ -367,3 +367,66 @@ pub unsafe extern "C" fn gn_task_enter(name: *const c_char, budget: V, bline: i6
 pub extern "C" fn gn_task_leave(line: i64) {
     ok(runtime::task_leave(line as usize));
 }
+
+// ------------------------------------------------------------------ function values
+/// A function used as a value: name, parameters (0 val, 1 i64, 2 f64, 3 bool) and
+/// its boxed entry (written by the code generator, one per such function).
+#[repr(C)]
+pub struct FnSig {
+    name: *const c_char,
+    nparams: i64,
+    types: *const i64,
+    entry: unsafe extern "C" fn(*const V, i64) -> V,
+    names: *const *const c_char,
+    decls: *const *const c_char,
+}
+
+extern "C" {
+    static gn_fn_sigs: [*const FnSig; 0];
+}
+
+#[no_mangle]
+pub extern "C" fn gn_v_fn(i: i64) -> V {
+    new(Value::Fn(i as usize))
+}
+
+/// Calls a function value (a Ganit function or a built-in) with boxed arguments.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_callval(f: V, n: i64, args: *const V, line: i64) -> V {
+    let a: Vec<Value> = (0..n as usize).map(|i| get(*args.add(i)).clone()).collect();
+    match get(f) {
+        Value::Builtin(name) => {
+            let mut out = String::new();
+            let r = runtime::call_builtin(name, &a, line as usize, &mut out);
+            emit(&out);
+            new(ok(r))
+        }
+        Value::Fn(fi) => {
+            let sig = &**gn_fn_sigs.as_ptr().add(*fi);
+            let name = text(sig.name);
+            if n != sig.nparams {
+                fail(runtime::err(format!("{}() takes {} value(s) but got {}", name, sig.nparams, n), line as usize));
+            }
+            for (i, v) in a.iter().enumerate() {
+                let decl = *sig.decls.add(i);
+                if !decl.is_null() {
+                    let p = text(*sig.names.add(i));
+                    ok(runtime::check_type(v, text(decl), p, line as usize, Some(format!("'{}' in {}()", p, name))));
+                }
+            }
+            for (i, v) in a.iter().enumerate() {
+                let fits = match *sig.types.add(i) {
+                    1 => matches!(v, Value::Int(_)),
+                    2 => matches!(v, Value::Int(_) | Value::Float(_)),
+                    3 => matches!(v, Value::Bool(_)),
+                    _ => true,
+                };
+                if !fits {
+                    fail(runtime::err(format!("{}() was given a {}", name, v.type_name()), line as usize));
+                }
+            }
+            (sig.entry)(args, line)
+        }
+        other => fail(runtime::err(format!("a {} is not a function", other.type_name()), line as usize)),
+    }
+}

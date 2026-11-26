@@ -68,6 +68,13 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
     for (i, f) in m.funcs.iter().enumerate() {
         g.function(i, f)?;
     }
+    // functions used as values get a boxed entry, called by gn_v_callval
+    let referenced: Vec<usize> = (0..m.funcs.len())
+        .filter(|&i| m.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|x| matches!(x, Inst::FnRef(_, k) if *k == i)))))
+        .collect();
+    for &i in &referenced {
+        g.boxed_entry(i, &m.funcs[i])?;
+    }
     // data: globals and their "has a value" flags, record types, strings, the source
     g.out.push_str("\n    .data\n    .p2align 3\n");
     for i in 0..m.globals.len() {
@@ -76,6 +83,37 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
     for (i, f) in m.funcs.iter().enumerate() {
         if f.file.is_some() {
             let _ = writeln!(g.out, "gn_imported{}: .quad 0", i);
+        }
+    }
+    // signatures of functions used as values: name, parameter count and types, entry
+    for &i in &referenced {
+        let f = &m.funcs[i];
+        let code = |t: IrTy| match t {
+            IrTy::Val => 0,
+            IrTy::I64 => 1,
+            IrTy::F64 => 2,
+            IrTy::Bool => 3,
+        };
+        let types: Vec<String> = f.params.iter().map(|p| code(f.regs[*p]).to_string()).collect();
+        let nm = g.string(&f.name);
+        let names: Vec<String> = f.param_decls.iter().map(|(p, _)| g.string(p)).collect();
+        let decls: Vec<String> = f.param_decls.iter().map(|(_, d)| match d {
+            Some(t) => g.string(t),
+            None => "0".to_string(),
+        }).collect();
+        let list = |v: Vec<String>| if v.is_empty() { "0".to_string() } else { v.join(", ") };
+        let _ = writeln!(g.out, "gn_ptypes{}: .quad {}", i, list(types));
+        let _ = writeln!(g.out, "gn_pnames{}: .quad {}", i, list(names));
+        let _ = writeln!(g.out, "gn_pdecls{}: .quad {}", i, list(decls));
+        let _ = writeln!(g.out, "gn_sig{}: .quad {}, {}, gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}", i, nm,
+                         f.params.len(), i, i, i, i);
+    }
+    g.out.push_str("    .globl gn_fn_sigs\ngn_fn_sigs:\n");
+    for i in 0..m.funcs.len() {
+        if referenced.contains(&i) {
+            let _ = writeln!(g.out, "    .quad gn_sig{}", i);
+        } else {
+            g.out.push_str("    .quad 0\n");
         }
     }
     for (i, rec) in m.records.iter().enumerate() {
@@ -348,7 +386,7 @@ impl<'a> Gen<'a> {
             if live[b] {
                 for inst in &block.insts {
                     if let Inst::MakeList(_, xs) | Inst::MakeRec(_, _, xs) | Inst::CallBuiltin(_, _, xs, _)
-                    | Inst::Call(_, _, xs, _) = inst
+                    | Inst::Call(_, _, xs, _) | Inst::CallVal(_, _, xs, _) = inst
                     {
                         scratch = scratch.max(xs.len());
                     }
@@ -930,6 +968,23 @@ impl<'a> Gen<'a> {
                 self.guard("jle", *line, "this loop ran 10 million times and was stopped",
                            "check that the loop condition eventually becomes false");
             }
+            FnRef(d, fi) => {
+                self.emit(&format!("movq ${}, %rdi", fi));
+                self.emit("call gn_v_fn");
+                self.set_val(*d);
+            }
+            CallVal(d, fv, args, line) => {
+                if lazy.contains_key(fv) {
+                    return Err(unsupported(format!("this call in {}()", f.name)));
+                }
+                self.scratch_array(args, ctx, f, lazy)?;
+                self.emit("movq %rsi, %rdx");
+                self.emit(&format!("movq ${}, %rsi", args.len()));
+                self.emit(&format!("movq {}, %rdi", slot(*fv)));
+                self.emit(&format!("movq ${}, %rcx", line));
+                self.emit("call gn_v_callval");
+                self.set_val(*d);
+            }
             Charge(k, cond, line) => {
                 let skip = self.next_label();
                 if let Some(c) = cond {
@@ -1007,8 +1062,76 @@ impl<'a> Gen<'a> {
                 let saved = ctx.saved_line.clone();
                 self.fail(&saved, &msg, &hint);
             }
-            other => return Err(unsupported(format!("the instruction '{}'", other))),
         }
+        Ok(())
+    }
+
+    /// gn_b<id>(args, line): calls function `id` with boxed arguments (already checked
+    /// by gn_v_callval against its parameter types) and gives back a boxed result.
+    fn boxed_entry(&mut self, id: usize, f: &Func) -> Result<(), GanitError> {
+        let n = f.params.len();
+        let (ni, nf) = f.params.iter().fold((0, 0), |(i, x), p| if f.regs[*p] == IrTy::F64 { (i, x + 1) } else { (i + 1, x) });
+        if ni > 6 || nf > 8 {
+            return Err(unsupported(format!("{}() as a value (too many parameters)", f.name)));
+        }
+        let room = (n * 8 + 15) / 16 * 16;
+        let _ = writeln!(self.out, "\ngn_b{}:  # {} as a value", id, f.name);
+        self.emit("pushq %rbp");
+        self.emit("movq %rsp, %rbp");
+        self.emit("pushq %rbx");
+        self.emit("pushq %r12");
+        if room > 0 {
+            self.emit(&format!("subq ${}, %rsp", room));
+        }
+        self.emit("movq %rdi, %rbx");
+        self.emit("movq %rsi, %r12");
+        let local = |i: usize| format!("-{}(%rbp)", 24 + i * 8);
+        for (i, p) in f.params.iter().enumerate() {
+            self.emit(&format!("movq {}(%rbx), %rdi", i * 8));
+            match f.regs[*p] {
+                IrTy::Val => {
+                    self.emit("call gn_v_clone");
+                    self.emit(&format!("movq %rax, {}", local(i)));
+                }
+                IrTy::F64 => {
+                    self.emit("call gn_v_to_f64");
+                    self.emit(&format!("movsd %xmm0, {}", local(i)));
+                }
+                _ => {
+                    self.emit("call gn_v_to_i64");
+                    self.emit(&format!("movq %rax, {}", local(i)));
+                }
+            }
+        }
+        self.emit("movq %r12, gn_call_line(%rip)");
+        let (mut ii, mut fi) = (0, 0);
+        for (i, p) in f.params.iter().enumerate() {
+            if f.regs[*p] == IrTy::F64 {
+                self.emit(&format!("movsd {}, %xmm{}", local(i), fi));
+                fi += 1;
+            } else {
+                self.emit(&format!("movq {}, {}", local(i), INT_ARGS[ii]));
+                ii += 1;
+            }
+        }
+        self.emit(&format!("call gn_f{}", id));
+        match f.ret {
+            IrTy::Val => {}
+            IrTy::I64 => {
+                self.emit("movq %rax, %rdi");
+                self.emit("call gn_v_int");
+            }
+            IrTy::F64 => self.emit("call gn_v_float"),
+            IrTy::Bool => {
+                self.emit("movq %rax, %rdi");
+                self.emit("call gn_v_bool");
+            }
+        }
+        self.emit("leaq -16(%rbp), %rsp");
+        self.emit("popq %r12");
+        self.emit("popq %rbx");
+        self.emit("popq %rbp");
+        self.emit("ret");
         Ok(())
     }
 

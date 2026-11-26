@@ -289,6 +289,11 @@ impl<'a> Vm<'a> {
                             return Err(err(format!("{}() takes {} value(s) but got {}", func.name, func.params.len(),
                                                    a.len()), *line));
                         }
+                        for ((p, decl), v) in func.param_decls.iter().zip(&a) {
+                            if let Some(t) = decl {
+                                runtime::check_type(v, t, p, *line, Some(format!("'{}' in {}()", p, func.name)))?;
+                            }
+                        }
                         let mut args = vec![];
                         for (p, v) in func.params.iter().zip(a) {
                             args.push(match func.regs[*p] {

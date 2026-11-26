@@ -267,6 +267,8 @@ impl Lowerer {
                 }
             }
             self.finish_func(id, regs, &file);
+            self.funcs[id].as_mut().unwrap().param_decls =
+                sig.params.iter().map(|(p, d, _)| (p.clone(), d.clone())).collect();
         }
         // record defaults: worked out each time a record is built, like a function body
         for (id, name, d) in defaults {
@@ -1293,6 +1295,7 @@ impl Builder {
         self.cur = b;
     }
     fn finish(self, params: Vec<Reg>) -> Func {
-        Func { name: self.name, file: None, params, ret: self.ret_ty, regs: self.regs, blocks: self.blocks }
+        Func { name: self.name, file: None, params, param_decls: vec![], ret: self.ret_ty, regs: self.regs,
+               blocks: self.blocks }
     }
 }

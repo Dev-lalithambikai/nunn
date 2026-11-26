@@ -1,0 +1,4 @@
+3 3 f64
+int
+Error on line 10: 'b' should be int but got f64
+    10 | let b: int = a

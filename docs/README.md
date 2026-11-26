@@ -99,3 +99,10 @@ Key decisions so far:
     step). Known corner the compiler does not copy: when a function returns a built-in's
     result unchanged, the interpreter skips the copy on binding; the compiler counts it.
     Also fixed: `round(x, true)` (Python treats true as 1 digit) in the compiled runtime.
+20. Decision (27 Nov 2026): a whole number stored in a variable, parameter or result declared
+    `f64`/`f32` becomes a decimal (`let a: f64 = 3` gives 3.0, and `type(a)` is f64). This is
+    what compiled code does with a machine register, and what declared types promise; the
+    interpreter used to keep it an int, so `fn h(x: f64) -> int { return x }` behaved
+    differently. Items of a `list<f64>`, map values and record fields keep what they are.
+    Printing is unchanged (3.0 prints as 3). The checker now knows such places hold f64.
+    Function values also compile to native code now.

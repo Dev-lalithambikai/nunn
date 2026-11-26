@@ -253,7 +253,7 @@ impl Checker {
             if let Some(v) = s.get(name) {
                 let ty = if v.mutable && (crossed || self.fn_assigned.contains(name)) {
                     // its value depends on when the function is called
-                    v.declared.as_deref().map(|t| self.decl_ty(t)).unwrap_or(Ty::Unknown)
+                    v.declared.as_deref().map(|t| self.place_ty(t)).unwrap_or(Ty::Unknown)
                 } else {
                     v.ty.clone()
                 };
@@ -284,6 +284,23 @@ impl Checker {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// The type a variable, parameter or result declared `t` holds: like decl_ty,
+    /// but a place declared f64/f32 always holds a decimal (whole numbers become one).
+    fn place_ty(&self, t: &str) -> Ty {
+        match split_type(t).0 {
+            "f64" | "f32" => Ty::F64,
+            _ => self.decl_ty(t),
+        }
+    }
+
+    /// A value of type `v` stored in a place declared `t`.
+    fn stored(&self, t: &str, v: Ty) -> Ty {
+        match (split_type(t).0, &v) {
+            ("f64" | "f32", Ty::Int | Ty::Num | Ty::F64) => Ty::F64,
+            _ => v,
+        }
     }
 
     /// The type a declared type string promises.
@@ -595,7 +612,9 @@ impl Checker {
                 if let Some(decl) = ty {
                     self.check_type(&vt, Some(value), decl, name, *line, None);
                     if *mutable || !vt.known() {
-                        t = self.decl_ty(decl);
+                        t = self.place_ty(decl);
+                    } else {
+                        t = self.stored(decl, t);
                     }
                 }
                 self.declare(name, t, *mutable, ty.clone());
@@ -723,7 +742,7 @@ impl Checker {
         self.scopes.pop();
         self.push_scope(body, true);
         for p in params {
-            let t = p.ty.as_deref().map(|t| self.decl_ty(t)).unwrap_or(Ty::Unknown);
+            let t = p.ty.as_deref().map(|t| self.place_ty(t)).unwrap_or(Ty::Unknown);
             self.declare(&p.name, t, false, p.ty.clone());
         }
         self.fns.push(FnCtx { name: name.to_string(), ret: ret.clone(), returns: vec![] });
@@ -751,7 +770,7 @@ impl Checker {
                 }
                 // the variable now holds the new value
                 let new_ty = match &declared {
-                    Some(d) => self.decl_ty(d),
+                    Some(d) => self.place_ty(d),
                     None => vt,
                 };
                 for s in self.scopes.iter_mut().rev() {
@@ -1584,7 +1603,7 @@ impl Checker {
     /// as the interpreter runs it: `add(1, none)` fails inside add(). Gives back the type
     /// of its result.
     fn instantiate(&mut self, f: &Rc<FnInfo>, closure: usize, vals: &[Ty]) -> Ty {
-        let declared = f.ret.as_deref().map(|r| self.decl_ty(r));
+        let declared = f.ret.as_deref().map(|r| self.place_ty(r));
         if self.instances.len() >= 6 || self.instances.iter().any(|g| Rc::ptr_eq(g, f)) {
             return declared.unwrap_or(Ty::Unknown); // recursion: the result depends on the run
         }
@@ -1599,7 +1618,11 @@ impl Checker {
         self.instances.push(f.clone());
         self.push_scope(&f.body, true);
         for ((p, typ), t) in f.params.iter().zip(vals) {
-            let t = if t.known() { t.clone() } else { typ.as_deref().map(|d| self.decl_ty(d)).unwrap_or(Ty::Unknown) };
+            let t = match typ.as_deref() {
+                Some(d) if t.known() => self.stored(d, t.clone()),
+                Some(d) => self.place_ty(d),
+                None => t.clone(),
+            };
             self.declare(p, t, false, typ.clone());
         }
         self.fns.push(FnCtx { name: f.name.clone(), ret: f.ret.clone(), returns: vec![] });
@@ -1664,7 +1687,7 @@ impl Checker {
                 let ts: Vec<Ty> = vals.iter().map(|(t, _)| t.clone()).collect();
                 self.instantiate(f, c, &ts)
             }
-            None => f.ret.as_deref().map(|r| self.decl_ty(r)).unwrap_or(Ty::Unknown),
+            None => f.ret.as_deref().map(|r| self.place_ty(r)).unwrap_or(Ty::Unknown),
         }
     }
 

@@ -117,6 +117,10 @@ prints the assembly.
   module's file, as in the interpreter.
 - Tasks are native too: `gn_task_enter`, `gn_task_leave` and `gn_charge` in the runtime
   library keep the same region stack the IR machine uses.
-- Not yet native: function values (`let f = area`), tensors, media, stores.
+- Function values (`let f = square`, `apply(len, xs)`, a list of functions) are native:
+  each function used as a value gets a boxed entry `gn_b<n>` and a signature record;
+  `gn_v_callval` checks the number and declared types of the values (the
+  interpreter's messages) and calls it, or calls the built-in.
+- Not yet native: tensors, media, stores.
 - `tests/compare_native.py` builds every program it can (and variants with mistakes)
   and compares the native output with the interpreter's: 129 programs, 0 differences.
