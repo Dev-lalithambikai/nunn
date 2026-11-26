@@ -133,6 +133,9 @@ pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, GanitError
             Ok(m) => return Ok(m),
             Err(LErr::Fail(e)) => return Err(e),
             Err(LErr::Restart(key)) => {
+                if std::env::var("GANIT_DEBUG").is_ok() {
+                    eprintln!("restart: {}", key);
+                }
                 forced.insert(key);
             }
         }
@@ -694,6 +697,7 @@ impl Lowerer {
                         self.coerce(r, t, slot.ty, Some(check), line)
                     }
                     None if t == slot.ty => r,
+                    None if slot.ty == IrTy::Val => self.boxed(r, t, line),
                     None => return Err(LErr::Restart(slot.key)),
                 };
                 self.write(&slot, v);

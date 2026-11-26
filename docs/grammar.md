@@ -150,7 +150,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    inner sizes checked; `+ - * / ^` work element by element.
 10. **Text, images and audio** are values. `read(path)` picks the type from the file
     name (.txt and similar give text, .png/.jpg an image, .wav audio); `write(path, v)`
-    saves text, PNG or WAV. Paths start from the program's folder. Images and audio
+    saves text, PNG or WAV. `exists(path)` says whether a file or folder is there.
+    Paths start from the program's folder. Images and audio
     never change in place: `gray`, `resize`, `crop`, `flip`, `trim`, `volume`, `mix`
     return new values, and `a + b` joins two audio clips. Times and frequencies take
     units: `tone(440 Hz, 500 ms)`, `trim(a, 0 s, 2 s)`, `chunks(a, 1 s)`.

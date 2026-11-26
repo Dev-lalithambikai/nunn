@@ -1908,7 +1908,7 @@ impl Checker {
             "print" | "seed" => Ty::None,
             "len" | "find" => Ty::Int,
             "text" | "type" | "unit" | "join" | "lower" | "upper" | "replace" | "power_mode" => Ty::Text,
-            "has" => Ty::Bool,
+            "has" | "exists" => Ty::Bool,
             "int" => Ty::Int,
             "float" => Ty::F64,
             "sizeof" | "memory_used" => Ty::Qty(DATA),

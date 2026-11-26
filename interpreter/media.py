@@ -290,6 +290,10 @@ def read(p):
     with open(path, encoding="utf-8") as f:
         return f.read()
 
+def exists(p):
+    """exists("notes.txt"): is there a file or folder at this path?"""
+    return os.path.exists(_path(p))
+
 def write(p, value):
     path = _path(p)
     ext = os.path.splitext(p)[1].lower()

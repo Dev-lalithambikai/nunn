@@ -37,6 +37,8 @@ const MATH: [&str; 8] = ["sqrt", "sin", "cos", "tan", "exp", "log", "floor", "ce
 
 struct Gen<'a> {
     m: &'a Module,
+    /// the program's folder: file paths start here
+    root: String,
     out: String,
     strings: Vec<String>,
     label: usize,
@@ -60,8 +62,8 @@ fn slot(r: Reg) -> String {
     format!("-{}(%rbp)", (r + 1) * 8)
 }
 
-pub fn generate(m: &Module, src: &str) -> Result<String, GanitError> {
-    let mut g = Gen { m, out: String::new(), strings: vec![], label: 0 };
+pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError> {
+    let mut g = Gen { m, out: String::new(), strings: vec![], label: 0, root: root.to_string() };
     g.out.push_str("    .text\n");
     for (i, f) in m.funcs.iter().enumerate() {
         g.function(i, f)?;
@@ -390,6 +392,9 @@ impl<'a> Gen<'a> {
             }
         }
         if id == 0 {
+            let root = self.root.clone();
+            self.lea_str(&root, "%rdi");
+            self.emit("call gn_v_set_root");
             // tell the runtime about the record types
             for (i, rec) in self.m.records.iter().enumerate() {
                 self.lea_str(&rec.name.clone(), "%rdi");

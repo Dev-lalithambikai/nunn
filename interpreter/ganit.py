@@ -784,7 +784,7 @@ def _join(items, sep=" "):
 
 MEDIA_BUILTINS = {
     # files
-    "read": _media("read"), "write": _media("write"),
+    "read": _media("read"), "write": _media("write"), "exists": _media("exists"),
     # images
     "image": _media("image_from"),
     "gray": _typed(lambda i: M.gray(i), Image, "an image"),

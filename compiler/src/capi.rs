@@ -320,3 +320,9 @@ pub unsafe extern "C" fn gn_v_field_type(o: V, name: *const c_char) -> *const c_
         None => std::ptr::null(),
     }
 }
+
+/// The program's folder, where file paths start.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_set_root(path: *const c_char) {
+    runtime::set_root(text(path));
+}

@@ -13,7 +13,7 @@ quantum machines.
 | --- | --- |
 | `interpreter/` | Ganit v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Ganit compiler) |
 | `examples/` | Ganit programs (`.gn`) |
-| `aios/` | AIOS components, starting with the hardware planner |
+| `aios/` | AIOS components: the hardware planner, in Python and in Ganit (`planner.gn`, `aios.gn`) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR, an IR machine and a first x86-64 code generator, all checked against the interpreter |
 | `tests/` | Test suite: example programs and expected output |
@@ -27,6 +27,9 @@ has no dependencies.
 python3 interpreter/ganit.py examples/hello.gn   # run a program
 python3 interpreter/ganit.py                     # interactive mode
 python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
+python3 interpreter/ganit.py aios/aios.gn        # the same planner, written in Ganit
+compiler/target/release/ganitc build aios/aios.gn -o aios-plan && ./aios-plan   # ...as a native program
+python3 tests/compare_planner.py                 # Ganit and Python planners agree on 400 machines
 python3 tests/run_tests.py                       # run the test suite
 cd compiler && cargo build --release && cd ..    # build the Rust compiler front end
 compiler/target/release/ganitc check examples/physics.gn   # find mistakes before running

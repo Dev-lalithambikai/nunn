@@ -57,7 +57,8 @@ fn main() -> ExitCode {
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
             check::check_program(&prog, root)?;
             let module = lower::lower(&prog, root)?;
-            let asm = x86::generate(&module, &src)?;
+            let abs = std::fs::canonicalize(root).unwrap_or(root.to_path_buf());
+            let asm = x86::generate(&module, &src, &abs.to_string_lossy())?;
             if args[1] == "asm" {
                 print!("{}", asm);
                 return Ok(());
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
                 print!("{}", module);
                 return Ok(());
             }
+            runtime::set_root(&std::fs::canonicalize(root).unwrap_or(root.to_path_buf()).to_string_lossy());
             let mut machine = vm::Vm::new(&module);
             let result = machine.run();
             print!("{}", machine.out);

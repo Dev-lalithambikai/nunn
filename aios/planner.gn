@@ -1,0 +1,258 @@
+// aios/planner.gn - the AIOS planner, written in Ganit.
+//
+// The first AIOS component in Ganit. It works out how to run a local LLM on a
+// machine: which model and quantization fit, how long a context, how many layers
+// go on the GPU and how many CPU threads to use, without starving the rest of the
+// system. Same rules as aios/aios_planner.py (tests/compare_planner.py checks that
+// both give the same plan for hundreds of machines).
+//
+// Import it (`import planner`) and call plan(); aios/aios.gn probes this machine
+// and prints its plan.
+
+record Model {
+    name: text
+    params: f64          // billions of weights
+    layers: int
+    kv_dim: int          // n_kv_heads × head_dim (grouped-query attention aware)
+    quality: int
+}
+
+record Quant {
+    name: text
+    bpw: f64             // bits per weight
+    penalty: int         // quality lost (lower is better)
+}
+
+record Gpu {
+    name: text
+    backend: text        // cuda, hip, metal, vulkan
+    vram_total: f64      // bytes
+    vram_free: f64
+    unified: bool        // shares memory with the CPU
+}
+
+record Hardware {
+    ram_total: f64       // bytes
+    ram_avail: f64
+    cores: int           // physical CPU cores
+    gpus: list           // Gpu records, best first
+}
+
+let GiB = 1073741824.0
+
+let models = [
+    Model("qwen2.5-0.5b", 0.5, 24, 128, 1),
+    Model("llama3.2-1b", 1.2, 16, 512, 2),
+    Model("qwen2.5-1.5b", 1.5, 28, 256, 3),
+    Model("llama3.2-3b", 3.2, 28, 1024, 4),
+    Model("phi3-mini", 3.8, 32, 3072, 5),
+    Model("qwen2.5-7b", 7.6, 28, 512, 6),
+    Model("llama3-8b", 8.0, 32, 1024, 7),
+    Model("gemma2-9b", 9.2, 42, 2048, 7),
+    Model("qwen2.5-14b", 14.8, 48, 1024, 8),
+    Model("qwen2.5-32b", 32.8, 64, 1024, 9),
+    Model("llama3-70b", 70.6, 80, 1024, 10),
+]
+
+// GGUF quantizations, best first
+let quants = [
+    Quant("Q8_0", 8.5, 0), Quant("Q6_K", 6.6, 1), Quant("Q5_K_M", 5.7, 2),
+    Quant("Q4_K_M", 4.85, 3), Quant("Q3_K_M", 3.9, 8), Quant("Q2_K", 2.6, 25),
+]
+
+fn weights_bytes(m: Model, bpw: f64) -> f64 {
+    return m.params * 1000000000.0 * bpw / 8
+}
+
+fn kv_bytes(m: Model, ctx: int, kv_bits: int) -> f64 {
+    return 2 * m.layers * ctx * m.kv_dim * kv_bits / 8
+}
+
+// The models to try, best quality first (models of equal quality keep their order).
+fn candidates(model_name: text) -> list {
+    var out = []
+    var q = 10
+    while q >= 1 {
+        for m in models {
+            if m.quality == q and (model_name == "" or m.name == model_name) {
+                push(out, m)
+            }
+        }
+        q = q - 1
+    }
+    return out
+}
+
+// The plan for a machine. mode is "eco", "balanced" or "max"; model_name "" picks
+// the best model that fits. The result is a map; "error" says when nothing fits.
+fn plan(hw: Hardware, model_name: text, mode: text) -> map {
+    // always leave room for the OS and apps; eco mode leaves more
+    let reserve = {"eco": 0.40, "balanced": 0.25, "max": 0.12}[mode]
+    let ram_budget = max(0, min(hw.ram_avail, hw.ram_total * (1 - reserve)) - 0.5 * GiB)
+
+    var has_gpu = len(hw.gpus) > 0
+    var unified = false
+    var backend = "cpu"
+    var vram_budget = 0.0
+    if has_gpu {
+        let gpu = hw.gpus[0]
+        unified = gpu.unified
+        backend = gpu.backend
+        if not unified {
+            vram_budget = max(0, gpu.vram_free - 0.6 * GiB)     // driver and context overhead
+        } else if gpu.vram_total > 0 {
+            vram_budget = ram_budget                          // one pool for GPU and CPU
+        }
+    }
+    var total_budget = ram_budget
+    if has_gpu and not unified { total_budget = ram_budget + vram_budget }
+
+    // generation is memory-bandwidth bound: tokens/s ≈ bandwidth / bytes read per token
+    var bw = min(60, 7 * hw.cores) * GiB
+    if backend == "cuda" or backend == "hip" { bw = 300 * GiB }
+    if backend == "metal" { bw = 100 * GiB }
+    let min_tps = {"eco": 8, "balanced": 6, "max": 3}[mode]
+    var kv_bits = 8                                           // a quantized cache saves ~50%
+    if mode == "max" { kv_bits = 16 }
+
+    var best = {}
+    var found = false
+    var best_score = 0
+    for m in candidates(model_name) {
+        for q in quants {
+            let w = weights_bytes(m, q.bpw) * 1.05               // +5% for graph and scratch buffers
+            var fitted = false
+            for ctx in [32768, 16384, 8192, 4096, 2048] {
+                if not fitted {
+                    let need = w + kv_bytes(m, ctx, kv_bits)
+                    let tps = bw / w
+                    if need <= total_budget and (model_name != "" or tps >= min_tps) {
+                        var score = m.quality * 10 - q.penalty
+                        if ctx >= 8192 { score = score + 1 }
+                        if not found or score > best_score {
+                            found = true
+                            best_score = score
+                            best = {"model": m.name, "quant": q.name, "ctx": ctx, "weights": w,
+                                    "need": need, "tps": round(tps, 1), "layers": m.layers}
+                        }
+                        fitted = true                          // the biggest context that fits
+                    }
+                }
+            }
+        }
+    }
+    if not found {
+        return {"error": "Not enough free memory for even the smallest model. Close apps or add swap / zram."}
+    }
+
+    // GPU offload: how many transformer layers fit in VRAM
+    let layers = best["layers"]
+    var ngl = 0
+    if has_gpu and unified and backend == "metal" {
+        ngl = layers + 1
+    } else if has_gpu and vram_budget > 0 {
+        let m = model_named(best["model"])
+        let per_layer = best["weights"] / layers + kv_bytes(m, best["ctx"], kv_bits) / layers
+        ngl = min(layers + 1, floor(vram_budget / per_layer))
+    }
+
+    let phys = hw.cores
+    var threads = phys
+    if mode == "eco" { threads = max(1, floor(phys / 2)) }
+    if mode == "balanced" and phys > 4 { threads = phys - 1 }
+    if ngl >= layers { threads = min(threads, 4) }             // the GPU does the work
+
+    var memory_flag = "--no-mmap"
+    if best["need"] < ram_budget * 0.8 { memory_flag = "--mlock" }
+    var command = "llama-server -m models/" + best["model"] + "-" + best["quant"] + ".gguf -c " + text(best["ctx"])
+    command = command + " -t " + text(threads) + " -ngl " + text(ngl) + " " + memory_flag
+    if kv_bits == 8 { command = command + " -ctk q8_0 -ctv q8_0 -fa on" }
+    command = command + " --host 127.0.0.1 --port 8080"
+
+    best["kv_bits"] = kv_bits
+    best["threads"] = threads
+    best["gpu_layers"] = ngl
+    best["ram_budget"] = ram_budget
+    best["vram_budget"] = vram_budget
+    best["mode"] = mode
+    best["command"] = command
+    return best
+}
+
+fn model_named(name: text) -> Model {
+    for m in models {
+        if m.name == name { return m }
+    }
+    return models[0]
+}
+
+// 5.0 GB: bytes as gigabytes with one decimal, like Python's f"{x / GiB:.1f} GB"
+fn gb(bytes: f64) -> text {
+    let tenths = round(bytes / GiB * 10)
+    let whole = floor(tenths / 10)
+    return text(whole) + "." + text(tenths - whole * 10) + " GB"
+}
+
+// The plan in a few lines.
+fn describe(p: map) -> text {
+    if has(p, "error") { return p["error"] }
+    var s = "Model     : " + p["model"] + " @ " + p["quant"] + "  (~" + gb(p["need"]) + " incl. cache)\n"
+    s = s + "Speed     : ~" + text(p["tps"]) + " tokens/sec (estimate)\n"
+    s = s + "Context   : " + text(p["ctx"]) + " tokens (KV cache " + text(p["kv_bits"]) + "-bit)\n"
+    s = s + "GPU layers: " + text(p["gpu_layers"]) + "/" + text(p["layers"]) + "   CPU threads: " + text(p["threads"]) + "\n"
+    s = s + "Budget    : RAM " + gb(p["ram_budget"]) + ", VRAM " + gb(p["vram_budget"]) + "\n"
+    return s + "Run: " + p["command"]
+}
+
+// ------------------------------------------------------------ probing this machine (Linux)
+
+// A number of kB from a /proc/meminfo line like "MemTotal:  16318412 kB", in bytes.
+fn meminfo_bytes(info: text, key: text) -> f64 {
+    for line in lines(info) {
+        let parts = split(line, ":")
+        if parts[0] == key { return int(words(parts[1])[0]) * 1024.0 }
+    }
+    return -1.0
+}
+
+fn probe() -> Hardware {
+    var total = 4 * GiB
+    var avail = 2 * GiB
+    if exists("/proc/meminfo") {
+        let info = read("/proc/meminfo")
+        total = meminfo_bytes(info, "MemTotal")
+        avail = meminfo_bytes(info, "MemAvailable")
+        if avail < 0 { avail = total }
+        // respect container limits (Docker, phones, single-board computers)
+        if exists("/sys/fs/cgroup/memory.max") {
+            let limit = trim(read("/sys/fs/cgroup/memory.max"))
+            if limit != "max" and int(limit) < total { total = int(limit) * 1.0 }
+        }
+        avail = min(avail, total)
+    }
+    var cores = 1
+    if exists("/proc/cpuinfo") {
+        var ids = []
+        var physical = ""
+        var count = 0
+        for line in lines(read("/proc/cpuinfo")) {
+            let parts = split(line, ":")
+            if len(parts) == 2 {
+                let key = trim(parts[0])
+                if key == "processor" { count = count + 1 }
+                if key == "physical id" { physical = trim(parts[1]) }
+                if key == "core id" {
+                    let id = physical + "/" + trim(parts[1])
+                    if not has(ids, id) { push(ids, id) }
+                }
+            }
+        }
+        cores = max(1, count)
+        if len(ids) > 0 { cores = len(ids) }
+    }
+    var gpus = []
+    if exists("/dev/dri/renderD128") {
+        push(gpus, Gpu("Integrated/Vulkan GPU", "vulkan", 0.0, 0.0, true))
+    }
+    return Hardware(total, avail, cores, gpus)
+}

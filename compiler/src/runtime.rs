@@ -756,8 +756,25 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
 pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
-    "has", "keys", "values", "sizeof",
+    "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
 ];
+
+/// The program's folder: file paths start here, as in the interpreter.
+static ROOT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn set_root(path: &str) {
+    *ROOT.lock().unwrap() = path.to_string();
+}
+
+fn file_path(name: &str, p: &Value, line: usize) -> RtResult<std::path::PathBuf> {
+    match p {
+        Value::Text(t) => {
+            let root = ROOT.lock().unwrap().clone();
+            Ok(std::path::Path::new(if root.is_empty() { "." } else { &root }).join(&**t))
+        }
+        _ => Err(err(format!("{}(): a file path must be text, e.g. \"notes.txt\"", name), line)),
+    }
+}
 
 fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
     items
@@ -838,6 +855,48 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::Map(m) => Value::list(m.borrow().iter().map(|(_, v)| v.clone()).collect()),
             _ => return Err(bad()),
         },
+        "exists" => Value::Bool(file_path(name, one()?, line)?.exists()),
+        "read" => {
+            let p = one()?;
+            let path = file_path(name, p, line)?;
+            if !path.exists() {
+                return Err(err(format!("read(): file not found: {}", show(p)), line)
+                    .hint("paths start from the program's folder"));
+            }
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if ["wav", "png", "ppm", "pgm", "jpg", "jpeg", "gif", "bmp", "webp"].contains(&ext.as_str()) {
+                return Err(err("read(): images and audio are not in the compiler yet", line)
+                    .hint("run this program with the interpreter: python3 interpreter/ganit.py"));
+            }
+            match std::fs::read_to_string(&path) {
+                Ok(t) => Value::text(&t),
+                Err(e) => return Err(err(format!("read() could not use those values ({})", e), line)),
+            }
+        }
+        "split" | "lines" | "replace" | "find" | "trim" => {
+            let Some(Value::Text(t)) = args.first() else {
+                if name == "trim" {
+                    return Err(err("trim(): trim(text) removes spaces at both ends; trim(audio, start, end) cuts audio", line));
+                }
+                let got = args.first().map(|v| v.type_name()).unwrap_or_else(|| "nothing".into());
+                return Err(err(format!("{}(): this needs text, not a {}", name, got), line));
+            };
+            match (name, &args[1..]) {
+                ("lines", []) => Value::list(t.lines().map(Value::text).collect()),
+                ("trim", []) => Value::text(t.trim()),
+                ("split", [Value::Text(sep)]) => {
+                    if sep.is_empty() {
+                        return Err(err("split() could not use those values (empty separator)", line));
+                    }
+                    Value::list(t.split(&**sep).map(Value::text).collect())
+                }
+                ("replace", [Value::Text(a), Value::Text(b)]) => Value::text(&t.replace(&**a, b)),
+                ("find", [Value::Text(sub)]) => {
+                    Value::Int(t.find(&**sub).map(|i| t[..i].chars().count() as i64).unwrap_or(-1))
+                }
+                _ => return Err(bad()),
+            }
+        }
         "sizeof" => Value::qty(value_size(one()?) as f64, crate::types::DATA, Some(Rc::from("B")), 1.0),
         "value" => match one()? {
             Value::Qty(q) => amount(q),

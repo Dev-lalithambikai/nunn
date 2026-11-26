@@ -80,4 +80,13 @@ Key decisions so far:
     (whole when exact): with a declared `int` it compiles to a machine division plus a
     check. Open question for the founder: an explicit whole-number division operator
     (like `div`) would let more integer code compile without checks.
+18. The AIOS planner in Ganit (aios/planner.gn + aios/aios.gn), 27 Nov 2026: the first AIOS
+    component written in Ganit. Same rules as aios_planner.py; tests/compare_planner.py
+    checks 400 made-up machines through the interpreter, `ganitc run` and a native
+    build: all plans identical. The native planner runs in ~2 ms. Probing is Linux only
+    (/proc/meminfo, /proc/cpuinfo, cgroup limit, /dev/dri), which is what AIOS runs on;
+    NVIDIA/AMD probing needs running commands, which Ganit cannot do yet.
+    New built-in `exists(path)`. The compiled runtime now has read() for text files and
+    the text built-ins (split, lines, replace, find, trim); paths start from the
+    program's folder, as in the interpreter.
 
