@@ -151,6 +151,7 @@ def lex(src):
 class Parser:
     def __init__(self, toks):
         self.t, self.p = toks, 0
+        self.loops = self.fns = 0   # how deep we are in loops and functions, for break/return
 
     def peek(self, k=0): return self.t[self.p + k]
     def at(self, val): return self.peek().val == val and self.peek().kind in ("op", "kw")
@@ -266,28 +267,39 @@ class Parser:
             self.next()
             if self.at("->"):
                 self.next(); ret = self.parse_type()
+            contracts = self.contracts() if is_task else None
+            loops, self.loops = self.loops, 0   # break inside a function never leaves the caller's loop
+            self.fns += 1
+            body = self.block()
+            self.loops, self.fns = loops, self.fns - 1
             if not is_task:
-                return ("fn", line, name, params, self.block(), ptypes, ret)
-            return ("task", line, name, params, self.contracts(), self.block(), ptypes, ret)
+                return ("fn", line, name, params, body, ptypes, ret)
+            return ("task", line, name, params, contracts, body, ptypes, ret)
         if self.at("return"):
+            if not self.fns:
+                raise GanitError("'return' can only be used inside a function", line,
+                                 "return gives back the result of a fn or task")
             self.next()
             if self.at("}"):
                 return ("return", line, None)
             return ("return", line, self.expr())
-        if self.at("break"):
-            self.next(); return ("break", line)
-        if self.at("continue"):
-            self.next(); return ("continue", line)
+        if self.at("break") or self.at("continue"):
+            word = self.next().val
+            if not self.loops:
+                raise GanitError(f"'{word}' can only be used inside a loop", line,
+                                 "use it inside a while or for loop" if not self.fns else
+                                 "a function cannot stop the loop that called it; return a value and test it there")
+            return (word, line)
         if self.at("if"):
             return self.if_stmt()
         if self.at("while"):
             self.next(); cond = self.expr()
-            return ("while", line, cond, self.block())
+            return ("while", line, cond, self.loop_body())
         if self.at("for"):
             self.next(); var = self.ident("a loop variable")
             self.expect("in", "write: for item in list { ... }")
             it = self.expr()
-            return ("for", line, var, it, self.block())
+            return ("for", line, var, it, self.loop_body())
         e = self.expr()
         if self.at("="):
             self.next()
@@ -295,6 +307,12 @@ class Parser:
                 raise GanitError("you can only assign to a variable or a list item", line)
             return ("assign", line, e, self.expr())
         return ("expr", line, e)
+
+    def loop_body(self):
+        self.loops += 1
+        body = self.block()
+        self.loops -= 1
+        return body
 
     def record_decl(self):
         """record Point { x: f64, y: f64, label: text = "origin" }"""

@@ -168,6 +168,9 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     named options like these; an unknown option is an error.
 13. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
    which is an error. Write `a < b and b < c`.
+14. **`break` and `continue` only inside a loop, `return` only inside a function.**
+   This is checked when the program is read. A loop's `break` cannot be inside a
+   function defined in that loop: a function never stops the loop that called it.
 
 ## 5. Open questions
 

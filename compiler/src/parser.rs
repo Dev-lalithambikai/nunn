@@ -19,11 +19,14 @@ const TYPE_ALIASES: &[(&str, &str)] = &[
 pub struct Parser {
     t: Vec<Tok>,
     p: usize,
+    /// How deep we are in loops and functions, so break and return are checked.
+    loops: usize,
+    fns: usize,
 }
 
 impl Parser {
     pub fn new(toks: Vec<Tok>) -> Self {
-        Parser { t: toks, p: 0 }
+        Parser { t: toks, p: 0, loops: 0, fns: 0 }
     }
 
     // ------------------------------------------------------------ token helpers
@@ -212,28 +215,43 @@ impl Parser {
                 self.next();
                 ret = Some(self.parse_type()?);
             }
+            let contracts = if is_task { self.contracts()? } else { Vec::new() };
+            // break inside a function never leaves the caller's loop
+            let loops = std::mem::replace(&mut self.loops, 0);
+            self.fns += 1;
+            let body = self.block()?;
+            self.loops = loops;
+            self.fns -= 1;
             if !is_task {
-                let body = self.block()?;
                 return Ok(Stmt::Fn { line, name, params, ret, body });
             }
-            let contracts = self.contracts()?;
-            let body = self.block()?;
             return Ok(Stmt::Task { line, name, params, ret, contracts, body });
         }
         if self.at("return") {
+            if self.fns == 0 {
+                return Err(GanitError::new("'return' can only be used inside a function", line)
+                    .hint("return gives back the result of a fn or task"));
+            }
             self.next();
             if self.at("}") {
                 return Ok(Stmt::Return { line, value: None });
             }
             return Ok(Stmt::Return { line, value: Some(self.expr()?) });
         }
-        if self.at("break") {
+        if self.at("break") || self.at("continue") {
+            let is_break = self.at("break");
             self.next();
-            return Ok(Stmt::Break(line));
-        }
-        if self.at("continue") {
-            self.next();
-            return Ok(Stmt::Continue(line));
+            if self.loops == 0 {
+                let word = if is_break { "break" } else { "continue" };
+                return Err(GanitError::new(format!("'{}' can only be used inside a loop", word), line).hint(
+                    if self.fns == 0 {
+                        "use it inside a while or for loop"
+                    } else {
+                        "a function cannot stop the loop that called it; return a value and test it there"
+                    },
+                ));
+            }
+            return Ok(if is_break { Stmt::Break(line) } else { Stmt::Continue(line) });
         }
         if self.at("if") {
             return self.if_stmt();
@@ -241,7 +259,7 @@ impl Parser {
         if self.at("while") {
             self.next();
             let cond = self.expr()?;
-            let body = self.block()?;
+            let body = self.loop_body()?;
             return Ok(Stmt::While { line, cond, body });
         }
         if self.at("for") {
@@ -249,7 +267,7 @@ impl Parser {
             let var = self.ident("a loop variable")?;
             self.expect("in", Some("write: for item in list { ... }"))?;
             let iter = self.expr()?;
-            let body = self.block()?;
+            let body = self.loop_body()?;
             return Ok(Stmt::For { line, var, iter, body });
         }
         let e = self.expr()?;
@@ -262,6 +280,13 @@ impl Parser {
             return Ok(Stmt::Assign { line, target: e, value });
         }
         Ok(Stmt::Expr { line, expr: e })
+    }
+
+    fn loop_body(&mut self) -> Result<Vec<Stmt>> {
+        self.loops += 1;
+        let body = self.block();
+        self.loops -= 1;
+        body
     }
 
     fn record_decl(&mut self) -> Result<Stmt> {
