@@ -11,6 +11,7 @@ import math
 
 try:
     import numpy as np
+    np.seterr(all="ignore")  # overflow in a tensor wraps or gives inf, as in compiled code
 except ImportError:  # tensors are optional; the rest of Ganit runs without numpy
     np = None
 
@@ -94,7 +95,10 @@ def from_value(v, dtype=None):
         dtype = "f64"
     if dtype not in DTYPES:
         raise TensorError(f"unknown number type '{dtype}'", "use f64, f32, f16, i64, i32 or i8")
-    return Tensor(np.array(v, dtype=DTYPES[dtype]))
+    try:
+        return Tensor(np.array(v, dtype=DTYPES[dtype]))
+    except OverflowError:
+        raise _too_big(v, dtype)
 
 def make(kind, args, rng):
     """zeros(3, 4), ones(2, 2, "f16"), eye(3), rand(2, 3)"""
@@ -117,6 +121,66 @@ def make(kind, args, rng):
     if kind == "rand": return Tensor(rng.standard_normal(args).astype(dt))
     raise TensorError(f"unknown tensor maker {kind}")
 
+def _libm(fn, A, dtype):
+    """fn on every value, worked out in f64 by the C maths library and rounded to
+    dtype. numpy's own fast versions of exp, log and power give different last
+    digits on different CPUs; Ganit gives the same answer on every machine."""
+    def safe(x):
+        try:
+            return fn(x)
+        except OverflowError:
+            return math.inf
+        except ValueError:
+            return math.nan
+    flat = np.array([safe(float(x)) for x in np.asarray(A).ravel()], dtype="float64")
+    return flat.reshape(np.shape(A)).astype(dtype)
+
+def _float_type(A):
+    """The float type numpy's exp/log/sqrt give for A's type (i8 -> f16, i32 -> f64)."""
+    return np.sqrt(np.zeros(1, dtype=A.dtype)).dtype
+
+def _pow(A, B):
+    R = A ** B   # numpy's result type, shape and errors (0 ** -1)
+    if isinstance(R, np.ndarray) and R.dtype.kind == "f":
+        Ab, Bb = np.broadcast_arrays(np.asarray(A).astype(R.dtype), np.asarray(B).astype(R.dtype))
+        return _libm2(math.pow, Ab, Bb, R.dtype)
+    return R
+
+def _libm2(fn, A, B, dtype):
+    def safe(x, y):
+        try:
+            return fn(x, y)
+        except OverflowError:
+            return math.inf
+        except (ValueError, ZeroDivisionError):
+            return math.nan
+    flat = np.array([safe(float(x), float(y)) for x, y in zip(A.ravel(), B.ravel())], dtype="float64")
+    return flat.reshape(A.shape).astype(dtype)
+
+def _matmul(A, B):
+    """a · b as a plain sum of products in order (no fused multiply-add, no
+    reordering), so every machine gives the same answer, unlike BLAS."""
+    dt = np.result_type(A, B)
+    A2 = (A.reshape(1, -1) if A.ndim == 1 else A).astype(dt)
+    B2 = (B.reshape(-1, 1) if B.ndim == 1 else B).astype(dt)
+    acc = np.zeros((A2.shape[0], B2.shape[1]), dtype=dt)
+    for p in range(A2.shape[1]):
+        acc = acc + A2[:, p:p + 1] * B2[p:p + 1, :]
+    if A.ndim == 1 and B.ndim == 1: return acc[0, 0]
+    if A.ndim == 1: return acc[0]
+    if B.ndim == 1: return acc[:, 0]
+    return acc
+
+def _too_big(v, dtype):
+    """numpy refuses a whole number too big for a tensor's type: say which."""
+    def flat(x):
+        return [z for y in x for z in flat(y)] if isinstance(x, list) else [x]
+    info = np.iinfo(DTYPES.get(dtype, dtype))
+    whole = [int(x) for x in flat(v) if isinstance(x, (int, float)) and math.isfinite(x)]
+    bad = next((x for x in whole if not info.min <= x <= info.max), None)
+    return TensorError(f"{bad} does not fit in {NAME_OF.get(str(info.dtype), dtype)} "
+                       f"(it holds {info.min} to {info.max})", "use a larger type, e.g. i32 or i64")
+
 def as_array(x):
     if isinstance(x, Tensor): return x.real()
     return x
@@ -136,10 +200,16 @@ def elementwise(op, a, b):
             if op == "-": return wrap(A - B)
             if op == "*": return wrap(A * B)
             if op == "/": return wrap(A / B)
-            if op == "^": return wrap(A ** B)
+            if op == "^": return wrap(_pow(A, B))
             if op == "%": return wrap(A % B)
         except FloatingPointError:
             raise TensorError("division by zero inside a tensor")
+        except OverflowError:  # a whole number too big for the tensor's type
+            t = a if isinstance(a, Tensor) else b
+            raise _too_big([a if not isinstance(a, Tensor) else b], str(t.real().dtype))
+        except ValueError:   # numpy: integers to negative integer powers
+            raise TensorError("whole numbers in a tensor cannot be raised to a negative power",
+                              'make it decimal first, e.g. tensor(t, "f64")')
     raise TensorError(f"'{op}' does not work on tensors")
 
 def matmul(a, b):
@@ -154,7 +224,8 @@ def matmul(a, b):
                "the last size on the left must equal the first size on the right"
         raise TensorError(f"cannot multiply shapes {shape_text(sa)} · {shape_text(sb)}: "
                           f"inner sizes {inner_a} and {inner_b} differ", hint)
-    return wrap(a.real() @ b.real())
+    with np.errstate(over="ignore", invalid="ignore"):
+        return wrap(_matmul(a.real(), b.real()))
 
 def index(t, i):
     if isinstance(i, bool) or not isinstance(i, int):
@@ -214,14 +285,14 @@ def apply(name, t):
     if name == "sqrt":
         if (A < 0).any(): raise TensorError("square root of a negative number in a tensor")
         return wrap(np.sqrt(A))
-    if name == "exp": return wrap(np.exp(A))
+    if name == "exp": return wrap(_libm(math.exp, A, _float_type(A)))
     if name == "log":
         if (A <= 0).any(): raise TensorError("log of zero or a negative number in a tensor")
-        return wrap(np.log(A))
+        return wrap(_libm(math.log, A, _float_type(A)))
     if name == "abs": return wrap(np.abs(A))
     if name == "relu": return wrap(np.maximum(A, 0))
     if name == "softmax":
-        e = np.exp(A - A.max(axis=-1, keepdims=True))
+        e = _libm(math.exp, A - A.max(axis=-1, keepdims=True), _float_type(A))
         return wrap(e / e.sum(axis=-1, keepdims=True))
 
 def reshape(t, shape):

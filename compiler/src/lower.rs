@@ -118,11 +118,19 @@ fn decl_ir(t: &str, line: usize) -> LResult<IrTy> {
         "bool" => Ok(IrTy::Bool),
         "text" | "list" | "map" => Ok(IrTy::Val),
         b if crate::types::kind_dims(b).is_some() => Ok(IrTy::Val),
-        b if ["Tensor", "Matrix", "Vector"].contains(&b) => unsupported("tensors", line),
+        b if ["Tensor", "Matrix", "Vector"].contains(&b) => Ok(IrTy::Val),
         b if b.chars().next().is_some_and(|c| c.is_uppercase()) => Ok(IrTy::Val), // a record
         _ => unsupported(&format!("values of type {}", t), line),
     }
 }
+
+fn is_tensor_type(t: &str) -> bool {
+    ["Tensor", "Matrix", "Vector"].contains(&split_type(t).0)
+}
+
+/// Built-ins that make a new tensor, which a running task's budget pays for.
+const TENSOR_MAKERS: &[&str] = &["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose",
+                                 "relu", "softmax", "sqrt", "exp", "log", "abs"];
 
 /// Expressions whose value is brand new, so binding it needs no copy (FRESH).
 fn fresh(e: &Expr) -> bool {
@@ -403,6 +411,12 @@ impl Lowerer {
         if from == to {
             if to == IrTy::Val {
                 if let Some(c) = check {
+                    if is_tensor_type(&c.typ) {
+                        // a tensor is stored as its declared number type
+                        let d = self.b.reg(IrTy::Val);
+                        self.b.emit(Inst::CheckConv(d, r, c, line));
+                        return d;
+                    }
                     self.b.emit(Inst::CheckType(r, c, line));
                 }
             }
@@ -1063,6 +1077,7 @@ impl Lowerer {
         let (rb, tb) = res?;
         let vb = self.boxed(rb, tb, line);
         self.b.emit(Inst::BinV(total, "+".into(), total, vb, line));
+        self.charge(ChargeKind::Made(total), None, line);
         let one = self.b.reg(IrTy::I64);
         self.b.emit(Inst::ConstI(one, 1));
         self.b.emit(Inst::BinI(i, "+", i, one, line));
@@ -1115,6 +1130,9 @@ impl Lowerer {
                         regs.push(self.boxed(r, t, line));
                     }
                     let (r, _) = self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, b, regs, line));
+                    if TENSOR_MAKERS.contains(b) {
+                        self.charge(ChargeKind::Made(r), None, line);
+                    }
                     // results whose type is sure (a quantity's square root is a quantity)
                     let known = match (*b, args.len()) {
                         ("len", 1) => Some(IrTy::I64),
@@ -1181,7 +1199,7 @@ impl Lowerer {
                 return unsupported("a record with a field left out", line);
             };
             let check = TypeCheck { typ: ftype.clone(), name: format!("{}.{}", rec.name, fname), who: None };
-            self.b.emit(Inst::CheckType(v, check, line));
+            let v = self.coerce(v, IrTy::Val, IrTy::Val, Some(check), line);
             regs.push(v);
         }
         let n = regs.len();

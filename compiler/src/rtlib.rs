@@ -8,5 +8,7 @@ mod error;
 mod lexer;
 mod runtime;
 mod similar;
+mod tensor;
+mod ziggurat;
 mod types;
 mod units;

@@ -1,0 +1,1046 @@
+//! Tensors for compiled Ganit programs: n-dimensional arrays of numbers with
+//! numpy's number types and rules. The interpreter (interpreter/tensors.py) uses
+//! numpy; this follows it exactly (same results, same printing, same messages):
+//! type promotion, f32 and f16 arithmetic, wrapping whole numbers, pairwise
+//! summation, broadcasting, 8-bit and 4-bit quantization.
+
+use crate::runtime::{show, Value};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// A tensor mistake: message and hint (TensorError).
+pub type TErr = (String, Option<String>);
+pub type TRes<T> = Result<T, TErr>;
+
+fn terr<T>(msg: impl Into<String>) -> TRes<T> {
+    Err((msg.into(), None))
+}
+fn terr_h<T>(msg: impl Into<String>, hint: impl Into<String>) -> TRes<T> {
+    Err((msg.into(), Some(hint.into())))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DType {
+    F64,
+    F32,
+    F16,
+    I64,
+    I32,
+    I8,
+}
+use DType::*;
+
+impl DType {
+    /// DTYPES: the number types a tensor can store ("int" is i64).
+    pub fn parse(s: &str) -> Option<DType> {
+        Some(match s {
+            "f64" => F64,
+            "f32" => F32,
+            "f16" => F16,
+            "i64" | "int" => I64,
+            "i32" => I32,
+            "i8" => I8,
+            _ => return None,
+        })
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            F64 => "f64",
+            F32 => "f32",
+            F16 => "f16",
+            I64 => "i64",
+            I32 => "i32",
+            I8 => "i8",
+        }
+    }
+    pub fn is_float(self) -> bool {
+        matches!(self, F64 | F32 | F16)
+    }
+    fn size(self) -> usize {
+        match self {
+            F64 | I64 => 8,
+            F32 | I32 => 4,
+            F16 => 2,
+            I8 => 1,
+        }
+    }
+    /// The float type sqrt, exp and log give for this type (numpy's loops).
+    fn float_of(self) -> DType {
+        match self {
+            I8 => F16,
+            I32 | I64 => F64,
+            f => f,
+        }
+    }
+    fn rank(self) -> u8 {
+        match self {
+            F16 | I8 => 1,
+            F32 | I32 => 2,
+            F64 | I64 => 3,
+        }
+    }
+}
+
+/// numpy's type promotion for two arrays.
+fn promote(a: DType, b: DType) -> DType {
+    match (a.is_float(), b.is_float()) {
+        (true, true) | (false, false) => if a.rank() >= b.rank() { a } else { b },
+        _ => {
+            let (f, i) = if a.is_float() { (a, b) } else { (b, a) };
+            let need = match i {
+                I8 => F16,
+                _ => F64,
+            };
+            if f.rank() >= need.rank() { f } else { need }
+        }
+    }
+}
+
+/// The nearest f16 value (round half to even), as numpy's casts give it.
+fn f16_round(x: f64) -> f64 {
+    if !x.is_finite() || x == 0.0 {
+        return x;
+    }
+    let a = x.abs();
+    if a >= 65520.0 {
+        return f64::INFINITY.copysign(x);
+    }
+    let q = if a < 2f64.powi(-14) {
+        2f64.powi(-24)
+    } else {
+        let e = ((a.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+        2f64.powi(e - 10)
+    };
+    ((a / q).round_ties_even() * q).copysign(x)
+}
+
+/// A float rounded to a float type.
+fn round_f(dt: DType, x: f64) -> f64 {
+    match dt {
+        F32 => x as f32 as f64,
+        F16 => f16_round(x),
+        _ => x,
+    }
+}
+
+/// A whole number wrapped to a whole-number type's width.
+fn wrap_i(dt: DType, x: i64) -> i64 {
+    match dt {
+        I32 => x as i32 as i64,
+        I8 => x as i8 as i64,
+        _ => x,
+    }
+}
+
+/// A float cast to a whole-number type (C's cast: toward zero).
+fn float_to_int(dt: DType, x: f64) -> i64 {
+    if !x.is_finite() {
+        return wrap_i(dt, i64::MIN);
+    }
+    wrap_i(dt, x.trunc() as i64)
+}
+
+/// numpy refuses a whole number too big for a tensor's type.
+fn check_fits(dt: DType, x: i64) -> TRes<()> {
+    let (lo, hi) = match dt {
+        I8 => (i8::MIN as i64, i8::MAX as i64),
+        I32 => (i32::MIN as i64, i32::MAX as i64),
+        _ => return Ok(()),
+    };
+    if x < lo || x > hi {
+        return terr_h(format!("{} does not fit in {} (it holds {} to {})", x, dt.name(), lo, hi),
+                      "use a larger type, e.g. i32 or i64");
+    }
+    Ok(())
+}
+
+/// One element.
+#[derive(Clone, Copy, Debug)]
+enum Num {
+    I(i64),
+    F(f64),
+}
+impl Num {
+    fn f(self) -> f64 {
+        match self {
+            Num::I(i) => i as f64,
+            Num::F(f) => f,
+        }
+    }
+    fn value(self) -> Value {
+        match self {
+            Num::I(i) => Value::Int(i),
+            Num::F(f) => Value::Float(f),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Data {
+    F(Vec<f64>),
+    I(Vec<i64>),
+}
+
+/// A tensor. A quantized one stores i8 values with `bits` (8 or 4) and `scale`:
+/// real value = stored integer × scale.
+#[derive(Clone, Debug)]
+pub struct Tensor {
+    pub dtype: DType,
+    pub shape: Vec<usize>,
+    pub data: Data,
+    pub bits: Option<u8>,
+    pub scale: Option<f64>,
+}
+
+pub fn shape_text(shape: &[usize]) -> String {
+    format!("[{}]", shape.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "))
+}
+
+impl Tensor {
+    fn new(dtype: DType, shape: Vec<usize>, vals: Vec<Num>) -> Tensor {
+        let data = if dtype.is_float() {
+            Data::F(vals.into_iter().map(|v| round_f(dtype, v.f())).collect())
+        } else {
+            Data::I(vals.into_iter().map(|v| match v {
+                Num::I(i) => wrap_i(dtype, i),
+                Num::F(f) => float_to_int(dtype, f),
+            }).collect())
+        };
+        Tensor { dtype, shape, data, bits: None, scale: None }
+    }
+    pub fn size(&self) -> usize {
+        match &self.data {
+            Data::F(v) => v.len(),
+            Data::I(v) => v.len(),
+        }
+    }
+    fn get(&self, i: usize) -> Num {
+        match &self.data {
+            Data::F(v) => Num::F(v[i]),
+            Data::I(v) => Num::I(v[i]),
+        }
+    }
+    fn nums(&self) -> Vec<Num> {
+        (0..self.size()).map(|i| self.get(i)).collect()
+    }
+    fn floats(&self) -> Vec<f64> {
+        (0..self.size()).map(|i| self.get(i).f()).collect()
+    }
+    pub fn nbytes(&self) -> usize {
+        match self.bits {
+            Some(b) => (self.size() * b as usize).div_ceil(8) + 8,
+            None => self.size() * self.dtype.size(),
+        }
+    }
+    pub fn dtype_name(&self) -> &'static str {
+        if self.bits == Some(4) { "i4" } else { self.dtype.name() }
+    }
+    /// The values as ordinary numbers (undoes quantization).
+    fn real(&self) -> Tensor {
+        match self.scale {
+            Some(s) => {
+                let s = s as f32;
+                let vals = self.nums().into_iter().map(|v| Num::F((v.f() as f32 * s) as f64)).collect();
+                Tensor::new(F32, self.shape.clone(), vals)
+            }
+            None => Tensor { bits: None, scale: None, ..self.clone() },
+        }
+    }
+    fn astype(&self, dt: DType) -> Tensor {
+        Tensor::new(dt, self.shape.clone(), self.nums())
+    }
+    /// The tensor's rows: what t[i] is for each i (a quantized tensor's real values).
+    fn row(&self, i: usize) -> Value {
+        let t = if self.scale.is_some() { self.real() } else { self.clone() };
+        let inner: Vec<usize> = t.shape[1..].to_vec();
+        let n: usize = inner.iter().product();
+        let vals = (i * n..(i + 1) * n).map(|k| t.get(k)).collect();
+        wrap(Tensor::new(t.dtype, inner, vals))
+    }
+}
+
+/// numpy result -> Ganit value: 0-d arrays become plain numbers.
+pub fn wrap(t: Tensor) -> Value {
+    if t.shape.is_empty() {
+        return t.get(0).value();
+    }
+    Value::Tensor(Rc::new(RefCell::new(t)))
+}
+
+fn num_of(v: &Value) -> Option<Num> {
+    match v {
+        Value::Int(i) => Some(Num::I(*i)),
+        Value::Float(f) => Some(Num::F(*f)),
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------------ making tensors
+
+/// tensor(list) / tensor(list, "f32") / tensor(t, "f16")
+pub fn from_value(v: &Value, dtype: Option<&Value>) -> TRes<Tensor> {
+    let unknown = |d: &Value| -> TErr {
+        (format!("unknown number type '{}'", show(d)), Some("use f64, f32, f16, i64, i32 or i8".into()))
+    };
+    let parse = |d: &Value| match d {
+        Value::Text(s) => DType::parse(s),
+        _ => None,
+    };
+    if let Value::Tensor(t) = v {
+        let r = t.borrow().real();
+        return Ok(match dtype {
+            Some(d) => r.astype(parse(d).ok_or_else(|| unknown(d))?),
+            None => r,
+        });
+    }
+    let Value::List(items) = v else {
+        return terr("tensor() needs a list of numbers, e.g. tensor([[1, 2], [3, 4]])");
+    };
+    fn check(x: &Value) -> TRes<()> {
+        match x {
+            Value::List(l) => {
+                let l = l.borrow();
+                let mut lens: Vec<i64> = l.iter().map(|y| match y {
+                    Value::List(z) => z.borrow().len() as i64,
+                    _ => -1,
+                }).collect();
+                lens.sort();
+                lens.dedup();
+                if lens.len() > 1 {
+                    return terr_h("rows of a tensor must all be the same length", "e.g. tensor([[1, 2], [3, 4]])");
+                }
+                for y in l.iter() {
+                    check(y)?;
+                }
+                Ok(())
+            }
+            Value::Int(_) | Value::Float(_) => Ok(()),
+            _ => terr("a tensor can only hold numbers"),
+        }
+    }
+    check(v)?;
+    let dt = match dtype {
+        None => F64,
+        Some(d) => parse(d).ok_or_else(|| unknown(d))?,
+    };
+    let mut shape = vec![];
+    let mut cur = v.clone();
+    loop {
+        let Value::List(l) = cur else { break };
+        let n = l.borrow().len();
+        shape.push(n);
+        if n == 0 {
+            break;
+        }
+        let first = l.borrow()[0].clone();
+        cur = first;
+    }
+    let mut vals = vec![];
+    fn flat(x: &Value, out: &mut Vec<Num>) {
+        match x {
+            Value::List(l) => l.borrow().iter().for_each(|y| flat(y, out)),
+            v => out.extend(num_of(v)),
+        }
+    }
+    let _ = items;
+    flat(v, &mut vals);
+    for x in &vals {
+        match x {
+            Num::I(i) => check_fits(dt, *i)?,
+            // numpy: a decimal going into whole numbers is cut to a whole number, then checked
+            Num::F(f) if !dt.is_float() && f.is_finite() => check_fits(dt, f.trunc() as i64)?,
+            _ => {}
+        }
+    }
+    Ok(Tensor::new(dt, shape, vals))
+}
+
+/// zeros(3, 4), ones(2, 2, "f16"), eye(3), rand(2, 3)
+pub fn make(kind: &str, args: &[Value]) -> TRes<Tensor> {
+    let mut args: Vec<Value> = args.to_vec();
+    let mut dt = F64;
+    if let Some(Value::Text(s)) = args.last() {
+        let s = s.to_string();
+        args.pop();
+        dt = DType::parse(&s).ok_or_else(|| -> TErr {
+            (format!("unknown number type '{}'", s), Some("use f64, f32, f16, i64, i32 or i8".into()))
+        })?;
+    }
+    if args.len() == 1 {
+        if let Value::List(l) = &args[0] {
+            let items = l.borrow().clone();
+            args = items;
+        }
+    }
+    let mut dims = vec![];
+    for a in &args {
+        match a {
+            Value::Int(i) if *i >= 0 => dims.push(*i as usize),
+            _ => dims.clear(),
+        }
+        if dims.is_empty() {
+            break;
+        }
+    }
+    if args.is_empty() || dims.len() != args.len() {
+        return terr(format!("{}() needs sizes as whole numbers, e.g. {}(3, 4)", kind, kind));
+    }
+    let n: usize = dims.iter().product();
+    Ok(match kind {
+        "zeros" => Tensor::new(dt, dims, vec![Num::I(0); n]),
+        "ones" => Tensor::new(dt, dims, vec![Num::I(1); n]),
+        "rand" => Tensor::new(dt, dims, crate::ziggurat::normals(n).into_iter().map(Num::F).collect()),
+        _ => {
+            if dims.len() != 1 {
+                return terr("eye(n) makes an n × n identity matrix");
+            }
+            let k = dims[0];
+            Tensor::new(dt, vec![k, k], (0..k * k).map(|i| Num::I((i / k == i % k) as i64)).collect())
+        }
+    })
+}
+
+// ------------------------------------------------------------------ arithmetic
+
+fn broadcast(a: &[usize], b: &[usize]) -> Option<Vec<usize>> {
+    let n = a.len().max(b.len());
+    let mut out = vec![0; n];
+    for i in 0..n {
+        let x = if i + a.len() >= n { a[i + a.len() - n] } else { 1 };
+        let y = if i + b.len() >= n { b[i + b.len() - n] } else { 1 };
+        out[i] = if x == y || y == 1 { x } else if x == 1 { y } else { return None };
+    }
+    Some(out)
+}
+
+/// Flat positions in a tensor of shape `s` for each position of the broadcast `out`.
+fn positions(s: &[usize], out: &[usize]) -> Vec<usize> {
+    let total: usize = out.iter().product();
+    let off = out.len() - s.len();
+    let mut strides = vec![0; out.len()];
+    let mut acc = 1;
+    for i in (0..s.len()).rev() {
+        strides[i + off] = if s[i] == 1 { 0 } else { acc };
+        acc *= s[i];
+    }
+    let mut res = Vec::with_capacity(total);
+    let mut idx = vec![0usize; out.len()];
+    for _ in 0..total {
+        res.push(idx.iter().zip(&strides).map(|(i, s)| i * s).sum());
+        for d in (0..out.len()).rev() {
+            idx[d] += 1;
+            if idx[d] < out[d] {
+                break;
+            }
+            idx[d] = 0;
+        }
+    }
+    res
+}
+
+/// Python's % on floats (numpy's remainder): the result takes the divisor's sign.
+fn py_mod(a: f64, b: f64) -> f64 {
+    let m = a % b;
+    if b == 0.0 {
+        return m;
+    }
+    if m != 0.0 {
+        if (b < 0.0) != (m < 0.0) { m + b } else { m }
+    } else {
+        0f64.copysign(b)
+    }
+}
+fn py_mod32(a: f32, b: f32) -> f32 {
+    let m = a % b;
+    if b == 0.0 {
+        return m;
+    }
+    if m != 0.0 {
+        if (b < 0.0) != (m < 0.0) { m + b } else { m }
+    } else {
+        0f32.copysign(b)
+    }
+}
+
+fn float_op(op: &str, dt: DType, x: f64, y: f64) -> TRes<f64> {
+    let zero_div = || terr("division by zero inside a tensor");
+    if y == 0.0 && x.is_finite() && x != 0.0 && op == "/" {
+        return zero_div();
+    }
+    if op == "^" && x == 0.0 && y < 0.0 {
+        return zero_div();
+    }
+    if op == "^" {
+        // worked out in f64 by the C library, then rounded: the same on every machine
+        return Ok(round_f(dt, x.powf(y)));
+    }
+    if dt == F64 {
+        return Ok(match op {
+            "+" => x + y,
+            "-" => x - y,
+            "*" => x * y,
+            "/" => x / y,
+            _ => py_mod(x, y),
+        });
+    }
+    let (a, b) = (x as f32, y as f32);
+    let r = match op {
+        "+" => a + b,
+        "-" => a - b,
+        "*" => a * b,
+        "/" => a / b,
+        _ => py_mod32(a, b),
+    };
+    Ok(round_f(dt, r as f64))
+}
+
+fn int_op(op: &str, dt: DType, x: i64, y: i64) -> TRes<i64> {
+    Ok(wrap_i(dt, match op {
+        "+" => x.wrapping_add(y),
+        "-" => x.wrapping_sub(y),
+        "*" => x.wrapping_mul(y),
+        "%" => {
+            if y == 0 {
+                return terr("division by zero inside a tensor");
+            }
+            let m = x.wrapping_rem(y);
+            if m != 0 && ((m < 0) != (y < 0)) { m + y } else { m }
+        }
+        _ => {
+            if y < 0 {
+                return terr_h("whole numbers in a tensor cannot be raised to a negative power",
+                              "make it decimal first, e.g. tensor(t, \"f64\")");
+            }
+            let (mut base, mut e, mut r) = (x, y as u64, 1i64);
+            while e > 0 {
+                if e & 1 == 1 {
+                    r = wrap_i(dt, r.wrapping_mul(base));
+                }
+                base = wrap_i(dt, base.wrapping_mul(base));
+                e >>= 1;
+            }
+            r
+        }
+    }))
+}
+
+/// a (op) b where at least one side is a tensor and the other a tensor or a number.
+pub fn elementwise(op: &str, a: &Value, b: &Value) -> TRes<Value> {
+    let side = |v: &Value| -> (Option<Tensor>, Option<Num>) {
+        match v {
+            Value::Tensor(t) => (Some(t.borrow().real()), None),
+            other => (None, num_of(other)),
+        }
+    };
+    let (ta, na) = side(a);
+    let (tb, nb) = side(b);
+    let sa = ta.as_ref().map(|t| t.shape.clone()).unwrap_or_default();
+    let sb = tb.as_ref().map(|t| t.shape.clone()).unwrap_or_default();
+    let Some(out) = broadcast(&sa, &sb) else {
+        return terr_h(format!("cannot use '{}' on shapes {} and {}", op, shape_text(&sa), shape_text(&sb)),
+                      "shapes must match, or one side must be a single number or a row that repeats");
+    };
+    // numpy 2: a plain number takes the tensor's type, unless a decimal meets whole numbers
+    let ty = |t: &Option<Tensor>, n: &Option<Num>, other: &Option<Tensor>| -> DType {
+        match (t, n) {
+            (Some(t), _) => t.dtype,
+            (None, Some(Num::F(_))) => {
+                let o = other.as_ref().unwrap().dtype;
+                if o.is_float() { o } else { F64 }
+            }
+            (None, _) => other.as_ref().unwrap().dtype,
+        }
+    };
+    let (da, db) = (ty(&ta, &na, &tb), ty(&tb, &nb, &ta));
+    for (n, t) in [(&na, &tb), (&nb, &ta)] {
+        if let (Some(Num::I(i)), Some(t)) = (n, t) {
+            check_fits(t.dtype, *i)?;
+        }
+    }
+    let mut dt = promote(da, db);
+    if op == "/" && !dt.is_float() {
+        dt = F64;
+    }
+    let pa = ta.as_ref().map(|t| positions(&t.shape, &out));
+    let pb = tb.as_ref().map(|t| positions(&t.shape, &out));
+    let total: usize = out.iter().product();
+    let at = |t: &Option<Tensor>, n: &Option<Num>, p: &Option<Vec<usize>>, k: usize| -> Num {
+        match (t, p) {
+            (Some(t), Some(p)) => t.get(p[k]),
+            _ => n.unwrap(),
+        }
+    };
+    let mut vals = Vec::with_capacity(total);
+    for k in 0..total {
+        let (x, y) = (at(&ta, &na, &pa, k), at(&tb, &nb, &pb, k));
+        if dt.is_float() {
+            // each side is first brought to the result type, as numpy's loops do
+            let (fx, fy) = (round_f(dt, x.f()), round_f(dt, y.f()));
+            vals.push(Num::F(float_op(op, dt, fx, fy)?));
+        } else {
+            let (Num::I(ix), Num::I(iy)) = (x, y) else { unreachable!() };
+            vals.push(Num::I(int_op(op, dt, wrap_i(dt, ix), wrap_i(dt, iy))?));
+        }
+    }
+    Ok(wrap(Tensor::new(dt, out, vals)))
+}
+
+/// -t
+pub fn negate(t: &Tensor) -> Value {
+    let r = t.real();
+    let vals = r.nums().into_iter().map(|v| match v {
+        Num::I(i) => Num::I(i.wrapping_neg()),
+        Num::F(f) => Num::F(-f),
+    }).collect();
+    wrap(Tensor::new(r.dtype, r.shape.clone(), vals))
+}
+
+/// a · b with the inner sizes checked.
+pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
+    let (sa, sb) = (a.shape.clone(), b.shape.clone());
+    if sa.len() > 2 || sb.len() > 2 {
+        return terr("· works on vectors and matrices; use matmul over batches later");
+    }
+    let (inner_a, inner_b) = (*sa.last().unwrap_or(&0), *sb.first().unwrap_or(&0));
+    if inner_a != inner_b {
+        let hint = if (sa.len() == 2 && sa[0] == inner_b) || (sb.len() == 2 && sb[sb.len() - 1] == inner_a) {
+            "transpose one side with .T"
+        } else {
+            "the last size on the left must equal the first size on the right"
+        };
+        return terr_h(format!("cannot multiply shapes {} · {}: inner sizes {} and {} differ", shape_text(&sa),
+                              shape_text(&sb), inner_a, inner_b), hint);
+    }
+    let (ra, rb) = (a.real(), b.real());
+    let dt = promote(ra.dtype, rb.dtype);
+    let (n, k) = if sa.len() == 2 { (sa[0], sa[1]) } else { (1, sa[0]) };
+    let m = if sb.len() == 2 { sb[1] } else { 1 };
+    let mut vals = Vec::with_capacity(n * m);
+    for i in 0..n {
+        for j in 0..m {
+            let x = |p: usize| ra.get(i * k + p);
+            let y = |p: usize| rb.get(p * m + j);
+            if dt.is_float() {
+                // a plain sum of products in order: no fused multiply-add, no reordering
+                let mut s = 0.0f64;
+                for p in 0..k {
+                    let (u, w) = (round_f(dt, x(p).f()), round_f(dt, y(p).f()));
+                    s = match dt {
+                        F64 => s + u * w,
+                        _ => {
+                            let prod = round_f(dt, (u as f32 * w as f32) as f64);
+                            round_f(dt, (s as f32 + prod as f32) as f64)
+                        }
+                    };
+                }
+                vals.push(Num::F(s));
+            } else {
+                let v = (0..k).fold(0i64, |s, p| {
+                    let (Num::I(u), Num::I(w)) = (x(p), y(p)) else { unreachable!() };
+                    wrap_i(dt, s.wrapping_add(u.wrapping_mul(w)))
+                });
+                vals.push(Num::I(v));
+            }
+        }
+    }
+    let shape = match (sa.len(), sb.len()) {
+        (2, 2) => vec![n, m],
+        (2, _) => vec![n],
+        (_, 2) => vec![m],
+        _ => vec![],
+    };
+    Ok(wrap(Tensor::new(dt, shape, vals)))
+}
+
+// ------------------------------------------------------------------ indexing and fields
+
+pub fn index(t: &Tensor, i: &Value) -> TRes<Value> {
+    let Value::Int(i) = i else { return terr("tensor positions must be whole numbers") };
+    let n = t.shape.first().copied().unwrap_or(0) as i64;
+    if !(-n <= *i && *i < n) {
+        return terr_h(format!("position {} is outside the tensor (its first size is {})", i, n),
+                      format!("positions start at 0, so the last one is {}", n - 1));
+    }
+    Ok(t.row(if *i < 0 { (*i + n) as usize } else { *i as usize }))
+}
+
+pub fn set_index(t: &mut Tensor, i: &Value, v: &Value) -> TRes<()> {
+    if t.scale.is_some() {
+        return terr_h("a quantized tensor cannot be changed in place", "dequantize() it first");
+    }
+    index(t, i)?;
+    let Value::Int(i) = i else { unreachable!() };
+    let n = t.shape[0] as i64;
+    let i = if *i < 0 { (*i + n) as usize } else { *i as usize };
+    let target: Vec<usize> = t.shape[1..].to_vec();
+    let (vs, vals): (Vec<usize>, Vec<Num>) = match v {
+        Value::Tensor(x) => {
+            let r = x.borrow().real();
+            (r.shape.clone(), r.nums())
+        }
+        Value::Bool(b) => (vec![], vec![Num::I(*b as i64)]),
+        other => match num_of(other) {
+            Some(x) => (vec![], vec![x]),
+            None => return terr("a tensor can only hold numbers"),
+        },
+    };
+    if vs != target {
+        return terr(format!("cannot put shape {} where shape {} goes", shape_text(&vs), shape_text(&target)));
+    }
+    let w = vals.len();
+    let row = Tensor::new(t.dtype, target, vals);
+    match (&mut t.data, row.data) {
+        (Data::F(d), Data::F(r)) => d[i * w..(i + 1) * w].copy_from_slice(&r),
+        (Data::I(d), Data::I(r)) => d[i * w..(i + 1) * w].copy_from_slice(&r),
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn transposed(t: &Tensor) -> Tensor {
+    let r = t.real();
+    let shape: Vec<usize> = r.shape.iter().rev().cloned().collect();
+    let total = r.size();
+    let rank = r.shape.len();
+    let mut strides = vec![1; rank];
+    for d in (0..rank.saturating_sub(1)).rev() {
+        strides[d] = strides[d + 1] * r.shape[d + 1];
+    }
+    let mut vals = Vec::with_capacity(total);
+    let mut idx = vec![0usize; rank];
+    for _ in 0..total {
+        // idx is a position in the new shape; the old position reverses it
+        let p: usize = (0..rank).map(|d| idx[d] * strides[rank - 1 - d]).sum();
+        vals.push(r.get(p));
+        for d in (0..rank).rev() {
+            idx[d] += 1;
+            if idx[d] < shape[d] {
+                break;
+            }
+            idx[d] = 0;
+        }
+    }
+    Tensor::new(r.dtype, shape, vals)
+}
+
+pub fn field(t: &Tensor, name: &str) -> TRes<Value> {
+    Ok(match name {
+        "shape" => Value::list(t.shape.iter().map(|d| Value::Int(*d as i64)).collect()),
+        "rank" => Value::Int(t.shape.len() as i64),
+        "size" => Value::Int(t.size() as i64),
+        "dtype" => Value::text(t.dtype_name()),
+        "T" => {
+            if t.shape.len() != 2 {
+                return terr_h(".T transposes a matrix (2 dimensions)",
+                              format!("this tensor has {}; use transpose()", t.shape.len()));
+            }
+            wrap(transposed(t))
+        }
+        _ => return terr_h(format!("a tensor has no field '{}'", name), "fields: shape, rank, size, dtype, T"),
+    })
+}
+
+pub fn show_tensor(t: &Tensor) -> String {
+    if t.size() > 64 {
+        return format!("tensor<{}, {}>", t.dtype_name(), shape_text(&t.shape));
+    }
+    fn rec(t: &Tensor, dim: usize, start: usize, out: &mut String) {
+        if dim == t.shape.len() {
+            out.push_str(&show(&t.get(start).value()));
+            return;
+        }
+        let inner: usize = t.shape[dim + 1..].iter().product();
+        out.push('[');
+        for i in 0..t.shape[dim] {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            rec(t, dim + 1, start + i * inner, out);
+        }
+        out.push(']');
+    }
+    let mut body = String::new();
+    rec(t, 0, 0, &mut body);
+    match t.scale {
+        Some(s) => format!("{} ({}, scale {})", body, t.dtype_name(), show(&Value::Float(s))),
+        None => body,
+    }
+}
+
+pub fn equal(a: &Tensor, b: &Tensor) -> bool {
+    a.shape == b.shape && a.real().floats() == b.real().floats()
+}
+
+// ------------------------------------------------------------------ functions used by models
+
+/// numpy's pairwise summation (the order its sums add in), in f64 or f32.
+fn pairwise(a: &[f64], f32acc: bool) -> f64 {
+    let add = |x: f64, y: f64| if f32acc { (x as f32 + y as f32) as f64 } else { x + y };
+    let n = a.len();
+    if n < 8 {
+        let mut res = if f32acc { -0.0f32 as f64 } else { -0.0 };
+        for &x in a {
+            res = add(res, x);
+        }
+        res
+    } else if n <= 128 {
+        let mut r = [0f64; 8];
+        r.copy_from_slice(&a[..8]);
+        let mut i = 8;
+        while i < n - n % 8 {
+            for j in 0..8 {
+                r[j] = add(r[j], a[i + j]);
+            }
+            i += 8;
+        }
+        let mut res = add(add(add(r[0], r[1]), add(r[2], r[3])), add(add(r[4], r[5]), add(r[6], r[7])));
+        while i < n {
+            res = add(res, a[i]);
+            i += 1;
+        }
+        res
+    } else {
+        let mut n2 = n / 2;
+        n2 -= n2 % 8;
+        add(pairwise(&a[..n2], f32acc), pairwise(&a[n2..], f32acc))
+    }
+}
+
+/// The sum of a float tensor's values as numpy adds them (f16 adds in f32).
+fn float_sum(dt: DType, v: &[f64]) -> f64 {
+    match dt {
+        F64 => pairwise(v, false),
+        _ => pairwise(v, true),
+    }
+}
+
+/// sum, mean, max, min, norm, argmax of a whole tensor.
+pub fn reduce(name: &str, t: &Tensor) -> Value {
+    let r = t.real();
+    let dt = r.dtype;
+    let v = r.floats();
+    let n = v.len();
+    match name {
+        "sum" => match &r.data {
+            Data::I(xs) => Value::Int(xs.iter().fold(0i64, |s, x| s.wrapping_add(*x))),
+            Data::F(_) => Value::Float(round_f(dt, float_sum(dt, &v))),
+        },
+        "mean" => match dt {
+            F64 => Value::Float(float_sum(F64, &v) / n as f64),
+            F32 => Value::Float(((float_sum(F32, &v) as f32) / n as f32) as f64),
+            F16 => Value::Float(f16_round(((float_sum(F16, &v) as f32) / n as f32) as f64)),
+            _ => Value::Float(pairwise(&v, false) / n as f64),
+        },
+        "max" | "min" => {
+            let pick = |a: Num, b: Num| -> Num {
+                match (a, b) {
+                    (Num::I(x), Num::I(y)) => Num::I(if name == "max" { x.max(y) } else { x.min(y) }),
+                    (x, y) => {
+                        let (x, y) = (x.f(), y.f());
+                        Num::F(if x.is_nan() || y.is_nan() {
+                            f64::NAN
+                        } else if name == "max" {
+                            if y > x { y } else { x }
+                        } else if y < x {
+                            y
+                        } else {
+                            x
+                        })
+                    }
+                }
+            };
+            let nums = r.nums();
+            match nums.into_iter().reduce(pick) {
+                Some(x) => x.value(),
+                None => Value::None,
+            }
+        }
+        "norm" => Value::Float(pairwise(&v.iter().map(|x| x * x).collect::<Vec<_>>(), false).sqrt()),
+        _ => {
+            // argmax: the first largest (a NaN counts as largest)
+            let mut best = 0;
+            for i in 1..n {
+                if v[best].is_nan() {
+                    break;
+                }
+                if v[i].is_nan() || v[i] > v[best] {
+                    best = i;
+                }
+            }
+            Value::Int(best as i64)
+        }
+    }
+}
+
+/// exp, log, sqrt: worked out in f64 by the C library and rounded to the type,
+/// so every machine gives the same answer.
+fn unary(dt: DType, x: f64, f: fn(f64) -> f64) -> f64 {
+    round_f(dt, f(x))
+}
+
+/// sqrt, exp, log, abs, relu, softmax applied to every value.
+pub fn apply(name: &str, t: &Tensor) -> TRes<Value> {
+    let r = t.real();
+    let v = r.floats();
+    let fdt = r.dtype.float_of();
+    let shape = r.shape.clone();
+    let floats = |f: fn(f64) -> f64| -> Vec<Num> { v.iter().map(|x| Num::F(unary(fdt, *x, f))).collect() };
+    Ok(wrap(match name {
+        "sqrt" => {
+            if v.iter().any(|x| *x < 0.0) {
+                return terr("square root of a negative number in a tensor");
+            }
+            // numpy: f16 square roots are taken in f32 (exact for f32 and f64)
+            let vals = v.iter().map(|x| Num::F(round_f(fdt, if fdt == F16 { (*x as f32).sqrt() as f64 } else { x.sqrt() })));
+            Tensor::new(fdt, shape, vals.collect())
+        }
+        "exp" => Tensor::new(fdt, shape, floats(f64::exp)),
+        "log" => {
+            if v.iter().any(|x| *x <= 0.0) {
+                return terr("log of zero or a negative number in a tensor");
+            }
+            Tensor::new(fdt, shape, floats(f64::ln))
+        }
+        "abs" => {
+            let vals = r.nums().into_iter().map(|x| match x {
+                Num::I(i) => Num::I(i.wrapping_abs()),
+                Num::F(f) => Num::F(f.abs()),
+            }).collect();
+            Tensor::new(r.dtype, shape, vals)
+        }
+        "relu" => {
+            let vals = r.nums().into_iter().map(|x| match x {
+                Num::I(i) => Num::I(i.max(0)),
+                Num::F(f) => Num::F(if f.is_nan() { f } else if f < 0.0 { 0.0 } else { f }),
+            }).collect();
+            Tensor::new(r.dtype, shape, vals)
+        }
+        _ => {
+            // softmax along the last axis: e = exp(A - max), e / sum(e)
+            let w = *shape.last().unwrap_or(&1);
+            let rows = if w == 0 { 0 } else { r.size() / w };
+            let mut out = Vec::with_capacity(r.size());
+            for i in 0..rows {
+                let row: Vec<Num> = (0..w).map(|j| r.get(i * w + j)).collect();
+                let top = row.iter().cloned().reduce(|a, b| match (a, b) {
+                    (Num::I(x), Num::I(y)) => Num::I(x.max(y)),
+                    (x, y) => {
+                        let (x, y) = (x.f(), y.f());
+                        Num::F(if x.is_nan() || y.is_nan() { f64::NAN } else { x.max(y) })
+                    }
+                }).unwrap();
+                let shifted: Vec<f64> = row.iter().map(|x| match (x, top) {
+                    (Num::I(a), Num::I(b)) => wrap_i(r.dtype, a.wrapping_sub(b)) as f64,
+                    (a, b) => float_op("-", r.dtype, a.f(), b.f()).unwrap_or(f64::NAN),
+                }).collect();
+                let e: Vec<f64> = shifted.iter().map(|x| unary(fdt, *x, f64::exp)).collect();
+                let s = round_f(fdt, float_sum(fdt, &e));
+                for x in e {
+                    out.push(Num::F(float_op("/", fdt, x, s).unwrap_or(f64::NAN)));
+                }
+            }
+            Tensor::new(fdt, shape, out)
+        }
+    }))
+}
+
+pub fn reshape(t: &Tensor, shape: &Value) -> TRes<Value> {
+    let bad = || terr("reshape() needs a list of sizes, e.g. reshape(t, [2, 3])");
+    let Value::List(l) = shape else { return bad() };
+    let mut dims: Vec<i64> = vec![];
+    for d in l.borrow().iter() {
+        match d {
+            Value::Int(i) => dims.push(*i),
+            _ => return bad(),
+        }
+    }
+    let want: i64 = dims.iter().product();
+    if want != t.size() as i64 || dims.iter().any(|d| *d < 0) {
+        let dims_text = format!("[{}]", dims.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "));
+        return terr(format!("cannot reshape {} ({} values) to {} ({} values)", shape_text(&t.shape), t.size(),
+                            dims_text, want));
+    }
+    let r = t.real();
+    Ok(wrap(Tensor { shape: dims.iter().map(|d| *d as usize).collect(), ..r }))
+}
+
+/// Store as 8-bit or 4-bit integers with one scale.
+pub fn quantize(t: &Tensor, bits: &Value) -> TRes<Value> {
+    let bits = match bits {
+        Value::Int(8) => 8,
+        Value::Int(4) => 4,
+        Value::Float(f) if *f == 8.0 => 8,
+        Value::Float(f) if *f == 4.0 => 4,
+        _ => return terr("quantize() supports 8 or 4 bits"),
+    };
+    let a = t.real().astype(F32).floats();
+    let top: i64 = if bits == 8 { 127 } else { 7 };
+    let big = a.iter().fold(0f64, |m, x| if x.abs() > m || x.is_nan() { x.abs() } else { m });
+    let mut scale = big / top as f64;
+    if scale == 0.0 {
+        scale = 1.0;
+    }
+    let s32 = scale as f32;
+    let vals = a.iter().map(|x| {
+        let q = ((*x as f32) / s32).round_ties_even() as f64;
+        Num::I((q.clamp((-top - 1) as f64, top as f64)) as i64)
+    }).collect();
+    let mut q = Tensor::new(I8, t.shape.clone(), vals);
+    q.bits = Some(bits);
+    q.scale = Some(scale);
+    Ok(wrap(q))
+}
+
+pub fn dequantize(t: &Tensor) -> Value {
+    wrap(if t.scale.is_some() { t.real().astype(F32) } else { t.real() })
+}
+
+pub fn transpose(t: &Tensor) -> Value {
+    wrap(transposed(t))
+}
+
+/// Type annotations: Vector<f32, 3>, Matrix<f64, n, n>, Tensor<f16, [2, 3, 4]>.
+/// Gives back the tensor stored as the declared number type when that differs.
+pub fn check_shape(t: &Tensor, base: &str, args: &[String]) -> TRes<Option<Tensor>> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+    let dtype = &args[0];
+    let mut dims: Vec<String> = args[1..].to_vec();
+    if dims.first().map(|d| d.as_str()) == Some("[") {
+        dims = dims[1..].iter().filter(|d| *d != "]").cloned().collect();
+    }
+    let want_rank = match base {
+        "Vector" => 1,
+        "Matrix" => 2,
+        _ => dims.len(),
+    };
+    if t.shape.len() != want_rank {
+        return terr(format!("expected a {} with {} dimension(s) but got shape {}", base, want_rank,
+                            shape_text(&t.shape)));
+    }
+    let mut names: Vec<(String, usize)> = vec![];
+    for (i, (d, actual)) in dims.iter().zip(&t.shape).enumerate() {
+        if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) {
+            if d.parse::<usize>().ok() != Some(*actual) {
+                return terr_h(format!("expected shape [{}] but got {}", dims.join(", "), shape_text(&t.shape)),
+                              format!("dimension {} should be {}, not {}", i, d, actual));
+            }
+        } else if d != "_" {
+            match names.iter().find(|(n, _)| n == d) {
+                Some((_, first)) if first != actual => {
+                    return terr(format!("'{}' must be the same size everywhere, but got {} and {} in shape {}", d,
+                                        first, actual, shape_text(&t.shape)));
+                }
+                Some(_) => {}
+                None => names.push((d.clone(), *actual)),
+            }
+        }
+    }
+    if let Some(dt) = DType::parse(dtype) {
+        if t.scale.is_none() && t.dtype_name() != dtype {
+            return Ok(Some(t.astype(dt)));
+        }
+    }
+    Ok(None)
+}

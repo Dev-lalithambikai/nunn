@@ -86,8 +86,14 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
   are byte for byte the interpreter's. Programs without tasks get no charges. Values
   handed to built-ins are counted as the copies the interpreter makes, without
   making them. A task used as a value (`let f = work`) is not compiled yet.
-- Not yet compiled (the compiler says so and points to the interpreter):
-  tensors, images, audio, stores, functions and records inside blocks, imports inside
+- Tensors compile: they are runtime values (`compiler/src/tensor.rs`) with numpy's number
+  types and rules (f64, f32, f16, i64, i32, i8; promotion; f32 arithmetic in f32, f16 in
+  f32 then rounded; whole numbers wrap; pairwise summation; broadcasting; 8-bit and 4-bit
+  quantization), and the same messages. `rand()` and `seed()` reproduce numpy's
+  default_rng exactly (SeedSequence, PCG64, ziggurat: `compiler/src/ziggurat.rs`). A value
+  arriving at a declared tensor type goes through `check.conv`, which stores it as the
+  declared number type.
+- Not yet compiled (the compiler says so and points to the interpreter): images, audio, stores, functions and records inside blocks, imports inside
   blocks, named options for built-ins.
 
 ## Native code (x86-64), v0.2
@@ -121,6 +127,7 @@ prints the assembly.
   each function used as a value gets a boxed entry `gn_b<n>` and a signature record;
   `gn_v_callval` checks the number and declared types of the values (the
   interpreter's messages) and calls it, or calls the built-in.
-- Not yet native: tensors, media, stores.
+- Tensors are native too (the same runtime behind the C interface).
+- Not yet native: media, stores.
 - `tests/compare_native.py` builds every program it can (and variants with mistakes)
   and compares the native output with the interpreter's: 129 programs, 0 differences.

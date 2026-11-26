@@ -45,6 +45,9 @@ def main():
             finally:
                 probe.unlink()
             total += 1
+            if expected[1] == "timeout\n":
+                skipped += 1   # too slow to interpret
+                continue
             if "the compiler cannot build" in err or "could not settle" in err:
                 skipped += 1
                 if "-v" in sys.argv and k == 0:

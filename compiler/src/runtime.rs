@@ -34,6 +34,8 @@ pub enum Value {
     /// Keys in the order they were added, like the interpreter's dict.
     Map(Rc<RefCell<Vec<(Value, Value)>>>),
     Rec(Rc<RecVal>),
+    /// Tensors are shared while passed along and copied on binding, like lists.
+    Tensor(Rc<RefCell<crate::tensor::Tensor>>),
 }
 
 /// A record value: its type's number and name, and its fields in order.
@@ -76,6 +78,7 @@ impl Value {
             Value::Qty(q) => return describe(&q.dims),
             Value::Map(_) => "map",
             Value::Rec(r) => return r.name.to_string(),
+            Value::Tensor(_) => "tensor",
         }
         .to_string()
     }
@@ -103,6 +106,7 @@ impl Value {
                 name: r.name.clone(),
                 fields: RefCell::new(r.fields.borrow().iter().map(|(k, v)| (k.clone(), v.owned())).collect()),
             })),
+            Value::Tensor(t) => Value::Tensor(Rc::new(RefCell::new(t.borrow().clone()))),
             v => v.clone(),
         }
     }
@@ -146,6 +150,7 @@ impl PartialEq for Value {
                     x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && v == v2))
                 }
             }
+            (Tensor(a), Tensor(b)) => crate::tensor::equal(&a.borrow(), &b.borrow()),
             (Qty(a), Qty(b)) => {
                 a.dims == b.dims
                     && (a.value - b.value).abs() <= (1e-12 * a.value.abs().max(b.value.abs())).max(1e-300)
@@ -208,6 +213,7 @@ pub fn show(v: &Value) -> String {
             .map(|(k, v)| format!("{}: {}", show_inner(k), show_inner(v))).collect::<Vec<_>>().join(", ")),
         Value::Rec(r) => format!("{}({})", r.name, r.fields.borrow().iter()
             .map(|(k, v)| format!("{}: {}", k, show_inner(v))).collect::<Vec<_>>().join(", ")),
+        Value::Tensor(t) => crate::tensor::show_tensor(&t.borrow()),
     }
 }
 
@@ -242,7 +248,7 @@ fn missing_key(m: &[(Value, Value)], k: &Value, line: usize) -> GanitError {
 
 /// Bytes a value occupies, in the model the compiler will use (heap_size).
 pub fn heap_size(v: &Value) -> usize {
-    let nested = |x: &Value| matches!(x, Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_));
+    let nested = |x: &Value| matches!(x, Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_));
     match v {
         Value::Map(m) => {
             let m = m.borrow();
@@ -258,13 +264,14 @@ pub fn heap_size(v: &Value) -> usize {
                 + l.iter().filter(|x| matches!(x, Value::List(_) | Value::Text(_))).map(heap_size).sum::<usize>()
         }
         Value::Text(s) => 24 + s.len(),
+        Value::Tensor(t) => t.borrow().nbytes() + 64,
         _ => 0,
     }
 }
 
 pub fn value_size(v: &Value) -> usize {
     match v {
-        Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) => heap_size(v),
+        Value::List(_) | Value::Text(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_) => heap_size(v),
         Value::Qty(_) => 16,
         Value::None => 0,
         _ => 8,
@@ -274,6 +281,7 @@ pub fn value_size(v: &Value) -> usize {
 /// field_of: a record's field.
 pub fn field(v: &Value, name: &str, line: usize) -> RtResult<Value> {
     match v {
+        Value::Tensor(t) => crate::tensor::field(&t.borrow(), name).map_err(|e| terr(e, line)),
         Value::Rec(r) => {
             let f = r.fields.borrow();
             if let Some((_, x)) = f.iter().find(|(k, _)| &**k == name) {
@@ -393,6 +401,9 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
     }
     if op == "!=" {
         return Ok(Value::Bool(a != b));
+    }
+    if matches!(a, Value::Tensor(_)) || matches!(b, Value::Tensor(_)) {
+        return tensor_op(op, a, b, line);
     }
     let mut op = op;
     if op == "·" {
@@ -587,8 +598,42 @@ pub fn truthy(v: &Value, line: usize) -> RtResult<bool> {
     }
 }
 
+/// A tensor mistake as a Ganit error.
+pub fn terr(e: crate::tensor::TErr, line: usize) -> GanitError {
+    let g = err(e.0, line);
+    match e.1 {
+        Some(h) => g.hint(h),
+        None => g,
+    }
+}
+
+/// An operator with a tensor on one side (tensor_op in the interpreter).
+fn tensor_op(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
+    for v in [a, b] {
+        if let Value::Qty(_) = v {
+            return Err(err("tensors with units are not supported yet", line)
+                .hint("use value() to take the plain number first"));
+        }
+        if !matches!(v, Value::Tensor(_) | Value::Int(_) | Value::Float(_)) {
+            let e = err(format!("cannot use '{}' on a tensor and a {}", op, v.type_name()), line);
+            return Err(if matches!(v, Value::List(_)) { e.hint("turn a list into a tensor with tensor([...])") } else { e });
+        }
+    }
+    if ["<", "<=", ">", ">="].contains(&op) {
+        return Err(err(format!("tensors cannot be compared with '{}'", op), line)
+            .hint("compare a single value, e.g. max(t) > 1, or use =="));
+    }
+    let r = match (op, a, b) {
+        ("·", Value::Tensor(x), Value::Tensor(y)) => crate::tensor::matmul(&x.borrow(), &y.borrow()),
+        ("·", _, _) => crate::tensor::elementwise("*", a, b),
+        _ => crate::tensor::elementwise(op, a, b),
+    };
+    r.map_err(|e| terr(e, line))
+}
+
 pub fn negate(v: &Value, line: usize) -> RtResult<Value> {
     match v {
+        Value::Tensor(t) => Ok(crate::tensor::negate(&t.borrow())),
         Value::Int(i) => i.checked_neg().map(Value::Int).ok_or_else(|| too_big(line)),
         Value::Float(f) => Ok(Value::Float(-f)),
         Value::Qty(q) => Ok(Value::qty(-q.value, q.dims, q.label.clone(), q.scale)),
@@ -616,6 +661,7 @@ pub fn check_index(len: usize, idx: &Value, line: usize) -> RtResult<usize> {
 
 pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
     match v {
+        Value::Tensor(t) => crate::tensor::index(&t.borrow(), idx).map_err(|e| terr(e, line)),
         Value::Map(m) => {
             let m = m.borrow();
             match m.iter().find(|(k, _)| k == idx) {
@@ -639,6 +685,15 @@ pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
 
 pub fn set_index(v: &Value, idx: &Value, item: Value, line: usize) -> RtResult<()> {
     match v {
+        Value::Tensor(t) => {
+            if let Value::Tensor(x) = &item {
+                if Rc::ptr_eq(t, x) {
+                    let copy = item.owned();
+                    return crate::tensor::set_index(&mut t.borrow_mut(), idx, &copy).map_err(|e| terr(e, line));
+                }
+            }
+            crate::tensor::set_index(&mut t.borrow_mut(), idx, &item).map_err(|e| terr(e, line))
+        }
         Value::Map(m) => {
             check_key(idx, line)?;
             let mut m = m.borrow_mut();
@@ -664,6 +719,11 @@ pub fn items(v: &Value, line: usize) -> RtResult<Vec<Value>> {
         Value::List(l) => Ok(l.borrow().clone()),
         Value::Text(s) => Ok(s.chars().map(|c| Value::text(&c.to_string())).collect()),
         Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| k.clone()).collect()),
+        Value::Tensor(t) => {
+            let t = t.borrow();
+            let n = t.shape.first().copied().unwrap_or(0);
+            (0..n as i64).map(|i| crate::tensor::index(&t, &Value::Int(i)).map_err(|e| terr(e, line))).collect()
+        }
         other => Err(err(format!("cannot loop over a {}", other.type_name()), line)
             .hint("loop over a list, text or range like 1..10")),
     }
@@ -689,9 +749,30 @@ fn type_text(t: &str) -> String {
 
 /// The interpreter's check_type, for the types compiled programs use.
 pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<String>) -> RtResult<()> {
+    check_conv(v, typ, name, line, who).map(|_| ())
+}
+
+/// check_type, giving back the value as it is stored when that differs: a tensor
+/// declared Matrix<f32, ...> is stored as f32.
+pub fn check_conv(v: &Value, typ: &str, name: &str, line: usize, who: Option<String>) -> RtResult<Option<Value>> {
     let decl = who.is_none();
     let who = who.unwrap_or_else(|| format!("'{}'", name));
     let (base, args) = crate::types::split_type(typ);
+    let tensor_type = ["Tensor", "Matrix", "Vector"].contains(&base);
+    if tensor_type || matches!(v, Value::Tensor(_)) {
+        let Value::Tensor(t) = v else {
+            return Err(err(format!("{} should be a {} but this is a {}", who, base, v.type_name()), line)
+                .hint("make one with tensor([...]), zeros(...) or ones(...)"));
+        };
+        if !tensor_type {
+            return Err(err(format!("{} should be {} but this is a tensor", who, type_text(typ)), line));
+        }
+        let r = crate::tensor::check_shape(&t.borrow(), base, &args);
+        return match r {
+            Ok(c) => Ok(c.map(crate::tensor::wrap)),
+            Err((m, h)) => Err(terr((format!("{}: {}", who, m), h), line)),
+        };
+    }
     if let Some(want) = crate::types::kind_dims(base) {
         let got = match v {
             Value::Qty(q) => Some(q.dims),
@@ -699,7 +780,7 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
             _ => None,
         };
         if got == Some(want) {
-            return Ok(());
+            return Ok(None);
         }
         let what = match got {
             Some(d) => describe(&d),
@@ -747,7 +828,7 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
             check_type(x, vt, name, line, Some(format!("the value for {} in {}", show_inner(k), who)))?;
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 // ------------------------------------------------------------------ built-ins
@@ -757,8 +838,87 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "memory_used", "power_mode",
+    "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
+    "relu", "softmax", "argmax", "rand", "seed",
 ];
+
+/// Built-ins on tensors; None when the call is not about tensors.
+fn tensor_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
+    use crate::tensor as T;
+    let fail = |e: T::TErr| terr((format!("{}(): {}", name, e.0), e.1), line);
+    let bad = || err(format!("{}() could not use those values", name), line);
+    let need = |v: &Value| -> RtResult<Rc<RefCell<T::Tensor>>> {
+        match v {
+            Value::Tensor(t) => Ok(t.clone()),
+            _ => Err(fail(("this needs a tensor; make one with tensor([...])".into(), None))),
+        }
+    };
+    let one_tensor = match args {
+        [Value::Tensor(t)] => Some(t.clone()),
+        _ => None,
+    };
+    Ok(Some(match name {
+        "sum" | "mean" | "max" | "min" | "norm" | "argmax" if one_tensor.is_some() => {
+            T::reduce(name, &one_tensor.unwrap().borrow())
+        }
+        "sqrt" | "exp" | "log" | "abs" | "relu" | "softmax" if one_tensor.is_some() => {
+            T::apply(name, &one_tensor.unwrap().borrow()).map_err(fail)?
+        }
+        "relu" | "softmax" => return Err(fail((format!("{}() works on tensors", name), None))),
+        "argmax" => match args {
+            [Value::List(l)] => {
+                let l = l.borrow();
+                let mut best = 0;
+                for i in 1..l.len() {
+                    if let Value::Bool(true) = binop(">", &l[i], &l[best], line)? {
+                        best = i;
+                    }
+                }
+                if l.is_empty() {
+                    return Err(bad());
+                }
+                Value::Int(best as i64)
+            }
+            _ => return Err(bad()),
+        },
+        "len" if one_tensor.is_some() => Value::Int(one_tensor.unwrap().borrow().shape.first().copied().unwrap_or(0) as i64),
+        "tensor" => match args {
+            [v] => T::wrap(T::from_value(v, None).map_err(fail)?),
+            [v, d] => T::wrap(T::from_value(v, Some(d)).map_err(fail)?),
+            _ => return Err(bad()),
+        },
+        "zeros" | "ones" | "eye" | "rand" => T::wrap(T::make(name, args).map_err(fail)?),
+        "seed" => match args {
+            [Value::Int(n)] if *n >= 0 => {
+                crate::ziggurat::seed(*n as u64);
+                Value::None
+            }
+            [_] => return Err(fail(("this needs a whole number of 0 or more".into(), Some("e.g. seed(42)".into())))),
+            _ => return Err(bad()),
+        },
+        "reshape" | "quantize" => match args {
+            [t, x] => {
+                let t = need(t)?;
+                let t = t.borrow();
+                if name == "reshape" { T::reshape(&t, x) } else { T::quantize(&t, x) }.map_err(fail)?
+            }
+            [t] => {
+                need(t)?;
+                return Err(bad());
+            }
+            _ => return Err(bad()),
+        },
+        "dequantize" | "transpose" => match args {
+            [t] => {
+                let t = need(t)?;
+                let t = t.borrow();
+                if name == "dequantize" { T::dequantize(&t) } else { T::transpose(&t) }
+            }
+            _ => return Err(bad()),
+        },
+        _ => return Ok(None),
+    }))
+}
 
 /// The program's folder: file paths start here, as in the interpreter.
 static ROOT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -787,6 +947,17 @@ fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
 }
 
 pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -> RtResult<Value> {
+    if let Some(v) = tensor_builtin(name, args, line)? {
+        return Ok(v);
+    }
+    // Python's message for going through something that is not a collection
+    if let ("sum" | "mean" | "norm", [v]) = (name, args) {
+        if matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::None | Value::Rec(_) | Value::Qty(_)
+                    | Value::Fn(_) | Value::Builtin(_)) {
+            return Err(err(format!("{}() could not use those values ('{}' object is not iterable)", name, py_type(v)),
+                           line));
+        }
+    }
     let bad = || err(format!("{}() could not use those values", name), line);
     let one = || -> RtResult<&Value> { if args.len() == 1 { Ok(&args[0]) } else { Err(bad()) } };
     let float = |f: f64| Value::Float(f);
@@ -1045,6 +1216,7 @@ fn py_type(v: &Value) -> &'static str {
         Value::Rec(_) => "Record",
         Value::Qty(_) => "Quantity",
         Value::Fn(_) | Value::Builtin(_) => "function",
+        Value::Tensor(_) => "Tensor",
     }
 }
 
@@ -1187,7 +1359,8 @@ pub fn charge(n: usize, line: usize) -> RtResult<()> {
 pub fn charge_size(kind: u8, v: &Value) -> usize {
     match (kind, v) {
         // a copy made when binding (own): only lists, maps and records are copied
-        (CHARGE_OWNED, Value::List(_) | Value::Map(_) | Value::Rec(_)) => heap_size(v),
+        (CHARGE_OWNED, Value::List(_) | Value::Map(_) | Value::Rec(_) | Value::Tensor(_)) => heap_size(v),
+        (CHARGE_RESULT | CHARGE_MADE, Value::Tensor(t)) => t.borrow().nbytes(),
         // a new list (range, list literal) or the result of an operator
         (CHARGE_LIST | CHARGE_RESULT, Value::List(l)) => 24 + 8 * l.borrow().len(),
         (CHARGE_RESULT, Value::Text(_)) => heap_size(v),
@@ -1201,6 +1374,7 @@ pub fn span_size(a: i64, b: i64) -> usize {
 pub const CHARGE_OWNED: u8 = 1;
 pub const CHARGE_LIST: u8 = 2;
 pub const CHARGE_RESULT: u8 = 3;
+pub const CHARGE_MADE: u8 = 4;
 
 /// memory_used(): bytes the innermost task has used (0 B outside tasks).
 pub fn memory_used() -> Value {

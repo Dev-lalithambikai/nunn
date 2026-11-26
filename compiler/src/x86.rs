@@ -202,7 +202,8 @@ fn reads(i: &Inst) -> Vec<Reg> {
     match i {
         Copy(_, s) | Own(_, s) | Box(_, s) | Unbox(_, s, _, _) | IntToF64(_, s) | Not(_, s) | NegI(_, s, _)
         | NegF(_, s) | NegV(_, s, _) | Truthy(_, s, _) | Items(_, s, _) | Len(_, s) | CheckType(s, _, _)
-        | GlobalSet(_, s) | CheckKey(s, _) | Convert(_, s, _, _, _, _) | GetField(_, s, _, _) => vec![*s],
+        | GlobalSet(_, s) | CheckKey(s, _) | Convert(_, s, _, _, _, _) | GetField(_, s, _, _)
+        | CheckConv(_, s, _, _) => vec![*s],
         BinI(_, _, a, b, _) | BinF(_, _, a, b, _) | CmpI(_, _, a, b) | CmpF(_, _, a, b) | CmpB(_, _, a, b)
         | BinV(_, _, a, b, _) | Range(_, a, b, _) | Index(_, a, b, _) | Remove(a, b, _) | SetField(a, _, b, _) => {
             vec![*a, *b]
@@ -234,7 +235,7 @@ fn writes(i: &Inst) -> Vec<Reg> {
         | Not(d, _) | NegI(d, ..) | NegF(d, _) | BinV(d, ..) | NegV(d, ..) | Truthy(d, ..) | MakeList(d, _)
         | Range(d, ..) | Items(d, ..) | Len(d, _) | Index(d, ..) | GlobalGet(d, ..) | Call(d, ..)
         | CallBuiltin(d, ..) | CallVal(d, ..) | FnRef(d, _) | NewMap(d) | MakeRec(d, ..) | GetField(d, ..)
-        | Convert(d, ..) | NewKey(d, ..) => vec![*d],
+        | Convert(d, ..) | NewKey(d, ..) | CheckConv(d, ..) => vec![*d],
         LoopGuard(g, _) => vec![*g],
         _ => vec![],
     }
@@ -824,6 +825,14 @@ impl<'a> Gen<'a> {
                 self.emit("call gn_v_push");
             }
             CheckType(s, c, line) => self.check(*s, c, *line),
+            CheckConv(d, s, c, line) => {
+                self.check(*s, c, *line);
+                // the same call again, now giving back the stored value
+                self.emit(&format!("movq {}, %rdi", slot(*s)));
+                self.lea_str(&c.typ, "%rsi");
+                self.emit("call gn_v_conv");
+                self.set_val(*d);
+            }
             NewMap(d) => {
                 self.emit("call gn_v_map");
                 self.set_val(*d);
@@ -1004,6 +1013,7 @@ impl<'a> Gen<'a> {
                             ChargeKind::Owned(r) => (crate::runtime::CHARGE_OWNED, Some(*r), 0),
                             ChargeKind::List(r) => (crate::runtime::CHARGE_LIST, Some(*r), 0),
                             ChargeKind::Result(r) => (crate::runtime::CHARGE_RESULT, Some(*r), 0),
+                            ChargeKind::Made(r) => (crate::runtime::CHARGE_MADE, Some(*r), 0),
                             ChargeKind::Span(..) => unreachable!(),
                         };
                         self.emit(&format!("movq ${}, %rdi", kind));

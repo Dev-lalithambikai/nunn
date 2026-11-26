@@ -118,6 +118,8 @@ pub enum Inst {
     Import(usize),
     /// value must match a declared type (for values kept as `val`)
     CheckType(Reg, TypeCheck, usize),
+    /// dst = src checked against a declared tensor type, stored as its number type
+    CheckConv(Reg, Reg, TypeCheck, usize),
     GlobalGet(Reg, usize, usize),
     GlobalSet(usize, Reg),
     Call(Reg, usize, Vec<Reg>, usize),
@@ -152,8 +154,10 @@ pub enum ChargeKind {
     Owned(Reg),
     /// a new list (range)
     List(Reg),
-    /// the result of an operator, when it is a list or text
+    /// the result of an operator, when it is a list, text or tensor
     Result(Reg),
+    /// a new tensor made by a built-in
+    Made(Reg),
     /// the list a..b would be (two i64 registers), for loops that never build it
     Span(Reg, Reg),
 }
@@ -162,7 +166,7 @@ impl ChargeKind {
     pub fn reg(&self) -> Option<Reg> {
         match self {
             ChargeKind::Fixed(_) => None,
-            ChargeKind::Owned(r) | ChargeKind::List(r) | ChargeKind::Result(r) => Some(*r),
+            ChargeKind::Owned(r) | ChargeKind::List(r) | ChargeKind::Result(r) | ChargeKind::Made(r) => Some(*r),
             ChargeKind::Span(..) => None,
         }
     }
@@ -250,6 +254,7 @@ impl fmt::Display for Inst {
             SetIndex(a, i, v, _, _) => write!(f, "setindex {}, {}, {}", r(a), r(i), r(v)),
             Push(a, v, _, _) => write!(f, "push {}, {}", r(a), r(v)),
             CheckType(s, c, _) => write!(f, "check {} as {}", r(s), c.typ),
+            CheckConv(d, s, c, _) => write!(f, "{} = check {} as {}", r(d), r(s), c.typ),
             GlobalGet(d, g, _) => write!(f, "{} = global @{}", r(d), g),
             GlobalSet(g, s) => write!(f, "global @{} = {}", g, r(s)),
             Call(d, func, args, _) => write!(f, "{} = call #{}({})", r(d), func, regs(args)),
@@ -272,6 +277,7 @@ impl fmt::Display for Inst {
                     ChargeKind::Owned(x) => format!("owned {}", r(x)),
                     ChargeKind::List(x) => format!("list {}", r(x)),
                     ChargeKind::Result(x) => format!("result {}", r(x)),
+                    ChargeKind::Made(x) => format!("made {}", r(x)),
                     ChargeKind::Span(a, b) => format!("range {}, {}", r(a), r(b)),
                 };
                 write!(f, "charge {}{}", what, c.map(|c| format!(" if {}", r(&c))).unwrap_or_default())

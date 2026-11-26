@@ -430,3 +430,14 @@ pub unsafe extern "C" fn gn_v_callval(f: V, n: i64, args: *const V, line: i64) -
         other => fail(runtime::err(format!("a {} is not a function", other.type_name()), line as usize)),
     }
 }
+
+/// A value as stored under a declared tensor type (converted to its number type),
+/// after gn_v_check has checked it.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_conv(v: V, typ: *const c_char) -> V {
+    let value = get(v);
+    match runtime::check_conv(value, text(typ), "", 0, None) {
+        Ok(Some(c)) => new(c),
+        _ => new(value.clone()),
+    }
+}

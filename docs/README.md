@@ -106,3 +106,15 @@ Key decisions so far:
     differently. Items of a `list<f64>`, map values and record fields keep what they are.
     Printing is unchanged (3.0 prints as 3). The checker now knows such places hold f64.
     Function values also compile to native code now.
+21. Tensors compiled (27 Nov 2026): `ganitc run` and native builds handle tensors with the
+    interpreter's exact results, checked by a random-program comparison (hundreds of
+    programs mixing every number type, operator and tensor built-in). rand() matches numpy's
+    generator bit for bit.
+    Decision: maths on tensors gives the same answer on every machine. numpy's own fast
+    exp, log and power, and BLAS matrix products, give different last digits on different
+    CPUs; Ganit now defines exp, log and ^ on tensors as the C library's f64 result rounded
+    to the tensor's type, and `·` as a plain sum of products in order (no fused
+    multiply-add, no reordering). The interpreter follows the same rules.
+    Also: a whole number too big for a tensor's type (tensor([300], "i8"), or i8 + 1000)
+    is a friendly error instead of a crash; so are whole-number tensors raised to a
+    negative power and seed() with something other than a whole number.

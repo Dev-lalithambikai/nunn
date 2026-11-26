@@ -19,6 +19,8 @@ mod x86;
 mod lexer;
 mod parser;
 mod similar;
+mod tensor;
+mod ziggurat;
 mod types;
 mod units;
 

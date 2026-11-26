@@ -717,7 +717,10 @@ def _tensor_aware(name, plain):
     return f
 
 def _seed(n):
-    T.need_numpy(); T.RNG = T.np.random.default_rng(n)
+    T.need_numpy()
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise TensorError("this needs a whole number of 0 or more", "e.g. seed(42)")
+    T.RNG = T.np.random.default_rng(n)
 
 def _tensor_fn(kind):
     return lambda *a: T.make(kind, list(a), _rng())

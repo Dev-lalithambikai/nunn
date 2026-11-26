@@ -257,6 +257,11 @@ impl<'a> Vm<'a> {
                     })?;
                 }
             }
+            CheckConv(d, s, c, line) => {
+                let v = Self::val(regs, *s);
+                let conv = runtime::check_conv(&v, &c.typ, &c.name, *line, c.who.clone())?;
+                regs[*d] = R::V(conv.unwrap_or(v));
+            }
             CheckType(s, c, line) => {
                 runtime::check_type(&Self::val(regs, *s), &c.typ, &c.name, *line, c.who.clone())?;
             }
@@ -332,6 +337,7 @@ impl<'a> Vm<'a> {
                     ChargeKind::Owned(x) => runtime::charge_size(runtime::CHARGE_OWNED, &Self::val(regs, *x)),
                     ChargeKind::List(x) => runtime::charge_size(runtime::CHARGE_LIST, &Self::val(regs, *x)),
                     ChargeKind::Result(x) => runtime::charge_size(runtime::CHARGE_RESULT, &Self::val(regs, *x)),
+                    ChargeKind::Made(x) => runtime::charge_size(runtime::CHARGE_MADE, &Self::val(regs, *x)),
                     ChargeKind::Span(a, b) => runtime::span_size(Self::int(regs, *a), Self::int(regs, *b)),
                 };
                 runtime::charge(n, *line)?;
