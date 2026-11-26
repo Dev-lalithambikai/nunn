@@ -71,10 +71,12 @@ Key decisions so far:
     Units, maps, records and modules compile too. Not compiled yet: tasks, tensors,
     media, stores.
 17. Native code, 26 Nov 2026: `ganitc build` emits x86-64 assembly (System V) and links it
-    with compiler/runtime/ganit_rt.c through the system C compiler, so no new Rust crates
-    and no assembler of our own yet. First version covers programs of whole numbers,
-    decimals and booleans (functions, loops, maths built-ins, printing); fib(27) runs
-    ~1200x faster than the interpreter. Whole-number `/` keeps the interpreter's rule
+    with compiler/runtime/ganit_rt.c and libganit_rt.a (the IR machine's own runtime.rs
+    behind a C interface) through the system C compiler, so no new Rust crates and no
+    assembler of our own yet. Numbers and booleans are machine values; text, lists, maps,
+    records and quantities are runtime values owned by their stack slot. fib(27) runs
+    ~1200x faster than the interpreter; hello.gn, physics.gn and 117 test programs run
+    natively with identical output. Whole-number `/` keeps the interpreter's rule
     (whole when exact): with a declared `int` it compiles to a machine division plus a
     check. Open question for the founder: an explicit whole-number division operator
     (like `div`) would let more integer code compile without checks.

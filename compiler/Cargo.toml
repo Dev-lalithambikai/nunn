@@ -2,9 +2,23 @@
 name = "ganitc"
 version = "0.1.0"
 edition = "2021"
-description = "The Ganit compiler (front end: lexer, parser, syntax checks)"
+description = "The Ganit compiler: parser, type checker, IR, x86-64 code and its runtime library"
+
+[lib]
+name = "ganit_rt"
+path = "src/rtlib.rs"
+crate-type = ["staticlib"]
+test = false
+
+[[bin]]
+name = "ganitc"
+path = "src/main.rs"
 
 [dependencies]
 
 [profile.release]
 opt-level = 3
+panic = "abort"
+
+[profile.dev]
+panic = "abort"

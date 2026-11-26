@@ -105,11 +105,19 @@ fn build(asm: &str, out: &str) -> error::Result<()> {
     let (s, c) = (dir.join("program.s"), dir.join("ganit_rt.c"));
     std::fs::write(&s, asm).map_err(|e| fail(format!("cannot write {} ({})", s.display(), e)))?;
     std::fs::write(&c, include_str!("../runtime/ganit_rt.c")).map_err(|e| fail(format!("cannot write ({})", e)))?;
+    // the runtime library is built next to ganitc (cargo build --release)
+    let exe = std::env::current_exe().map_err(|e| fail(format!("cannot find ganitc itself ({})", e)))?;
+    let lib = exe.with_file_name("libganit_rt.a");
+    if !lib.exists() {
+        return Err(fail(format!("cannot find the runtime library {}", lib.display()))
+            .hint("build it with: cd compiler && cargo build --release"));
+    }
     let status = std::process::Command::new("cc")
         .args(["-O2", "-o", out])
         .arg(&s)
         .arg(&c)
-        .arg("-lm")
+        .arg(&lib)
+        .args(["-lm", "-lpthread", "-ldl"])
         .status()
         .map_err(|e| fail(format!("cannot run the C compiler 'cc' ({})", e)).hint("install gcc or clang"))?;
     let _ = std::fs::remove_dir_all(&dir);

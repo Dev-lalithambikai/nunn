@@ -875,8 +875,8 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         }
         "sqrt" | "sin" | "cos" | "tan" | "log" | "exp" => {
             let x = one()?;
-            if !x.is_num() {
-                return Err(bad());
+            if !x.is_num() && !matches!(x, Value::Bool(_)) {
+                return Err(not_real(name, x, line));
             }
             let x = x.as_f64();
             float(match name {
@@ -892,11 +892,24 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         }
         "floor" | "ceil" => {
             let x = one()?;
-            if !x.is_num() {
-                return Err(bad());
+            if !x.is_num() && !matches!(x, Value::Bool(_)) {
+                return Err(not_real(name, x, line));
             }
             let f = if name == "floor" { x.as_f64().floor() } else { x.as_f64().ceil() };
             Value::Int(f as i64)
+        }
+        "round" if !args.is_empty() && !args[0].is_num() && !matches!(args[0], Value::Bool(_)) => {
+            return Err(err(format!("round() could not use those values (type {} doesn't define __round__ method)",
+                                   py_type(&args[0])), line));
+        }
+        "round" if args.len() == 2 && !matches!(args[1], Value::Int(_) | Value::Bool(_) | Value::None) => {
+            let n = &args[1];
+            let falsy = matches!(n, Value::Float(f) if *f == 0.0) || matches!(n, Value::Text(t) if t.is_empty());
+            if !falsy {
+                return Err(err(format!("round() could not use those values ('{}' object cannot be interpreted as an integer)",
+                                       py_type(n)), line));
+            }
+            Value::Int(round_half_even(args[0].as_f64()) as i64)
         }
         "round" => match args {
             // round(x, n) if n else round(x): a missing or "false" n means whole numbers
@@ -953,6 +966,27 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         }
         _ => return Err(err(format!("{}() is not in the compiler yet", name), line)),
     })
+}
+
+/// The Python type name the interpreter's messages show for a value.
+fn py_type(v: &Value) -> &'static str {
+    match v {
+        Value::None => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Int(_) => "int",
+        Value::Float(_) => "float",
+        Value::Text(_) => "str",
+        Value::List(_) => "list",
+        Value::Map(_) => "dict",
+        Value::Rec(_) => "Record",
+        Value::Qty(_) => "Quantity",
+        Value::Fn(_) | Value::Builtin(_) => "function",
+    }
+}
+
+/// math.sqrt("x") and friends.
+fn not_real(name: &str, v: &Value, line: usize) -> GanitError {
+    err(format!("{}() could not use those values (must be real number, not {})", name, py_type(v)), line)
 }
 
 /// A built-in's unit mistakes are reported as "name(): message".

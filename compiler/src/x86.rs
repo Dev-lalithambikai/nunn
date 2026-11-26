@@ -1,14 +1,18 @@
-//! x86-64 code generation (System V: Linux, BSD; macOS needs '_' before names).
+//! x86-64 code generation (System V: Linux and BSD).
 //!
-//! First version: programs whose values are all whole numbers, decimals and
-//! true/false (the `i64`, `f64` and `bool` parts of the IR), printing them with
-//! text, calling each other, and the common maths built-ins. Anything else is
-//! reported as not supported yet; `ganitc run` still runs it.
+//! Whole numbers, decimals and true/false (`i64`, `f64`, `bool` registers) become
+//! plain machine instructions. Values whose type is only known while running (`val`
+//! registers: text, lists, maps, records, quantities) are pointers handled by the
+//! runtime library (libganit_rt, the same runtime.rs the IR machine uses, through
+//! capi.rs). Printing and errors go through runtime/ganit_rt.c, so a native program
+//! prints exactly what the interpreter prints.
 //!
 //! Every virtual register lives in a stack slot; each instruction loads its operands
-//! into rax/rcx or xmm0/xmm1 and stores the result. Simple and correct first; a
-//! register allocator comes with the optimiser. Run-time mistakes call gn_fail in
-//! runtime/ganit_rt.c with the interpreter's messages.
+//! into rax/rcx or xmm0/xmm1 and stores the result. A `val` slot owns its value: it is
+//! dropped when overwritten and when the function returns.
+//!
+//! Values that are only printed or passed to a maths built-in are never boxed
+//! ("lazy"): `print("x =", x)` with an i64 x prints straight from the register.
 
 use crate::error::GanitError;
 use crate::ir::*;
@@ -16,25 +20,33 @@ use crate::runtime::Value;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-/// Where a `val` register's value comes from: native code only allows `val`s it can
-/// see through.
+/// What a lazy `val` register stands for.
 #[derive(Clone, Debug)]
 enum Origin {
     Text(String),
     None,
-    /// a typed register, boxed to be printed or passed to a built-in
+    /// a typed register that would be boxed
     Boxed(Reg, IrTy),
-    /// the result of a maths built-in, already in this register's slot
+    /// the result of a maths built-in, kept as a machine number in this register's slot
     Native,
-    /// a / b on two whole numbers: whole when it divides exactly, else a decimal
+    /// a / b on two whole numbers: whole when exact, else a decimal
     IntDiv(Reg, Reg, usize),
 }
+
+const MATH: [&str; 8] = ["sqrt", "sin", "cos", "tan", "exp", "log", "floor", "ceil"];
 
 struct Gen<'a> {
     m: &'a Module,
     out: String,
     strings: Vec<String>,
     label: usize,
+}
+
+struct Ctx {
+    saved_line: String,
+    retval: String,
+    scratch: usize,
+    dims: usize,
 }
 
 fn unsupported(what: String) -> GanitError {
@@ -44,22 +56,30 @@ fn unsupported(what: String) -> GanitError {
 
 const INT_ARGS: [&str; 6] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"];
 
+fn slot(r: Reg) -> String {
+    format!("-{}(%rbp)", (r + 1) * 8)
+}
+
 pub fn generate(m: &Module, src: &str) -> Result<String, GanitError> {
-    let mut g = Gen { m, out: String::new(), strings: vec![], label: 0 };
-    if !m.records.is_empty() {
-        return Err(unsupported("records".into()));
+    if m.funcs.iter().any(|f| f.file.is_some()) {
+        return Err(unsupported("imported modules".into()));
     }
+    let mut g = Gen { m, out: String::new(), strings: vec![], label: 0 };
     g.out.push_str("    .text\n");
     for (i, f) in m.funcs.iter().enumerate() {
         g.function(i, f)?;
     }
-    // data: globals, their "has a value" flags, strings, the source for messages
+    // data: globals and their "has a value" flags, record types, strings, the source
     g.out.push_str("\n    .data\n    .p2align 3\n");
-    for (i, gl) in m.globals.iter().enumerate() {
-        if gl.ty == IrTy::Val {
-            return Err(unsupported(format!("the variable '{}' (its type changes while running)", gl.name)));
-        }
+    for i in 0..m.globals.len() {
         let _ = writeln!(g.out, "gn_g{}: .quad 0\ngn_ginit{}: .quad 0", i, i);
+    }
+    for (i, rec) in m.records.iter().enumerate() {
+        let names: Vec<String> = rec.fields.iter().map(|(n, _, _)| g.string(n)).collect();
+        let types: Vec<String> = rec.fields.iter().map(|(_, t, _)| g.string(t)).collect();
+        let join = |v: Vec<String>| if v.is_empty() { "0".to_string() } else { v.join(", ") };
+        let _ = writeln!(g.out, "gn_recnames{}: .quad {}", i, join(names));
+        let _ = writeln!(g.out, "gn_rectypes{}: .quad {}", i, join(types));
     }
     let lines: Vec<&str> = src.lines().collect();
     for (i, l) in lines.iter().enumerate() {
@@ -70,8 +90,9 @@ pub fn generate(m: &Module, src: &str) -> Result<String, GanitError> {
         let _ = writeln!(g.out, "    .quad gn_line{}", i);
     }
     let _ = writeln!(g.out, "    .globl gn_src_count\ngn_src_count: .quad {}", lines.len());
-    for (i, s) in g.strings.iter().enumerate() {
-        let _ = writeln!(g.out, "gn_str{}: .asciz \"{}\"", i, escape(s));
+    for i in 0..g.strings.len() {
+        let s = escape(&g.strings[i]);
+        let _ = writeln!(g.out, "gn_str{}: .asciz \"{}\"", i, s);
     }
     g.out.push_str("    .section .note.GNU-stack,\"\",@progbits\n");
     Ok(g.out)
@@ -112,6 +133,135 @@ fn reachable(f: &Func) -> Vec<bool> {
     seen
 }
 
+/// The registers an instruction reads.
+fn reads(i: &Inst) -> Vec<Reg> {
+    use Inst::*;
+    let field = |k: &Option<Container>| match k {
+        Some(Container { field_of: Some((o, _)), .. }) => vec![*o],
+        _ => vec![],
+    };
+    match i {
+        Copy(_, s) | Own(_, s) | Box(_, s) | Unbox(_, s, _, _) | IntToF64(_, s) | Not(_, s) | NegI(_, s, _)
+        | NegF(_, s) | NegV(_, s, _) | Truthy(_, s, _) | Items(_, s, _) | Len(_, s) | CheckType(s, _, _)
+        | GlobalSet(_, s) | CheckKey(s, _) | Convert(_, s, _, _, _, _) | GetField(_, s, _, _) => vec![*s],
+        BinI(_, _, a, b, _) | BinF(_, _, a, b, _) | CmpI(_, _, a, b) | CmpF(_, _, a, b) | CmpB(_, _, a, b)
+        | BinV(_, _, a, b, _) | Range(_, a, b, _) | Index(_, a, b, _) | Remove(a, b, _) | SetField(a, _, b, _) => {
+            vec![*a, *b]
+        }
+        SetIndex(a, b, c, k, _) => [vec![*a, *b, *c], field(k)].concat(),
+        Push(a, b, k, _) => [vec![*a, *b], field(k)].concat(),
+        MakeList(_, xs) | MakeRec(_, _, xs) | Call(_, _, xs, _) | CallBuiltin(_, _, xs, _) => xs.clone(),
+        CallVal(_, f, xs, _) => [xs.clone(), vec![*f]].concat(),
+        LoopGuard(g, _) => vec![*g],
+        _ => vec![],
+    }
+}
+
+/// The registers an instruction writes.
+fn writes(i: &Inst) -> Vec<Reg> {
+    use Inst::*;
+    match i {
+        ConstI(d, _) | ConstF(d, _) | ConstB(d, _) | ConstV(d, _) | Copy(d, _) | Own(d, _) | Box(d, _)
+        | Unbox(d, _, _, _) | IntToF64(d, _) | BinI(d, ..) | BinF(d, ..) | CmpI(d, ..) | CmpF(d, ..) | CmpB(d, ..)
+        | Not(d, _) | NegI(d, ..) | NegF(d, _) | BinV(d, ..) | NegV(d, ..) | Truthy(d, ..) | MakeList(d, _)
+        | Range(d, ..) | Items(d, ..) | Len(d, _) | Index(d, ..) | GlobalGet(d, ..) | Call(d, ..)
+        | CallBuiltin(d, ..) | CallVal(d, ..) | FnRef(d, _) | NewMap(d) | MakeRec(d, ..) | GetField(d, ..)
+        | Convert(d, ..) => vec![*d],
+        LoopGuard(g, _) => vec![*g],
+        _ => vec![],
+    }
+}
+
+/// Which `val` registers never need to exist as boxed values: written once, and only
+/// printed, passed to a maths built-in, divided as whole numbers or unboxed again.
+fn lazy_regs(f: &Func, live: &[bool]) -> HashMap<Reg, Origin> {
+    let mut lazy: HashMap<Reg, Origin> = HashMap::new();
+    let mut def_count: HashMap<Reg, usize> = HashMap::new();
+    let insts: Vec<&Inst> = f.blocks.iter().enumerate().filter(|(b, _)| live[*b]).flat_map(|(_, bl)| &bl.insts).collect();
+    for inst in &insts {
+        let d = match inst {
+            Inst::ConstV(d, Value::Text(s)) => Some((*d, Origin::Text(s.to_string()))),
+            Inst::ConstV(d, Value::None) => Some((*d, Origin::None)),
+            Inst::Box(d, s) if f.regs[*s] != IrTy::Val => Some((*d, Origin::Boxed(*s, f.regs[*s]))),
+            Inst::BinV(d, op, a, b, line) if op == "/" => match (lazy.get(a), lazy.get(b)) {
+                (Some(Origin::Boxed(x, IrTy::I64)), Some(Origin::Boxed(y, IrTy::I64))) => {
+                    Some((*d, Origin::IntDiv(*x, *y, *line)))
+                }
+                _ => None,
+            },
+            Inst::CallBuiltin(d, name, args, _) if MATH.contains(name) && args.len() == 1 => match lazy.get(&args[0]) {
+                Some(Origin::Boxed(_, IrTy::I64 | IrTy::F64)) => Some((*d, Origin::Native)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((d, o)) = d {
+            lazy.insert(d, o);
+        }
+        for w in writes(inst) {
+            *def_count.entry(w).or_default() += 1;
+        }
+    }
+    // a register written more than once is a variable: keep it real
+    lazy.retain(|r, _| def_count.get(r).copied().unwrap_or(0) == 1 && !f.params.contains(r));
+    loop {
+        let before = lazy.len();
+        let mut drop: HashSet<Reg> = HashSet::new();
+        for inst in &insts {
+            for r in reads(inst) {
+                let Some(o) = lazy.get(&r) else { continue };
+                let ok = match inst {
+                    Inst::CallBuiltin(_, "print", _, _) => true,
+                    Inst::CallBuiltin(d, name, _, _) if MATH.contains(name) => {
+                        matches!(o, Origin::Boxed(..)) && lazy.contains_key(d)
+                    }
+                    Inst::BinV(d, op, _, _, _) if op == "/" => {
+                        matches!(o, Origin::Boxed(_, IrTy::I64)) && lazy.contains_key(d)
+                    }
+                    Inst::Unbox(_, _, None, _) => matches!(o, Origin::Native | Origin::Boxed(..)),
+                    Inst::Unbox(_, _, Some(c), _) => {
+                        matches!(o, Origin::IntDiv(..))
+                            && ["int", "f64", "f32"].contains(&crate::types::split_type(&c.typ).0)
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    drop.insert(r);
+                }
+            }
+        }
+        for (b, block) in f.blocks.iter().enumerate() {
+            if !live[b] {
+                continue;
+            }
+            if let Term::Br(r, _, _) | Term::Ret(Some(r)) = &block.term {
+                drop.insert(*r);
+            }
+        }
+        for r in drop {
+            lazy.remove(&r);
+        }
+        // an instruction that is no longer lazy needs its inputs to exist
+        for inst in &insts {
+            match inst {
+                Inst::BinV(d, op, a, b, _) if op == "/" && !lazy.contains_key(d) => {
+                    lazy.remove(a);
+                    lazy.remove(b);
+                }
+                Inst::CallBuiltin(d, name, args, _) if MATH.contains(name) && !lazy.contains_key(d) => {
+                    for a in args {
+                        lazy.remove(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if lazy.len() == before {
+            return lazy;
+        }
+    }
+}
+
 impl<'a> Gen<'a> {
     fn string(&mut self, s: &str) -> String {
         if let Some(i) = self.strings.iter().position(|x| x == s) {
@@ -132,12 +282,22 @@ impl<'a> Gen<'a> {
         self.out.push('\n');
     }
 
+    fn here(&mut self, label: &str) {
+        self.out.push_str(label);
+        self.out.push_str(":\n");
+    }
+
+    /// reg = a static string's address
+    fn lea_str(&mut self, s: &str, reg: &str) {
+        let l = self.string(s);
+        self.emit(&format!("leaq {}(%rip), {}", l, reg));
+    }
+
     /// Code that stops the program with the interpreter's message.
     fn fail(&mut self, line: &str, msg: &str, hint: &str) {
-        let (m, h) = (self.string(msg), self.string(hint));
         self.emit(&format!("movq {}, %rdi", line));
-        self.emit(&format!("leaq {}(%rip), %rsi", m));
-        self.emit(&format!("leaq {}(%rip), %rdx", h));
+        self.lea_str(msg, "%rsi");
+        self.lea_str(hint, "%rdx");
         self.emit("call gn_fail");
     }
 
@@ -146,91 +306,78 @@ impl<'a> Gen<'a> {
         let ok = self.next_label();
         self.emit(&format!("{} {}", cond_ok, ok));
         self.fail(&format!("${}", line), msg, hint);
-        self.out.push_str(&format!("{}:\n", ok));
+        self.here(&ok);
     }
 
     fn function(&mut self, id: usize, f: &Func) -> Result<(), GanitError> {
-        if id != 0 && f.ret == IrTy::Val {
-            return Err(unsupported(format!("{}() (its result's type is only known while running)", f.name)));
-        }
         let live = reachable(f);
-        // what every val register is
-        let mut origin: HashMap<Reg, Origin> = HashMap::new();
-        let mut uses_ok: HashSet<Reg> = HashSet::new();
+        let lazy = lazy_regs(f, &live);
+        // scratch room for argument arrays
+        let mut scratch = 1;
         for (b, block) in f.blocks.iter().enumerate() {
-            if !live[b] {
-                continue;
-            }
-            for inst in &block.insts {
-                match inst {
-                    Inst::ConstV(d, Value::Text(s)) => {
-                        origin.insert(*d, Origin::Text(s.to_string()));
+            if live[b] {
+                for inst in &block.insts {
+                    if let Inst::MakeList(_, xs) | Inst::MakeRec(_, _, xs) | Inst::CallBuiltin(_, _, xs, _)
+                    | Inst::Call(_, _, xs, _) = inst
+                    {
+                        scratch = scratch.max(xs.len());
                     }
-                    Inst::ConstV(d, Value::None) => {
-                        origin.insert(*d, Origin::None);
-                    }
-                    Inst::Box(d, s) => {
-                        origin.insert(*d, Origin::Boxed(*s, f.regs[*s]));
-                    }
-                    Inst::BinV(d, op, a, b, line) if op == "/" => {
-                        if let (Some(Origin::Boxed(x, IrTy::I64)), Some(Origin::Boxed(y, IrTy::I64))) =
-                            (origin.get(a), origin.get(b))
-                        {
-                            origin.insert(*d, Origin::IntDiv(*x, *y, *line));
-                        }
-                    }
-                    Inst::CallBuiltin(d, name, _, _) => {
-                        let t = match *name {
-                            "print" => Origin::None,
-                            "floor" | "ceil" | "round" => Origin::Native,
-                            _ => Origin::Native,
-                        };
-                        origin.insert(*d, t);
-                        uses_ok.insert(*d);
-                    }
-                    _ => {}
                 }
             }
         }
-        for (p, r) in f.params.iter().enumerate() {
-            if f.regs[*r] == IrTy::Val {
-                return Err(unsupported(format!("{}() (parameter {} has no fixed type)", f.name, p + 1)));
-            }
-        }
         let n = f.regs.len();
-        let frame = ((n + 2) * 8 + 15) / 16 * 16;
-        let saved_line = format!("-{}(%rbp)", (n + 1) * 8);
-        let slot = |r: Reg| format!("-{}(%rbp)", (r + 1) * 8);
+        // slots: registers, saved call line, return value, scratch array, dims array
+        let scratch_off = (n + 2) * 8 + scratch * 8;
+        let dims_off = scratch_off + 8 * 8;
+        let frame = (dims_off + 8 + 15) / 16 * 16;
+        let ctx = Ctx {
+            saved_line: format!("-{}(%rbp)", (n + 1) * 8),
+            retval: format!("-{}(%rbp)", (n + 2) * 8),
+            scratch: scratch_off,
+            dims: dims_off,
+        };
         let name = format!("gn_f{}", id);
         let _ = writeln!(self.out, "\n    .globl {}\n{}:  # {}", name, name, f.name);
         self.emit("pushq %rbp");
         self.emit("movq %rsp, %rbp");
         self.emit(&format!("subq ${}, %rsp", frame));
+        for r in 0..n {
+            if f.regs[r] == IrTy::Val {
+                self.emit(&format!("movq $0, {}", slot(r)));
+            }
+        }
         self.emit("movq gn_call_line(%rip), %rax");
-        self.emit(&format!("movq %rax, {}", saved_line));
+        self.emit(&format!("movq %rax, {}", ctx.saved_line));
         self.emit("incq gn_depth(%rip)");
         self.emit("cmpq $900, gn_depth(%rip)");
         let ok = self.next_label();
         self.emit(&format!("jle {}", ok));
         self.fail("$0", "a function called itself too many times", "check that the recursion has a stopping case");
-        self.out.push_str(&format!("{}:\n", ok));
+        self.here(&ok);
         let (mut ni, mut nf) = (0, 0);
         for r in &f.params {
-            match f.regs[*r] {
-                IrTy::F64 => {
-                    if nf >= 8 {
-                        return Err(unsupported(format!("{}() with more than 8 decimal parameters", f.name)));
-                    }
-                    self.emit(&format!("movsd %xmm{}, {}", nf, slot(*r)));
-                    nf += 1;
+            if f.regs[*r] == IrTy::F64 {
+                if nf >= 8 {
+                    return Err(unsupported(format!("{}() with more than 8 decimal parameters", f.name)));
                 }
-                _ => {
-                    if ni >= 6 {
-                        return Err(unsupported(format!("{}() with more than 6 parameters", f.name)));
-                    }
-                    self.emit(&format!("movq {}, {}", INT_ARGS[ni], slot(*r)));
-                    ni += 1;
+                self.emit(&format!("movsd %xmm{}, {}", nf, slot(*r)));
+                nf += 1;
+            } else {
+                if ni >= 6 {
+                    return Err(unsupported(format!("{}() with more than 6 parameters", f.name)));
                 }
+                self.emit(&format!("movq {}, {}", INT_ARGS[ni], slot(*r)));
+                ni += 1;
+            }
+        }
+        if id == 0 {
+            // tell the runtime about the record types
+            for (i, rec) in self.m.records.iter().enumerate() {
+                self.lea_str(&rec.name.clone(), "%rdi");
+                self.emit(&format!("movq ${}, %rsi", rec.fields.len()));
+                self.emit(&format!("leaq gn_recnames{}(%rip), %rdx", i));
+                self.emit(&format!("leaq gn_rectypes{}(%rip), %rcx", i));
+                self.emit("call gn_v_record_type");
             }
         }
         for (b, block) in f.blocks.iter().enumerate() {
@@ -239,7 +386,7 @@ impl<'a> Gen<'a> {
             }
             let _ = writeln!(self.out, ".L{}_{}:", id, b);
             for inst in &block.insts {
-                self.inst(inst, f, &origin, &slot, &saved_line)?;
+                self.inst(inst, f, &lazy, &ctx)?;
             }
             match &block.term {
                 Term::Jmp(t) => self.emit(&format!("jmp .L{}_{}", id, t)),
@@ -249,25 +396,91 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("jmp .L{}_{}", id, e));
                 }
                 Term::Ret(r) => {
-                    match (r, f.ret) {
-                        (Some(r), IrTy::F64) if id != 0 => self.emit(&format!("movsd {}, %xmm0", slot(*r))),
-                        (Some(r), _) if id != 0 => self.emit(&format!("movq {}, %rax", slot(*r))),
-                        _ => self.emit("xorl %eax, %eax"),
+                    match r {
+                        Some(r) if id != 0 => {
+                            self.emit(&format!("movq {}, %rax", slot(*r)));
+                            self.emit(&format!("movq %rax, {}", ctx.retval));
+                            if f.regs[*r] == IrTy::Val {
+                                self.emit(&format!("movq $0, {}", slot(*r))); // handed to the caller
+                            }
+                        }
+                        _ if f.ret == IrTy::Val && id != 0 => {
+                            self.emit("call gn_v_none");
+                            self.emit(&format!("movq %rax, {}", ctx.retval));
+                        }
+                        _ => self.emit(&format!("movq $0, {}", ctx.retval)),
                     }
-                    self.emit("decq gn_depth(%rip)");
-                    self.emit("leave");
-                    self.emit("ret");
+                    self.emit(&format!("jmp .Lret{}", id));
                 }
             }
         }
-        let _ = uses_ok;
+        // one way out: drop every value this call still owns
+        self.here(&format!(".Lret{}", id));
+        for r in 0..n {
+            if f.regs[r] == IrTy::Val && !lazy.contains_key(&r) {
+                self.emit(&format!("movq {}, %rdi", slot(r)));
+                self.emit("call gn_v_drop");
+            }
+        }
+        self.emit(&format!("movq {}, %rax", ctx.retval));
+        self.emit("movq %rax, %xmm0");
+        self.emit("decq gn_depth(%rip)");
+        self.emit("leave");
+        self.emit("ret");
         Ok(())
     }
 
-    fn inst(&mut self, inst: &Inst, f: &Func, origin: &HashMap<Reg, Origin>, slot: &dyn Fn(Reg) -> String,
-            saved_line: &str) -> Result<(), GanitError> {
+    /// Stores a new value (in rax) into a val register, dropping the old one.
+    fn set_val(&mut self, d: Reg) {
+        self.emit(&format!("movq {}, %rdi", slot(d)));
+        self.emit(&format!("movq %rax, {}", slot(d)));
+        self.emit("call gn_v_drop");
+    }
+
+    /// Puts the given val registers into the scratch array; rsi = its address.
+    fn scratch_array(&mut self, regs: &[Reg], ctx: &Ctx, f: &Func, lazy: &HashMap<Reg, Origin>)
+                     -> Result<(), GanitError> {
+        for (i, r) in regs.iter().enumerate() {
+            if f.regs[*r] != IrTy::Val || lazy.contains_key(r) {
+                return Err(unsupported(format!("this call in {}()", f.name)));
+            }
+            self.emit(&format!("movq {}, %rax", slot(*r)));
+            self.emit(&format!("movq %rax, -{}(%rbp)", ctx.scratch - i * 8));
+        }
+        self.emit(&format!("leaq -{}(%rbp), %rsi", ctx.scratch));
+        Ok(())
+    }
+
+    /// Loads a container's declared type into `reg` (a string, or null).
+    fn container_type(&mut self, c: &Option<Container>, reg: &str) {
+        match c {
+            Some(Container { typ: Some(t), .. }) => self.lea_str(&t.clone(), reg),
+            Some(Container { field_of: Some((o, name)), .. }) => {
+                self.emit(&format!("movq {}, %rdi", slot(*o)));
+                self.lea_str(&name.clone(), "%rsi");
+                self.emit("call gn_v_field_type");
+                self.emit(&format!("movq %rax, {}", reg));
+            }
+            _ => self.emit(&format!("movq $0, {}", reg)),
+        }
+    }
+
+    fn place(c: &Option<Container>) -> String {
+        c.as_ref().map(|c| c.place.clone()).unwrap_or_default()
+    }
+
+    fn inst(&mut self, inst: &Inst, f: &Func, lazy: &HashMap<Reg, Origin>, ctx: &Ctx) -> Result<(), GanitError> {
         use Inst::*;
         let ty = |r: Reg| f.regs[r];
+        if let Some(d) = writes(inst).first() {
+            if lazy.contains_key(d) {
+                // a lazy register: only maths built-ins produce code
+                if let CallBuiltin(d, name, args, line) = inst {
+                    return self.math(*d, name, args, *line, lazy);
+                }
+                return Ok(());
+            }
+        }
         match inst {
             ConstI(d, v) => {
                 self.emit(&format!("movabsq ${}, %rax", v));
@@ -278,13 +491,100 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("movq %rax, {}", slot(*d)));
             }
             ConstB(d, v) => self.emit(&format!("movq ${}, {}", *v as i64, slot(*d))),
-            ConstV(..) | Box(..) => {} // seen through: only printed or passed to built-ins
+            ConstV(d, v) => {
+                match v {
+                    Value::Text(s) => {
+                        self.lea_str(&s.to_string(), "%rdi");
+                        self.emit("call gn_v_text");
+                    }
+                    Value::None => self.emit("call gn_v_none"),
+                    Value::Int(i) => {
+                        self.emit(&format!("movabsq ${}, %rdi", i));
+                        self.emit("call gn_v_int");
+                    }
+                    Value::Float(x) => {
+                        self.emit(&format!("movabsq ${}, %rax", x.to_bits() as i64));
+                        self.emit("movq %rax, %xmm0");
+                        self.emit("call gn_v_float");
+                    }
+                    Value::Bool(b) => {
+                        self.emit(&format!("movq ${}, %rdi", *b as i64));
+                        self.emit("call gn_v_bool");
+                    }
+                    Value::Builtin(name) => {
+                        self.lea_str(name, "%rdi");
+                        self.emit("call gn_v_builtin");
+                    }
+                    Value::Qty(q) => {
+                        for (i, p) in q.dims.iter().enumerate() {
+                            self.emit(&format!("movq ${}, -{}(%rbp)", p, ctx.dims - i * 8));
+                        }
+                        self.emit(&format!("movabsq ${}, %rax", q.value.to_bits() as i64));
+                        self.emit("movq %rax, %xmm0");
+                        self.emit(&format!("leaq -{}(%rbp), %rdi", ctx.dims));
+                        match &q.label {
+                            Some(l) => self.lea_str(&l.to_string(), "%rsi"),
+                            None => self.emit("movq $0, %rsi"),
+                        }
+                        self.emit(&format!("movabsq ${}, %rax", q.scale.to_bits() as i64));
+                        self.emit("movq %rax, %xmm1");
+                        self.emit("call gn_v_qty");
+                    }
+                    other => return Err(unsupported(format!("the constant {}", crate::runtime::show(other)))),
+                }
+                self.set_val(*d);
+            }
             Copy(d, s) => {
                 if ty(*s) == IrTy::Val {
-                    return Err(unsupported("values whose type changes while running".into()));
+                    self.emit(&format!("movq {}, %rdi", slot(*s)));
+                    self.emit("call gn_v_clone");
+                    self.set_val(*d);
+                } else {
+                    self.emit(&format!("movq {}, %rax", slot(*s)));
+                    self.emit(&format!("movq %rax, {}", slot(*d)));
                 }
-                self.emit(&format!("movq {}, %rax", slot(*s)));
-                self.emit(&format!("movq %rax, {}", slot(*d)));
+            }
+            Own(d, s) => {
+                self.emit(&format!("movq {}, %rdi", slot(*s)));
+                self.emit("call gn_v_own");
+                self.set_val(*d);
+            }
+            Box(d, s) => {
+                match ty(*s) {
+                    IrTy::I64 => {
+                        self.emit(&format!("movq {}, %rdi", slot(*s)));
+                        self.emit("call gn_v_int");
+                    }
+                    IrTy::Bool => {
+                        self.emit(&format!("movq {}, %rdi", slot(*s)));
+                        self.emit("call gn_v_bool");
+                    }
+                    IrTy::F64 => {
+                        self.emit(&format!("movsd {}, %xmm0", slot(*s)));
+                        self.emit("call gn_v_float");
+                    }
+                    IrTy::Val => {
+                        self.emit(&format!("movq {}, %rdi", slot(*s)));
+                        self.emit("call gn_v_clone");
+                    }
+                }
+                self.set_val(*d);
+            }
+            Unbox(d, s, check, line) => {
+                if let Some(o) = lazy.get(s).cloned() {
+                    return self.unbox_lazy(*d, *s, &o, check, *line, f);
+                }
+                if let Some(c) = check {
+                    self.check(*s, c, *line);
+                }
+                self.emit(&format!("movq {}, %rdi", slot(*s)));
+                if ty(*d) == IrTy::F64 {
+                    self.emit("call gn_v_to_f64");
+                    self.emit(&format!("movsd %xmm0, {}", slot(*d)));
+                } else {
+                    self.emit("call gn_v_to_i64");
+                    self.emit(&format!("movq %rax, {}", slot(*d)));
+                }
             }
             IntToF64(d, s) => {
                 self.emit(&format!("cvtsi2sdq {}, %xmm0", slot(*s)));
@@ -310,7 +610,7 @@ impl<'a> Gen<'a> {
                         self.emit(&format!("jne {}", general));
                         self.emit("xorl %edx, %edx");
                         self.emit(&format!("jmp {}", done));
-                        self.out.push_str(&format!("{}:\n", general));
+                        self.here(&general);
                         self.emit("cqto");
                         self.emit("idivq %rcx");
                         // Python: the remainder takes the divisor's sign
@@ -320,7 +620,7 @@ impl<'a> Gen<'a> {
                         self.emit("xorq %rcx, %rax");
                         self.emit(&format!("jns {}", done));
                         self.emit("addq %rcx, %rdx");
-                        self.out.push_str(&format!("{}:\n", done));
+                        self.here(&done);
                         self.emit("movq %rdx, %rax");
                     }
                     other => return Err(unsupported(format!("the whole-number operator {}", other))),
@@ -406,77 +706,174 @@ impl<'a> Gen<'a> {
                 self.emit("btcq $63, %rax");
                 self.emit(&format!("movq %rax, {}", slot(*d)));
             }
-            Unbox(d, s, Some(check), line) => match origin.get(s) {
-                Some(Origin::IntDiv(a, b, dl)) => {
-                    let (a, b, dl) = (*a, *b, *dl);
-                    match crate::types::split_type(&check.typ).0 {
-                        "int" => {
-                            // whole when exact; otherwise the declared int refuses the decimal
-                            self.int_divide(slot(a), slot(b), dl);
-                            let who = check.who.clone().unwrap_or_else(|| format!("'{}'", check.name));
-                            self.emit("testq %rdx, %rdx");
-                            self.guard("je", *line, &format!("{} should be int but got f64", who), "");
-                            self.emit(&format!("movq %rax, {}", slot(*d)));
-                        }
-                        "f64" | "f32" => {
-                            self.int_divide(slot(a), slot(b), dl);
-                            self.emit(&format!("cvtsi2sdq {}, %xmm0", slot(a)));
-                            self.emit(&format!("cvtsi2sdq {}, %xmm1", slot(b)));
-                            self.emit("divsd %xmm1, %xmm0");
-                            self.emit(&format!("movsd %xmm0, {}", slot(*d)));
-                        }
-                        _ => return Err(unsupported("this declared type".into())),
+            BinV(d, op, a, b, line) => {
+                self.lea_str(op, "%rdi");
+                self.emit(&format!("movq {}, %rsi", slot(*a)));
+                self.emit(&format!("movq {}, %rdx", slot(*b)));
+                self.emit(&format!("movq ${}, %rcx", line));
+                self.emit("call gn_v_binop");
+                self.set_val(*d);
+            }
+            NegV(d, s, line) => self.call_val(*d, "gn_v_neg", &[*s], Some(*line)),
+            Truthy(d, s, line) => {
+                self.emit(&format!("movq {}, %rdi", slot(*s)));
+                self.emit(&format!("movq ${}, %rsi", line));
+                self.emit("call gn_v_truthy");
+                self.emit(&format!("movq %rax, {}", slot(*d)));
+            }
+            MakeList(d, xs) => {
+                self.scratch_array(xs, ctx, f, lazy)?;
+                self.emit(&format!("movq ${}, %rdi", xs.len()));
+                self.emit("call gn_v_list");
+                self.set_val(*d);
+            }
+            Range(d, a, b, line) => self.call_val(*d, "gn_v_range", &[*a, *b], Some(*line)),
+            Items(d, s, line) => self.call_val(*d, "gn_v_items", &[*s], Some(*line)),
+            Len(d, s) => {
+                self.emit(&format!("movq {}, %rdi", slot(*s)));
+                self.emit("call gn_v_len");
+                self.emit(&format!("movq %rax, {}", slot(*d)));
+            }
+            Index(d, a, i, line) => self.call_val(*d, "gn_v_index", &[*a, *i], Some(*line)),
+            SetIndex(a, i, v, c, line) => {
+                self.container_type(c, "%rcx");
+                self.lea_str(&Self::place(c), "%r8");
+                self.emit(&format!("movq {}, %rdi", slot(*a)));
+                self.emit(&format!("movq {}, %rsi", slot(*i)));
+                self.emit(&format!("movq {}, %rdx", slot(*v)));
+                self.emit(&format!("movq ${}, %r9", line));
+                self.emit("call gn_v_setindex");
+            }
+            Push(l, v, c, line) => {
+                self.container_type(c, "%rdx");
+                self.lea_str(&Self::place(c), "%rcx");
+                self.emit(&format!("movq {}, %rdi", slot(*l)));
+                self.emit(&format!("movq {}, %rsi", slot(*v)));
+                self.emit(&format!("movq ${}, %r8", line));
+                self.emit("call gn_v_push");
+            }
+            CheckType(s, c, line) => self.check(*s, c, *line),
+            NewMap(d) => {
+                self.emit("call gn_v_map");
+                self.set_val(*d);
+            }
+            CheckKey(k, line) => {
+                self.emit(&format!("movq {}, %rdi", slot(*k)));
+                self.emit(&format!("movq ${}, %rsi", line));
+                self.emit("call gn_v_checkkey");
+            }
+            Remove(m, k, line) => {
+                self.emit(&format!("movq {}, %rdi", slot(*m)));
+                self.emit(&format!("movq {}, %rsi", slot(*k)));
+                self.emit(&format!("movq ${}, %rdx", line));
+                self.emit("call gn_v_remove");
+            }
+            MakeRec(d, t, xs) => {
+                self.scratch_array(xs, ctx, f, lazy)?;
+                self.emit(&format!("movq ${}, %rdi", t));
+                self.emit("call gn_v_record");
+                self.set_val(*d);
+            }
+            GetField(d, o, name, line) => {
+                self.emit(&format!("movq {}, %rdi", slot(*o)));
+                self.lea_str(name, "%rsi");
+                self.emit(&format!("movq ${}, %rdx", line));
+                self.emit("call gn_v_field");
+                self.set_val(*d);
+            }
+            SetField(o, name, v, line) => {
+                self.emit(&format!("movq {}, %rdi", slot(*o)));
+                self.lea_str(name, "%rsi");
+                self.emit(&format!("movq {}, %rdx", slot(*v)));
+                self.emit(&format!("movq ${}, %rcx", line));
+                self.emit("call gn_v_setfield");
+            }
+            Convert(d, s, dims, label, scale, line) => {
+                for (i, p) in dims.iter().enumerate() {
+                    self.emit(&format!("movq ${}, -{}(%rbp)", p, ctx.dims - i * 8));
+                }
+                self.emit(&format!("movq {}, %rdi", slot(*s)));
+                self.emit(&format!("leaq -{}(%rbp), %rsi", ctx.dims));
+                self.lea_str(label, "%rdx");
+                self.emit(&format!("movabsq ${}, %rax", scale.to_bits() as i64));
+                self.emit("movq %rax, %xmm0");
+                self.emit(&format!("movq ${}, %rcx", line));
+                self.emit("call gn_v_convert");
+                self.set_val(*d);
+            }
+            CallBuiltin(d, name, args, line) => {
+                if *name == "print" {
+                    return self.print(args, lazy, f);
+                }
+                self.scratch_array(args, ctx, f, lazy)?;
+                self.emit("movq %rsi, %rdx");
+                self.emit(&format!("movq ${}, %rsi", args.len()));
+                self.lea_str(name, "%rdi");
+                self.emit(&format!("movq ${}, %rcx", line));
+                self.emit("call gn_v_builtin_call");
+                self.set_val(*d);
+            }
+            Call(d, fi, args, line) => {
+                // val arguments are handed over as copies the callee owns
+                let mut passed = vec![];
+                for (i, a) in args.iter().enumerate() {
+                    if ty(*a) == IrTy::Val {
+                        self.emit(&format!("movq {}, %rdi", slot(*a)));
+                        self.emit("call gn_v_clone");
+                        self.emit(&format!("movq %rax, -{}(%rbp)", ctx.scratch - i * 8));
+                        passed.push(format!("-{}(%rbp)", ctx.scratch - i * 8));
+                    } else {
+                        passed.push(slot(*a));
                     }
                 }
-                _ => return Err(unsupported("values whose type is only known while running".into())),
-            },
-            BinV(_, op, _, _, _) if op == "/" => {} // a whole-number division, done where it is used
-            Unbox(d, s, None, _) => match origin.get(s) {
-                Some(Origin::Native) | Some(Origin::Boxed(..)) => {
-                    let src = match origin.get(s) {
-                        Some(Origin::Boxed(r, _)) => *r,
-                        _ => *s,
-                    };
-                    self.emit(&format!("movq {}, %rax", slot(src)));
-                    self.emit(&format!("movq %rax, {}", slot(*d)));
-                }
-                _ => return Err(unsupported("values whose type is only known while running".into())),
-            },
-            CallBuiltin(d, name, args, line) => self.builtin(*d, name, args, *line, origin, slot)?,
-            Call(d, fi, args, line) => {
                 self.emit(&format!("movq ${}, gn_call_line(%rip)", line));
                 let (mut ni, mut nf) = (0, 0);
-                for a in args {
-                    match ty(*a) {
-                        IrTy::F64 => {
-                            self.emit(&format!("movsd {}, %xmm{}", slot(*a), nf));
-                            nf += 1;
+                for (a, p) in args.iter().zip(&passed) {
+                    if ty(*a) == IrTy::F64 {
+                        self.emit(&format!("movsd {}, %xmm{}", p, nf));
+                        nf += 1;
+                    } else {
+                        if ni >= 6 {
+                            return Err(unsupported("a call with more than 6 values".into()));
                         }
-                        IrTy::Val => return Err(unsupported("values whose type is only known while running".into())),
-                        _ => {
-                            self.emit(&format!("movq {}, {}", slot(*a), INT_ARGS[ni]));
-                            ni += 1;
-                        }
+                        self.emit(&format!("movq {}, {}", p, INT_ARGS[ni]));
+                        ni += 1;
                     }
                 }
                 self.emit(&format!("call gn_f{}", fi));
                 match self.m.funcs[*fi].ret {
                     IrTy::F64 => self.emit(&format!("movsd %xmm0, {}", slot(*d))),
+                    IrTy::Val => self.set_val(*d),
                     _ => self.emit(&format!("movq %rax, {}", slot(*d))),
                 }
             }
             GlobalGet(d, g, line) => {
                 let gl = &self.m.globals[*g];
-                let msg = format!("'{}' has not been declared", gl.name);
-                let hint = format!("declare it first: let {} = ...", gl.name);
+                let (msg, hint) = (format!("'{}' has not been declared", gl.name),
+                                   format!("declare it first: let {} = ...", gl.name));
+                let val = gl.ty == IrTy::Val;
                 self.emit(&format!("cmpq $0, gn_ginit{}(%rip)", g));
                 self.guard("jne", *line, &msg, &hint);
-                self.emit(&format!("movq gn_g{}(%rip), %rax", g));
-                self.emit(&format!("movq %rax, {}", slot(*d)));
+                if val {
+                    self.emit(&format!("movq gn_g{}(%rip), %rdi", g));
+                    self.emit("call gn_v_clone");
+                    self.set_val(*d);
+                } else {
+                    self.emit(&format!("movq gn_g{}(%rip), %rax", g));
+                    self.emit(&format!("movq %rax, {}", slot(*d)));
+                }
             }
             GlobalSet(g, s) => {
-                self.emit(&format!("movq {}, %rax", slot(*s)));
-                self.emit(&format!("movq %rax, gn_g{}(%rip)", g));
+                if self.m.globals[*g].ty == IrTy::Val {
+                    self.emit(&format!("movq {}, %rdi", slot(*s)));
+                    self.emit("call gn_v_clone");
+                    self.emit(&format!("movq gn_g{}(%rip), %rdi", g));
+                    self.emit(&format!("movq %rax, gn_g{}(%rip)", g));
+                    self.emit("call gn_v_drop");
+                } else {
+                    self.emit(&format!("movq {}, %rax", slot(*s)));
+                    self.emit(&format!("movq %rax, gn_g{}(%rip)", g));
+                }
                 self.emit(&format!("movq $1, gn_ginit{}(%rip)", g));
             }
             LoopGuard(g, line) => {
@@ -488,96 +885,125 @@ impl<'a> Gen<'a> {
             NoResult(name, typ) => {
                 let msg = format!("{}() should give back {} but ended without a result", name, typ);
                 let hint = format!("end every path through {}() with return ...", name);
-                self.fail(saved_line, &msg, &hint);
+                let saved = ctx.saved_line.clone();
+                self.fail(&saved, &msg, &hint);
             }
             other => return Err(unsupported(format!("the instruction '{}'", other))),
         }
         Ok(())
     }
 
-    /// rax = a / b, rdx = remainder (truncated); b = 0 is the interpreter's error.
-    fn int_divide(&mut self, a: String, b: String, line: usize) {
-        self.emit(&format!("movq {}, %rcx", b));
-        self.emit("testq %rcx, %rcx");
-        self.guard("jne", line, "division by zero", "check the divisor is not 0 before dividing");
-        let (general, done) = (self.next_label(), self.next_label());
-        self.emit(&format!("movq {}, %rax", a));
-        self.emit("cmpq $-1, %rcx");
-        self.emit(&format!("jne {}", general));
-        self.emit("negq %rax");
-        self.guard("jno", line, "this whole number is too big for 64 bits",
-                   "compiled programs use 64-bit whole numbers; use a decimal (1.0) for larger values");
-        self.emit("xorl %edx, %edx");
-        self.emit(&format!("jmp {}", done));
-        self.out.push_str(&format!("{}:\n", general));
-        self.emit("cqto");
-        self.emit("idivq %rcx");
-        self.out.push_str(&format!("{}:\n", done));
+    /// A runtime call taking val registers (and a line), giving a new value.
+    fn call_val(&mut self, d: Reg, func: &str, args: &[Reg], line: Option<usize>) {
+        for (i, a) in args.iter().enumerate() {
+            self.emit(&format!("movq {}, {}", slot(*a), INT_ARGS[i]));
+        }
+        if let Some(l) = line {
+            self.emit(&format!("movq ${}, {}", l, INT_ARGS[args.len()]));
+        }
+        self.emit(&format!("call {}", func));
+        self.set_val(d);
     }
 
-    fn zero_check(&mut self, divisor: String, line: usize) {
-        self.emit("xorpd %xmm1, %xmm1");
-        self.emit(&format!("ucomisd {}, %xmm1", divisor));
-        let ok = self.next_label();
-        self.emit(&format!("jne {}", ok));
-        self.emit(&format!("jp {}", ok));
-        self.fail(&format!("${}", line), "division by zero", "check the divisor is not 0 before dividing");
-        self.out.push_str(&format!("{}:\n", ok));
+    fn check(&mut self, s: Reg, c: &TypeCheck, line: usize) {
+        self.emit(&format!("movq {}, %rdi", slot(s)));
+        self.lea_str(&c.typ, "%rsi");
+        self.lea_str(&c.name, "%rdx");
+        match &c.who {
+            Some(w) => self.lea_str(w, "%rcx"),
+            None => self.emit("movq $0, %rcx"),
+        }
+        self.emit(&format!("movq ${}, %r8", line));
+        self.emit("call gn_v_check");
     }
 
-    fn builtin(&mut self, d: Reg, name: &str, args: &[Reg], line: usize, origin: &HashMap<Reg, Origin>,
-               slot: &dyn Fn(Reg) -> String) -> Result<(), GanitError> {
-        let arg = |a: &Reg| origin.get(a).cloned();
-        if name == "print" {
-            for (i, a) in args.iter().enumerate() {
-                if i > 0 {
-                    self.emit("call gn_print_space");
-                }
-                match arg(a) {
-                    Some(Origin::Text(s)) => {
-                        let l = self.string(&s);
-                        self.emit(&format!("leaq {}(%rip), %rdi", l));
-                        self.emit("call gn_print_text");
-                    }
-                    Some(Origin::None) => self.emit("call gn_print_none"),
-                    Some(Origin::IntDiv(x, y, dl)) => {
-                        let (exact, done) = (self.next_label(), self.next_label());
-                        self.int_divide(slot(x), slot(y), dl);
-                        self.emit("testq %rdx, %rdx");
-                        self.emit(&format!("je {}", exact));
-                        self.emit(&format!("cvtsi2sdq {}, %xmm0", slot(x)));
-                        self.emit(&format!("cvtsi2sdq {}, %xmm1", slot(y)));
-                        self.emit("divsd %xmm1, %xmm0");
-                        self.emit("call gn_print_f64");
-                        self.emit(&format!("jmp {}", done));
-                        self.out.push_str(&format!("{}:\n", exact));
-                        self.emit("movq %rax, %rdi");
-                        self.emit("call gn_print_i64");
-                        self.out.push_str(&format!("{}:\n", done));
-                    }
-                    Some(Origin::Boxed(r, IrTy::I64)) => {
-                        self.emit(&format!("movq {}, %rdi", slot(r)));
-                        self.emit("call gn_print_i64");
-                    }
-                    Some(Origin::Boxed(r, IrTy::Bool)) => {
-                        self.emit(&format!("movq {}, %rdi", slot(r)));
-                        self.emit("call gn_print_bool");
-                    }
-                    Some(Origin::Boxed(r, IrTy::F64)) => {
-                        self.emit(&format!("movsd {}, %xmm0", slot(r)));
-                        self.emit("call gn_print_f64");
-                    }
-                    _ => return Err(unsupported("printing this value".into())),
+    fn unbox_lazy(&mut self, d: Reg, s: Reg, o: &Origin, check: &Option<TypeCheck>, line: usize, f: &Func)
+                  -> Result<(), GanitError> {
+        match (o, check) {
+            (Origin::Native, None) => {
+                // the maths built-in left a machine number in its own slot
+                self.emit(&format!("movq {}, %rax", slot(s)));
+                self.emit(&format!("movq %rax, {}", slot(d)));
+            }
+            (Origin::Boxed(r, _), None) => {
+                self.emit(&format!("movq {}, %rax", slot(*r)));
+                self.emit(&format!("movq %rax, {}", slot(d)));
+            }
+            (Origin::IntDiv(a, b, dl), Some(check)) => {
+                self.int_divide(slot(*a), slot(*b), *dl);
+                if crate::types::split_type(&check.typ).0 == "int" {
+                    // whole when exact; otherwise the declared int refuses the decimal
+                    let who = check.who.clone().unwrap_or_else(|| format!("'{}'", check.name));
+                    self.emit("testq %rdx, %rdx");
+                    self.guard("je", line, &format!("{} should be int but got f64", who), "");
+                    self.emit(&format!("movq %rax, {}", slot(d)));
+                } else {
+                    self.emit(&format!("cvtsi2sdq {}, %xmm0", slot(*a)));
+                    self.emit(&format!("cvtsi2sdq {}, %xmm1", slot(*b)));
+                    self.emit("divsd %xmm1, %xmm0");
+                    self.emit(&format!("movsd %xmm0, {}", slot(d)));
                 }
             }
-            self.emit("call gn_print_end");
-            return Ok(());
+            _ => return Err(unsupported(format!("{}() (a value only known while running)", f.name))),
         }
-        // one-number maths built-ins
-        let [a] = args else { return Err(unsupported(format!("{}() with these values", name))) };
-        let (src, t) = match arg(a) {
-            Some(Origin::Boxed(r, t @ (IrTy::I64 | IrTy::F64))) => (r, t),
-            _ => return Err(unsupported(format!("{}() with this value", name))),
+        Ok(())
+    }
+
+    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func) -> Result<(), GanitError> {
+        for (i, a) in args.iter().enumerate() {
+            if i > 0 {
+                self.emit("call gn_print_space");
+            }
+            match lazy.get(a).cloned() {
+                Some(Origin::Text(s)) => {
+                    self.lea_str(&s, "%rdi");
+                    self.emit("call gn_print_text");
+                }
+                Some(Origin::None) => self.emit("call gn_print_none"),
+                Some(Origin::Boxed(r, IrTy::I64)) => {
+                    self.emit(&format!("movq {}, %rdi", slot(r)));
+                    self.emit("call gn_print_i64");
+                }
+                Some(Origin::Boxed(r, IrTy::Bool)) => {
+                    self.emit(&format!("movq {}, %rdi", slot(r)));
+                    self.emit("call gn_print_bool");
+                }
+                Some(Origin::Boxed(r, IrTy::F64)) => {
+                    self.emit(&format!("movsd {}, %xmm0", slot(r)));
+                    self.emit("call gn_print_f64");
+                }
+                Some(Origin::IntDiv(x, y, dl)) => {
+                    let (exact, done) = (self.next_label(), self.next_label());
+                    self.int_divide(slot(x), slot(y), dl);
+                    self.emit("testq %rdx, %rdx");
+                    self.emit(&format!("je {}", exact));
+                    self.emit(&format!("cvtsi2sdq {}, %xmm0", slot(x)));
+                    self.emit(&format!("cvtsi2sdq {}, %xmm1", slot(y)));
+                    self.emit("divsd %xmm1, %xmm0");
+                    self.emit("call gn_print_f64");
+                    self.emit(&format!("jmp {}", done));
+                    self.here(&exact);
+                    self.emit("movq %rax, %rdi");
+                    self.emit("call gn_print_i64");
+                    self.here(&done);
+                }
+                Some(_) => return Err(unsupported(format!("printing this value in {}()", f.name))),
+                None => {
+                    self.emit(&format!("movq {}, %rdi", slot(*a)));
+                    self.emit("call gn_v_print");
+                }
+            }
+        }
+        self.emit("call gn_print_end");
+        Ok(())
+    }
+
+    /// A one-number maths built-in on a machine number; the result stays a machine
+    /// number in the lazy register's slot.
+    fn math(&mut self, d: Reg, name: &str, args: &[Reg], line: usize, lazy: &HashMap<Reg, Origin>)
+            -> Result<(), GanitError> {
+        let Some(Origin::Boxed(src, t)) = lazy.get(&args[0]).cloned() else {
+            return Err(unsupported(format!("{}() with this value", name)));
         };
         if t == IrTy::I64 {
             self.emit(&format!("cvtsi2sdq {}, %xmm0", slot(src)));
@@ -601,11 +1027,10 @@ impl<'a> Gen<'a> {
             "floor" | "ceil" => {
                 if t == IrTy::I64 {
                     self.emit(&format!("movq {}, %rax", slot(src)));
-                    self.emit(&format!("movq %rax, {}", slot(d)));
-                    return Ok(());
+                } else {
+                    self.emit(&format!("roundsd ${}, %xmm0, %xmm0", if name == "floor" { 9 } else { 10 }));
+                    self.emit("cvttsd2siq %xmm0, %rax");
                 }
-                self.emit(&format!("roundsd ${}, %xmm0, %xmm0", if name == "floor" { 9 } else { 10 }));
-                self.emit("cvttsd2siq %xmm0, %rax");
                 self.emit(&format!("movq %rax, {}", slot(d)));
                 return Ok(());
             }
@@ -613,5 +1038,35 @@ impl<'a> Gen<'a> {
         }
         self.emit(&format!("movsd %xmm0, {}", slot(d)));
         Ok(())
+    }
+
+    /// rax = a / b, rdx = remainder (truncated); b = 0 is the interpreter's error.
+    fn int_divide(&mut self, a: String, b: String, line: usize) {
+        self.emit(&format!("movq {}, %rcx", b));
+        self.emit("testq %rcx, %rcx");
+        self.guard("jne", line, "division by zero", "check the divisor is not 0 before dividing");
+        let (general, done) = (self.next_label(), self.next_label());
+        self.emit(&format!("movq {}, %rax", a));
+        self.emit("cmpq $-1, %rcx");
+        self.emit(&format!("jne {}", general));
+        self.emit("negq %rax");
+        self.guard("jno", line, "this whole number is too big for 64 bits",
+                   "compiled programs use 64-bit whole numbers; use a decimal (1.0) for larger values");
+        self.emit("xorl %edx, %edx");
+        self.emit(&format!("jmp {}", done));
+        self.here(&general);
+        self.emit("cqto");
+        self.emit("idivq %rcx");
+        self.here(&done);
+    }
+
+    fn zero_check(&mut self, divisor: String, line: usize) {
+        self.emit("xorpd %xmm1, %xmm1");
+        self.emit(&format!("ucomisd {}, %xmm1", divisor));
+        let ok = self.next_label();
+        self.emit(&format!("jne {}", ok));
+        self.emit(&format!("jp {}", ok));
+        self.fail(&format!("${}", line), "division by zero", "check the divisor is not 0 before dividing");
+        self.here(&ok);
     }
 }

@@ -80,23 +80,30 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
   tensors, images, audio, stores, functions and records inside blocks, imports inside
   blocks, named options for built-ins.
 
-## Native code (x86-64), v0.1
+## Native code (x86-64), v0.2
 
 `ganitc build program.gn -o program` turns the IR into x86-64 assembly
 (`compiler/src/x86.rs`, System V calling convention: Linux and BSD) and links it with
-the small runtime library `compiler/runtime/ganit_rt.c` using the system C compiler
-(`cc`). `ganitc asm program.gn` prints the assembly.
+the runtime library using the system C compiler (`cc`). `ganitc asm program.gn`
+prints the assembly.
 
-- First version: programs whose values are whole numbers, decimals and true/false,
-  printing them with text, functions calling each other, the maths built-ins (sqrt,
-  sin, cos, tan, exp, log, floor, ceil) and whole-number division (`n / 2` is whole
-  when exact; a declared `int` refuses a decimal, as in the interpreter). Anything
-  else is reported as not supported yet; `ganitc run` still runs it.
+- `i64`, `f64` and `bool` registers become plain machine instructions. `val`
+  registers are pointers to run-time values handled by `libganit_rt.a`: the very same
+  runtime.rs the IR machine uses, behind a C interface (`compiler/src/capi.rs`), built
+  by `cargo build --release` next to `ganitc`. `compiler/runtime/ganit_rt.c` holds
+  `main`, printing and error reporting, so all output goes through one channel.
+- A `val` slot owns its value: it is dropped when overwritten and when the function
+  returns (2 million list and map creations run in 2.4 MB). Values passed to a
+  function are copies the callee owns.
+- Values that are only printed or handed to a maths built-in are never boxed:
+  `print("x =", x)` prints straight from the machine register.
+- Whole-number `/` keeps the interpreter's rule (whole when exact); with a declared
+  `int` it is a machine division plus a check.
 - Every register lives in a stack slot; there is no register allocator or optimiser
   yet. Even so, fib(27) takes 0.005 s native, 0.07 s on the IR machine and 6 s in the
   interpreter.
-- Errors are the interpreter's, with the same lines and hints: overflow, division by
-  zero, the 10-million-pass loop guard, unending recursion (900 calls deep), a
-  function ending without its declared result.
+- Errors are the interpreter's, with the same lines and hints.
+- Not yet native: imported modules, function values (`let f = area`), tasks,
+  tensors, media, stores.
 - `tests/compare_native.py` builds every program it can (and variants with mistakes)
-  and compares the native output with the interpreter's: 0 differences.
+  and compares the native output with the interpreter's: 117 programs, 0 differences.

@@ -1,0 +1,322 @@
+//! The runtime library's C interface, for native programs (compiler/src/x86.rs).
+//!
+//! A run-time value is passed as a pointer to a boxed `Value` (`V`). Every pointer a
+//! function returns is owned by the caller, who gives it back with `gn_v_drop`;
+//! arguments are only borrowed. All printing goes through the C side
+//! (runtime/ganit_rt.c), so output stays in order; mistakes are reported with the
+//! C side's `gn_fail`, exactly as the interpreter prints them.
+
+use crate::error::GanitError;
+use crate::runtime::{self, Value};
+use std::ffi::{c_char, CStr, CString};
+
+pub type V = *mut Value;
+
+extern "C" {
+    fn gn_fail(line: i64, msg: *const c_char, hint: *const c_char) -> !;
+    fn gn_print_text(s: *const c_char);
+}
+
+fn new(v: Value) -> V {
+    Box::into_raw(Box::new(v))
+}
+
+unsafe fn get<'a>(v: V) -> &'a Value {
+    &*v
+}
+
+unsafe fn text<'a>(s: *const c_char) -> &'a str {
+    if s.is_null() {
+        return "";
+    }
+    CStr::from_ptr(s).to_str().unwrap_or("")
+}
+
+fn fail(e: GanitError) -> ! {
+    let msg = CString::new(e.msg.replace('\0', " ")).unwrap();
+    let hint = CString::new(e.hint.unwrap_or_default().replace('\0', " ")).unwrap();
+    unsafe { gn_fail(e.line as i64, msg.as_ptr(), hint.as_ptr()) }
+}
+
+fn ok<T>(r: Result<T, GanitError>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => fail(e),
+    }
+}
+
+fn emit(out: &str) {
+    if !out.is_empty() {
+        let s = CString::new(out.replace('\0', " ")).unwrap();
+        unsafe { gn_print_text(s.as_ptr()) }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn gn_v_int(i: i64) -> V {
+    new(Value::Int(i))
+}
+#[no_mangle]
+pub extern "C" fn gn_v_float(f: f64) -> V {
+    new(Value::Float(f))
+}
+#[no_mangle]
+pub extern "C" fn gn_v_bool(b: i64) -> V {
+    new(Value::Bool(b != 0))
+}
+#[no_mangle]
+pub extern "C" fn gn_v_none() -> V {
+    new(Value::None)
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_text(s: *const c_char) -> V {
+    new(Value::text(text(s)))
+}
+/// A built-in function as a value (print, len, ...).
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_builtin(name: *const c_char) -> V {
+    let n = text(name);
+    match runtime::BUILTINS.iter().find(|b| **b == n) {
+        Some(b) => new(Value::Builtin(b)),
+        None => new(Value::None),
+    }
+}
+
+/// A shared copy (lists stay shared, as when a value is passed along).
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_clone(v: V) -> V {
+    if v.is_null() {
+        return gn_v_none();
+    }
+    new(get(v).clone())
+}
+/// A copy that shares nothing (value semantics on binding).
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_own(v: V) -> V {
+    new(get(v).owned())
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_drop(v: V) {
+    if !v.is_null() {
+        drop(Box::from_raw(v));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_binop(op: *const c_char, a: V, b: V, line: i64) -> V {
+    new(ok(runtime::binop(text(op), get(a), get(b), line as usize)))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_neg(a: V, line: i64) -> V {
+    new(ok(runtime::negate(get(a), line as usize)))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_truthy(a: V, line: i64) -> i64 {
+    ok(runtime::truthy(get(a), line as usize)) as i64
+}
+
+/// A value must match a declared type (who may be null: then it is 'name').
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_check(v: V, typ: *const c_char, name: *const c_char, who: *const c_char, line: i64) {
+    let who = (!who.is_null()).then(|| text(who).to_string());
+    ok(runtime::check_type(get(v), text(typ), text(name), line as usize, who));
+}
+
+/// val -> i64 / f64 / bool, after any declared-type check.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_to_i64(v: V) -> i64 {
+    match get(v) {
+        Value::Int(i) => *i,
+        Value::Bool(b) => *b as i64,
+        Value::Float(f) => *f as i64,
+        _ => 0,
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_to_f64(v: V) -> f64 {
+    get(v).as_f64()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_list(n: i64, items: *const V) -> V {
+    let xs = (0..n as usize).map(|i| get(*items.add(i)).clone()).collect();
+    new(Value::list(xs))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_range(a: V, b: V, line: i64) -> V {
+    new(ok(runtime::range(get(a), get(b), line as usize)))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_items(v: V, line: i64) -> V {
+    new(Value::list(ok(runtime::items(get(v), line as usize))))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_len(v: V) -> i64 {
+    match get(v) {
+        Value::List(l) => l.borrow().len() as i64,
+        _ => 0,
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_index(a: V, i: V, line: i64) -> V {
+    new(ok(runtime::index(get(a), get(i), line as usize)))
+}
+/// list[i] where i is a machine whole number (for loops)
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_item(a: V, i: i64) -> V {
+    match get(a) {
+        Value::List(l) => new(l.borrow()[i as usize].clone()),
+        _ => gn_v_none(),
+    }
+}
+
+/// obj[idx] = value, with the declared type of the list or map (may be null).
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_setindex(o: V, i: V, v: V, typ: *const c_char, place: *const c_char, line: i64) {
+    let (obj, idx, value, line) = (get(o), get(i), get(v).clone(), line as usize);
+    let typ = (!typ.is_null()).then(|| crate::types::split_type(text(typ)));
+    match obj {
+        Value::List(l) => {
+            let n = l.borrow().len();
+            ok(runtime::check_index(n, idx, line));
+            if let Some(("list", args)) = typ.as_ref().map(|(b, a)| (*b, a)) {
+                let who = format!("item {} of {}", runtime::show(idx), text(place));
+                ok(runtime::check_type(&value, &args[0], "", line, Some(who)));
+            }
+        }
+        Value::Map(_) => {
+            ok(runtime::check_key(idx, line));
+            if let Some(("map", args)) = typ.as_ref().map(|(b, a)| (*b, a)) {
+                let shown = runtime::show_inner(idx);
+                ok(runtime::check_type(idx, &args[0], "", line, Some(format!("the key {} in {}", shown, text(place)))));
+                ok(runtime::check_type(&value, &args[1], "", line,
+                                       Some(format!("the value for {} in {}", shown, text(place)))));
+            }
+        }
+        _ => {}
+    }
+    ok(runtime::set_index(obj, idx, value, line));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_push(l: V, v: V, typ: *const c_char, place: *const c_char, line: i64) {
+    let (list, value, line) = (get(l), get(v).clone(), line as usize);
+    let Value::List(items) = list else {
+        fail(GanitError::new(format!("push() needs a list, not a {}", list.type_name()), line));
+    };
+    if !typ.is_null() {
+        if let ("list", args) = crate::types::split_type(text(typ)) {
+            let who = format!("the item pushed onto {}", text(place));
+            ok(runtime::check_type(&value, &args[0], "", line, Some(who)));
+        }
+    }
+    items.borrow_mut().push(value);
+}
+
+#[no_mangle]
+pub extern "C" fn gn_v_map() -> V {
+    new(Value::map(vec![]))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_checkkey(k: V, line: i64) {
+    ok(runtime::check_key(get(k), line as usize));
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_remove(m: V, k: V, line: i64) {
+    let (map, key, line) = (get(m), get(k), line as usize);
+    let Value::Map(entries) = map else {
+        fail(GanitError::new(format!("remove() needs a map, not a {}", map.type_name()), line));
+    };
+    let pos = entries.borrow().iter().position(|(x, _)| x == key);
+    match pos {
+        Some(p) => {
+            entries.borrow_mut().remove(p);
+        }
+        None => fail(GanitError::new(format!("{} is not in the map", runtime::show_inner(key)), line)),
+    }
+}
+
+/// `to`: a unit given by its dimensions (8 numbers), label and scale.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_convert(v: V, dims: *const i64, label: *const c_char, scale: f64, line: i64) -> V {
+    let d: crate::types::Dims = std::array::from_fn(|i| *dims.add(i) as i32);
+    new(ok(runtime::convert(get(v), d, text(label), scale, line as usize)))
+}
+/// A quantity constant.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_qty(value: f64, dims: *const i64, label: *const c_char, scale: f64) -> V {
+    let d: crate::types::Dims = std::array::from_fn(|i| *dims.add(i) as i32);
+    let label = (!label.is_null()).then(|| std::rc::Rc::from(text(label)));
+    new(Value::make_qty(value, d, label, scale))
+}
+
+/// Calls a built-in; what it prints goes out through the C side.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_builtin_call(name: *const c_char, n: i64, args: *const V, line: i64) -> V {
+    let a: Vec<Value> = (0..n as usize).map(|i| get(*args.add(i)).clone()).collect();
+    let mut out = String::new();
+    let r = runtime::call_builtin(text(name), &a, line as usize, &mut out);
+    emit(&out);
+    new(ok(r))
+}
+
+/// print(...) of a value: its text, without the newline.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_print(v: V) {
+    emit(&runtime::show(get(v)));
+}
+
+// ------------------------------------------------------------------ records
+
+struct RecTable(Vec<(String, Vec<(String, String)>)>);
+static mut RECORDS: RecTable = RecTable(Vec::new());
+
+/// Called at the start of the program for each record type: its name and its
+/// fields' names and declared types.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_record_type(name: *const c_char, n: i64, names: *const *const c_char,
+                                          types: *const *const c_char) {
+    let fields = (0..n as usize).map(|i| (text(*names.add(i)).to_string(), text(*types.add(i)).to_string())).collect();
+    let table = &mut *std::ptr::addr_of_mut!(RECORDS);
+    table.0.push((text(name).to_string(), fields));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_record(rtype: i64, items: *const V) -> V {
+    let table = &*std::ptr::addr_of!(RECORDS);
+    let (name, fields) = &table.0[rtype as usize];
+    let fs = fields.iter().enumerate().map(|(i, (f, _))| (std::rc::Rc::from(f.as_str()), get(*items.add(i)).clone()));
+    new(Value::Rec(std::rc::Rc::new(runtime::RecVal {
+        rtype: rtype as usize,
+        name: std::rc::Rc::from(name.as_str()),
+        fields: std::cell::RefCell::new(fs.collect()),
+    })))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_field(o: V, name: *const c_char, line: i64) -> V {
+    new(ok(runtime::field(get(o), text(name), line as usize)))
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_setfield(o: V, name: *const c_char, v: V, line: i64) {
+    let (obj, f, value, line) = (get(o), text(name), get(v).clone(), line as usize);
+    ok(runtime::field(obj, f, line));
+    if let Value::Rec(r) = obj {
+        let table = &*std::ptr::addr_of!(RECORDS);
+        let (rname, fields) = &table.0[r.rtype];
+        if let Some((_, typ)) = fields.iter().find(|(n, _)| n == f) {
+            ok(runtime::check_type(&value, typ, &format!("{}.{}", rname, f), line, None));
+        }
+    }
+    ok(runtime::set_field(obj, f, value, line));
+}
+/// The declared type of a record's field, for push and item checks (null if none).
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_field_type(o: V, name: *const c_char) -> *const c_char {
+    let Value::Rec(r) = get(o) else { return std::ptr::null() };
+    let table = &*std::ptr::addr_of!(RECORDS);
+    let f = text(name);
+    match table.0[r.rtype].1.iter().find(|(n, _)| n == f) {
+        Some((_, t)) => CString::new(t.as_str()).unwrap().into_raw(),
+        None => std::ptr::null(),
+    }
+}

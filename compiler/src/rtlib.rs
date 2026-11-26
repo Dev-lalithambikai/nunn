@@ -1,0 +1,12 @@
+//! libganit_rt: the runtime library native Ganit programs link with. It is the same
+//! runtime the IR machine uses (runtime.rs), behind a C interface (capi.rs).
+#![allow(dead_code)]
+
+mod ast;
+mod capi;
+mod error;
+mod lexer;
+mod runtime;
+mod similar;
+mod types;
+mod units;
