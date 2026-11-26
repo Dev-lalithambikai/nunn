@@ -60,6 +60,15 @@ def embed_text(t, dim=DIM):
             v[g % dim] += 0.4 * w if (g >> 16) & 1 else -0.4 * w
     return v
 
+def _rows_dot(A, q):
+    """Each row of A dotted with q, in f32, added in numpy's fixed pairwise order.
+    (BLAS would add in an order that depends on the CPU; this gives the same answer
+    on every machine, and compiled code reproduces it exactly.)"""
+    return (A * q).sum(axis=1)
+
+def _norm(x):
+    return math.sqrt(float(np.sum(x.astype(np.float64) ** 2)))
+
 def _projection(n_in, dim, seed):
     return np.random.default_rng(seed).standard_normal((dim, n_in)).astype(np.float32) / math.sqrt(n_in)
 
@@ -68,7 +77,7 @@ def _project(feats, dim, seed):
     key = (len(feats), dim, seed)
     if key not in _PROJ:
         _PROJ[key] = _projection(len(feats), dim, seed)
-    return _PROJ[key] @ feats
+    return _rows_dot(_PROJ[key], feats)
 
 def embed_image(img, dim=DIM):
     small = resize(gray(img), 8, 8).px[:, :, 0].astype(np.float32).ravel() / 255
@@ -79,16 +88,56 @@ def embed_image(img, dim=DIM):
     hist = np.sqrt(hist / max(1, hist.sum()))
     return _project(np.concatenate([layout, hist]), dim, 11)
 
+def _bit_reverse(n):
+    bits = n.bit_length() - 1
+    return np.array([int(format(i, f"0{bits}b")[::-1], 2) for i in range(n)]) if bits else np.zeros(1, int)
+
+def _spectrum(x):
+    """|FFT| of x zero-padded to a power of two (bins 0..n/2): a plain radix-2 FFT
+    with twiddles from the C library, so every machine (and compiled code) gets
+    exactly the same numbers."""
+    n = 1 << max(1, (len(x) - 1).bit_length())
+    re = np.zeros(n); re[:len(x)] = x
+    im = np.zeros(n)
+    order = _bit_reverse(n)
+    re, im = re[order], im[order]
+    size = 2
+    while size <= n:
+        half = size // 2
+        wr = np.array([math.cos(-2 * math.pi * k / size) for k in range(half)])
+        wi = np.array([math.sin(-2 * math.pi * k / size) for k in range(half)])
+        R, I = re.reshape(-1, size), im.reshape(-1, size)
+        ar, ai, br, bi = R[:, :half].copy(), I[:, :half].copy(), R[:, half:].copy(), I[:, half:].copy()
+        tr = wr * br - wi * bi
+        ti = wr * bi + wi * br
+        R[:, :half], I[:, :half] = ar + tr, ai + ti
+        R[:, half:], I[:, half:] = ar - tr, ai - ti
+        re, im = R.reshape(-1), I.reshape(-1)
+        size *= 2
+    m = n // 2 + 1
+    return np.sqrt(re[:m] * re[:m] + im[:m] * im[:m]), n
+
 def embed_audio(a, dim=DIM):
     mono = a.s.mean(axis=1)
     if len(mono) == 0:
         return np.zeros(dim, np.float32)
-    spec = np.abs(np.fft.rfft(mono * np.hanning(len(mono))))
-    freqs = np.fft.rfftfreq(len(mono), 1 / a.rate)
-    edges = np.geomspace(40, max(80, min(8000, a.rate / 2)), 65)
-    bands = np.array([spec[(freqs >= lo) & (freqs < hi)].sum() for lo, hi in zip(edges[:-1], edges[1:])],
-                     np.float32)
-    bands = np.log1p(bands / (bands.sum() + 1e-9) * 64)
+    k = len(mono)
+    window = np.array([0.5 - 0.5 * math.cos(2 * math.pi * i / (k - 1)) for i in range(k)]) if k > 1 else np.ones(1)
+    spec, n = _spectrum(mono * window)
+    top = max(80, min(8000, a.rate / 2))
+    edges = [40 * (top / 40) ** (i / 64) for i in range(65)]
+    bands = []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        b0 = max(0, math.ceil(lo * n / a.rate))           # first bin with frequency >= lo
+        b1 = min(len(spec), math.ceil(hi * n / a.rate))   # bins below hi
+        while b0 > 0 and (b0 - 1) * a.rate / n >= lo: b0 -= 1
+        while b0 < len(spec) and b0 * a.rate / n < lo: b0 += 1
+        while b1 > 0 and (b1 - 1) * a.rate / n >= hi: b1 -= 1
+        while b1 < len(spec) and b1 * a.rate / n < hi: b1 += 1
+        bands.append(float(np.sum(spec[b0:b1])) if b1 > b0 else 0.0)
+    bands = np.array(bands, np.float32)
+    bands = bands / (bands.sum() + np.float32(1e-9)) * np.float32(64)
+    bands = np.array([math.log1p(float(x)) for x in bands], np.float32)
     return _project(bands - bands.mean(), dim, 23)
 
 def kind_of(v):
@@ -107,7 +156,7 @@ def embed(v, dim=DIM):
                               f"make the store with store(dim: {len(x)})")
     else:
         x = {"text": embed_text, "image": embed_image, "audio": embed_audio}[k](v, dim)
-    n = float(np.linalg.norm(x))
+    n = _norm(x)
     return x / n if n > 0 else x
 
 # ================================================================ HNSW index
@@ -217,7 +266,7 @@ class BM25:
             return {}
         n, avg = len(self.lens), sum(self.lens.values()) / len(self.lens) or 1
         scores = {}
-        for t in set(_tokens(text)):
+        for t in dict.fromkeys(_tokens(text)):   # each word once, in a fixed order
             d = self.post.get(t)
             if not d: continue
             idf = math.log(1 + (n - len(d) + 0.5) / (len(d) + 0.5))
@@ -260,7 +309,7 @@ class Store:
 
     def _sims(self, q, ids):
         ids = np.asarray(ids)
-        return (self.q8[ids].astype(np.float32) @ q) * self.scale[ids]
+        return _rows_dot(self.q8[ids].astype(np.float32), q) * self.scale[ids]
 
     def _vec(self, i):
         return self.f16[i].astype(np.float32)
@@ -313,7 +362,7 @@ class Store:
                 if allowed is not None:
                     keep = set(allowed); cands = [c for c in cands if c in keep]
             if cands:
-                exact = self.f16[np.asarray(cands)].astype(np.float32) @ q   # precise re-check
+                exact = _rows_dot(self.f16[np.asarray(cands)].astype(np.float32), q)   # precise re-check
                 for c, s in zip(cands, exact):
                     meaning[c] = float(s)
         if mode != "meaning" and isinstance(query, str):
