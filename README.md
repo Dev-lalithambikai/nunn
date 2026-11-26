@@ -40,6 +40,8 @@ compiler/target/release/ganitc run examples/hello.gn   # compile to IR and run i
 python3 tests/compare_run.py                     # compiled programs print what interpreted ones print
 compiler/target/release/ganitc build tests/cases/native_numbers.gn -o numbers && ./numbers   # x86-64 machine code
 python3 tests/compare_native.py                  # native programs print what interpreted ones print
+python3 tests/compare_tensors.py                 # random tensor programs: compiled = interpreted
+python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 ```
 
 ## A taste of Ganit
