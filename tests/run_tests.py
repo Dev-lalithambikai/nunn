@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs every Ganit program in examples/ and tests/cases/ and compares the
+"""Runs every Ganit program in examples/, tests/cases/ and aios/*_test.gn and compares the
 output with tests/expected/. Run with --update to record new expected output."""
 import pathlib, subprocess, sys
 
@@ -13,7 +13,8 @@ def run(prog):
 
 def main():
     update = "--update" in sys.argv
-    progs = sorted((ROOT / "examples").glob("*.gn")) + sorted((ROOT / "tests" / "cases").glob("*.gn"))
+    progs = (sorted((ROOT / "examples").glob("*.gn")) + sorted((ROOT / "tests" / "cases").glob("*.gn"))
+             + sorted((ROOT / "aios").glob("*_test.gn")))
     failed = 0
     for prog in progs:
         out, exp = run(prog), EXPECTED / (prog.stem + ".out")

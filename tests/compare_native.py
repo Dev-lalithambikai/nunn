@@ -35,7 +35,7 @@ def native(path, exe):
     return r.stdout + r.stderr, None
 
 def main():
-    files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn"))
+    files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn")) + sorted(ROOT.glob("aios/*_test.gn"))
     rng = random.Random(5)
     total = same = skipped = before = differ = slow = 0
     with tempfile.TemporaryDirectory() as tmp:

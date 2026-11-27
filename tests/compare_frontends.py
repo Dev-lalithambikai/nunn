@@ -70,7 +70,7 @@ def main():
     if not GANITC.exists():
         sys.exit("build the compiler first: cd compiler && cargo build --release")
     check_units_list()
-    files = sorted(ROOT.glob("examples/**/*.gn")) + sorted(ROOT.glob("tests/cases/**/*.gn"))
+    files = sorted(ROOT.glob("examples/**/*.gn")) + sorted(ROOT.glob("tests/cases/**/*.gn")) + sorted(ROOT.glob("aios/*_test.gn"))
     rng = random.Random(42)
     same = differ = 0
     with tempfile.TemporaryDirectory() as tmp:

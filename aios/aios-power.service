@@ -1,0 +1,21 @@
+# aios-power.service - puts the CPU in the AIOS power mode (/etc/aios/power-mode: eco,
+# balanced or max) at boot, using aios/power.gn (written in Ganit).
+#
+# Install:
+#   compiler/target/release/ganitc build aios/aios-power.gn -o /usr/local/bin/aios-power
+#   sudo cp aios/aios-power.service /etc/systemd/system/
+#   echo eco | sudo tee /etc/aios/power-mode      # optional; balanced otherwise
+#   sudo systemctl enable --now aios-power.service
+[Unit]
+Description=AIOS power mode: CPU governor, frequency cap and cores for AI work
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RuntimeDirectory=aios
+RuntimeDirectoryPreserve=yes
+ExecStart=/bin/sh -c '/usr/local/bin/aios-power > /run/aios/power.sh && /bin/sh /run/aios/power.sh'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
