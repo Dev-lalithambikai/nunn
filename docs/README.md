@@ -168,3 +168,9 @@ Key decisions so far:
     small on real programs (6 fewer instructions over all examples and tests; the planner
     has no constant branches), about 6% on random constant-heavy programs. It is the base
     for the next optimisations (register allocation by liveness, loop-invariant code).
+29. RISC-V (27 Nov 2026): `--target riscv64` (compiler/src/riscv64.rs) makes RV64GC programs for
+    Linux (lp64d ABI), following arm64.rs with the shared analyses. Decision: RV64GC (the
+    "general purpose" profile every Linux-capable RISC-V board has) is the baseline; no
+    vector extension yet. RISC-V has no overflow flag, so `+`, `-` and `*` check overflow by
+    comparing results, which costs two or three extra instructions. CI runs every comparison
+    under qemu-riscv64.

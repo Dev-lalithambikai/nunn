@@ -214,9 +214,10 @@ the whole comparison suite in CI (`.github/workflows/native.yml`).
 | `arm64` | arm64.rs | Raspberry Pi 3+, phones, ARM servers | AAPCS64; up to 10 whole numbers in x19-x28; tested on a real ARM64 machine |
 | `i686` | i386.rs | 32-bit PCs and netbooks (Pentium 4+) | cdecl, SSE2 decimals; whole numbers stay 64-bit (add/adc, sub/sbb; `*`, `%`, `/` call helpers in ganit_rt.c) |
 | `armv7` | armv7.rs | Raspberry Pi 2, older phones and boards | Linux armhf (AAPCS-VFP, vfpv3-d16); 64-bit whole numbers in register pairs (adds/adcs); tested under qemu-arm |
+| `riscv64` | riscv64.rs | RISC-V boards (VisionFive, Milk-V, ...) | RV64GC, lp64d; up to 11 whole numbers in s1-s11; no flags, so a comparison feeding a branch is one compare-and-branch and overflow is checked by comparing results; tested under qemu-riscv64 |
 
 The 32-bit generators keep every IR register in an 8-byte stack slot (no register
 allocation yet), and a 64-bit field inside a runtime structure follows each machine's
-rule (4-byte aligned on i686, 8-byte aligned on ARM EABI). On all four, all 322 test
+rule (4-byte aligned on i686, 8-byte aligned on ARM EABI). On all five, all 322 test
 programs that run print exactly what the interpreter prints, and the native planner
 agrees with the Python planner on 400 machines.

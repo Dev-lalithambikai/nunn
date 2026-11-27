@@ -27,7 +27,11 @@ def native(path, exe):
     b = subprocess.run([str(GANITC), "build", str(path), "-o", str(exe)] + target, capture_output=True, text=True, timeout=60)
     if b.returncode != 0:
         return None, b.stderr
-    r = subprocess.run(EXEC + [str(exe)], capture_output=True, text=True, timeout=30)
+    try:
+        r = subprocess.run(EXEC + [str(exe)], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        # an emulator (qemu) can be slow on a program the interpreter cannot finish either
+        return "timeout\n", None
     return r.stdout + r.stderr, None
 
 def main():

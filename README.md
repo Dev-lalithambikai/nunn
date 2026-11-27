@@ -15,7 +15,7 @@ quantum machines.
 | `examples/` | Ganit programs (`.gn`) |
 | `aios/` | AIOS components: the hardware planner, in Python and in Ganit (`planner.gn`, `aios.gn`) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
-| `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR, an IR machine and code generators for x86-64, ARM64, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
+| `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it
@@ -40,7 +40,7 @@ compiler/target/release/ganitc run examples/hello.gn   # compile to IR and run i
 python3 tests/compare_run.py                     # compiled programs print what interpreted ones print
 compiler/target/release/ganitc build tests/cases/native_numbers.gn -o numbers && ./numbers   # x86-64 machine code
 python3 tests/compare_native.py                  # native programs print what interpreted ones print
-compiler/target/release/ganitc asm examples/hello.gn --target arm64   # ARM64 assembly (also: i686, armv7; docs/ir.md)
+compiler/target/release/ganitc asm examples/hello.gn --target arm64   # ARM64 assembly (also: riscv64, i686, armv7; docs/ir.md)
 python3 tests/compare_tensors.py                 # random tensor programs: compiled = interpreted
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 python3 tests/compare_stores.py                  # random vector-store programs: same results
