@@ -195,3 +195,13 @@ Key decisions so far:
     letters, digits and marks); a `char_kind()` built-in would close it. Also, `"\r"` is not an
     escape in Ganit text (only \n and \t are), so a carriage return cannot be written in a
     program; reading files already turns line ends into \n.
+32. The parser in Ganit (27 Nov 2026): selfhost/parser.gn follows compiler/src/parser.rs rule
+    for rule. Decisions: a tree node is a plain list (kind, line, parts), since Ganit has no
+    sum types yet; the first mistake is kept in a module variable and every rule returns
+    early once it is set, since Ganit has no exceptions; `ganitc sexpr` prints the Rust tree
+    as S-expressions so the two parsers can be compared text for text (889 programs and
+    broken variants, 0 differences). Writing it found a compiler bug (a module importing
+    another module could not be called through its alias) and made text indexing in
+    compiled code 5x faster for ASCII text. Proposals for the founder, to make compilers
+    in Ganit nicer: sum types (`enum Expr { Int(text), Bin(text, Expr, Expr) }`) and a way to
+    report errors without checking after every call (a `?` operator or exceptions).
