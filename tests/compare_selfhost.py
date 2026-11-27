@@ -41,7 +41,7 @@ def ganit_tokens(text):
     out = []
     for line in text.splitlines():
         m = re.match(r"(\d+)([* ]) (\w+) ?(.*)$", line)
-        value = m.group(4).replace("\\\\", "\0").replace("\\n", "\n").replace("\\t", "\t").replace("\0", "\\")
+        value = m.group(4).replace("\\\\", "\0").replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r").replace("\0", "\\")
         out.append((int(m.group(1)), m.group(2) == "*", m.group(3), value))
     return out
 
@@ -85,9 +85,14 @@ def main():
     for f in files:
         src = f.read_text(encoding="utf-8")
         sources.append((f.relative_to(ROOT), src))
-        # broken variants: an unclosed text, a character Ganit does not know
+        # broken variants: an unclosed text, characters Ganit does not know
         sources.append((f"{f.relative_to(ROOT)} (unclosed text)", src + '\nprint("never closed\n'))
         sources.append((f"{f.relative_to(ROOT)} (stray @)", src.replace("=", "@", 1)))
+        sources.append((f"{f.relative_to(ROOT)} (stray €)", src.replace("=", "€", 1)))
+        # names outside ASCII follow Unicode: letters, numbers and marks, but not ² ³ or symbols
+        sources.append((f"{f.relative_to(ROOT)} (Unicode names)",
+                        src + "\nlet நன்றி१ = 1\nlet x½Ⅻ = 2\nlet ﬁ²·y = 3\n"))
+        sources.append((f"{f.relative_to(ROOT)} (mark starts a name)", src + "\nlet ि = 3\n"))
         # broken for the parser
         k = src.rfind("}")
         if k >= 0:

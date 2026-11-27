@@ -205,3 +205,15 @@ Key decisions so far:
     compiled code 5x faster for ASCII text. Proposals for the founder, to make compilers
     in Ganit nicer: sum types (`enum Expr { Int(text), Bin(text, Expr, Expr) }`) and a way to
     report errors without checking after every call (a `?` operator or exceptions).
+33. Unicode character kinds (27 Nov 2026): new built-in `char_kind(c)` gives "letter", "number",
+    "mark", "space" or "other" for one character, by Unicode category (Python: unicodedata;
+    compiled code: Rust's tables plus the mark table in compiler/src/wordchars.rs, with circled
+    and squared letters counted as symbols, as Unicode's categories do). Decision: the names
+    both lexers accept are defined by the same function (a letter, _ or π τ ∞, then letters,
+    numbers except ² ³, and marks; docs/grammar.md), replacing the Rust lexer's approximate
+    "Indic block" mark rule, so the interpreter, the Rust lexer and selfhost/lexer.gn agree on
+    every character. tests/compare_chars.py checks char_kind() interpreted, compiled and native
+    on all 149868 characters Python's Unicode 15.1 tables know, and both lexers on 277731 names:
+    0 differences. This closes the self-hosted lexer's Unicode gap from decision 31. Also `\r`
+    in text is now a carriage return (it used to be just `r`), so the Ganit lexer can skip
+    carriage returns like the Rust one.

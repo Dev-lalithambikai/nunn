@@ -13,11 +13,20 @@ Notation (EBNF): `{ x }` = zero or more, `[ x ]` = optional, `a | b` = either,
 comment     = "//" { any character except newline } ;
 NUMBER      = digit { digit | "_" } [ "." digit { digit } ] ;      (* 1_000, 3.14 *)
 STRING      = '"' { character | escape } '"' ;                     (* one line only *)
-escape      = "\n" | "\t" | "\" any ;
-IDENT       = start { letter | digit | "_" } ;
+escape      = "\n" | "\t" | "\r" | "\" any ;
+IDENT       = start { letter | number | mark | "_" } ;
 start       = letter | "_" | "π" | "τ" | "∞" ;
 digit       = "0" … "9" ;                                         (* ASCII digits only *)
+letter      = any Unicode letter (categories L*) ;                (* a, क, த, π *)
+number      = any Unicode number (categories N*) except "²" "³" ;  (* 7, १, ½ *)
+mark        = any Unicode combining mark (categories M*) ;        (* ि, ் *)
 ```
+
+- `letter`, `number` and `mark` are exactly what the built-in `char_kind(c)` answers
+  ("letter", "number", "mark"); `tests/compare_chars.py` checks both front ends on every
+  character. So `नमस्ते` and `நன்றி` are names, a name cannot start with a vowel sign or
+  a digit, and symbols such as `€` or `Ⓐ` are not part of names.
+- `\r` in text is a carriage return (since 27 Nov 2026; before, it was just `r`).
 
 - Whitespace separates tokens. **Newlines matter in three places** (section 4).
 - `²` and `³` are never part of a name or number: `x²` is `x` then `²`.

@@ -6,7 +6,31 @@ pub fn is_word_char(c: char) -> bool {
     c == '_' || c.is_alphanumeric() || is_mark(c)
 }
 
-fn is_mark(c: char) -> bool {
+/// The kind of one character, for the char_kind() built-in and the lexer's names:
+/// "space", "mark" (Unicode M*), "number" (N*), "letter" (alphabetic, not a mark or
+/// number: Unicode L*) or "other". Same answers as interpreter/ganit.py's char_kind.
+pub fn char_kind(c: char) -> &'static str {
+    let u = c as u32;
+    if c.is_whitespace() || matches!(u, 0x1C..=0x1F) {
+        "space"
+    } else if is_mark(c) {
+        "mark"
+    } else if c.is_numeric() {
+        "number"
+    } else if c.is_alphabetic() && !is_other_alphabetic_symbol(u) {
+        "letter"
+    } else {
+        "other"
+    }
+}
+
+/// Symbols that Unicode also calls alphabetic (circled and squared letters), which
+/// are not letters (category So).
+fn is_other_alphabetic_symbol(u: u32) -> bool {
+    matches!(u, 0x24B6..=0x24E9 | 0x1F130..=0x1F149 | 0x1F150..=0x1F169 | 0x1F170..=0x1F189)
+}
+
+pub fn is_mark(c: char) -> bool {
     let cp = c as u32;
     MARKS.binary_search_by(|&(lo, hi)| {
         if hi < cp {

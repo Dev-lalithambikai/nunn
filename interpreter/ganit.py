@@ -58,6 +58,18 @@ def is_mark(c):
     """Combining marks (Devanagari and Tamil vowel signs, virama...) belong inside names."""
     return unicodedata.category(c).startswith("M")
 
+def char_kind(c):
+    """The kind of one character: space, mark, number, letter or other (Unicode categories)."""
+    if c.isspace(): return "space"
+    cat = unicodedata.category(c)[0]
+    return {"M": "mark", "N": "number", "L": "letter"}.get(cat, "other")
+
+def is_name_start(c):
+    return c == "_" or c in "πτ∞" or char_kind(c) == "letter"
+
+def is_name_char(c):
+    return c == "_" or (char_kind(c) in ("letter", "number", "mark") and c not in "²³")
+
 SCALAR_TYPES = {"int", "f64", "f32", "text", "bool", "list", "map"}
 TENSOR_TYPES = ("Tensor", "Matrix", "Vector")
 # Type names from other languages, so the error can say what Ganit calls them.
@@ -122,7 +134,7 @@ def lex(src):
             j, buf = i + 1, []
             while j < len(src) and src[j] != '"':
                 if src[j] == "\\" and j + 1 < len(src):
-                    buf.append({"n": "\n", "t": "\t"}.get(src[j + 1], src[j + 1])); j += 2
+                    buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(src[j + 1], src[j + 1])); j += 2
                 else:
                     if src[j] == "\n":
                         raise GanitError("text is missing its closing quote", line, 'end the text with "')
@@ -130,9 +142,9 @@ def lex(src):
             if j >= len(src):
                 raise GanitError("text is missing its closing quote", line, 'end the text with "')
             toks.append(Tok("str", "".join(buf), line, nl)); i, nl = j + 1, False; continue
-        if c.isalpha() or c == "_" or c in "πτ∞":
+        if is_name_start(c):
             j = i + 1
-            while j < len(src) and (src[j].isalnum() or src[j] == "_" or is_mark(src[j])) and src[j] not in "²³":
+            while j < len(src) and is_name_char(src[j]):
                 j += 1
             word = src[i:j]
             toks.append(Tok("kw" if word in KEYWORDS else "id", word, line, nl))
@@ -775,6 +787,12 @@ def _text(fn):
         return fn(t, *a)
     return f
 
+def _char_kind(t):
+    if len(t) != 1:
+        raise TensorError(f"this needs one character, not text of length {len(t)}",
+                          "pick one out with text[i]")
+    return char_kind(t)
+
 def _trim(v, *a):
     if isinstance(v, str) and not a: return v.strip()
     if isinstance(v, Audio): return M.trim(v, *a)
@@ -811,6 +829,7 @@ MEDIA_BUILTINS = {
     "lower": _text(str.lower), "upper": _text(str.upper),
     "replace": _text(lambda t, a, b: t.replace(a, b)),
     "find": _text(lambda t, sub: t.find(sub)),
+    "char_kind": _text(lambda t: _char_kind(t)),
 }
 BUILTINS.update(MEDIA_BUILTINS)
 

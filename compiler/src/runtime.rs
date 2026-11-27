@@ -908,7 +908,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
+    "char_kind", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add",
@@ -1237,6 +1237,22 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 _ => return Err(bad()),
             }
         }
+        "char_kind" => match one()? {
+            Value::Text(t) => {
+                let mut cs = t.chars();
+                match (cs.next(), cs.next()) {
+                    (Some(c), None) => Value::text(crate::wordchars::char_kind(c)),
+                    _ => {
+                        return Err(err(
+                            format!("char_kind(): this needs one character, not text of length {}", t.chars().count()),
+                            line,
+                        )
+                        .hint("pick one out with text[i]"))
+                    }
+                }
+            }
+            other => return Err(err(format!("char_kind(): this needs text, not a {}", other.type_name()), line)),
+        },
         "memory_used" if args.is_empty() => memory_used(),
         "power_mode" if args.is_empty() => power_mode(),
         "sizeof" => Value::qty(value_size(one()?) as f64, crate::types::DATA, Some(Rc::from("B")), 1.0),

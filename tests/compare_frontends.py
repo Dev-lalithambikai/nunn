@@ -37,8 +37,9 @@ def check_units_list():
         sys.exit("compiler/src/units.rs is out of date with interpreter/units.py or ganit.py")
 
 def run(cmd, path):
-    r = subprocess.run(cmd + [str(path)], capture_output=True, text=True, timeout=30)
-    return r.returncode, r.stdout + r.stderr
+    # read the bytes as they are: text=True would turn a carriage return into a newline
+    r = subprocess.run(cmd + [str(path)], capture_output=True, timeout=30)
+    return r.returncode, (r.stdout + r.stderr).decode("utf-8")
 
 def python_check(src):
     """ganit.py --check, run in this process (starting Python thousands of times is slow)."""

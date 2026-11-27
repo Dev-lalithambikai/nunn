@@ -1914,7 +1914,7 @@ impl Checker {
         let need: Option<(Option<String>, Option<&str>)> = match name {
             "gray" | "resize" | "crop" | "flip" | "pixels" => Some((needs(&[Ty::Image], "an image"), None)),
             "volume" | "mix" | "loudness" | "samples" => Some((needs(&[Ty::Audio], "audio"), None)),
-            "words" | "tokens" | "lines" | "split" | "lower" | "upper" | "replace" | "find" => {
+            "words" | "tokens" | "lines" | "split" | "lower" | "upper" | "replace" | "find" | "char_kind" => {
                 Some((needs(&[Ty::Text], "text"), None))
             }
             "search" | "get" => Some((needs(&[Ty::Store], "a store"), Some("make one with store() or vectors(\"folder/\")"))),
@@ -1931,7 +1931,7 @@ impl Checker {
         match name {
             "print" | "seed" => Ty::None,
             "len" | "find" => Ty::Int,
-            "text" | "type" | "unit" | "join" | "lower" | "upper" | "replace" | "power_mode" => Ty::Text,
+            "text" | "type" | "unit" | "join" | "lower" | "upper" | "replace" | "power_mode" | "char_kind" => Ty::Text,
             "has" | "exists" => Ty::Bool,
             "int" => Ty::Int,
             "float" => Ty::F64,

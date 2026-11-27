@@ -1,0 +1,21 @@
+letter
+letter
+letter
+letter
+letter
+number
+number
+number
+number
+mark
+mark
+space
+space
+space
+other
+other
+other
+other
+3
+4 space
+{"letter": 6, "number": 3, "mark": 3, "space": 3, "other": 2}

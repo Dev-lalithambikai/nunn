@@ -1,0 +1,3 @@
+Error on line 2: char_kind(): this needs one character, not text of length 2
+    2 | print(char_kind(word))
+  Hint: pick one out with text[i]

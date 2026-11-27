@@ -721,6 +721,7 @@ fn q(s: text) -> text {
     v = replace(v, "\"", "\\\"")
     v = replace(v, "\n", "\\n")
     v = replace(v, "\t", "\\t")
+    v = replace(v, "\r", "\\r")
     return "\"" + v + "\""
 }
 

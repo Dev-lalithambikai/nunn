@@ -1,6 +1,7 @@
 //! Turns source text into tokens. Follows docs/grammar.md, section 1.
 
 use crate::error::{GanitError, Result};
+use crate::wordchars::char_kind;
 
 pub const KEYWORDS: &[&str] = &[
     "let", "var", "fn", "task", "record", "import", "return", "if", "else", "while", "for", "in",
@@ -84,36 +85,15 @@ pub fn py_float(f: f64) -> String {
     }
 }
 
-/// Combining marks, which scripts like Devanagari and Tamil need inside names
-/// (vowel signs, virama). Approximated by block, since std has no category table.
-pub fn is_mark(c: char) -> bool {
-    let u = c as u32;
-    matches!(u,
-        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F
-        | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
-        || (matches!(u, 0x0900..=0x0DFF) && !c.is_alphanumeric() && !matches!(u, 0x0964 | 0x0965 | 0x0970)
-            && is_indic_mark(u))
-}
-
-fn is_indic_mark(u: u32) -> bool {
-    // Within each 128-character Indic block, marks sit at these offsets.
-    let off = (u - 0x0900) % 0x80;
-    matches!(off, 0x00..=0x03 | 0x3A..=0x3C | 0x3E..=0x4F | 0x51..=0x57 | 0x62..=0x63 | 0x7E..=0x7F)
-}
-
+/// Names start with a letter (char_kind, shared with tokens() and the char_kind()
+/// built-in), _ or π τ ∞, and go on with letters, numbers (but not ² ³, which are
+/// powers) and combining marks, which scripts like Devanagari and Tamil need.
 fn is_name_start(c: char) -> bool {
-    (c.is_alphabetic() && !is_mark(c) && !is_other_alpha_mark(c)) || c == '_' || "πτ∞".contains(c)
+    c == '_' || "πτ∞".contains(c) || char_kind(c) == "letter"
 }
 
 fn is_name_char(c: char) -> bool {
-    (c.is_alphanumeric() || c == '_' || is_mark(c)) && c != '²' && c != '³'
-}
-
-/// Rust counts some marks (Indic vowel signs) as alphabetic; Python does not
-/// let a name start with one, so neither do we.
-fn is_other_alpha_mark(c: char) -> bool {
-    let u = c as u32;
-    matches!(u, 0x0900..=0x0DFF) && is_indic_mark(u)
+    c == '_' || (matches!(char_kind(c), "letter" | "number" | "mark") && c != '²' && c != '³')
 }
 
 pub fn lex(src: &str) -> Result<Vec<Tok>> {
@@ -178,6 +158,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
                     buf.push(match chars[j + 1] {
                         'n' => '\n',
                         't' => '\t',
+                        'r' => '\r',
                         other => other,
                     });
                     j += 2;

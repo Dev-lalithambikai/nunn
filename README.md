@@ -51,6 +51,7 @@ python3 tests/check_guide.py                     # every example in docs/guide.m
 compiler/target/release/ganitc ir examples/hello.gn --ssa   # the IR in SSA form
 python3 tests/compare_opt.py --native            # random constant-and-branch programs: optimised = not = interpreted
 python3 tests/compare_selfhost.py --native       # the Ganit lexer and parser written in Ganit = the Rust ones, on every program
+python3 tests/compare_chars.py                   # char_kind() and names: same Unicode rules everywhere
 ```
 
 New to Ganit? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every

@@ -34,6 +34,7 @@ jobs:
       - run: python3 tests/check_guide.py
       - run: python3 tests/compare_opt.py --native
       - run: python3 tests/compare_selfhost.py --native && python3 tests/compare_selfhost.py
+      - run: python3 tests/compare_chars.py
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
     runs-on: ubuntu-latest
@@ -52,6 +53,7 @@ jobs:
       - run: GANIT_TARGET=i686 python3 tests/compare_closures.py --native
       - run: GANIT_TARGET=i686 python3 tests/compare_opt.py --native
       - run: GANIT_TARGET=i686 python3 tests/compare_selfhost.py --native
+      - run: GANIT_TARGET=i686 python3 tests/compare_chars.py
   armv7:
     runs-on: ubuntu-latest
     timeout-minutes: 60

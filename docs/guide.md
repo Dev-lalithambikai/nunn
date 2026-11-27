@@ -227,6 +227,18 @@ audio 0.25 s, 16000 Hz, mono 0.25 s
 image 6×4 RGB image 6×4 gray
 ```
 
+Text is indexed by character, and `char_kind` says what kind of character one is, by
+Unicode: letter, number, mark (like the vowel sign in "ि"), space or other.
+
+```ganit
+let word = "गणित 1"
+print(word[1], char_kind(word[1]), char_kind(word[2]), char_kind(word[5]), char_kind("+"))
+```
+
+```output
+ण letter mark number other
+```
+
 ## 11. Searching by meaning
 
 A store keeps text, images, sound or vectors and finds the closest ones.

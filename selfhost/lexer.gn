@@ -5,9 +5,9 @@
 // follows docs/grammar.md section 1): tests/compare_selfhost.py checks both on every
 // program in the repository.
 //
-// One known difference: Ganit has no Unicode tables yet, so any character outside
-// ASCII that is not a Ganit symbol counts as part of a name here; the Rust lexer
-// accepts only letters, digits and combining marks there.
+// Outside ASCII, names follow char_kind(), the built-in that gives each character's
+// Unicode kind, exactly as the Rust lexer does: a name starts with a letter, _ or
+// π τ ∞, and goes on with letters, numbers (not ² ³) and combining marks.
 
 record Token {
     kind: text           // Int, Float, Str, Id, Kw, Op, Eof, or Error (value = the message)
@@ -26,8 +26,6 @@ let SYMBOLS = ["->", "..", "==", "!=", "<=", ">=", "**", "+", "-", "*", "/", "%"
 let DIGITS = "0123456789"
 let LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 let ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\t\n"
-// characters outside ASCII that are never part of a name
-let NOT_NAME = "²³·√∑≤≥≠×÷"
 
 fn alias(s: text) -> text {
     let from = ["≤", "≥", "≠", "×", "÷", "**"]
@@ -42,11 +40,15 @@ fn alias(s: text) -> text {
 
 fn name_start(c: text) -> bool {
     if has(LETTERS, c) or c == "_" { return true }
-    return not has(ASCII, c) and not has(NOT_NAME, c)
+    if has(ASCII, c) { return false }
+    return c == "π" or c == "τ" or c == "∞" or char_kind(c) == "letter"
 }
 
 fn name_char(c: text) -> bool {
-    return name_start(c) or has(DIGITS, c)
+    if has(LETTERS, c) or has(DIGITS, c) or c == "_" { return true }
+    if has(ASCII, c) or c == "²" or c == "³" { return false }
+    let k = char_kind(c)
+    return k == "letter" or k == "number" or k == "mark"
 }
 
 fn starts_with(src: text, i: int, s: text) -> bool {
@@ -72,8 +74,7 @@ fn lex(src: text) -> list {
             i = i + 1
             continue
         }
-        // (no carriage returns: reading a file already turns line ends into \n)
-        if c == " " or c == "\t" {
+        if c == " " or c == "\t" or c == "\r" {
             i = i + 1
             continue
         }
@@ -120,6 +121,8 @@ fn lex(src: text) -> list {
                         buf = buf + "\n"
                     } else if e == "t" {
                         buf = buf + "\t"
+                    } else if e == "r" {
+                        buf = buf + "\r"
                     } else {
                         buf = buf + e
                     }
@@ -179,5 +182,6 @@ fn show(t: Token) -> text {
     var v = replace(t.value, "\\", "\\\\")
     v = replace(v, "\n", "\\n")
     v = replace(v, "\t", "\\t")
+    v = replace(v, "\r", "\\r")
     return text(t.line) + mark + " " + t.kind + " " + v
 }
