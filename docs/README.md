@@ -133,3 +133,9 @@ Key decisions so far:
     function made in each loop pass, recursion, three levels deep). The checker no longer
     re-checks a returned nested function's body where its variables are out of sight (it
     used to report "'n' has not been declared" for a working counter).
+25. Open proposals for the founder (27 Nov 2026), not implemented because they change the
+    language: (a) default values for function parameters, `fn greet(who: text, times: int = 1)`,
+    evaluated at each call like record field defaults (writing docs/guide.md showed the gap);
+    (b) the whole-number division operator from decision 17; (c) whether a task called from
+    inside another task should count against both budgets (it does today, as in the
+    interpreter's nested regions).
