@@ -3,6 +3,8 @@
 #    ARM64 programs (compiler/src/arm64.rs); every comparison with the interpreter must hold.
 #  - i686: 32-bit x86 programs (compiler/src/i386.rs), built with --target i686 and run
 #    on a 64-bit x86 machine, compared with the interpreter.
+#  - armv7: 32-bit ARM programs (compiler/src/armv7.rs), built with --target armv7 and run
+#    under qemu-arm, compared with the interpreter.
 name: native
 on:
   push:
@@ -43,3 +45,18 @@ jobs:
       - run: GANIT_TARGET=i686 python3 tests/compare_tasks.py
       - run: GANIT_TARGET=i686 python3 tests/compare_stores.py
       - run: GANIT_TARGET=i686 python3 tests/compare_closures.py
+  armv7:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+      - run: rustup target add armv7-unknown-linux-gnueabihf
+      - run: python3 -m pip install --quiet numpy
+      - run: cd compiler && cargo build --release && cargo build --release --lib --target armv7-unknown-linux-gnueabihf
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_native.py
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_planner.py
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_tensors.py
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_tasks.py
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_stores.py
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_closures.py

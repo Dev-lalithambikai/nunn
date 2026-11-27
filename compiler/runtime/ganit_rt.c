@@ -2,7 +2,7 @@
  *
  * Printing and errors follow the interpreter exactly (interpreter/ganit.py), so a
  * native program prints what `ganitc run` and the interpreter print. The code
- * generators (compiler/src/x86.rs, arm64.rs) call these functions; everything else is plain
+ * generators (compiler/src/x86.rs, arm64.rs, i386.rs, armv7.rs) call these functions; everything else is plain
  * machine code. Whole numbers are 64-bit (long long) on every machine, 32-bit ones
  * included, to match the generated code and capi.rs. Kept in C with no libraries beyond libc and libm, so it builds
  * anywhere a C compiler does.
@@ -108,6 +108,10 @@ long long gn_div64(long long a, long long b, long long line, long long *rem) {
     *rem = a % b;
     return a / b;
 }
+
+/* Conversions for machines without one instruction for them (compiler/src/armv7.rs). */
+double gn_i64_to_f64(long long v) { return (double)v; }
+long long gn_f64_to_i64(double v) { return (long long)v; }
 
 int main(void) {
     gn_f0();

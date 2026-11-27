@@ -228,6 +228,19 @@ pub(crate) fn intern(strings: &mut Vec<String>, s: &str) -> String {
 /// The data every native program carries, the same on every machine: globals, function
 /// signatures, record types, the source lines (for error messages) and the strings.
 pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Module, referenced: &[usize], src: &str, ptr: &str) {
+    data_section_for(out, strings, m, referenced, src, ptr, false)
+}
+
+/// The data section for 32-bit ARM (EABI), where a 64-bit number inside a structure is
+/// 8-byte aligned (on 32-bit x86 it is 4-byte aligned).
+pub(crate) fn data_section_eabi(out: &mut String, strings: &mut Vec<String>, m: &Module, referenced: &[usize], src: &str) {
+    data_section_for(out, strings, m, referenced, src, ".long", true)
+}
+
+fn data_section_for(out: &mut String, strings: &mut Vec<String>, m: &Module, referenced: &[usize], src: &str, ptr: &str,
+                    eabi: bool) {
+    // the padding EABI wants before a 64-bit field that follows an address
+    let pad = if eabi { "\n    .p2align 3" } else { "" };
     // `ptr` is the directive for an address: .quad on 64-bit machines, .long on 32-bit
     // data: globals and their "has a value" flags, record types, strings, the source
     out.push_str("\n    .data\n    .p2align 3\n");
@@ -256,17 +269,17 @@ pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Modu
             None => "0".to_string(),
         }).collect();
         let list = |v: Vec<String>| if v.is_empty() { "0".to_string() } else { v.join(", ") };
-        let _ = writeln!(out, "gn_ptypes{}: .quad {}", i, list(types));
+        let _ = writeln!(out, "    .p2align 3\ngn_ptypes{}: .quad {}", i, list(types));
         let _ = writeln!(out, "gn_pnames{}: {} {}", i, ptr, list(names));
         let _ = writeln!(out, "gn_pdecls{}: {} {}", i, ptr, list(decls));
-        let _ = writeln!(out, "gn_sig{}: {p} {}\n    .quad {}\n    {p} gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}\n    .quad {}", i, nm,
-                         f.params.len(), i, i, i, i, f.captures, p = ptr);
+        let _ = writeln!(out, "    .p2align 3\ngn_sig{}: {p} {}{pad}\n    .quad {}\n    {p} gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}{pad}\n    .quad {}", i, nm,
+                         f.params.len(), i, i, i, i, f.captures, p = ptr, pad = pad);
     }
     let names: Vec<String> = m.funcs.iter().map(|f| intern(strings, &f.name)).collect();
     let _ = writeln!(out, "gn_fn_names: {} {}", ptr, names.join(", "));
-    let _ = writeln!(out, "gn_fn_tasks: .quad {}",
+    let _ = writeln!(out, "    .p2align 3\ngn_fn_tasks: .quad {}",
                      m.funcs.iter().map(|f| (f.task as i64).to_string()).collect::<Vec<_>>().join(", "));
-    out.push_str("    .globl gn_fn_sigs\ngn_fn_sigs:\n");
+    out.push_str("    .p2align 3\n    .globl gn_fn_sigs\ngn_fn_sigs:\n");
     for i in 0..m.funcs.len() {
         if referenced.contains(&i) {
             let _ = writeln!(out, "    {} gn_sig{}", ptr, i);
@@ -289,7 +302,7 @@ pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Modu
     for i in 0..lines.len() {
         let _ = writeln!(out, "    {} gn_line{}", ptr, i);
     }
-    let _ = writeln!(out, "    .globl gn_src_count\ngn_src_count: .quad {}", lines.len());
+    let _ = writeln!(out, "    .p2align 3\n    .globl gn_src_count\ngn_src_count: .quad {}", lines.len());
     // each imported module's name and lines, for its mistakes
     for (i, f) in m.funcs.iter().enumerate() {
         let Some((name, text)) = &f.file else { continue };
@@ -305,7 +318,7 @@ pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Modu
             let _ = writeln!(out, "    {} gn_m{}_line{}", ptr, i, j);
         }
         let nm = intern(strings, name);
-        let _ = writeln!(out, "gn_file{}: {p} {}, gn_m{}_lines\n    .quad {}", i, nm, i, mlines.len(), p = ptr);
+        let _ = writeln!(out, "    .p2align 3\ngn_file{}: {p} {}, gn_m{}_lines\n    .quad {}", i, nm, i, mlines.len(), p = ptr);
     }
     for i in 0..strings.len() {
         let s = escape(&strings[i]);

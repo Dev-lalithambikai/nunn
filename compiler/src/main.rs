@@ -4,7 +4,7 @@
 //!   ganitc parse program.gn   check the syntax only
 //!   ganitc ir program.gn      print the program as Ganit IR
 //!   ganitc run program.gn     check, compile to IR and run it
-//!   ganitc build program.gn [-o out] [--target x86-64|arm64|i686]
+//!   ganitc build program.gn [-o out] [--target x86-64|arm64|i686|armv7]
 //!                             compile to a native program (needs a C compiler: cc);
 //!                             the target is this machine's unless given
 //!   ganitc asm program.gn [--target ...]   print the assembly
@@ -22,6 +22,7 @@ mod vm;
 mod x86;
 mod arm64;
 mod i386;
+mod armv7;
 mod lexer;
 mod parser;
 mod similar;
@@ -49,7 +50,7 @@ fn main() -> ExitCode {
             ("--target", Some(v)) if args[1] == "build" || args[1] == "asm" => match Target::named(&v) {
                 Some(t) => target = t,
                 None => {
-                    eprintln!("Error: unknown target '{}' (known: x86-64, arm64, i686)", v);
+                    eprintln!("Error: unknown target '{}' (known: x86-64, arm64, i686, armv7)", v);
                     return ExitCode::from(2);
                 }
             },
@@ -61,7 +62,7 @@ fn main() -> ExitCode {
     if bad || args.len() != 3
         || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens"].contains(&args[1].as_str())
     {
-        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64|i686]\n       ganitc asm <program.gn> [--target x86-64|arm64|i686]");
+        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64|i686|armv7]\n       ganitc asm <program.gn> [--target x86-64|arm64|i686|armv7]");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -96,6 +97,7 @@ fn main() -> ExitCode {
                 Target::X86_64 => x86::generate(&module, &src, &abs.to_string_lossy())?,
                 Target::Arm64 => arm64::generate(&module, &src, &abs.to_string_lossy())?,
                 Target::I686 => i386::generate(&module, &src, &abs.to_string_lossy())?,
+                Target::Armv7 => armv7::generate(&module, &src, &abs.to_string_lossy())?,
             };
             if args[1] == "asm" {
                 print!("{}", asm);
@@ -147,6 +149,8 @@ enum Target {
     Arm64,
     /// 32-bit x86 (Pentium 4 or later: SSE2)
     I686,
+    /// 32-bit ARM (ARMv7-A with VFP, Linux armhf)
+    Armv7,
 }
 
 impl Target {
@@ -155,6 +159,8 @@ impl Target {
             Target::Arm64
         } else if cfg!(target_arch = "x86") {
             Target::I686
+        } else if cfg!(target_arch = "arm") {
+            Target::Armv7
         } else {
             Target::X86_64
         }
@@ -165,6 +171,7 @@ impl Target {
             "x86-64" | "x86_64" | "amd64" => Some(Target::X86_64),
             "arm64" | "aarch64" => Some(Target::Arm64),
             "i686" | "i386" | "x86" | "x86-32" => Some(Target::I686),
+            "armv7" | "arm" | "armhf" | "armv7l" | "arm32" => Some(Target::Armv7),
             _ => None,
         }
     }
@@ -175,6 +182,7 @@ impl Target {
             Target::X86_64 => "x86_64-unknown-linux-gnu",
             Target::Arm64 => "aarch64-unknown-linux-gnu",
             Target::I686 => "i686-unknown-linux-gnu",
+            Target::Armv7 => "armv7-unknown-linux-gnueabihf",
         }
     }
 
@@ -184,6 +192,7 @@ impl Target {
             Target::X86_64 => "x86_64-linux-gnu-gcc",
             Target::Arm64 => "aarch64-linux-gnu-gcc",
             Target::I686 => if cfg!(target_arch = "x86_64") { "cc" } else { "i686-linux-gnu-gcc" },
+            Target::Armv7 => "arm-linux-gnueabihf-gcc",
         }
     }
 
