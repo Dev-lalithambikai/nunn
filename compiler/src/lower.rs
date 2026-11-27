@@ -105,6 +105,9 @@ struct Lowerer {
     tasks: bool,
     /// function number -> the task's contracts
     task_contracts: HashMap<usize, Vec<Contract>>,
+    /// names each function being lowered declares (outermost first): a nested function
+    /// that uses one before it is declared is left to the interpreter
+    fn_decls: Vec<HashSet<String>>,
 }
 
 enum Member {
@@ -149,6 +152,35 @@ fn celled_names(body: &[Stmt], all: bool) -> HashSet<String> {
         }
     }
     walk(body, all, &mut out);
+    out
+}
+
+/// The names a function body declares anywhere (let/var, fn, loop variables), not
+/// looking inside nested functions, plus its parameters.
+fn declared_names(body: &[Stmt], params: &[Param]) -> HashSet<String> {
+    fn walk(body: &[Stmt], out: &mut HashSet<String>) {
+        for st in body {
+            match st {
+                Stmt::Decl { name, .. } | Stmt::Fn { name, .. } | Stmt::Task { name, .. } => {
+                    out.insert(name.clone());
+                }
+                Stmt::If { then, other, .. } => {
+                    walk(then, out);
+                    if let Some(o) = other {
+                        walk(o, out);
+                    }
+                }
+                Stmt::While { body, .. } => walk(body, out),
+                Stmt::For { var, body, .. } => {
+                    out.insert(var.clone());
+                    walk(body, out)
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
+    walk(body, &mut out);
     out
 }
 
@@ -304,6 +336,7 @@ impl Lowerer {
             b: Builder::new("main", None, IrTy::Val, true),
             tasks: forced.contains(TASKS_KEY),
             task_contracts: HashMap::new(),
+            fn_decls: vec![],
         }
     }
 
@@ -375,6 +408,7 @@ impl Lowerer {
         // the top level
         self.b = Builder::new("main", None, IrTy::Val, true);
         self.b.celled = celled_names(prog, false);
+        self.fn_decls = vec![declared_names(prog, &[])];
         self.block(prog)?;
         self.b.term(Term::Ret(None));
         self.finish_func(init, vec![], &file);
@@ -387,6 +421,7 @@ impl Lowerer {
                 self.task_enter(&sig.name, &contracts)?;
             }
             self.b.celled = celled_names(&body, true);
+            self.fn_decls = vec![declared_names(&body, &[])];
             for ((p, decl, t), reg) in sig.params.iter().zip(&regs) {
                 let key = format!("{}:{}:param:{}", self.ns.id, sig.name, p);
                 self.bind(p, *reg, *t, decl.clone(), key);
@@ -437,7 +472,7 @@ impl Lowerer {
             None => IrTy::Val,
         };
         // its own name first, so its body can call it
-        let own = self.new_slot(name, IrTy::Val, None, line);
+        let own_slot = self.new_slot(name, IrTy::Val, None, line);
         let used = names_used(body);
         let mut caps: Vec<(String, Reg, Slot)> = vec![];
         for scope in self.b.scopes.iter().rev() {
@@ -450,12 +485,23 @@ impl Lowerer {
             }
         }
         caps.sort_by(|a, b| a.0.cmp(&b.0));
+        // a name declared further on in an enclosing function is not visible yet here, but
+        // the interpreter's live environment would show it to later calls
+        let own = declared_names(body, params); // its own names (loop variables, locals)
+        for n in &used {
+            if !caps.iter().any(|(c, _, _)| c == n) && !own.contains(n)
+                && self.fn_decls.iter().any(|d| d.contains(n)) && n != name
+            {
+                return unsupported("a nested function that uses a variable declared after it", line);
+            }
+        }
         let id = self.funcs.len();
         self.funcs.push(None);
         self.sigs.push(Some(FnSig { name: name.to_string(), params: ps.clone(), ret: ret.clone(), ret_ty }));
         let file = self.ns.file.clone();
         let outer = std::mem::replace(&mut self.b, Builder::new(name, ret.clone(), ret_ty, false));
         self.b.celled = celled_names(body, true);
+        self.fn_decls.push(declared_names(body, params));
         let mut regs = vec![];
         for (n, _, slot) in &caps {
             let r = self.b.reg(IrTy::Val);
@@ -488,10 +534,11 @@ impl Lowerer {
                 .chain(ps.iter().map(|(p, d, _)| (p.clone(), d.clone()))).collect();
         }
         self.b = outer;
+        self.fn_decls.pop();
         r?;
         let cells: Vec<Reg> = caps.iter().map(|(_, c, _)| *c).collect();
         let (v, _) = self.konst(IrTy::Val, |d| Inst::Closure(d, id, cells));
-        self.write(&own, v);
+        self.write(&own_slot, v);
         Ok(())
     }
 

@@ -43,6 +43,7 @@ python3 tests/compare_native.py                  # native programs print what in
 python3 tests/compare_tensors.py                 # random tensor programs: compiled = interpreted
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 python3 tests/compare_stores.py                  # random vector-store programs: same results
+python3 tests/compare_closures.py                # random programs with nested functions: same results
 ```
 
 ## A taste of Ganit
