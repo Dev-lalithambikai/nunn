@@ -13,7 +13,7 @@ quantum machines.
 | --- | --- |
 | `interpreter/` | Ganit v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Ganit compiler) |
 | `examples/` | Ganit programs (`.gn`) |
-| `aios/` | AIOS components: the hardware planner, in Python and in Ganit (`planner.gn`, `aios.gn`) |
+| `aios/` | AIOS components: the hardware planner, in Python and in Ganit (`planner.gn`, `aios.gn`), and power modes in Ganit (`power.gn`, `aios-power.gn`) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
 | `tests/` | Test suite: example programs and expected output |
@@ -29,6 +29,7 @@ python3 interpreter/ganit.py                     # interactive mode
 python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
 python3 interpreter/ganit.py aios/aios.gn        # the same planner, written in Ganit
 compiler/target/release/ganitc build aios/aios.gn -o aios-plan && ./aios-plan   # ...as a native program
+python3 interpreter/ganit.py aios/aios-power.gn  # what the power mode would set on this machine (as shell commands)
 python3 tests/compare_planner.py                 # Ganit and Python planners agree on 400 machines
 python3 tests/run_tests.py                       # run the test suite
 cd compiler && cargo build --release && cd ..    # build the Rust compiler front end

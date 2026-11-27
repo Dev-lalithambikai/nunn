@@ -174,3 +174,12 @@ Key decisions so far:
     vector extension yet. RISC-V has no overflow flag, so `+`, `-` and `*` check overflow by
     comparing results, which costs two or three extra instructions. CI runs every comparison
     under qemu-riscv64.
+30. AIOS acts on power modes (27 Nov 2026): aios/power.gn maps eco / balanced / max to the
+    cpufreq governor, the energy-performance preference (intel_pstate, amd-pstate), an eco
+    frequency cap (70% of the eco cores' fastest clock, only where there is no preference to
+    ask for) and the cores for AI work (`taskset -c`): the slowest cluster of a big.LITTLE or
+    hybrid CPU in eco mode, half the cores on a uniform CPU, all of them otherwise. Decision:
+    Ganit cannot write to /sys or set CPU affinity itself yet (no system calls), so
+    aios-power.gn prints shell commands and aios-power.service runs them as root; the mode
+    comes from /etc/aios/power-mode. The mode of a running task (power_mode()) is not yet
+    passed to the OS while it runs; that needs a small AIOS daemon.
