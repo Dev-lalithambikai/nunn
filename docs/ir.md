@@ -120,8 +120,11 @@ since the start of the block.
   interpreter's environments are; the nested function takes the cells as hidden first
   parameters, and `closure #n(cells)` makes it a value. A variable declared in a loop
   gets a new cell each pass.
-- Not yet compiled (the compiler says so and points to the interpreter): records and
-  imports inside blocks, tasks inside blocks, a task used as a value. Every program in
+- Records and imports work inside functions and blocks too (a record's field defaults
+  may only use top-level names there).
+- Not yet compiled (the compiler says so and points to the interpreter): tasks inside
+  blocks, a task used as a value, a nested function that uses a variable declared after
+  it. Every program in
   examples/ and tests/cases/ compiles.
 
 ## Native code (x86-64), v0.2

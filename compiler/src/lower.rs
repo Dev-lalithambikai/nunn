@@ -39,6 +39,8 @@ enum Place {
     Global(usize),
     /// a variable a nested function uses: the register holds a shared cell
     Cell(Reg),
+    /// a record type declared inside a block (record #n)
+    Record(usize),
 }
 
 #[derive(Clone)]
@@ -161,7 +163,7 @@ fn declared_names(body: &[Stmt], params: &[Param]) -> HashSet<String> {
     fn walk(body: &[Stmt], out: &mut HashSet<String>) {
         for st in body {
             match st {
-                Stmt::Decl { name, .. } | Stmt::Fn { name, .. } | Stmt::Task { name, .. } => {
+                Stmt::Decl { name, .. } | Stmt::Fn { name, .. } | Stmt::Task { name, .. } | Stmt::Record { name, .. } => {
                     out.insert(name.clone());
                 }
                 Stmt::If { then, other, .. } => {
@@ -542,6 +544,50 @@ impl Lowerer {
         Ok(())
     }
 
+    /// record inside a block or function: a record type known from here to the end of
+    /// the block. Field defaults may only use names from the top level.
+    fn local_record(&mut self, line: usize, name: &str, fields: &[Field]) -> LResult<()> {
+        let locals: HashSet<String> = self.b.scopes.iter().flat_map(|s| s.keys().cloned()).collect();
+        for f in fields {
+            if let Some(d) = &f.default {
+                let used = names_used(&[Stmt::Expr { line, expr: d.clone() }]);
+                if used.iter().any(|n| locals.contains(n) || self.fn_decls.iter().any(|ds| ds.contains(n))) {
+                    return unsupported("a record whose defaults use local variables", line);
+                }
+            }
+        }
+        let file = self.ns.file.clone();
+        let mut fs = vec![];
+        for f in fields {
+            let d = match &f.default {
+                Some(d) => {
+                    let id = self.funcs.len();
+                    self.funcs.push(None);
+                    self.sigs.push(None);
+                    let outer = std::mem::replace(&mut self.b, Builder::new(&format!("{}.{}", name, f.name), None,
+                                                                            IrTy::Val, false));
+                    let r = self.expr(d);
+                    if let Ok((r, t)) = r {
+                        let v = self.boxed(r, t, 0);
+                        self.b.term(Term::Ret(Some(v)));
+                        self.finish_func(id, vec![], &file);
+                    }
+                    self.b = outer;
+                    r?;
+                    Some(id)
+                }
+                None => None,
+            };
+            fs.push((f.name.clone(), f.ty.clone(), d));
+        }
+        let rid = self.records.len();
+        self.records.push(RecordType { name: name.to_string(), fields: fs });
+        let key = format!("{}:{}:{}:record:{}", self.ns.id, self.b.name, line, name);
+        self.b.scopes.last_mut().unwrap().insert(name.to_string(),
+            Slot { place: Place::Record(rid), ty: IrTy::Val, declared: None, key });
+        Ok(())
+    }
+
     fn finish_func(&mut self, id: usize, params: Vec<Reg>, file: &Option<(String, String)>) {
         let b = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false));
         let mut f = b.finish(params);
@@ -551,9 +597,6 @@ impl Lowerer {
 
     /// import lib.geometry as geo: lowers the module once and runs its top level here.
     fn import(&mut self, line: usize, path: &str, alias: &str) -> LResult<()> {
-        if !(self.b.is_main && self.b.scopes.len() == 1) {
-            return unsupported("an import inside a block", line);
-        }
         let rel: std::path::PathBuf = path.split('.').collect::<std::path::PathBuf>().with_extension("gn");
         let full = self.root.join(&rel);
         let key = std::fs::canonicalize(&full).unwrap_or(full.clone());
@@ -571,8 +614,10 @@ impl Lowerer {
                 let id = self.modules.len();
                 let outer = std::mem::replace(&mut self.ns, Ns { id, file: Some((file, src)), ..Default::default() });
                 let outer_b = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false));
+                let outer_decls = std::mem::take(&mut self.fn_decls);
                 let r = self.lower_file(&prog, init);
                 self.b = outer_b;
+                self.fn_decls = outer_decls;
                 let done = std::mem::replace(&mut self.ns, outer);
                 r?;
                 self.modules.push(done);
@@ -669,6 +714,7 @@ impl Lowerer {
                 self.b.emit(Inst::CellGet(r, c));
                 r
             }
+            Place::Record(_) => self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)).0, // refused before
             Place::Global(g) => {
                 let r = self.b.reg(slot.ty);
                 self.b.emit(Inst::GlobalGet(r, g, line));
@@ -682,6 +728,7 @@ impl Lowerer {
             Place::Local(r) => self.b.emit(Inst::Copy(r, value)),
             Place::Global(g) => self.b.emit(Inst::GlobalSet(g, value)),
             Place::Cell(c) => self.b.emit(Inst::CellSet(c, value)),
+            Place::Record(_) => {}
         }
     }
 
@@ -859,9 +906,9 @@ impl Lowerer {
                     return unsupported("a task inside a block or another function", *line);
                 }
             }
-            Stmt::Record { line, .. } => {
+            Stmt::Record { line, name, fields } => {
                 if !(self.b.is_main && self.b.scopes.len() == 1) {
-                    return unsupported("a record inside a block or function", *line);
+                    self.local_record(*line, name, fields)?;
                 }
             }
             Stmt::Import { line, path, alias } => self.import(*line, path, alias)?,
@@ -1150,6 +1197,9 @@ impl Lowerer {
             Expr::None(_) => self.konst(IrTy::Val, |r| Inst::ConstV(r, Value::None)),
             Expr::Name(line, n) => {
                 if let Some(slot) = self.find(n) {
+                    if let Place::Record(_) = slot.place {
+                        return unsupported("a record type used as a value", *line);
+                    }
                     let r = self.read(&slot, *line);
                     return Ok((r, slot.ty));
                 }
@@ -1378,6 +1428,9 @@ impl Lowerer {
             }
         }
         if let Expr::Name(_, n) = f {
+            if let Some(Slot { place: Place::Record(rid), .. }) = self.find(n) {
+                return self.construct(line, rid, args, named);
+            }
             let shadowed = self.find(n).is_some();
             if !shadowed {
                 if let Some(&fi) = self.ns.fn_index.get(n) {
