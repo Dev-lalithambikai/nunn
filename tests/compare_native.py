@@ -19,8 +19,7 @@ GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
 sys.path.insert(0, str(ROOT / "tests"))
 from compare_checker import interpret_full, variants  # noqa: E402
 
-TARGET = os.environ.get("GANIT_TARGET")
-EXEC = os.environ.get("GANIT_EXEC", "").split()
+from native_target import TARGET, EXEC  # noqa: E402
 MACHINE = TARGET or ("ARM64" if platform.machine().lower() in ("aarch64", "arm64") else "x86-64")
 
 def native(path, exe):

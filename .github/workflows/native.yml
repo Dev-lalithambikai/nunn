@@ -38,3 +38,8 @@ jobs:
       - run: python3 -m pip install --quiet numpy
       - run: cd compiler && cargo build --release && cargo build --release --lib --target i686-unknown-linux-gnu
       - run: GANIT_TARGET=i686 python3 tests/compare_native.py
+      - run: GANIT_TARGET=i686 python3 tests/compare_planner.py
+      - run: GANIT_TARGET=i686 python3 tests/compare_tensors.py
+      - run: GANIT_TARGET=i686 python3 tests/compare_tasks.py
+      - run: GANIT_TARGET=i686 python3 tests/compare_stores.py
+      - run: GANIT_TARGET=i686 python3 tests/compare_closures.py

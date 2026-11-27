@@ -11,6 +11,8 @@ import os, pathlib, random, subprocess, sys, tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "aios"))
 import aios_planner as py  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from native_target import BUILD, EXEC  # noqa: E402
 
 GANIT = ROOT / "interpreter" / "ganit.py"
 GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
@@ -83,9 +85,9 @@ def main():
         if GANITC.exists():
             runs.append(("ganitc run", [str(GANITC), "run", str(probe)]))
             exe = pathlib.Path(tempfile.mkdtemp()) / "plans"
-            b = subprocess.run([str(GANITC), "build", str(probe), "-o", str(exe)], capture_output=True, text=True)
+            b = subprocess.run([str(GANITC), "build", str(probe), "-o", str(exe)] + BUILD, capture_output=True, text=True)
             if b.returncode == 0:
-                runs.append(("native", [str(exe)]))
+                runs.append(("native", EXEC + [str(exe)]))
             else:
                 print("native build failed:", b.stderr)
                 failed += 1

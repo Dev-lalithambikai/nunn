@@ -8,6 +8,8 @@ compares the output exactly. Programs the checker stops are left to compare_chec
     python3 tests/compare_tensors.py [seed] [count] [--native]
 """
 import os, pathlib, random, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from native_target import BUILD, EXEC  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 S = tempfile.mkdtemp()
@@ -82,9 +84,9 @@ for i in range(N):
     if subprocess.run(["compiler/target/release/ganitc", "check", path], capture_output=True).returncode:
         continue   # stopped before running: compare_checker's business
     if NATIVE:
-        bb = subprocess.run(["compiler/target/release/ganitc", "build", path, "-o", os.path.join(S, "ftx")],
+        bb = subprocess.run(["compiler/target/release/ganitc", "build", path, "-o", os.path.join(S, "ftx")] + BUILD,
                             capture_output=True, text=True)
-        b = bb if bb.returncode else subprocess.run([os.path.join(S, "ftx")], capture_output=True, text=True)
+        b = bb if bb.returncode else subprocess.run(EXEC + [os.path.join(S, "ftx")], capture_output=True, text=True)
     else:
         b = subprocess.run(["compiler/target/release/ganitc", "run", path], capture_output=True, text=True)
     compared += 1

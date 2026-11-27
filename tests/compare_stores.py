@@ -8,6 +8,8 @@ adds more, and searches in every mode with filters, printing ids and scores.
     python3 tests/compare_stores.py [seed] [count] [--native]
 """
 import os, pathlib, random, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from native_target import BUILD, EXEC  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
@@ -66,9 +68,9 @@ for i in range(N):
     if subprocess.run(["compiler/target/release/ganitc", "check", path], capture_output=True).returncode:
         continue
     if NATIVE:
-        bb = subprocess.run(["compiler/target/release/ganitc", "build", path, "-o", os.path.join(S, "stx")],
+        bb = subprocess.run(["compiler/target/release/ganitc", "build", path, "-o", os.path.join(S, "stx")] + BUILD,
                             capture_output=True, text=True)
-        b = bb if bb.returncode else subprocess.run([os.path.join(S, "stx")], capture_output=True, text=True)
+        b = bb if bb.returncode else subprocess.run(EXEC + [os.path.join(S, "stx")], capture_output=True, text=True)
     else:
         b = subprocess.run(["compiler/target/release/ganitc", "run", path], capture_output=True, text=True)
     compared += 1
