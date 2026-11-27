@@ -22,7 +22,7 @@ use std::fmt::Write;
 
 /// What a lazy `val` register stands for.
 #[derive(Clone, Debug)]
-enum Origin {
+pub(crate) enum Origin {
     Text(String),
     None,
     /// a typed register that would be boxed
@@ -33,7 +33,7 @@ enum Origin {
     IntDiv(Reg, Reg, usize),
 }
 
-const MATH: [&str; 8] = ["sqrt", "sin", "cos", "tan", "exp", "log", "floor", "ceil"];
+pub(crate) const MATH: [&str; 8] = ["sqrt", "sin", "cos", "tan", "exp", "log", "floor", "ceil"];
 
 struct Gen<'a> {
     m: &'a Module,
@@ -51,7 +51,7 @@ struct Ctx {
     dims: usize,
 }
 
-fn unsupported(what: String) -> GanitError {
+pub(crate) fn unsupported(what: String) -> GanitError {
     GanitError::new(format!("the native code generator cannot build {} yet", what), 0)
         .hint("run the program with: ganitc run")
 }
@@ -78,7 +78,7 @@ const SAVED: [&str; 5] = ["%rbx", "%r12", "%r13", "%r14", "%r15"];
 
 /// Whole-number constants that need no register: every use reads them with an
 /// instruction that takes an immediate (mov, add, sub, imul, cmp).
-fn constants(f: &Func, live: &[bool], lazy: &HashMap<Reg, Origin>) -> HashMap<Reg, i64> {
+pub(crate) fn constants(f: &Func, live: &[bool], lazy: &HashMap<Reg, Origin>) -> HashMap<Reg, i64> {
     let mut defs: HashMap<Reg, usize> = HashMap::new();
     let mut value: HashMap<Reg, i64> = HashMap::new();
     let mut bad: HashSet<Reg> = f.params.iter().copied().collect();
@@ -114,7 +114,7 @@ fn constants(f: &Func, live: &[bool], lazy: &HashMap<Reg, Origin>) -> HashMap<Re
 }
 
 /// Comparisons used only by the branch that ends their block.
-fn fusable(f: &Func, live: &[bool]) -> HashSet<Reg> {
+pub(crate) fn fusable(f: &Func, live: &[bool]) -> HashSet<Reg> {
     let mut uses: HashMap<Reg, usize> = HashMap::new();
     for (b, block) in f.blocks.iter().enumerate() {
         if !live[b] {
@@ -146,7 +146,7 @@ fn fusable(f: &Func, live: &[bool]) -> HashSet<Reg> {
 /// Register allocation, simplest useful form: the whole-number and true/false IR
 /// registers used most (inside loops counting more) get a callee-saved machine
 /// register for the whole function; the rest stay in stack slots.
-fn allocate(f: &Func, live: &[bool], skip: &HashSet<Reg>) -> HashMap<Reg, String> {
+pub(crate) fn allocate(f: &Func, live: &[bool], skip: &HashSet<Reg>, saved: &[&str]) -> HashMap<Reg, String> {
     // loop depth of each block, from the jumps that go back
     let mut depth = vec![0u32; f.blocks.len()];
     for (b, block) in f.blocks.iter().enumerate() {
@@ -193,7 +193,7 @@ fn allocate(f: &Func, live: &[bool], skip: &HashSet<Reg>) -> HashMap<Reg, String
     }
     let mut ranked: Vec<(Reg, u64)> = weight.into_iter().filter(|(_, w)| *w > 1).collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    ranked.into_iter().take(SAVED.len()).enumerate().map(|(i, (r, _))| (r, SAVED[i].to_string())).collect()
+    ranked.into_iter().take(saved.len()).enumerate().map(|(i, (r, _))| (r, saved[i].to_string())).collect()
 }
 
 pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError> {
@@ -211,18 +211,35 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
     for &i in &referenced {
         g.boxed_entry(i, &m.funcs[i])?;
     }
+    data_section(&mut g.out, &mut g.strings, m, &referenced, src);
+    g.out.push_str("    .section .note.GNU-stack,\"\",@progbits\n");
+    Ok(g.out)
+}
+
+/// Interns a string constant; gives its label.
+pub(crate) fn intern(strings: &mut Vec<String>, s: &str) -> String {
+    if let Some(i) = strings.iter().position(|x| x == s) {
+        return format!("gn_str{}", i);
+    }
+    strings.push(s.to_string());
+    format!("gn_str{}", strings.len() - 1)
+}
+
+/// The data every native program carries, the same on every machine: globals, function
+/// signatures, record types, the source lines (for error messages) and the strings.
+pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Module, referenced: &[usize], src: &str) {
     // data: globals and their "has a value" flags, record types, strings, the source
-    g.out.push_str("\n    .data\n    .p2align 3\n");
+    out.push_str("\n    .data\n    .p2align 3\n");
     for i in 0..m.globals.len() {
-        let _ = writeln!(g.out, "gn_g{}: .quad 0\ngn_ginit{}: .quad 0", i, i);
+        let _ = writeln!(out, "gn_g{}: .quad 0\ngn_ginit{}: .quad 0", i, i);
     }
     for (i, f) in m.funcs.iter().enumerate() {
         if f.file.is_some() {
-            let _ = writeln!(g.out, "gn_imported{}: .quad 0", i);
+            let _ = writeln!(out, "gn_imported{}: .quad 0", i);
         }
     }
     // signatures of functions used as values: name, parameter count and types, entry
-    for &i in &referenced {
+    for &i in referenced {
         let f = &m.funcs[i];
         let code = |t: IrTy| match t {
             IrTy::Val => 0,
@@ -231,47 +248,47 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
             IrTy::Bool => 3,
         };
         let types: Vec<String> = f.params.iter().map(|p| code(f.regs[*p]).to_string()).collect();
-        let nm = g.string(&f.name);
-        let names: Vec<String> = f.param_decls.iter().map(|(p, _)| g.string(p)).collect();
+        let nm = intern(strings, &f.name);
+        let names: Vec<String> = f.param_decls.iter().map(|(p, _)| intern(strings, p)).collect();
         let decls: Vec<String> = f.param_decls.iter().map(|(_, d)| match d {
-            Some(t) => g.string(t),
+            Some(t) => intern(strings, t),
             None => "0".to_string(),
         }).collect();
         let list = |v: Vec<String>| if v.is_empty() { "0".to_string() } else { v.join(", ") };
-        let _ = writeln!(g.out, "gn_ptypes{}: .quad {}", i, list(types));
-        let _ = writeln!(g.out, "gn_pnames{}: .quad {}", i, list(names));
-        let _ = writeln!(g.out, "gn_pdecls{}: .quad {}", i, list(decls));
-        let _ = writeln!(g.out, "gn_sig{}: .quad {}, {}, gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}, {}", i, nm,
+        let _ = writeln!(out, "gn_ptypes{}: .quad {}", i, list(types));
+        let _ = writeln!(out, "gn_pnames{}: .quad {}", i, list(names));
+        let _ = writeln!(out, "gn_pdecls{}: .quad {}", i, list(decls));
+        let _ = writeln!(out, "gn_sig{}: .quad {}, {}, gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}, {}", i, nm,
                          f.params.len(), i, i, i, i, f.captures);
     }
-    let names: Vec<String> = m.funcs.iter().map(|f| g.string(&f.name)).collect();
-    let _ = writeln!(g.out, "gn_fn_names: .quad {}", names.join(", "));
-    let _ = writeln!(g.out, "gn_fn_tasks: .quad {}",
+    let names: Vec<String> = m.funcs.iter().map(|f| intern(strings, &f.name)).collect();
+    let _ = writeln!(out, "gn_fn_names: .quad {}", names.join(", "));
+    let _ = writeln!(out, "gn_fn_tasks: .quad {}",
                      m.funcs.iter().map(|f| (f.task as i64).to_string()).collect::<Vec<_>>().join(", "));
-    g.out.push_str("    .globl gn_fn_sigs\ngn_fn_sigs:\n");
+    out.push_str("    .globl gn_fn_sigs\ngn_fn_sigs:\n");
     for i in 0..m.funcs.len() {
         if referenced.contains(&i) {
-            let _ = writeln!(g.out, "    .quad gn_sig{}", i);
+            let _ = writeln!(out, "    .quad gn_sig{}", i);
         } else {
-            g.out.push_str("    .quad 0\n");
+            out.push_str("    .quad 0\n");
         }
     }
     for (i, rec) in m.records.iter().enumerate() {
-        let names: Vec<String> = rec.fields.iter().map(|(n, _, _)| g.string(n)).collect();
-        let types: Vec<String> = rec.fields.iter().map(|(_, t, _)| g.string(t)).collect();
+        let names: Vec<String> = rec.fields.iter().map(|(n, _, _)| intern(strings, n)).collect();
+        let types: Vec<String> = rec.fields.iter().map(|(_, t, _)| intern(strings, t)).collect();
         let join = |v: Vec<String>| if v.is_empty() { "0".to_string() } else { v.join(", ") };
-        let _ = writeln!(g.out, "gn_recnames{}: .quad {}", i, join(names));
-        let _ = writeln!(g.out, "gn_rectypes{}: .quad {}", i, join(types));
+        let _ = writeln!(out, "gn_recnames{}: .quad {}", i, join(names));
+        let _ = writeln!(out, "gn_rectypes{}: .quad {}", i, join(types));
     }
     let lines: Vec<&str> = src.lines().collect();
     for (i, l) in lines.iter().enumerate() {
-        let _ = writeln!(g.out, "gn_line{}: .asciz \"{}\"", i, escape(l));
+        let _ = writeln!(out, "gn_line{}: .asciz \"{}\"", i, escape(l));
     }
-    g.out.push_str("    .p2align 3\n    .globl gn_src_lines\ngn_src_lines:\n");
+    out.push_str("    .p2align 3\n    .globl gn_src_lines\ngn_src_lines:\n");
     for i in 0..lines.len() {
-        let _ = writeln!(g.out, "    .quad gn_line{}", i);
+        let _ = writeln!(out, "    .quad gn_line{}", i);
     }
-    let _ = writeln!(g.out, "    .globl gn_src_count\ngn_src_count: .quad {}", lines.len());
+    let _ = writeln!(out, "    .globl gn_src_count\ngn_src_count: .quad {}", lines.len());
     // each imported module's name and lines, for its mistakes
     for (i, f) in m.funcs.iter().enumerate() {
         let Some((name, text)) = &f.file else { continue };
@@ -280,24 +297,22 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
         }
         let mlines: Vec<&str> = text.lines().collect();
         for (j, l) in mlines.iter().enumerate() {
-            let _ = writeln!(g.out, "gn_m{}_line{}: .asciz \"{}\"", i, j, escape(l));
+            let _ = writeln!(out, "gn_m{}_line{}: .asciz \"{}\"", i, j, escape(l));
         }
-        let _ = writeln!(g.out, "    .p2align 3\ngn_m{}_lines:", i);
+        let _ = writeln!(out, "    .p2align 3\ngn_m{}_lines:", i);
         for j in 0..mlines.len() {
-            let _ = writeln!(g.out, "    .quad gn_m{}_line{}", i, j);
+            let _ = writeln!(out, "    .quad gn_m{}_line{}", i, j);
         }
-        let nm = g.string(name);
-        let _ = writeln!(g.out, "gn_file{}: .quad {}, gn_m{}_lines, {}", i, nm, i, mlines.len());
+        let nm = intern(strings, name);
+        let _ = writeln!(out, "gn_file{}: .quad {}, gn_m{}_lines, {}", i, nm, i, mlines.len());
     }
-    for i in 0..g.strings.len() {
-        let s = escape(&g.strings[i]);
-        let _ = writeln!(g.out, "gn_str{}: .asciz \"{}\"", i, s);
+    for i in 0..strings.len() {
+        let s = escape(&strings[i]);
+        let _ = writeln!(out, "gn_str{}: .asciz \"{}\"", i, s);
     }
-    g.out.push_str("    .section .note.GNU-stack,\"\",@progbits\n");
-    Ok(g.out)
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
@@ -312,7 +327,7 @@ fn escape(s: &str) -> String {
     out
 }
 
-fn reachable(f: &Func) -> Vec<bool> {
+pub(crate) fn reachable(f: &Func) -> Vec<bool> {
     let mut seen = vec![false; f.blocks.len()];
     let mut todo = vec![0];
     while let Some(b) = todo.pop() {
@@ -333,7 +348,7 @@ fn reachable(f: &Func) -> Vec<bool> {
 }
 
 /// The registers an instruction reads.
-fn reads(i: &Inst) -> Vec<Reg> {
+pub(crate) fn reads(i: &Inst) -> Vec<Reg> {
     use Inst::*;
     let field = |k: &Option<Container>| match k {
         Some(Container { field_of: Some((o, _)), .. }) => vec![*o],
@@ -370,7 +385,7 @@ fn reads(i: &Inst) -> Vec<Reg> {
 }
 
 /// The registers an instruction writes.
-fn writes(i: &Inst) -> Vec<Reg> {
+pub(crate) fn writes(i: &Inst) -> Vec<Reg> {
     use Inst::*;
     match i {
         ConstI(d, _) | ConstF(d, _) | ConstB(d, _) | ConstV(d, _) | Copy(d, _) | Own(d, _) | Box(d, _)
@@ -386,7 +401,7 @@ fn writes(i: &Inst) -> Vec<Reg> {
 
 /// Which `val` registers never need to exist as boxed values: written once, and only
 /// printed, passed to a maths built-in, divided as whole numbers or unboxed again.
-fn lazy_regs(f: &Func, live: &[bool]) -> HashMap<Reg, Origin> {
+pub(crate) fn lazy_regs(f: &Func, live: &[bool]) -> HashMap<Reg, Origin> {
     let mut lazy: HashMap<Reg, Origin> = HashMap::new();
     let mut def_count: HashMap<Reg, usize> = HashMap::new();
     let insts: Vec<&Inst> = f.blocks.iter().enumerate().filter(|(b, _)| live[*b]).flat_map(|(_, bl)| &bl.insts).collect();
@@ -546,7 +561,7 @@ impl<'a> Gen<'a> {
         let consts = constants(f, &live, &lazy);
         let fused = fusable(f, &live);
         let skip: HashSet<Reg> = consts.keys().chain(fused.iter()).copied().collect();
-        let mut regs = allocate(f, &live, &skip);
+        let mut regs = allocate(f, &live, &skip, &SAVED);
         let mut used: Vec<String> = regs.values().cloned().collect();
         used.sort();
         IN_REG.with(|m| *m.borrow_mut() = HashMap::new());

@@ -1,0 +1,27 @@
+# Runs the whole test suite on a real ARM64 machine: there `ganitc build` makes ARM64
+# programs (compiler/src/arm64.rs), and every comparison with the interpreter must hold.
+name: arm64
+on:
+  push:
+    branches: [main, 'wip/**']
+    paths: ['compiler/**', 'interpreter/**', 'tests/**', 'aios/**', 'examples/**', '.github/workflows/**']
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: uname -m && python3 --version && cargo --version
+      - run: python3 -m pip install --quiet numpy
+      - run: cd compiler && cargo build --release && cargo test --release
+      - run: python3 tests/run_tests.py
+      - run: python3 tests/compare_frontends.py
+      - run: python3 tests/compare_native.py
+      - run: python3 tests/compare_run.py
+      - run: python3 tests/compare_planner.py
+      - run: python3 tests/compare_tensors.py
+      - run: python3 tests/compare_tasks.py
+      - run: python3 tests/compare_stores.py
+      - run: python3 tests/compare_closures.py
+      - run: python3 tests/check_guide.py

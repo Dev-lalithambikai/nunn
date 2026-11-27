@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native programs (ganitc build, x86-64) must print exactly what the interpreter prints.
+"""Native programs (ganitc build, for this machine: x86-64 or ARM64) must print exactly what the interpreter prints.
 
 Every program in the repository, plus variants with realistic mistakes of the ones
 the native code generator can build, is built to machine code, run, and compared
@@ -8,12 +8,14 @@ yet are counted and skipped (`ganitc run` covers them: tests/compare_run.py).
 
     python3 tests/compare_native.py          # needs cc; build ganitc first
 """
-import os, pathlib, random, subprocess, sys, tempfile
+import os, pathlib, platform, random, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
 sys.path.insert(0, str(ROOT / "tests"))
 from compare_checker import interpret_full, variants  # noqa: E402
+
+MACHINE = "ARM64" if platform.machine().lower() in ("aarch64", "arm64") else "x86-64"
 
 def native(path, exe):
     b = subprocess.run([str(GANITC), "build", str(path), "-o", str(exe)], capture_output=True, text=True, timeout=60)
@@ -64,7 +66,7 @@ def main():
                         print(f"DIFFERENT: {f.relative_to(ROOT)} variant {k}\n--- program ---\n{text}\n"
                               f"--- interpreter ---\n{out}{expected_err}--- native ---\n{got}")
                 k += 1
-    print(f"{total} programs: {same} ran identically as native x86-64 code, {before} stopped by the checker, "
+    print(f"{total} programs: {same} ran identically as native {MACHINE} code, {before} stopped by the checker, "
           f"{skipped} use parts the native code generator cannot build yet, {slow} too slow to interpret, "
           f"{differ} differ")
     sys.exit(1 if differ else 0)

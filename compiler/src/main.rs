@@ -4,7 +4,10 @@
 //!   ganitc parse program.gn   check the syntax only
 //!   ganitc ir program.gn      print the program as Ganit IR
 //!   ganitc run program.gn     check, compile to IR and run it
-//!   ganitc build program.gn [-o out]   compile to an x86-64 program (needs a C compiler: cc)
+//!   ganitc build program.gn [-o out] [--target x86-64|arm64]
+//!                             compile to a native program (needs a C compiler: cc);
+//!                             the target is this machine's unless given
+//!   ganitc asm program.gn [--target ...]   print the assembly
 //!   ganitc ast program.gn     print the syntax tree
 //!   ganitc tokens program.gn  print the tokens
 
@@ -17,6 +20,7 @@ mod opt;
 mod runtime;
 mod vm;
 mod x86;
+mod arm64;
 mod lexer;
 mod parser;
 mod similar;
@@ -31,12 +35,32 @@ mod units;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    let build_out = (args.len() == 5 && args[1] == "build" && args[3] == "-o").then(|| args[4].clone());
-    if !(args.len() == 3 || build_out.is_some())
+    let mut args: Vec<String> = std::env::args().collect();
+    // options: -o out, --target name
+    let mut build_out = None;
+    let mut target = Target::host();
+    let mut bad = false;
+    let mut i = 3;
+    while i < args.len() {
+        let value = args.get(i + 1).cloned();
+        match (args[i].as_str(), value) {
+            ("-o", Some(v)) if args[1] == "build" => build_out = Some(v),
+            ("--target", Some(v)) if args[1] == "build" || args[1] == "asm" => match Target::named(&v) {
+                Some(t) => target = t,
+                None => {
+                    eprintln!("Error: unknown target '{}' (known: x86-64, arm64)", v);
+                    return ExitCode::from(2);
+                }
+            },
+            _ => bad = true,
+        }
+        i += 2;
+    }
+    args.truncate(3);
+    if bad || args.len() != 3
         || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens"].contains(&args[1].as_str())
     {
-        eprintln!("usage: ganitc check|parse|ir|run|asm|ast|tokens <program.gn>\n       ganitc build <program.gn> [-o out]");
+        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64]\n       ganitc asm <program.gn> [--target x86-64|arm64]");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -67,7 +91,10 @@ fn main() -> ExitCode {
                 opt::optimise(&mut module);
             }
             let abs = std::fs::canonicalize(root).unwrap_or(root.to_path_buf());
-            let asm = x86::generate(&module, &src, &abs.to_string_lossy())?;
+            let asm = match target {
+                Target::X86_64 => x86::generate(&module, &src, &abs.to_string_lossy())?,
+                Target::Arm64 => arm64::generate(&module, &src, &abs.to_string_lossy())?,
+            };
             if args[1] == "asm" {
                 print!("{}", asm);
                 return Ok(());
@@ -76,7 +103,7 @@ fn main() -> ExitCode {
                 let p = std::path::Path::new(&args[2]);
                 p.with_extension("").to_string_lossy().into_owned()
             });
-            build(&asm, &out)
+            build(&asm, &out, target)
         }),
         "ir" | "run" => parser::parse(&src).and_then(|prog| {
             let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
@@ -111,29 +138,85 @@ fn main() -> ExitCode {
     }
 }
 
+/// The machines `ganitc build` can make programs for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Target {
+    X86_64,
+    Arm64,
+}
+
+impl Target {
+    fn host() -> Target {
+        if cfg!(target_arch = "aarch64") { Target::Arm64 } else { Target::X86_64 }
+    }
+
+    fn named(name: &str) -> Option<Target> {
+        match name {
+            "x86-64" | "x86_64" | "amd64" => Some(Target::X86_64),
+            "arm64" | "aarch64" => Some(Target::Arm64),
+            _ => None,
+        }
+    }
+
+    /// Rust's name for it, which is also cargo's folder for its runtime library
+    fn triple(self) -> &'static str {
+        match self {
+            Target::X86_64 => "x86_64-unknown-linux-gnu",
+            Target::Arm64 => "aarch64-unknown-linux-gnu",
+        }
+    }
+
+    /// the usual Linux cross compiler
+    fn cross_cc(self) -> &'static str {
+        match self {
+            Target::X86_64 => "x86_64-linux-gnu-gcc",
+            Target::Arm64 => "aarch64-linux-gnu-gcc",
+        }
+    }
+}
+
 /// Assembles the program and links it with the runtime library (runtime/ganit_rt.c).
-fn build(asm: &str, out: &str) -> error::Result<()> {
+/// For this machine: cc and the libganit_rt.a built next to ganitc. For another machine:
+/// its cross compiler (or $GANIT_CC) and the runtime built with
+/// `cargo build --release --lib --target <triple>` (or $GANIT_RT), linked statically so
+/// the program runs on any Linux of that kind.
+fn build(asm: &str, out: &str, target: Target) -> error::Result<()> {
     let fail = |msg: String| error::GanitError::new(msg, 0);
     let dir = std::env::temp_dir().join(format!("ganitc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| fail(format!("cannot make a work folder ({})", e)))?;
     let (s, c) = (dir.join("program.s"), dir.join("ganit_rt.c"));
     std::fs::write(&s, asm).map_err(|e| fail(format!("cannot write {} ({})", s.display(), e)))?;
     std::fs::write(&c, include_str!("../runtime/ganit_rt.c")).map_err(|e| fail(format!("cannot write ({})", e)))?;
-    // the runtime library is built next to ganitc (cargo build --release)
     let exe = std::env::current_exe().map_err(|e| fail(format!("cannot find ganitc itself ({})", e)))?;
-    let lib = exe.with_file_name("libganit_rt.a");
+    let cross = target != Target::host();
+    let lib = match std::env::var("GANIT_RT") {
+        Ok(p) => std::path::PathBuf::from(p),
+        // target/release/ganitc -> target/<triple>/release/libganit_rt.a
+        Err(_) if cross => exe.parent().and_then(|p| p.parent()).unwrap_or(std::path::Path::new("."))
+            .join(target.triple()).join("release").join("libganit_rt.a"),
+        Err(_) => exe.with_file_name("libganit_rt.a"),
+    };
     if !lib.exists() {
-        return Err(fail(format!("cannot find the runtime library {}", lib.display()))
-            .hint("build it with: cd compiler && cargo build --release"));
+        let how = if cross {
+            format!("build it with: cd compiler && cargo build --release --lib --target {}", target.triple())
+        } else {
+            "build it with: cd compiler && cargo build --release".to_string()
+        };
+        return Err(fail(format!("cannot find the runtime library {}", lib.display())).hint(&how));
     }
-    let status = std::process::Command::new("cc")
-        .args(["-O2", "-o", out])
+    let cc = std::env::var("GANIT_CC").unwrap_or_else(|_| if cross { target.cross_cc() } else { "cc" }.to_string());
+    let mut cmd = std::process::Command::new(&cc);
+    cmd.args(["-O2", "-o", out]);
+    if cross {
+        cmd.arg("-static");
+    }
+    let status = cmd
         .arg(&s)
         .arg(&c)
         .arg(&lib)
         .args(["-lm", "-lpthread", "-ldl"])
         .status()
-        .map_err(|e| fail(format!("cannot run the C compiler 'cc' ({})", e)).hint("install gcc or clang"))?;
+        .map_err(|e| fail(format!("cannot run the C compiler '{}' ({})", cc, e)).hint("install gcc or clang"))?;
     let _ = std::fs::remove_dir_all(&dir);
     if !status.success() {
         return Err(fail("assembling or linking the program failed".into()));
