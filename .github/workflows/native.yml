@@ -33,6 +33,7 @@ jobs:
       - run: python3 tests/compare_closures.py
       - run: python3 tests/check_guide.py
       - run: python3 tests/compare_opt.py --native
+      - run: python3 tests/compare_selfhost.py --native && python3 tests/compare_selfhost.py --interpreter
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
     runs-on: ubuntu-latest
@@ -50,6 +51,7 @@ jobs:
       - run: GANIT_TARGET=i686 python3 tests/compare_stores.py --native
       - run: GANIT_TARGET=i686 python3 tests/compare_closures.py --native
       - run: GANIT_TARGET=i686 python3 tests/compare_opt.py --native
+      - run: GANIT_TARGET=i686 python3 tests/compare_selfhost.py --native
   armv7:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -66,6 +68,7 @@ jobs:
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_stores.py --native
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_closures.py --native
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_opt.py --native
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_selfhost.py --native
   riscv64:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -82,3 +85,4 @@ jobs:
       - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_stores.py --native
       - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_closures.py --native
       - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_opt.py --native
+      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_selfhost.py --native

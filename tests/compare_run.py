@@ -27,7 +27,7 @@ def main():
     if not GANITC.exists():
         sys.exit("build the compiler first: cd compiler && cargo build --release")
     quick = "--quick" in sys.argv
-    files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn")) + sorted(ROOT.glob("aios/*_test.gn"))
+    files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn")) + sorted(ROOT.glob("aios/*_test.gn")) + sorted(ROOT.glob("selfhost/*_test.gn"))
     rng = random.Random(11)
     total = same = before = elsewhere = skipped = differ = 0
     for f in files:

@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""The Ganit lexer written in Ganit (selfhost/lexer.gn) must give the same tokens as
+the Rust lexer (`ganitc tokens`) for every program in the repository, and for broken
+variants of them (an unclosed text, a stray character).
+
+    python3 tests/compare_selfhost.py [--native] [--interpreter]
+
+By default the Ganit lexer runs compiled (`ganitc run`); --native builds it as a native
+program, --interpreter runs it in the Python interpreter (slower).
+"""
+import ast, os, pathlib, re, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from native_target import BUILD, EXEC  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+GANITC = str(ROOT / "compiler" / "target" / "release" / "ganitc")
+
+
+def rust_tokens(path):
+    r = subprocess.run([GANITC, "tokens", str(path)], capture_output=True, text=True)
+    out = []
+    for line in r.stdout.splitlines():
+        m = re.match(r"\s*(\d+)([* ]) (\w+)(?:\((.*)\))?$", line)
+        kind, raw = m.group(3), m.group(4)
+        if raw is None:
+            value = ""
+        elif raw.startswith('"'):
+            # Rust's Debug form of a string: turn \u{...} into Python's escape, then read it
+            value = ast.literal_eval(re.sub(r"\\u\{([0-9a-f]+)\}", lambda k: "\\U%08x" % int(k.group(1), 16), raw))
+        else:
+            value = raw
+        out.append((int(m.group(1)), m.group(2) == "*", kind, value))
+    if r.returncode:
+        m = re.match(r"Error on line (\d+): (.*)", r.stderr)
+        out.append((int(m.group(1)), None, "Error", m.group(2)))
+    return out
+
+
+def ganit_tokens(text):
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"(\d+)([* ]) (\w+) ?(.*)$", line)
+        value = m.group(4).replace("\\\\", "\0").replace("\\n", "\n").replace("\\t", "\t").replace("\0", "\\")
+        out.append((int(m.group(1)), m.group(2) == "*", m.group(3), value))
+    return out
+
+
+def same(a, b):
+    # a mistake stops the Rust lexer before it prints anything: compare the mistakes
+    if b and b[-1][2] == "Error":
+        return bool(a) and (a[-1][0], a[-1][2], a[-1][3]) == (b[-1][0], b[-1][2], b[-1][3])
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if x[2] == "Error" or y[2] == "Error":
+            if (x[0], x[2], x[3]) != (y[0], y[2], y[3]):
+                return False
+        elif x[2] == "Float":
+            if (x[0], x[1], x[2]) != (y[0], y[1], y[2]) or float(x[3]) != float(y[3]):
+                return False
+        elif x != y:
+            return False
+    return True
+
+
+def main():
+    files = sorted(p for d in ("examples", "tests/cases", "aios", "selfhost") for p in (ROOT / d).glob("*.gn"))
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    sources = []
+    for f in files:
+        src = f.read_text(encoding="utf-8")
+        sources.append((f.relative_to(ROOT), src))
+        # broken variants: an unclosed text, a character Ganit does not know
+        sources.append((f"{f.relative_to(ROOT)} (unclosed text)", src + '\nprint("never closed\n'))
+        sources.append((f"{f.relative_to(ROOT)} (stray @)", src.replace("=", "@", 1)))
+    paths = []
+    for k, (_, src) in enumerate(sources):
+        p = tmp / f"s{k}.gn"
+        p.write_text(src, encoding="utf-8")
+        paths.append(p)
+    listing = tmp / "files.txt"
+    listing.write_text("\n".join(str(p) for p in paths) + "\n", encoding="utf-8")
+    driver = ROOT / "selfhost" / f".compare_driver_{os.getpid()}.gn"
+    driver.write_text(
+        "import lexer as lx\n"
+        f"for path in lines(read(\"{listing}\")) {{\n"
+        "    if path != \"\" {\n"
+        "        print(\"#FILE \" + path)\n"
+        "        for t in lx.lex(read(path)) { print(lx.show(t)) }\n"
+        "    }\n"
+        "}\n", encoding="utf-8")
+    try:
+        if "--interpreter" in sys.argv:
+            r = subprocess.run([sys.executable, str(ROOT / "interpreter" / "ganit.py"), str(driver)],
+                               capture_output=True, text=True)
+        elif "--native" in sys.argv:
+            exe = tmp / "lexer"
+            b = subprocess.run([GANITC, "build", str(driver), "-o", str(exe)] + BUILD, capture_output=True, text=True)
+            if b.returncode:
+                print(b.stderr)
+                sys.exit(1)
+            r = subprocess.run(EXEC + [str(exe)], capture_output=True, text=True)
+        else:
+            r = subprocess.run([GANITC, "run", str(driver)], capture_output=True, text=True)
+    finally:
+        driver.unlink()
+    if r.returncode:
+        print(r.stdout[-2000:], r.stderr)
+        sys.exit(1)
+    chunks = ("\n" + r.stdout).split("\n#FILE ")[1:]
+    bad = 0
+    for (name, _), p, chunk in zip(sources, paths, chunks):
+        head, _, body = chunk.partition("\n")
+        assert head == str(p), (head, p)
+        mine, theirs = ganit_tokens(body), rust_tokens(p)
+        if not same(mine, theirs):
+            bad += 1
+            if bad <= 3:
+                for k, (x, y) in enumerate(zip(mine, theirs)):
+                    if x != y:
+                        print(f"DIFFERENT: {name}, token {k}: Ganit lexer {x}, Rust lexer {y}")
+                        break
+                else:
+                    print(f"DIFFERENT: {name}: {len(mine)} tokens from the Ganit lexer, {len(theirs)} from Rust")
+    ntok = sum(len(ganit_tokens(c.partition("\n")[2])) for c in chunks)
+    print(f"{len(sources)} programs ({ntok} tokens) lexed by the Ganit lexer written in Ganit: {bad} differ from the Rust lexer")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

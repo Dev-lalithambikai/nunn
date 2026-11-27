@@ -1,0 +1,183 @@
+// selfhost/lexer.gn - the Ganit lexer, written in Ganit.
+//
+// The first piece of the self-hosting compiler (roadmap: "Ganit in Ganit"). It turns
+// source text into the same tokens as the Rust lexer (compiler/src/lexer.rs, which
+// follows docs/grammar.md section 1): tests/compare_selfhost.py checks both on every
+// program in the repository.
+//
+// One known difference: Ganit has no Unicode tables yet, so any character outside
+// ASCII that is not a Ganit symbol counts as part of a name here; the Rust lexer
+// accepts only letters, digits and combining marks there.
+
+record Token {
+    kind: text           // Int, Float, Str, Id, Kw, Op, Eof, or Error (value = the message)
+    value: text          // the digits, the text, the name or the symbol
+    line: int
+    nl: bool             // first token on its line
+}
+
+let KEYWORDS = ["let", "var", "fn", "task", "record", "import", "return", "if", "else", "while", "for", "in",
+                "and", "or", "not", "true", "false", "none", "break", "continue"]
+
+// longest first, so "->" wins over "-"
+let SYMBOLS = ["->", "..", "==", "!=", "<=", ">=", "**", "+", "-", "*", "/", "%", "^", "=", "<", ">", "(", ")",
+               "[", "]", "{", "}", ",", ":", ".", "²", "³", "·", "√", "∑", "≤", "≥", "≠", "×", "÷"]
+
+let DIGITS = "0123456789"
+let LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+let ASCII = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\t\n"
+// characters outside ASCII that are never part of a name
+let NOT_NAME = "²³·√∑≤≥≠×÷"
+
+fn alias(s: text) -> text {
+    let from = ["≤", "≥", "≠", "×", "÷", "**"]
+    let to = ["<=", ">=", "!=", "*", "/", "^"]
+    var k = 0
+    while k < len(from) {
+        if s == from[k] { return to[k] }
+        k = k + 1
+    }
+    return s
+}
+
+fn name_start(c: text) -> bool {
+    if has(LETTERS, c) or c == "_" { return true }
+    return not has(ASCII, c) and not has(NOT_NAME, c)
+}
+
+fn name_char(c: text) -> bool {
+    return name_start(c) or has(DIGITS, c)
+}
+
+fn starts_with(src: text, i: int, s: text) -> bool {
+    var k = 0
+    while k < len(s) {
+        if i + k >= len(src) or src[i + k] != s[k] { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn lex(src: text) -> list {
+    var toks = []
+    var i = 0
+    var line = 1
+    var nl = true
+    let n = len(src)
+    while i < n {
+        let c = src[i]
+        if c == "\n" {
+            line = line + 1
+            nl = true
+            i = i + 1
+            continue
+        }
+        // (no carriage returns: reading a file already turns line ends into \n)
+        if c == " " or c == "\t" {
+            i = i + 1
+            continue
+        }
+        if starts_with(src, i, "//") {
+            while i < n and src[i] != "\n" { i = i + 1 }
+            continue
+        }
+        if has(DIGITS, c) {
+            var j = i
+            var digits = ""
+            while j < n and (has(DIGITS, src[j]) or src[j] == "_") {
+                if src[j] != "_" { digits = digits + src[j] }
+                j = j + 1
+            }
+            if j + 1 < n and src[j] == "." and has(DIGITS, src[j + 1]) {
+                digits = digits + "."
+                j = j + 1
+                while j < n and has(DIGITS, src[j]) {
+                    digits = digits + src[j]
+                    j = j + 1
+                }
+                push(toks, Token("Float", digits, line, nl))
+            } else {
+                var k = 0
+                while k + 1 < len(digits) and digits[k] == "0" { k = k + 1 }
+                var whole = ""
+                while k < len(digits) {
+                    whole = whole + digits[k]
+                    k = k + 1
+                }
+                push(toks, Token("Int", whole, line, nl))
+            }
+            i = j
+            nl = false
+            continue
+        }
+        if c == "\"" {
+            var j = i + 1
+            var buf = ""
+            while j < n and src[j] != "\"" {
+                if src[j] == "\\" and j + 1 < n {
+                    let e = src[j + 1]
+                    if e == "n" {
+                        buf = buf + "\n"
+                    } else if e == "t" {
+                        buf = buf + "\t"
+                    } else {
+                        buf = buf + e
+                    }
+                    j = j + 2
+                } else {
+                    if src[j] == "\n" {
+                        push(toks, Token("Error", "text is missing its closing quote", line, nl))
+                        return toks
+                    }
+                    buf = buf + src[j]
+                    j = j + 1
+                }
+            }
+            if j >= n {
+                push(toks, Token("Error", "text is missing its closing quote", line, nl))
+                return toks
+            }
+            push(toks, Token("Str", buf, line, nl))
+            i = j + 1
+            nl = false
+            continue
+        }
+        if name_start(c) {
+            var j = i + 1
+            var word = c
+            while j < n and name_char(src[j]) {
+                word = word + src[j]
+                j = j + 1
+            }
+            var kind = "Id"
+            if has(KEYWORDS, word) { kind = "Kw" }
+            push(toks, Token(kind, word, line, nl))
+            i = j
+            nl = false
+            continue
+        }
+        var found = ""
+        for s in SYMBOLS {
+            if found == "" and starts_with(src, i, s) { found = s }
+        }
+        if found == "" {
+            push(toks, Token("Error", "I don't recognise the character '" + c + "'", line, nl))
+            return toks
+        }
+        push(toks, Token("Op", alias(found), line, nl))
+        i = i + len(found)
+        nl = false
+    }
+    push(toks, Token("Eof", "", line, true))
+    return toks
+}
+
+// One token per line: line, * when it starts a line, kind, value (escaped).
+fn show(t: Token) -> text {
+    var mark = " "
+    if t.nl { mark = "*" }
+    var v = replace(t.value, "\\", "\\\\")
+    v = replace(v, "\n", "\\n")
+    v = replace(v, "\t", "\\t")
+    return text(t.line) + mark + " " + t.kind + " " + v
+}

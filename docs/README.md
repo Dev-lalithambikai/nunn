@@ -183,3 +183,15 @@ Key decisions so far:
     aios-power.gn prints shell commands and aios-power.service runs them as root; the mode
     comes from /etc/aios/power-mode. The mode of a running task (power_mode()) is not yet
     passed to the OS while it runs; that needs a small AIOS daemon.
+31. Self-hosting starts (27 Nov 2026): selfhost/lexer.gn is the Ganit lexer written in Ganit.
+    tests/compare_selfhost.py lexes every program in the repository (and broken variants)
+    with it, interpreted, compiled and native, and checks the tokens against `ganitc tokens`:
+    303 programs, 27517 tokens, 0 differences; natively it lexes them all in about a second.
+    Decision: the self-hosting compiler is written module by module in the same order as the
+    Rust one (lexer, parser, checker, IR, code generation), each checked against its Rust
+    counterpart before the next starts, and only uses language features both front ends
+    already support. Known gap: Ganit has no Unicode character tables, so outside ASCII any
+    character that is not a Ganit symbol counts as part of a name (the Rust lexer accepts only
+    letters, digits and marks); a `char_kind()` built-in would close it. Also, `"\r"` is not an
+    escape in Ganit text (only \n and \t are), so a carriage return cannot be written in a
+    program; reading files already turns line ends into \n.
