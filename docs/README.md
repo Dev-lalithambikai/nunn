@@ -150,3 +150,12 @@ Key decisions so far:
     runs the whole test suite on a real ARM64 machine (GitHub's ubuntu-24.04-arm runner) on
     every push to main or wip/**: the first run gave 322 programs identical to the
     interpreter, 0 differences, and the native planner agreed on all 400 machines.
+27. Legacy 32-bit targets (27 Nov 2026): `--target i686` (compiler/src/i386.rs, Pentium 4 and
+    later: SSE2) and `--target armv7` (compiler/src/armv7.rs, Linux armhf: ARMv7-A with
+    vfpv3-d16, e.g. Raspberry Pi 2 and older Android phones). Decision: whole numbers stay
+    64-bit on 32-bit machines, so a program gives the same answers everywhere; `+`/`-` are
+    two instructions with the overflow flag, `*`, `%` and whole-number `/` call small C
+    helpers with the same errors. Older x86 without SSE2 and ARMv6 (Raspberry Pi 1/Zero)
+    are not supported: their decimal maths would round differently or need software floats.
+    CI runs every comparison for both: i686 natively on x86-64, armv7 under qemu-arm; 322
+    programs identical to the interpreter on each, 0 differences.

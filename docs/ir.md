@@ -151,7 +151,7 @@ prints the assembly.
   loops count 8x per level) live in the callee-saved machine registers rbx, r12-r15 for
   the whole function; constants that only feed mov/add/sub/imul/cmp become immediates; a
   comparison that only decides the branch after it jumps on the flags (no setcc). Other
-  registers live in stack slots; there is no optimiser yet. Even so, fib(27) takes 0.005 s native, 0.07 s on the IR machine and 6 s in the
+  registers live in stack slots. Even so, fib(27) takes 0.005 s native, 0.07 s on the IR machine and 6 s in the
   interpreter.
 - Errors are the interpreter's, with the same lines and hints.
 - Imported modules run their top level once; a mistake while it runs names the
@@ -168,3 +168,24 @@ prints the assembly.
   compares the native output with the interpreter's: 713 programs, 0 differences.
   tests/compare_tensors.py, compare_tasks.py and compare_stores.py do the same for
   random programs (add --native).
+
+## Other machines
+
+`ganitc build --target <machine>` (or `ganitc asm --target ...`) makes programs for other
+machines from the same IR, with the same runtime library built for that machine
+(`cargo build --release --lib --target <triple>`, or `$GANIT_RT`) and its C compiler
+(`$GANIT_CC`); programs for another machine are linked statically. Every target runs
+the whole comparison suite in CI (`.github/workflows/native.yml`).
+
+| Target | File | Machines | Notes |
+| --- | --- | --- | --- |
+| `x86-64` | x86.rs | PCs, servers | System V; 5 whole numbers in rbx, r12-r15 |
+| `arm64` | arm64.rs | Raspberry Pi 3+, phones, ARM servers | AAPCS64; up to 10 whole numbers in x19-x28; tested on a real ARM64 machine |
+| `i686` | i386.rs | 32-bit PCs and netbooks (Pentium 4+) | cdecl, SSE2 decimals; whole numbers stay 64-bit (add/adc, sub/sbb; `*`, `%`, `/` call helpers in ganit_rt.c) |
+| `armv7` | armv7.rs | Raspberry Pi 2, older phones and boards | Linux armhf (AAPCS-VFP, vfpv3-d16); 64-bit whole numbers in register pairs (adds/adcs); tested under qemu-arm |
+
+The 32-bit generators keep every IR register in an 8-byte stack slot (no register
+allocation yet), and a 64-bit field inside a runtime structure follows each machine's
+rule (4-byte aligned on i686, 8-byte aligned on ARM EABI). On all four, all 322 test
+programs that run print exactly what the interpreter prints, and the native planner
+agrees with the Python planner on 400 machines.
