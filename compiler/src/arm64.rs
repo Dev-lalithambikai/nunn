@@ -78,7 +78,7 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
     for &i in &referenced {
         g.boxed_entry(i, &m.funcs[i])?;
     }
-    data_section(&mut g.out, &mut g.strings, m, &referenced, src);
+    data_section(&mut g.out, &mut g.strings, m, &referenced, src, ".quad");
     g.out.push_str("    .section .note.GNU-stack,\"\",%progbits\n");
     Ok(g.out)
 }

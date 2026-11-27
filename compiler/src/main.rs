@@ -4,7 +4,7 @@
 //!   ganitc parse program.gn   check the syntax only
 //!   ganitc ir program.gn      print the program as Ganit IR
 //!   ganitc run program.gn     check, compile to IR and run it
-//!   ganitc build program.gn [-o out] [--target x86-64|arm64]
+//!   ganitc build program.gn [-o out] [--target x86-64|arm64|i686]
 //!                             compile to a native program (needs a C compiler: cc);
 //!                             the target is this machine's unless given
 //!   ganitc asm program.gn [--target ...]   print the assembly
@@ -21,6 +21,7 @@ mod runtime;
 mod vm;
 mod x86;
 mod arm64;
+mod i386;
 mod lexer;
 mod parser;
 mod similar;
@@ -48,7 +49,7 @@ fn main() -> ExitCode {
             ("--target", Some(v)) if args[1] == "build" || args[1] == "asm" => match Target::named(&v) {
                 Some(t) => target = t,
                 None => {
-                    eprintln!("Error: unknown target '{}' (known: x86-64, arm64)", v);
+                    eprintln!("Error: unknown target '{}' (known: x86-64, arm64, i686)", v);
                     return ExitCode::from(2);
                 }
             },
@@ -60,7 +61,7 @@ fn main() -> ExitCode {
     if bad || args.len() != 3
         || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens"].contains(&args[1].as_str())
     {
-        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64]\n       ganitc asm <program.gn> [--target x86-64|arm64]");
+        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64|i686]\n       ganitc asm <program.gn> [--target x86-64|arm64|i686]");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -94,6 +95,7 @@ fn main() -> ExitCode {
             let asm = match target {
                 Target::X86_64 => x86::generate(&module, &src, &abs.to_string_lossy())?,
                 Target::Arm64 => arm64::generate(&module, &src, &abs.to_string_lossy())?,
+                Target::I686 => i386::generate(&module, &src, &abs.to_string_lossy())?,
             };
             if args[1] == "asm" {
                 print!("{}", asm);
@@ -143,17 +145,26 @@ fn main() -> ExitCode {
 enum Target {
     X86_64,
     Arm64,
+    /// 32-bit x86 (Pentium 4 or later: SSE2)
+    I686,
 }
 
 impl Target {
     fn host() -> Target {
-        if cfg!(target_arch = "aarch64") { Target::Arm64 } else { Target::X86_64 }
+        if cfg!(target_arch = "aarch64") {
+            Target::Arm64
+        } else if cfg!(target_arch = "x86") {
+            Target::I686
+        } else {
+            Target::X86_64
+        }
     }
 
     fn named(name: &str) -> Option<Target> {
         match name {
             "x86-64" | "x86_64" | "amd64" => Some(Target::X86_64),
             "arm64" | "aarch64" => Some(Target::Arm64),
+            "i686" | "i386" | "x86" | "x86-32" => Some(Target::I686),
             _ => None,
         }
     }
@@ -163,14 +174,26 @@ impl Target {
         match self {
             Target::X86_64 => "x86_64-unknown-linux-gnu",
             Target::Arm64 => "aarch64-unknown-linux-gnu",
+            Target::I686 => "i686-unknown-linux-gnu",
         }
     }
 
-    /// the usual Linux cross compiler
+    /// the usual Linux cross compiler (a 64-bit x86 compiler makes 32-bit programs too)
     fn cross_cc(self) -> &'static str {
         match self {
             Target::X86_64 => "x86_64-linux-gnu-gcc",
             Target::Arm64 => "aarch64-linux-gnu-gcc",
+            Target::I686 => if cfg!(target_arch = "x86_64") { "cc" } else { "i686-linux-gnu-gcc" },
+        }
+    }
+
+    /// what the C compiler needs to make this machine's programs
+    fn cc_flags(self, cross: bool) -> Vec<&'static str> {
+        match self {
+            // 32-bit x86 code here uses absolute addresses; SSE2 for decimals
+            Target::I686 => vec!["-m32", "-no-pie", "-msse2", "-mfpmath=sse"],
+            _ if cross => vec!["-static"],
+            _ => vec![],
         }
     }
 }
@@ -207,9 +230,7 @@ fn build(asm: &str, out: &str, target: Target) -> error::Result<()> {
     let cc = std::env::var("GANIT_CC").unwrap_or_else(|_| if cross { target.cross_cc() } else { "cc" }.to_string());
     let mut cmd = std::process::Command::new(&cc);
     cmd.args(["-O2", "-o", out]);
-    if cross {
-        cmd.arg("-static");
-    }
+    cmd.args(target.cc_flags(cross));
     let status = cmd
         .arg(&s)
         .arg(&c)

@@ -211,7 +211,7 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
     for &i in &referenced {
         g.boxed_entry(i, &m.funcs[i])?;
     }
-    data_section(&mut g.out, &mut g.strings, m, &referenced, src);
+    data_section(&mut g.out, &mut g.strings, m, &referenced, src, ".quad");
     g.out.push_str("    .section .note.GNU-stack,\"\",@progbits\n");
     Ok(g.out)
 }
@@ -227,7 +227,8 @@ pub(crate) fn intern(strings: &mut Vec<String>, s: &str) -> String {
 
 /// The data every native program carries, the same on every machine: globals, function
 /// signatures, record types, the source lines (for error messages) and the strings.
-pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Module, referenced: &[usize], src: &str) {
+pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Module, referenced: &[usize], src: &str, ptr: &str) {
+    // `ptr` is the directive for an address: .quad on 64-bit machines, .long on 32-bit
     // data: globals and their "has a value" flags, record types, strings, the source
     out.push_str("\n    .data\n    .p2align 3\n");
     for i in 0..m.globals.len() {
@@ -256,29 +257,29 @@ pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Modu
         }).collect();
         let list = |v: Vec<String>| if v.is_empty() { "0".to_string() } else { v.join(", ") };
         let _ = writeln!(out, "gn_ptypes{}: .quad {}", i, list(types));
-        let _ = writeln!(out, "gn_pnames{}: .quad {}", i, list(names));
-        let _ = writeln!(out, "gn_pdecls{}: .quad {}", i, list(decls));
-        let _ = writeln!(out, "gn_sig{}: .quad {}, {}, gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}, {}", i, nm,
-                         f.params.len(), i, i, i, i, f.captures);
+        let _ = writeln!(out, "gn_pnames{}: {} {}", i, ptr, list(names));
+        let _ = writeln!(out, "gn_pdecls{}: {} {}", i, ptr, list(decls));
+        let _ = writeln!(out, "gn_sig{}: {p} {}\n    .quad {}\n    {p} gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}\n    .quad {}", i, nm,
+                         f.params.len(), i, i, i, i, f.captures, p = ptr);
     }
     let names: Vec<String> = m.funcs.iter().map(|f| intern(strings, &f.name)).collect();
-    let _ = writeln!(out, "gn_fn_names: .quad {}", names.join(", "));
+    let _ = writeln!(out, "gn_fn_names: {} {}", ptr, names.join(", "));
     let _ = writeln!(out, "gn_fn_tasks: .quad {}",
                      m.funcs.iter().map(|f| (f.task as i64).to_string()).collect::<Vec<_>>().join(", "));
     out.push_str("    .globl gn_fn_sigs\ngn_fn_sigs:\n");
     for i in 0..m.funcs.len() {
         if referenced.contains(&i) {
-            let _ = writeln!(out, "    .quad gn_sig{}", i);
+            let _ = writeln!(out, "    {} gn_sig{}", ptr, i);
         } else {
-            out.push_str("    .quad 0\n");
+            let _ = writeln!(out, "    {} 0", ptr);
         }
     }
     for (i, rec) in m.records.iter().enumerate() {
         let names: Vec<String> = rec.fields.iter().map(|(n, _, _)| intern(strings, n)).collect();
         let types: Vec<String> = rec.fields.iter().map(|(_, t, _)| intern(strings, t)).collect();
         let join = |v: Vec<String>| if v.is_empty() { "0".to_string() } else { v.join(", ") };
-        let _ = writeln!(out, "gn_recnames{}: .quad {}", i, join(names));
-        let _ = writeln!(out, "gn_rectypes{}: .quad {}", i, join(types));
+        let _ = writeln!(out, "gn_recnames{}: {} {}", i, ptr, join(names));
+        let _ = writeln!(out, "gn_rectypes{}: {} {}", i, ptr, join(types));
     }
     let lines: Vec<&str> = src.lines().collect();
     for (i, l) in lines.iter().enumerate() {
@@ -286,7 +287,7 @@ pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Modu
     }
     out.push_str("    .p2align 3\n    .globl gn_src_lines\ngn_src_lines:\n");
     for i in 0..lines.len() {
-        let _ = writeln!(out, "    .quad gn_line{}", i);
+        let _ = writeln!(out, "    {} gn_line{}", ptr, i);
     }
     let _ = writeln!(out, "    .globl gn_src_count\ngn_src_count: .quad {}", lines.len());
     // each imported module's name and lines, for its mistakes
@@ -301,10 +302,10 @@ pub(crate) fn data_section(out: &mut String, strings: &mut Vec<String>, m: &Modu
         }
         let _ = writeln!(out, "    .p2align 3\ngn_m{}_lines:", i);
         for j in 0..mlines.len() {
-            let _ = writeln!(out, "    .quad gn_m{}_line{}", i, j);
+            let _ = writeln!(out, "    {} gn_m{}_line{}", ptr, i, j);
         }
         let nm = intern(strings, name);
-        let _ = writeln!(out, "gn_file{}: .quad {}, gn_m{}_lines, {}", i, nm, i, mlines.len());
+        let _ = writeln!(out, "gn_file{}: {p} {}, gn_m{}_lines\n    .quad {}", i, nm, i, mlines.len(), p = ptr);
     }
     for i in 0..strings.len() {
         let s = escape(&strings[i]);

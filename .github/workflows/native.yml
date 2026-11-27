@@ -1,6 +1,9 @@
-# Runs the whole test suite on a real ARM64 machine: there `ganitc build` makes ARM64
-# programs (compiler/src/arm64.rs), and every comparison with the interpreter must hold.
-name: arm64
+# Native code for the machines the sandbox cannot run:
+#  - arm64: the whole test suite on a real ARM64 machine, where `ganitc build` makes
+#    ARM64 programs (compiler/src/arm64.rs); every comparison with the interpreter must hold.
+#  - i686: 32-bit x86 programs (compiler/src/i386.rs), built with --target i686 and run
+#    on a 64-bit x86 machine, compared with the interpreter.
+name: native
 on:
   push:
     branches: [main, 'wip/**']
@@ -25,3 +28,13 @@ jobs:
       - run: python3 tests/compare_stores.py
       - run: python3 tests/compare_closures.py
       - run: python3 tests/check_guide.py
+  i686:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q gcc-multilib
+      - run: rustup target add i686-unknown-linux-gnu
+      - run: python3 -m pip install --quiet numpy
+      - run: cd compiler && cargo build --release && cargo build --release --lib --target i686-unknown-linux-gnu
+      - run: GANIT_TARGET=i686 python3 tests/compare_native.py
