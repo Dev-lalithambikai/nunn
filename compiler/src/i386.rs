@@ -827,8 +827,9 @@ impl<'a> Gen<'a> {
         let local = |i: i64| -(16 + 8 * i);
         let locals = 16 + 8 * n;
         let outgoing = 16.max(8 * n + 8);
-        // after pushing %ebp and %ebx the stack is 4 bytes past a 16-byte boundary
-        let frame = (locals + outgoing + 4 + 15) / 16 * 16 - 4;
+        // after the return address, %ebp and %ebx, %esp is 4 bytes past a 16-byte
+        // boundary, so the frame is 4 more than a multiple of 16
+        let frame = (locals + outgoing + 12 + 15) / 16 * 16 - 12;
         let _ = writeln!(self.out, "\ngn_b{}:  # {} as a value", id, f.name);
         self.emit("pushl %ebp");
         self.emit("movl %esp, %ebp");
