@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The Ganit lexer written in Ganit (selfhost/lexer.gn) must give the same tokens as
-the Rust lexer (`ganitc tokens`) for every program in the repository, and for broken
-variants of them (an unclosed text, a stray character).
+"""The Ganit lexer and parser written in Ganit (selfhost/lexer.gn, selfhost/parser.gn)
+must give the same tokens and syntax trees as the Rust ones (`ganitc tokens`,
+`ganitc sexpr`) for every program in the repository, and for broken variants of them
+(an unclosed text, a stray character, a missing brace, ...), mistakes included.
 
     python3 tests/compare_selfhost.py [--native] [--interpreter]
 
@@ -45,6 +46,20 @@ def ganit_tokens(text):
     return out
 
 
+def rust_sexpr(path):
+    r = subprocess.run([GANITC, "sexpr", str(path)], capture_output=True, text=True)
+    if r.returncode:
+        return r.stderr.splitlines()[0]
+    return r.stdout.rstrip("\n")
+
+
+FLOAT = re.compile(r"\(float (\d+) ([^ )]+)\)")
+
+
+def norm_floats(text):
+    return FLOAT.sub(lambda m: "(float %s %r)" % (m.group(1), float(m.group(2))), text)
+
+
 def same(a, b):
     # a mistake stops the Rust lexer before it prints anything: compare the mistakes
     if b and b[-1][2] == "Error":
@@ -73,6 +88,15 @@ def main():
         # broken variants: an unclosed text, a character Ganit does not know
         sources.append((f"{f.relative_to(ROOT)} (unclosed text)", src + '\nprint("never closed\n'))
         sources.append((f"{f.relative_to(ROOT)} (stray @)", src.replace("=", "@", 1)))
+        # broken for the parser
+        k = src.rfind("}")
+        if k >= 0:
+            sources.append((f"{f.relative_to(ROOT)} (no last brace)", src[:k] + src[k + 1:]))
+        sources.append((f"{f.relative_to(ROOT)} (bracket for paren)", src.replace("(", "[", 1)))
+        sources.append((f"{f.relative_to(ROOT)} (let without a name)", src + "\nlet = 5\n"))
+        sources.append((f"{f.relative_to(ROOT)} (return outside a function)", src + "\nreturn 1\n"))
+        sources.append((f"{f.relative_to(ROOT)} (dangling operator)", src + "\nprint(1 +)\n"))
+        sources.append((f"{f.relative_to(ROOT)} (bad type)", src.replace(": int", ": integer", 1)))
     paths = []
     for k, (_, src) in enumerate(sources):
         p = tmp / f"s{k}.gn"
@@ -82,11 +106,13 @@ def main():
     listing.write_text("\n".join(str(p) for p in paths) + "\n", encoding="utf-8")
     driver = ROOT / "selfhost" / f".compare_driver_{os.getpid()}.gn"
     driver.write_text(
-        "import lexer as lx\n"
+        "import lexer as lx\nimport parser as ps\n"
         f"for path in lines(read(\"{listing}\")) {{\n"
         "    if path != \"\" {\n"
         "        print(\"#FILE \" + path)\n"
         "        for t in lx.lex(read(path)) { print(lx.show(t)) }\n"
+        "        print(\"#PARSE\")\n"
+        "        print(ps.show_program(read(path)))\n"
         "    }\n"
         "}\n", encoding="utf-8")
     try:
@@ -108,10 +134,21 @@ def main():
         print(r.stdout[-2000:], r.stderr)
         sys.exit(1)
     chunks = ("\n" + r.stdout).split("\n#FILE ")[1:]
-    bad = 0
+    bad = pbad = 0
     for (name, _), p, chunk in zip(sources, paths, chunks):
         head, _, body = chunk.partition("\n")
         assert head == str(p), (head, p)
+        body, _, tree = body.partition("#PARSE\n")
+        tree, want = norm_floats(tree.rstrip("\n")), norm_floats(rust_sexpr(p))
+        if tree != want:
+            pbad += 1
+            if pbad <= 3:
+                for k, (x, y) in enumerate(zip(tree.splitlines(), want.splitlines())):
+                    if x != y:
+                        print(f"PARSE DIFFERS: {name}, statement {k}:\n  Ganit parser: {x}\n  Rust parser:  {y}")
+                        break
+                else:
+                    print(f"PARSE DIFFERS: {name}: {len(tree.splitlines())} statements from Ganit, {len(want.splitlines())} from Rust")
         mine, theirs = ganit_tokens(body), rust_tokens(p)
         if not same(mine, theirs):
             bad += 1
@@ -122,9 +159,10 @@ def main():
                         break
                 else:
                     print(f"DIFFERENT: {name}: {len(mine)} tokens from the Ganit lexer, {len(theirs)} from Rust")
-    ntok = sum(len(ganit_tokens(c.partition("\n")[2])) for c in chunks)
+    ntok = sum(len(ganit_tokens(c.partition("\n")[2].partition("#PARSE\n")[0])) for c in chunks)
     print(f"{len(sources)} programs ({ntok} tokens) lexed by the Ganit lexer written in Ganit: {bad} differ from the Rust lexer")
-    sys.exit(1 if bad else 0)
+    print(f"{len(sources)} programs parsed by the Ganit parser written in Ganit: {pbad} differ from the Rust parser")
+    sys.exit(1 if bad or pbad else 0)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,39 @@
+(decl 1 let x list<f64> (list 1 ((int 1 1) (float 1 2.5) (int 1 3))))
+(expr 2 (call 2 (name 2 print) ((bin 2 + (index 2 (name 2 x) (int 2 0)) (bin 2 * (un 2 - (index 2 (name 2 x) (int 2 1))) (bin 2 ^ (int 2 2) (bin 2 ^ (int 2 3) (int 2 2)))))) ()))
+--
+(fn 1 area ((r f64)) f64 ((return 2 (bin 2 * (name 2 π) (bin 2 ^ (name 2 r) (int 2 2))))))
+(expr 4 (call 4 (name 4 print) ((call 4 (name 4 area) ((int 4 2)) ()) (call 4 (name 4 sqrt) ((int 4 16)) ()) (sum 4 i (range 4 (int 4 1) (int 4 4)) (bin 4 ^ (name 4 i) (int 4 2)))) ()))
+--
+(decl 1 let F _ (bin 1 * (qty 1 (int 1 70) ((* kg 1))) (qty 1 (float 1 9.8) ((* m 1) (/ s 2)))))
+(expr 2 (call 2 (name 2 print) ((convert 2 (name 2 F) ((* N 1))) (qty 2 (int 2 3) ((* km 1) (/ h 1))) (qty 2 (int 2 2) ((* m 3)))) ()))
+--
+(record 1 Point ((x f64 _) (y f64 (float 1 0.0))))
+(decl 2 let p _ (call 2 (name 2 Point) ((int 2 1)) ((y (int 2 2)))))
+(assign 3 (field 3 (name 3 p) x) (field 3 (name 3 p) y))
+--
+(task 1 t ((n int)) int ((memory 1 (qty 1 (int 1 2) ((* MB 1)))) (latency 1 (qty 1 (int 1 10) ((* ms 1)))) (power 1 eco)) ((return 1 (name 1 n))))
+--
+(decl 1 var m _ (map 1 (((str 1 "a") (int 1 1)) ((str 1 "b") (int 1 2)))))
+(for 2 k (call 2 (name 2 keys) ((name 2 m)) ()) ((if 2 (bin 2 > (index 2 (name 2 m) (name 2 k)) (int 2 1)) ((expr 2 (call 2 (name 2 print) ((name 2 k)) ()))) ((if 2 (bool 2 true) ((continue 2)) _)))))
+--
+(import 1 lib.geometry geo)
+(while 2 (bin 2 and (un 2 not (name 2 done)) (bin 2 != (name 2 x) (none 2))) ((break 2)))
+--
+(decl 1 let t Matrix<f64,2,[,3,4,]> (call 1 (name 1 zeros) ((int 1 2) (int 1 3)) ()))
+--
+Error on line 1: expected a variable name but found '='
+--
+Error on line 1: expected a value but found ')'
+--
+Error on line 1: unknown type 'integer'
+--
+Error on line 1: 'return' can only be used inside a function
+--
+Error on line 2: a block was opened with { but never closed
+--
+Error on line 1: field 'a' appears twice in record R
+--
+Error on line 1: expected a contract (memory, latency or power) or '{' but found 'speed'
+--
+Error on line 1: positional values must come before named ones
+--

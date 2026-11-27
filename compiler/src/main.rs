@@ -10,6 +10,7 @@
 //!   ganitc asm program.gn [--target ...]   print the assembly
 //!   ganitc ast program.gn     print the syntax tree
 //!   ganitc tokens program.gn  print the tokens
+//!   ganitc sexpr program.gn   print the syntax tree as S-expressions, one statement a line
 
 mod ast;
 mod check;
@@ -68,9 +69,9 @@ fn main() -> ExitCode {
     }
     args.truncate(3);
     if bad || args.len() != 3
-        || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens"].contains(&args[1].as_str())
+        || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens", "sexpr"].contains(&args[1].as_str())
     {
-        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>\n       ganitc ir <program.gn> --ssa\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64|i686|armv7|riscv64]\n       ganitc asm <program.gn> [--target x86-64|arm64|i686|armv7|riscv64]");
+        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens|sexpr <program.gn>\n       ganitc ir <program.gn> --ssa\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64|i686|armv7|riscv64]\n       ganitc asm <program.gn> [--target x86-64|arm64|i686|armv7|riscv64]");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -92,6 +93,11 @@ fn main() -> ExitCode {
             }
         }),
         "parse" => parser::parse(&src).map(|_| println!("ok")),
+        "sexpr" => parser::parse(&src).map(|prog| {
+            for st in prog {
+                println!("{}", ast::stmt_sexpr(&st));
+            }
+        }),
         "build" | "asm" => parser::parse(&src).and_then(|prog| {
             let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
