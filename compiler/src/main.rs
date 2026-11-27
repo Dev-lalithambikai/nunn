@@ -13,6 +13,7 @@ mod check;
 mod error;
 mod ir;
 mod lower;
+mod opt;
 mod runtime;
 mod vm;
 mod x86;
@@ -61,7 +62,10 @@ fn main() -> ExitCode {
             let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
             check::check_program(&prog, root)?;
-            let module = lower::lower(&prog, root)?;
+            let mut module = lower::lower(&prog, root)?;
+            if std::env::var("GANIT_NO_OPT").is_err() {
+                opt::optimise(&mut module);
+            }
             let abs = std::fs::canonicalize(root).unwrap_or(root.to_path_buf());
             let asm = x86::generate(&module, &src, &abs.to_string_lossy())?;
             if args[1] == "asm" {
@@ -78,7 +82,10 @@ fn main() -> ExitCode {
             let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
             check::check_program(&prog, root)?;
-            let module = lower::lower(&prog, root)?;
+            let mut module = lower::lower(&prog, root)?;
+            if std::env::var("GANIT_NO_OPT").is_err() {
+                opt::optimise(&mut module);
+            }
             if args[1] == "ir" {
                 print!("{}", module);
                 return Ok(());

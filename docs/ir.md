@@ -59,6 +59,17 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
                                            ret %9
 ```
 
+## Optimiser
+
+`compiler/src/opt.rs` runs on every module before it is run or turned into machine
+code (`GANIT_NO_OPT=1` turns it off, to compare): copy coalescing (`%t = op; %v = %t`
+becomes `%v = op` when %t has no other use), constant folding inside each block (never
+folding anything that could fail, like an overflow or a division by 0), branches on known
+true/false become jumps, and instructions without effects whose results are unused are
+removed. The AIOS planner shrinks from 1346 to 1243 instructions. Registers are still not
+in SSA form, so every rewrite uses only whole-function use counts and constants known
+since the start of the block.
+
 ## Rules
 
 - Compiled programs print exactly what the interpreter prints, errors included
