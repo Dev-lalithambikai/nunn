@@ -1,0 +1,10 @@
+// a module that imports another module (tests/cases/nested_imports.gn)
+import lib.shapes as sh
+
+fn ring(outer: f64, inner: f64) -> f64 {
+    return sh.area(outer) - sh.area(inner)
+}
+
+fn label(r: f64) -> text {
+    return "ring of " + text(round(ring(r, r / 2), 3))
+}

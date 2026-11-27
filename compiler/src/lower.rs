@@ -635,7 +635,9 @@ impl Lowerer {
                 self.funcs.push(None);
                 self.sigs.push(None);
                 let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                // reserve the module's number now: modules it imports get the next ones
                 let id = self.modules.len();
+                self.modules.push(Ns::default());
                 let outer = std::mem::replace(&mut self.ns, Ns { id, file: Some((file, src)), ..Default::default() });
                 let outer_b = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false));
                 let outer_decls = std::mem::take(&mut self.fn_decls);
@@ -644,7 +646,7 @@ impl Lowerer {
                 self.fn_decls = outer_decls;
                 let done = std::mem::replace(&mut self.ns, outer);
                 r?;
-                self.modules.push(done);
+                self.modules[id] = done;
                 self.module_paths.insert(key, (id, init));
                 (id, init)
             }
