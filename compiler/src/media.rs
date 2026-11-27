@@ -776,7 +776,7 @@ fn volume(a: &Audio, f: &Value) -> MRes<Value> {
     let f = match f {
         Value::Int(i) => *i as f32,
         Value::Float(x) => *x as f32,
-        _ => return merr("volume() needs a number, e.g. volume(clip, 0.5)"),
+        _ => return merr("the factor must be a number, e.g. volume(clip, 0.5)"),
     };
     Ok(audio(a.channels, a.rate, a.s.iter().map(|x| (x * f).clamp(-1.0, 1.0)).collect()))
 }

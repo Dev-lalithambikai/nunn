@@ -229,6 +229,8 @@ def silence(duration, rate=16000):
     return Audio(np.zeros(int(round(_seconds(duration, "the duration") * r))), r)
 
 def volume(a, factor):
+    if isinstance(factor, bool) or not isinstance(factor, (int, float)):
+        raise MediaError("the factor must be a number, e.g. volume(clip, 0.5)")
     return Audio(np.clip(a.s * factor, -1, 1), a.rate)
 
 def trim(a, start, end):
