@@ -733,6 +733,18 @@ pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
             Ok(l[i].clone())
         }
         Value::Text(s) => {
+            // ASCII text (most programs) is indexed by byte; other text by character
+            if s.is_ascii() {
+                let i = check_index(s.len(), idx, line)?;
+                return Ok(Value::text(&s[i..i + 1]));
+            }
+            if let Value::Int(k) = idx {
+                if *k >= 0 {
+                    if let Some(c) = s.chars().nth(*k as usize) {
+                        return Ok(Value::text(c.encode_utf8(&mut [0u8; 4])));
+                    }
+                }
+            }
             let chars: Vec<char> = s.chars().collect();
             let i = check_index(chars.len(), idx, line)?;
             Ok(Value::text(&chars[i].to_string()))
