@@ -244,6 +244,10 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError>
         let _ = writeln!(g.out, "gn_sig{}: .quad {}, {}, gn_ptypes{}, gn_b{}, gn_pnames{}, gn_pdecls{}, {}", i, nm,
                          f.params.len(), i, i, i, i, f.captures);
     }
+    let names: Vec<String> = m.funcs.iter().map(|f| g.string(&f.name)).collect();
+    let _ = writeln!(g.out, "gn_fn_names: .quad {}", names.join(", "));
+    let _ = writeln!(g.out, "gn_fn_tasks: .quad {}",
+                     m.funcs.iter().map(|f| (f.task as i64).to_string()).collect::<Vec<_>>().join(", "));
     g.out.push_str("    .globl gn_fn_sigs\ngn_fn_sigs:\n");
     for i in 0..m.funcs.len() {
         if referenced.contains(&i) {
@@ -598,6 +602,10 @@ impl<'a> Gen<'a> {
             let root = self.root.clone();
             self.lea_str(&root, "%rdi");
             self.emit("call gn_v_set_root");
+            self.emit(&format!("movq ${}, %rdi", self.m.funcs.len()));
+            self.emit("leaq gn_fn_names(%rip), %rsi");
+            self.emit("leaq gn_fn_tasks(%rip), %rdx");
+            self.emit("call gn_set_fn_names");
             // tell the runtime about the record types
             for (i, rec) in self.m.records.iter().enumerate() {
                 self.lea_str(&rec.name.clone(), "%rdi");

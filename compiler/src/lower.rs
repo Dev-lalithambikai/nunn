@@ -142,6 +142,7 @@ fn celled_names(body: &[Stmt], all: bool) -> HashSet<String> {
         for st in body {
             match st {
                 Stmt::Fn { body: inner, .. } if all => out.extend(names_used(inner)),
+                Stmt::Task { .. } if all => out.extend(names_used(std::slice::from_ref(st))),
                 Stmt::If { then, other, .. } => {
                     walk(then, true, out);
                     if let Some(o) = other {
@@ -227,8 +228,17 @@ fn names_used(body: &[Stmt]) -> HashSet<String> {
                     expr(target, out);
                     expr(value, out)
                 }
-                Stmt::Fn { name, body, .. } | Stmt::Task { name, body, .. } => {
+                Stmt::Fn { name, body, .. } => {
                     out.insert(name.clone());
+                    stmts(body, out)
+                }
+                Stmt::Task { name, body, contracts, .. } => {
+                    out.insert(name.clone());
+                    for c in contracts {
+                        if let Contract::Memory(_, e) | Contract::Latency(_, e) = c {
+                            expr(e, out);
+                        }
+                    }
                     stmts(body, out)
                 }
                 Stmt::Return { value: Some(v), .. } => expr(v, out),
@@ -459,8 +469,8 @@ impl Lowerer {
 
     /// fn inside a block or another function: a closure. The variables it uses from
     /// around it live in cells, which it receives as hidden first parameters.
-    fn nested_fn(&mut self, line: usize, name: &str, params: &[Param], ret: &Option<String>, body: &[Stmt])
-                 -> LResult<()> {
+    fn nested_fn_or_task(&mut self, line: usize, name: &str, params: &[Param], ret: &Option<String>, body: &[Stmt],
+                         contracts: Option<&Vec<Contract>>) -> LResult<()> {
         let mut ps = vec![];
         for p in params {
             let t = match &p.ty {
@@ -475,7 +485,15 @@ impl Lowerer {
         };
         // its own name first, so its body can call it
         let own_slot = self.new_slot(name, IrTy::Val, None, line);
-        let used = names_used(body);
+        let mut used = names_used(body);
+        if let Some(cs) = contracts {
+            // a task's contracts are worked out where it was defined: they may use local names
+            for c in cs {
+                if let Contract::Memory(_, e) | Contract::Latency(_, e) = c {
+                    used.extend(names_used(&[Stmt::Expr { line, expr: e.clone() }]));
+                }
+            }
+        }
         let mut caps: Vec<(String, Reg, Slot)> = vec![];
         for scope in self.b.scopes.iter().rev() {
             for (n, slot) in scope {
@@ -510,13 +528,18 @@ impl Lowerer {
             regs.push(r);
             self.b.scopes[0].insert(n.clone(), Slot { place: Place::Cell(r), ..slot.clone() });
         }
-        for (p, decl, t) in &ps {
-            let r = self.b.reg(*t);
-            regs.push(r);
-            let key = format!("{}:{}:{}:param:{}", self.ns.id, name, line, p);
-            self.bind(p, r, *t, decl.clone(), key);
+        let preg: Vec<Reg> = ps.iter().map(|(_, _, t)| self.b.reg(*t)).collect();
+        regs.extend(&preg);
+        let mut r = Ok(());
+        if let Some(cs) = contracts {
+            // contracts first, before the parameters exist (as at the top level)
+            r = self.task_enter(name, cs);
         }
-        let r = self.block(body);
+        for ((p, decl, t), reg) in ps.iter().zip(&preg) {
+            let key = format!("{}:{}:{}:param:{}", self.ns.id, name, line, p);
+            self.bind(p, *reg, *t, decl.clone(), key);
+        }
+        let r = r.and_then(|_| self.block(body));
         if r.is_ok() {
             match ret {
                 Some(t) => {
@@ -526,6 +549,7 @@ impl Lowerer {
                 None => {
                     let v = self.b.reg(IrTy::Val);
                     self.b.emit(Inst::ConstV(v, Value::None));
+                    self.leave_task();
                     self.b.term(Term::Ret(Some(v)));
                 }
             }
@@ -898,12 +922,15 @@ impl Lowerer {
             Stmt::Assign { line, target, value } => self.assign(*line, target, value)?,
             Stmt::Fn { line, name, params, ret, body } => {
                 if !(self.b.is_main && self.b.scopes.len() == 1) {
-                    self.nested_fn(*line, name, params, ret, body)?;
+                    self.nested_fn_or_task(*line, name, params, ret, body, None)?;
                 }
             }
-            Stmt::Task { line, .. } => {
+            Stmt::Task { line, name, params, ret, body, contracts } => {
                 if !(self.b.is_main && self.b.scopes.len() == 1) {
-                    return unsupported("a task inside a block or another function", *line);
+                    if !self.tasks {
+                        return Err(LErr::Restart(TASKS_KEY.to_string()));
+                    }
+                    self.nested_fn_or_task(*line, name, params, ret, body, Some(contracts))?;
                 }
             }
             Stmt::Record { line, name, fields } => {
@@ -1208,9 +1235,6 @@ impl Lowerer {
                     return unsupported("a function that uses a variable declared after it", *line);
                 }
                 if let Some(&f) = self.ns.fn_index.get(n) {
-                    if self.task_contracts.contains_key(&f) {
-                        return unsupported("a task used as a value", *line);
-                    }
                     return Ok(self.konst(IrTy::Val, |r| Inst::FnRef(r, f)));
                 }
                 match n.as_str() {
@@ -1305,9 +1329,6 @@ impl Lowerer {
                         Member::Global(g) => {
                             let t = self.globals[g].ty;
                             Ok(self.konst(t, |d| Inst::GlobalGet(d, g, *line)))
-                        }
-                        Member::Fn(f) if self.task_contracts.contains_key(&f) => {
-                            unsupported("a task used as a value", *line)
                         }
                         Member::Fn(f) => Ok(self.konst(IrTy::Val, |d| Inst::FnRef(d, f))),
                         Member::Record(_) => unsupported("a record type used as a value", *line),
@@ -1718,7 +1739,7 @@ impl Builder {
         self.cur = b;
     }
     fn finish(self, params: Vec<Reg>) -> Func {
-        Func { name: self.name, file: None, params, param_decls: vec![], captures: 0, ret: self.ret_ty,
-               regs: self.regs, blocks: self.blocks }
+        Func { name: self.name, file: None, params, param_decls: vec![], captures: 0, task: self.in_task,
+               ret: self.ret_ty, regs: self.regs, blocks: self.blocks }
     }
 }

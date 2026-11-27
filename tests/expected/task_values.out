@@ -1,0 +1,8 @@
+<fn f> <task t> [<fn f>]
+2
+<task fill>
+96 B eco
+3
+Error on line 14: task 'fill' went over its memory budget (8.048 KB needed, 4 KB allowed)
+    14 | for i in 1..n { push(xs, i) }
+  Hint: raise the budget, or process the data in smaller pieces

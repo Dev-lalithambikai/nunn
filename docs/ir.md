@@ -96,7 +96,7 @@ since the start of the block.
   `charge 16 if %9` after `%9 = newkey m, k`), so `memory_used()` and budget errors
   are byte for byte the interpreter's. Programs without tasks get no charges. Values
   handed to built-ins are counted as the copies the interpreter makes, without
-  making them. A task used as a value (`let f = work`) is not compiled yet.
+  making them. A task can be used as a value (`let f = work`).
 - Tensors compile: they are runtime values (`compiler/src/tensor.rs`) with numpy's number
   types and rules (f64, f32, f16, i64, i32, i8; promotion; f32 arithmetic in f32, f16 in
   f32 then rounded; whole numbers wrap; pairwise summation; broadcasting; 8-bit and 4-bit
@@ -122,9 +122,10 @@ since the start of the block.
   gets a new cell each pass.
 - Records and imports work inside functions and blocks too (a record's field defaults
   may only use top-level names there).
-- Not yet compiled (the compiler says so and points to the interpreter): tasks inside
-  blocks, a task used as a value, a nested function that uses a variable declared after
-  it. Every program in
+- Tasks can be values and can be declared inside functions (their contracts may use the
+  variables around them); function values print as `<fn name>` / `<task name>`.
+- Not yet compiled (the compiler says so and points to the interpreter): a nested function
+  that uses a variable declared after it. Every program in
   examples/ and tests/cases/ compiles.
 
 ## Native code (x86-64), v0.2

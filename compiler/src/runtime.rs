@@ -225,7 +225,7 @@ pub fn show(v: &Value) -> String {
         }
         Value::Text(s) => s.to_string(),
         Value::List(l) => format!("[{}]", l.borrow().iter().map(show_inner).collect::<Vec<_>>().join(", ")),
-        Value::Fn(_) => "<fn>".into(),
+        Value::Fn(f) => fn_text(*f),
         Value::Builtin(n) => format!("<built-in {}>", n),
         Value::Qty(q) => format!("{} {}", show(&amount(q)), unit_text(q)),
         Value::Map(m) => format!("{{{}}}", m.borrow().iter()
@@ -237,8 +237,26 @@ pub fn show(v: &Value) -> String {
         Value::Audio(a) => a.describe(),
         Value::Store(st) => st.borrow().describe(),
         Value::Cell(c) => show(&c.borrow()),
-        Value::Closure(..) => "<fn>".into(),
+        Value::Closure(f, _) => fn_text(*f),
     }
+}
+
+thread_local! {
+    /// Each compiled function's name and whether it is a task, for printing them.
+    static FN_NAMES: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn set_fn_names(names: Vec<(String, bool)>) {
+    FN_NAMES.with(|n| *n.borrow_mut() = names);
+}
+
+/// How print() shows function number f: <fn name> or <task name>.
+fn fn_text(f: usize) -> String {
+    FN_NAMES.with(|n| match n.borrow().get(f) {
+        Some((name, true)) => format!("<task {}>", name),
+        Some((name, false)) => format!("<fn {}>", name),
+        None => "<fn>".to_string(),
+    })
 }
 
 /// Python's str() of a map key, for "did you mean" suggestions.

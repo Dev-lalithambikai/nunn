@@ -1,0 +1,23 @@
+// Tasks are values like functions, and can be declared inside functions, with
+// contracts that use the variables around them.
+fn f() { return 1 }
+task t() -> int { return 2 }
+print(f, t, [f])
+let g = t
+print(g())
+fn run(limit) {
+    task fill(n: int) -> int
+        memory <= limit
+        power eco
+    {
+        var xs = []
+        for i in 1..n { push(xs, i) }
+        print(memory_used(), power_mode())
+        return len(xs)
+    }
+    print(fill)
+    let f = fill
+    print(f(3))
+    return fill(1000)
+}
+print(run(4 KB))

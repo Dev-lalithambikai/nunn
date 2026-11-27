@@ -481,3 +481,10 @@ pub unsafe extern "C" fn gn_v_closure(f: i64, n: i64, cells: *const V) -> V {
     let cells: Vec<Value> = (0..n as usize).map(|i| get(*cells.add(i)).clone()).collect();
     new(Value::Closure(f as usize, std::rc::Rc::new(cells)))
 }
+
+/// The program's function names (and which are tasks), for printing function values.
+#[no_mangle]
+pub unsafe extern "C" fn gn_set_fn_names(n: i64, names: *const *const c_char, tasks: *const i64) {
+    let v = (0..n as usize).map(|i| (text(*names.add(i)).to_string(), *tasks.add(i) != 0)).collect();
+    runtime::set_fn_names(v);
+}

@@ -204,6 +204,8 @@ pub struct Func {
     /// a nested function's first parameters are the cells it shares with the code
     /// around it (given by its closure value, not by the caller)
     pub captures: usize,
+    /// a task (prints as <task name>)
+    pub task: bool,
     pub ret: IrTy,
     pub regs: Vec<IrTy>,
     pub blocks: Vec<Block>,

@@ -30,6 +30,7 @@ const MAX_DEPTH: usize = 900;
 
 impl<'a> Vm<'a> {
     pub fn new(m: &'a Module) -> Self {
+        runtime::set_fn_names(m.funcs.iter().map(|f| (f.name.clone(), f.task)).collect());
         Vm { m, globals: vec![None; m.globals.len()], imported: vec![false; m.funcs.len()], out: String::new(), depth: 0 }
     }
 
