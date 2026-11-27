@@ -5,6 +5,8 @@
 #    on a 64-bit x86 machine, compared with the interpreter.
 #  - armv7: 32-bit ARM programs (compiler/src/armv7.rs), built with --target armv7 and run
 #    under qemu-arm, compared with the interpreter.
+#  - riscv64: RISC-V programs (compiler/src/riscv64.rs), built with --target riscv64 and
+#    run under qemu-riscv64, compared with the interpreter.
 name: native
 on:
   push:
@@ -64,3 +66,19 @@ jobs:
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_stores.py --native
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_closures.py --native
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_opt.py --native
+  riscv64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
+      - run: rustup target add riscv64gc-unknown-linux-gnu
+      - run: python3 -m pip install --quiet numpy
+      - run: cd compiler && cargo build --release && cargo build --release --lib --target riscv64gc-unknown-linux-gnu
+      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_native.py
+      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_planner.py
+      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_tensors.py --native
+      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_tasks.py
+      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_stores.py --native
+      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_closures.py --native
+      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_opt.py --native
