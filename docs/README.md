@@ -159,3 +159,12 @@ Key decisions so far:
     are not supported: their decimal maths would round differently or need software floats.
     CI runs every comparison for both: i686 natively on x86-64, armv7 under qemu-arm; 322
     programs identical to the interpreter on each, 0 differences.
+28. SSA form (27 Nov 2026): compiler/src/ssa.rs builds SSA form for whole-number, decimal and
+    true/false registers (`ganitc ir --ssa` prints it) and runs sparse conditional constant
+    propagation on it inside the optimiser. Decision: the IR the code generators see stays
+    in its "a variable is one register" shape; SSA is built for analysis and its results
+    are written back, so no back end needed changing and nothing risks the exact output.
+    `val` registers are not renamed, because each owns its runtime value. Effect so far:
+    small on real programs (6 fewer instructions over all examples and tests; the planner
+    has no constant branches), about 6% on random constant-heavy programs. It is the base
+    for the next optimisations (register allocation by liveness, loop-invariant code).

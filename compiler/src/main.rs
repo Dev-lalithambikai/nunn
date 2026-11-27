@@ -2,7 +2,7 @@
 //!
 //!   ganitc check program.gn   check syntax and types before running; prints "ok" or the error
 //!   ganitc parse program.gn   check the syntax only
-//!   ganitc ir program.gn      print the program as Ganit IR
+//!   ganitc ir program.gn [--ssa]   print the program as Ganit IR (--ssa: in SSA form)
 //!   ganitc run program.gn     check, compile to IR and run it
 //!   ganitc build program.gn [-o out] [--target x86-64|arm64|i686|armv7]
 //!                             compile to a native program (needs a C compiler: cc);
@@ -17,6 +17,7 @@ mod error;
 mod ir;
 mod lower;
 mod opt;
+mod ssa;
 mod runtime;
 mod vm;
 mod x86;
@@ -42,8 +43,14 @@ fn main() -> ExitCode {
     let mut build_out = None;
     let mut target = Target::host();
     let mut bad = false;
+    let mut show_ssa = false;
     let mut i = 3;
     while i < args.len() {
+        if args[i] == "--ssa" && args[1] == "ir" {
+            show_ssa = true;
+            i += 1;
+            continue;
+        }
         let value = args.get(i + 1).cloned();
         match (args[i].as_str(), value) {
             ("-o", Some(v)) if args[1] == "build" => build_out = Some(v),
@@ -62,7 +69,7 @@ fn main() -> ExitCode {
     if bad || args.len() != 3
         || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens"].contains(&args[1].as_str())
     {
-        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64|i686|armv7]\n       ganitc asm <program.gn> [--target x86-64|arm64|i686|armv7]");
+        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens <program.gn>\n       ganitc ir <program.gn> --ssa\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64|i686|armv7]\n       ganitc asm <program.gn> [--target x86-64|arm64|i686|armv7]");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -116,6 +123,12 @@ fn main() -> ExitCode {
             let mut module = lower::lower(&prog, root)?;
             if std::env::var("GANIT_NO_OPT").is_err() {
                 opt::optimise(&mut module);
+            }
+            if args[1] == "ir" && show_ssa {
+                for (i, f) in module.funcs.iter().enumerate() {
+                    print!("\n#{} {}", i, ssa::to_ssa(f));
+                }
+                return Ok(());
             }
             if args[1] == "ir" {
                 print!("{}", module);

@@ -30,6 +30,8 @@ jobs:
       - run: python3 tests/compare_stores.py
       - run: python3 tests/compare_closures.py
       - run: python3 tests/check_guide.py
+      - run: python3 tests/compare_opt.py --native
+      - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -41,10 +43,11 @@ jobs:
       - run: cd compiler && cargo build --release && cargo build --release --lib --target i686-unknown-linux-gnu
       - run: GANIT_TARGET=i686 python3 tests/compare_native.py
       - run: GANIT_TARGET=i686 python3 tests/compare_planner.py
-      - run: GANIT_TARGET=i686 python3 tests/compare_tensors.py
+      - run: GANIT_TARGET=i686 python3 tests/compare_tensors.py --native
       - run: GANIT_TARGET=i686 python3 tests/compare_tasks.py
-      - run: GANIT_TARGET=i686 python3 tests/compare_stores.py
-      - run: GANIT_TARGET=i686 python3 tests/compare_closures.py
+      - run: GANIT_TARGET=i686 python3 tests/compare_stores.py --native
+      - run: GANIT_TARGET=i686 python3 tests/compare_closures.py --native
+      - run: GANIT_TARGET=i686 python3 tests/compare_opt.py --native
   armv7:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -56,7 +59,8 @@ jobs:
       - run: cd compiler && cargo build --release && cargo build --release --lib --target armv7-unknown-linux-gnueabihf
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_native.py
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_planner.py
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_tensors.py
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_tensors.py --native
       - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_tasks.py
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_stores.py
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_closures.py
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_stores.py --native
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_closures.py --native
+      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_opt.py --native

@@ -22,7 +22,8 @@ checks the program, lowers it to IR (`lower.rs`) and runs the IR (`vm.rs`).
 
 - A variable is a register (or a global) of one type for its whole life. It is `i64`,
   `f64` or `bool` when every value it ever holds has that type; otherwise `val`.
-  Registers may be written more than once; conversion to SSA is the optimiser's job.
+  Registers may be written more than once; the optimiser builds SSA form for its analyses
+  (see "SSA form" below).
 
 ## Instructions
 
@@ -64,11 +65,41 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
 `compiler/src/opt.rs` runs on every module before it is run or turned into machine
 code (`GANIT_NO_OPT=1` turns it off, to compare): copy coalescing (`%t = op; %v = %t`
 becomes `%v = op` when %t has no other use), constant folding inside each block (never
-folding anything that could fail, like an overflow or a division by 0), branches on known
-true/false become jumps, and instructions without effects whose results are unused are
-removed. The AIOS planner shrinks from 1346 to 1243 instructions. Registers are still not
-in SSA form, so every rewrite uses only whole-function use counts and constants known
-since the start of the block.
+folding anything that could fail, like an overflow or a division by 0), global constant
+propagation through SSA form (below), branches on known true/false become jumps, and
+instructions without effects whose results are unused are removed. The AIOS planner
+shrinks from 1346 to 1243 instructions.
+
+## SSA form
+
+The IR keeps a variable in one register written many times, which is what lowering
+and the code generators want. For analysis, `compiler/src/ssa.rs` builds the function's
+SSA form: every `i64`, `f64` and `bool` register is split into versions written exactly
+once, with a `phi` where paths join (`val` registers keep their numbers: they own runtime
+values). Dominators use Cooper, Harvey and Kennedy's algorithm; phis go on the iterated
+dominance frontier of each variable that is read in some block before being written there
+(semi-pruned SSA); renaming walks the dominator tree. `ganitc ir program.gn --ssa` prints it:
+
+```
+b1:
+    %23 = phi.i64 [b0: %20, b2: %32]      i, from before the loop or from its last pass
+    %24 = phi.i64 [b0: %21, b2: %29]      t
+    %26 = lt.i64 %23, %10
+    br %26, b2, b3
+b2:
+    %27 = loopguard %25
+    %28 = add.i64 %24, %23
+```
+
+Sparse conditional constant propagation (Wegman and Zadeck) runs on it: a version is
+unknown, one constant, or "differs"; only blocks some path reaches count, and a branch
+on a known condition reaches only one side. What it learns is written back into the
+ordinary function: operations whose result is the same constant on every path become
+constants, branches that always go one way become jumps, and blocks no path reaches
+are emptied. This sees across blocks and loops (`let debug = false` before a loop
+removes the `if debug` inside it). `GANIT_NO_SSA=1` leaves this step out, to compare;
+tests/compare_opt.py checks random constant-and-branch programs interpreted, optimised,
+not optimised and native.
 
 ## Rules
 

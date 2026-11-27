@@ -10,8 +10,8 @@
 //! Typed instructions (add.i64, lt.f64) become single machine instructions;
 //! `val` instructions become runtime calls.
 //!
-//! Registers may be written more than once (a variable is a register); conversion
-//! to SSA form is left to the optimiser.
+//! Registers may be written more than once (a variable is a register); the optimiser
+//! builds SSA form from this for its analyses (ssa.rs, `ganitc ir --ssa`).
 
 use crate::runtime::Value;
 use std::fmt;
@@ -222,6 +222,91 @@ pub struct Module {
     pub funcs: Vec<Func>,
     pub globals: Vec<Global>,
     pub records: Vec<RecordType>,
+}
+
+impl Inst {
+    /// Calls `f` on every register the instruction names: first the ones it reads
+    /// (`false`), then the one it writes (`true`). A loop guard reads and writes its
+    /// counter, so it is visited twice. Used to rename registers (SSA form).
+    pub fn visit_regs(&mut self, f: &mut dyn FnMut(&mut Reg, bool)) {
+        use Inst::*;
+        let field = |k: &mut Option<Container>, f: &mut dyn FnMut(&mut Reg, bool)| {
+            if let Some(Container { field_of: Some((o, _)), .. }) = k {
+                f(o, false);
+            }
+        };
+        match self {
+            ConstI(d, _) | ConstF(d, _) | ConstB(d, _) | ConstV(d, _) | NewMap(d) | FnRef(d, _) => f(d, true),
+            Copy(d, s) | Own(d, s) | Box(d, s) | Unbox(d, s, _, _) | IntToF64(d, s) | Not(d, s) | NegI(d, s, _)
+            | NegF(d, s) | NegV(d, s, _) | Truthy(d, s, _) | Items(d, s, _) | Len(d, s) | Convert(d, s, _, _, _, _)
+            | GetField(d, s, _, _) | CheckConv(d, s, _, _) | NewCell(d, s) | CellGet(d, s) => {
+                f(s, false);
+                f(d, true);
+            }
+            BinI(d, _, a, b, _) | BinF(d, _, a, b, _) | CmpI(d, _, a, b) | CmpF(d, _, a, b) | CmpB(d, _, a, b)
+            | BinV(d, _, a, b, _) | Range(d, a, b, _) | Index(d, a, b, _) | NewKey(d, a, b) => {
+                f(a, false);
+                f(b, false);
+                f(d, true);
+            }
+            MakeList(d, xs) | MakeRec(d, _, xs) | Call(d, _, xs, _) | CallBuiltin(d, _, xs, _) | Closure(d, _, xs) => {
+                for x in xs.iter_mut() {
+                    f(x, false);
+                }
+                f(d, true);
+            }
+            CallVal(d, fv, xs, _) => {
+                for x in xs.iter_mut() {
+                    f(x, false);
+                }
+                f(fv, false);
+                f(d, true);
+            }
+            GlobalGet(d, _, _) => f(d, true),
+            CheckType(s, _, _) | GlobalSet(_, s) | CheckKey(s, _) => f(s, false),
+            Remove(a, b, _) | SetField(a, _, b, _) | CellSet(a, b) => {
+                f(a, false);
+                f(b, false);
+            }
+            SetIndex(a, b, c, k, _) => {
+                f(a, false);
+                f(b, false);
+                f(c, false);
+                field(k, f);
+            }
+            Push(a, b, k, _) => {
+                f(a, false);
+                f(b, false);
+                field(k, f);
+            }
+            LoopGuard(g, _) => {
+                f(g, false);
+                f(g, true);
+            }
+            Charge(k, c, _) => {
+                match k {
+                    ChargeKind::Owned(r) | ChargeKind::List(r) | ChargeKind::Result(r) | ChargeKind::Made(r) => f(r, false),
+                    ChargeKind::Span(a, b) => {
+                        f(a, false);
+                        f(b, false);
+                    }
+                    ChargeKind::Fixed(_) => {}
+                }
+                if let Some(c) = c {
+                    f(c, false);
+                }
+            }
+            TaskEnter(_, b, l, _) => {
+                if let Some((r, _)) = b {
+                    f(r, false);
+                }
+                if let Some((r, _)) = l {
+                    f(r, false);
+                }
+            }
+            Import(_) | NoResult(..) | TaskLeave => {}
+        }
+    }
 }
 
 // ------------------------------------------------------------------ text form

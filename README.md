@@ -46,6 +46,8 @@ python3 tests/compare_tasks.py                   # random task programs: same me
 python3 tests/compare_stores.py                  # random vector-store programs: same results
 python3 tests/compare_closures.py                # random programs with nested functions: same results
 python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
+compiler/target/release/ganitc ir examples/hello.gn --ssa   # the IR in SSA form
+python3 tests/compare_opt.py --native            # random constant-and-branch programs: optimised = not = interpreted
 ```
 
 New to Ganit? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every

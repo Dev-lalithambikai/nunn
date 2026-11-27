@@ -6,28 +6,40 @@
 //! 2. Constant folding inside each block: operations on known constants are worked
 //!    out now, unless they could fail (a whole-number overflow, a division by 0),
 //!    and a branch on a known true/false becomes a jump.
-//! 3. Dead code: instructions without effects whose result is never used go, and
+//! 3. Global constant propagation through SSA form (ssa.rs): constants and branches
+//!    that are decided on every path, across blocks and loops.
+//! 4. Dead code: instructions without effects whose result is never used go, and
 //!    blocks no path reaches are emptied.
 //!
-//! Registers are not in SSA form (a variable is one register written many times),
-//! so every rewrite here only uses facts that hold for that reason: use counts over
-//! the whole function, and constants known since the start of the current block.
+//! The IR itself is not in SSA form (a variable is one register written many times);
+//! steps 1, 2 and 4 use facts that hold anyway (use counts over the whole function,
+//! constants known since the start of the current block), and step 3 builds SSA form
+//! for its analysis and writes the result back into ordinary registers.
 
 use crate::ir::*;
 use std::collections::HashMap;
 
 pub fn optimise(m: &mut Module) {
     for f in &mut m.funcs {
-        for _ in 0..4 {
-            let mut changed = coalesce(f);
-            changed |= fold(f);
-            changed |= dead_code(f);
-            if !changed {
-                break;
-            }
-        }
-        unreachable_blocks(f);
+        optimise_func(f);
     }
+}
+
+pub fn optimise_func(f: &mut Func) {
+    // GANIT_NO_SSA=1 leaves out step 3, to compare
+    let ssa = std::env::var("GANIT_NO_SSA").is_err();
+    for _ in 0..4 {
+        let mut changed = coalesce(f);
+        changed |= fold(f);
+        if ssa {
+            changed |= crate::ssa::propagate(f);
+        }
+        changed |= dead_code(f);
+        if !changed {
+            break;
+        }
+    }
+    unreachable_blocks(f);
 }
 
 /// Registers an instruction reads.

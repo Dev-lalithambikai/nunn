@@ -1,0 +1,7 @@
+11 5
+5
+3
+true false
+Error on line 51: division by zero
+    51 | print(1.0 / zero)        // still a mistake when it runs
+  Hint: check the divisor is not 0 before dividing
