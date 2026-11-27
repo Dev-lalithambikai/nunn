@@ -7,6 +7,10 @@ with the interpreter. Programs using parts the native code generator cannot buil
 yet are counted and skipped (`ganitc run` covers them: tests/compare_run.py).
 
     python3 tests/compare_native.py          # needs cc; build ganitc first
+
+For another machine, set GANIT_TARGET (passed to ganitc build --target) and GANIT_EXEC
+(how to run its programs here), for example
+    GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_native.py
 """
 import os, pathlib, platform, random, subprocess, sys, tempfile
 
@@ -15,13 +19,16 @@ GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
 sys.path.insert(0, str(ROOT / "tests"))
 from compare_checker import interpret_full, variants  # noqa: E402
 
-MACHINE = "ARM64" if platform.machine().lower() in ("aarch64", "arm64") else "x86-64"
+TARGET = os.environ.get("GANIT_TARGET")
+EXEC = os.environ.get("GANIT_EXEC", "").split()
+MACHINE = TARGET or ("ARM64" if platform.machine().lower() in ("aarch64", "arm64") else "x86-64")
 
 def native(path, exe):
-    b = subprocess.run([str(GANITC), "build", str(path), "-o", str(exe)], capture_output=True, text=True, timeout=60)
+    target = ["--target", TARGET] if TARGET else []
+    b = subprocess.run([str(GANITC), "build", str(path), "-o", str(exe)] + target, capture_output=True, text=True, timeout=60)
     if b.returncode != 0:
         return None, b.stderr
-    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    r = subprocess.run(EXEC + [str(exe)], capture_output=True, text=True, timeout=30)
     return r.stdout + r.stderr, None
 
 def main():

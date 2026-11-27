@@ -2,7 +2,7 @@
  *
  * Printing and errors follow the interpreter exactly (interpreter/ganit.py), so a
  * native program prints what `ganitc run` and the interpreter print. The code
- * generator (compiler/src/x86.rs) calls these functions; everything else is plain
+ * generators (compiler/src/x86.rs, arm64.rs) call these functions; everything else is plain
  * machine code. Kept in C with no libraries beyond libc and libm, so it builds
  * anywhere a C compiler does.
  */

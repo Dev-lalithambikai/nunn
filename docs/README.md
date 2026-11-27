@@ -139,3 +139,14 @@ Key decisions so far:
     (b) the whole-number division operator from decision 17; (c) whether a task called from
     inside another task should count against both budgets (it does today, as in the
     interpreter's nested regions).
+26. ARM64 code generation (27 Nov 2026): `ganitc build` makes AArch64 programs on ARM64 Linux
+    (Raspberry Pi 3+, phones, ARM servers) with compiler/src/arm64.rs, and `--target arm64`
+    or `--target x86-64` builds for the other machine (a cross C compiler, or $GANIT_CC, and
+    the runtime built with `cargo build --release --lib --target <triple>`, or $GANIT_RT;
+    cross builds are linked statically). Both generators share the analyses (lazy values,
+    fused compare-and-branch, register choice) and the data section, so a program compiles
+    the same way on both. ARM64 keeps up to 10 whole numbers in x19-x28 (x86-64 has 5).
+    Decision: the sandbox has no ARM emulator, so the CI workflow .github/workflows/arm64.yml
+    runs the whole test suite on a real ARM64 machine (GitHub's ubuntu-24.04-arm runner) on
+    every push to main or wip/**: the first run gave 322 programs identical to the
+    interpreter, 0 differences, and the native planner agreed on all 400 machines.
