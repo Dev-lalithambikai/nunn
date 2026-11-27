@@ -44,7 +44,11 @@ python3 tests/compare_tensors.py                 # random tensor programs: compi
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 python3 tests/compare_stores.py                  # random vector-store programs: same results
 python3 tests/compare_closures.py                # random programs with nested functions: same results
+python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
 ```
+
+New to Ganit? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every
+example is checked by `python3 tests/check_guide.py`.
 
 ## A taste of Ganit
 
