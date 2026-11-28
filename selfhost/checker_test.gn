@@ -1,0 +1,30 @@
+// selfhost/checker_test.gn - the Ganit checker (written in Ganit) on small pieces of Ganit.
+import checker as ck
+
+let samples = [
+    "let total = 1\nprint(totl)",
+    "print(zzqx)",
+    "let x = 1\nx = 2",
+    "var x = 1\nlet x = 2",
+    "fn f(n: int) {\n    n = 2\n}",
+    "fn f() { return later }\nlet later = 1\nprint(f())",
+    "fn f() {\n    print(inside)\n    let inside = 1\n}",
+    "let xs = [1]\npush(xs, 2)",
+    "push([1], 2)",
+    "push(1)",
+    "var m = {}\nremove(m, \"a\", \"b\")",
+    "let s = store()\nadd(s, \"text\")",
+    "for i in 1..3 { i = 4 }",
+    "print(∑(i in 1..3) i², i)",
+    "record P { x: f64 = y }",
+    "import lib.geometry as geo\nlet geo = 1",
+    "print = 5",
+    "undefined_thing = 1",
+    "var count = 0\nfn bump() { count = count + 1 }\nbump()",
+    "if true { let a = 1 }\nprint(a)",
+    "let = 1",
+]
+for src in samples {
+    print(ck.check_program(src))
+    print("--")
+}

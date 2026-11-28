@@ -217,3 +217,20 @@ Key decisions so far:
     0 differences. This closes the self-hosted lexer's Unicode gap from decision 31. Also `\r`
     in text is now a carriage return (it used to be just `r`), so the Ganit lexer can skip
     carriage returns like the Rust one.
+34. The checker in Ganit begins (28 Nov 2026): selfhost/checker.gn is the first part of the type
+    checker written in Ganit. It follows compiler/src/check.rs for names and scopes: undeclared
+    names with the same "did you mean" (difflib ported to Ganit), names declared twice, changing
+    a `let` (assignments, items, fields, push/remove/add), the closure rule that lets a function
+    body use names declared later around it, records, imports, loops and ∑. Decision: the
+    checker is built in parts like the Rust one, and each part is held to `ganitc check` by
+    tests/compare_selfhost_check.py: whenever the Ganit checker reports a mistake it must be the
+    Rust checker's exact message and hint (or the Rust checker found a type mistake earlier,
+    which this part does not look for yet); whenever the Rust checker reports a name mistake
+    the Ganit one must too; a program the Rust checker accepts must be accepted. First run:
+    930 programs and name-mistake variants, 0 differ; it finds 584 of the Rust checker's 822
+    mistakes (the rest are type mistakes). Next part: types of values (numbers, text, lists,
+    maps, units). The interpreter runs it but slowly; use the compiled or --native comparison.
+    Found on the way: min() and max() on text worked in the interpreter (Python's order) but
+    failed in compiled code. Decision: they order text by Unicode code point everywhere, and
+    one text gives its characters (max("hello") is "o"), as in Python
+    (tests/cases/text_order.gn). The `<` and `>` operators still take only numbers.

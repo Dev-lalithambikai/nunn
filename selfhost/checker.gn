@@ -1,0 +1,430 @@
+// selfhost/checker.gn - the Ganit type checker, written in Ganit (first part: names).
+//
+// The third piece of the self-hosting compiler. It follows compiler/src/check.rs and
+// reports the same mistakes with the same messages and hints. This first part knows
+// names and scopes, not types:
+//     'x' has not been declared            (with "did you mean 'y'?")
+//     'x' is already declared here
+//     'x' was declared with let, so it cannot change
+//     push() / remove() / add() given the wrong values or a place that cannot change
+// It walks the program in the same order as the Rust checker, so its first mistake is
+// the Rust checker's first mistake, unless the Rust checker finds a type mistake (which
+// this part does not look for) earlier. tests/compare_selfhost_check.py holds it to that.
+import parser as ps
+
+let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min", "max", "sum", "sqrt", "value", "unit",
+    "sin", "cos", "tan", "log", "exp", "floor", "ceil", "round", "text", "int", "float", "type", "dot", "sizeof",
+    "mean", "keys", "values", "has", "norm", "tensor", "zeros", "ones", "eye", "rand", "seed", "reshape", "quantize",
+    "dequantize", "transpose", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
+    "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
+    "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "store", "vectors",
+    "search", "embed", "get", "memory_used", "power_mode", "push", "remove", "add"]
+
+// The scopes, innermost last. Ganit has no way to shorten a list, so the lists keep
+// their length and `depth` says how many scopes are open.
+var SV = []        // per scope: name -> true when declared with var
+var SF = []        // per scope: names the block declares anywhere (a function body may use them early)
+var SB = []        // per scope: true for the first scope of a function body
+var depth = 0
+
+var ERR = ""
+var ERR_LINE = 0
+var HINT = ""
+
+fn fail(msg: text, line: int, hint: text) {
+    if ERR == "" {
+        ERR = msg
+        ERR_LINE = line
+        HINT = hint
+    }
+}
+
+// ------------------------------------------------------------ "did you mean"
+// A port of compiler/src/similar.rs (itself a port of Python's difflib), so the hint
+// names exactly the word the interpreter and the Rust checker name.
+
+fn chars(s: text) -> list {
+    var out = []
+    for c in s { push(out, c) }
+    return out
+}
+
+// the longest common run of a[alo..ahi] and b[blo..bhi]: [i, j, size]
+fn longest_match(a: list, b: list, alo: int, ahi: int, blo: int, bhi: int) -> list {
+    var besti = alo
+    var bestj = blo
+    var bestsize = 0
+    var j2len = []
+    for k in 0..len(b) { push(j2len, 0) }
+    var i = alo
+    while i < ahi {
+        var new = []
+        for k in 0..len(b) { push(new, 0) }
+        var j = blo
+        while j < bhi {
+            if a[i] == b[j] {
+                var k = 1
+                if j > 0 { k = j2len[j - 1] + 1 }
+                new[j] = k
+                if k > bestsize {
+                    besti = i + 1 - k
+                    bestj = j + 1 - k
+                    bestsize = k
+                }
+            }
+            j = j + 1
+        }
+        j2len = new
+        i = i + 1
+    }
+    return [besti, bestj, bestsize]
+}
+
+fn matches(a: list, b: list, alo: int, ahi: int, blo: int, bhi: int) -> int {
+    let m = longest_match(a, b, alo, ahi, blo, bhi)
+    let i = m[0]
+    let j = m[1]
+    let k = m[2]
+    if k == 0 { return 0 }
+    var total = k
+    if alo < i and blo < j { total = total + matches(a, b, alo, i, blo, j) }
+    if i + k < ahi and j + k < bhi { total = total + matches(a, b, i + k, ahi, j + k, bhi) }
+    return total
+}
+
+// SequenceMatcher(None, a, b).ratio()
+fn ratio(a: text, b: text) -> f64 {
+    let ca = chars(a)
+    let cb = chars(b)
+    let total = len(ca) + len(cb)
+    if total == 0 { return 1.0 }
+    return 2.0 * matches(ca, cb, 0, len(ca), 0, len(cb)) / total
+}
+
+// The best match at or above cutoff; ties go to the later text, as in difflib.
+fn closest(word: text, candidates: list, cutoff: f64) -> text {
+    var best = ""
+    var best_r = -1.0
+    for c in candidates {
+        let r = ratio(c, word)
+        if r >= cutoff and (r > best_r or (r == best_r and c != best and max(c, best) == c)) {
+            best = c
+            best_r = r
+        }
+    }
+    return best
+}
+
+// ------------------------------------------------------------ scopes
+
+// The names a block declares anywhere in it.
+fn declared_names(body: list) -> map {
+    var out = {}
+    for s in body {
+        let k = s[0]
+        if k == "decl" { out[s[3]] = true }
+        if k == "fn" or k == "task" or k == "record" { out[s[2]] = true }
+        if k == "import" { out[s[3]] = true }
+    }
+    return out
+}
+
+fn push_scope(future: map, boundary: bool) {
+    if len(SV) > depth {
+        SV[depth] = {}
+        SF[depth] = future
+        SB[depth] = boundary
+    } else {
+        push(SV, {})
+        push(SF, future)
+        push(SB, boundary)
+    }
+    depth = depth + 1
+}
+
+fn pop_scope() {
+    depth = depth - 1
+}
+
+fn declare(name: text, mutable: bool) {
+    SV[depth - 1][name] = mutable
+}
+
+// "var", "let", "builtin", or "" when the name does not exist here
+fn lookup(name: text) -> text {
+    var crossed = false     // looking from inside a function into its closure
+    var k = depth - 1
+    while k >= 0 {
+        if has(SV[k], name) {
+            if SV[k][name] { return "var" }
+            return "let"
+        }
+        // declared later around the function: it exists by the time the function runs
+        if crossed and has(SF[k], name) { return "var" }
+        if SB[k] { crossed = true }
+        k = k - 1
+    }
+    if has(BUILTIN_NAMES, name) { return "builtin" }
+    return ""
+}
+
+// every name in sight, for "did you mean"
+fn all_names() -> list {
+    var out = []
+    for n in BUILTIN_NAMES { push(out, n) }
+    var inside_fn = false
+    var k = 0
+    while k < depth {
+        if SB[k] { inside_fn = true }
+        k = k + 1
+    }
+    k = 0
+    while k < depth {
+        for n in keys(SV[k]) { push(out, n) }
+        if inside_fn {
+            for n in keys(SF[k]) { push(out, n) }
+        }
+        k = k + 1
+    }
+    return out
+}
+
+// xs, p.items, grid[i] -> the variable the place starts at, or ""
+fn root_name(e: list) -> text {
+    if e[0] == "name" { return e[2] }
+    if e[0] == "index" or e[0] == "field" { return root_name(e[2]) }
+    return ""
+}
+
+fn let_error(name: text, line: int) {
+    fail("'" + name + "' was declared with let, so it cannot change", line,
+         "declare it with var " + name + " = ... if it should change")
+}
+
+// The place must start at a variable declared with var.
+fn check_mutable(target: list, line: int, what: text) -> bool {
+    let root = root_name(target)
+    if root == "" {
+        fail(what + " needs a variable to change", line, "")
+        return false
+    }
+    let found = lookup(root)
+    if found == "let" or found == "builtin" {
+        let_error(root, line)
+        return false
+    }
+    return true
+}
+
+// ------------------------------------------------------------ statements
+
+fn block(body: list) {
+    for s in body {
+        stmt(s)
+        if ERR != "" { return }
+    }
+}
+
+fn scoped_block(body: list) {
+    push_scope(declared_names(body), false)
+    block(body)
+    pop_scope()
+}
+
+fn stmt(s: list) {
+    let k = s[0]
+    let line = s[1]
+    if k == "expr" {
+        expr(s[2])
+    } else if k == "decl" {
+        let name = s[3]
+        if has(SV[depth - 1], name) {
+            fail("'" + name + "' is already declared here", line, "use " + name + " = ... to change it (declare it with var)")
+            return
+        }
+        expr(s[5])
+        declare(name, s[2] == "var")
+    } else if k == "assign" {
+        assign(line, s[2], s[3])
+    } else if k == "fn" {
+        function(s[2], s[3], [], s[5])
+    } else if k == "task" {
+        function(s[2], s[3], s[5], s[6])
+    } else if k == "record" {
+        let name = s[2]
+        if has(SV[depth - 1], name) {
+            fail("'" + name + "' is already declared here", line, "")
+            return
+        }
+        // defaults are worked out when a record is built, like a function body
+        push_scope({}, true)
+        for f in s[3] {
+            if f[2][0] != "nil" { expr(f[2]) }
+        }
+        pop_scope()
+        declare(name, false)
+    } else if k == "import" {
+        let alias = s[3]
+        if has(SV[depth - 1], alias) {
+            fail("'" + alias + "' is already declared here", line,
+                 "import it under another name: import " + s[2] + " as other")
+            return
+        }
+        declare(alias, false)
+    } else if k == "return" {
+        if s[2][0] != "nil" { expr(s[2]) }
+    } else if k == "if" {
+        expr(s[2])
+        scoped_block(s[3])
+        if s[5] { scoped_block(s[4]) }
+    } else if k == "while" {
+        expr(s[2])
+        scoped_block(s[3])
+    } else if k == "for" {
+        expr(s[3])
+        push_scope(declared_names(s[4]), false)
+        declare(s[2], false)
+        block(s[4])
+        pop_scope()
+    }
+}
+
+fn function(name: text, params: list, contracts: list, body: list) {
+    // a function replaces any earlier value of its name, as in the interpreter
+    declare(name, false)
+    // contracts are worked out in the closure each time the task is called
+    push_scope({}, true)
+    for c in contracts {
+        if c[0] != "power" { expr(c[2]) }
+    }
+    pop_scope()
+    push_scope(declared_names(body), true)
+    for p in params { declare(p[0], false) }
+    block(body)
+    pop_scope()
+}
+
+fn assign(line: int, target: list, value: list) {
+    expr(value)
+    let k = target[0]
+    if k == "name" {
+        let name = target[2]
+        let found = lookup(name)
+        if found == "" {
+            fail("'" + name + "' has not been declared", line, "declare it first: var " + name + " = ...")
+        } else if found != "var" {
+            let_error(name, line)
+        }
+    } else if k == "field" {
+        if check_mutable(target, line, "changing a field") { expr(target[2]) }
+    } else if k == "index" {
+        if check_mutable(target, line, "changing an item") {
+            expr(target[2])
+            expr(target[3])
+        }
+    }
+}
+
+// ------------------------------------------------------------ expressions
+
+fn expr(e: list) {
+    if ERR != "" { return }
+    let k = e[0]
+    if k == "name" {
+        let n = e[2]
+        if lookup(n) == "" {
+            let c = closest(n, all_names(), 0.6)
+            var hint = "declare it first: let " + n + " = ..."
+            if c != "" { hint = "did you mean '" + c + "'?" }
+            fail("'" + n + "' has not been declared", e[1], hint)
+        }
+    } else if k == "convert" or k == "field" {
+        expr(e[2])
+    } else if k == "un" {
+        expr(e[3])
+    } else if k == "bin" {
+        expr(e[3])
+        expr(e[4])
+    } else if k == "range" or k == "index" {
+        expr(e[2])
+        expr(e[3])
+    } else if k == "list" {
+        for x in e[2] { expr(x) }
+    } else if k == "map" {
+        for p in e[2] {
+            expr(p[0])
+            expr(p[1])
+        }
+    } else if k == "sum" {
+        expr(e[3])
+        push_scope({}, false)
+        declare(e[2], false)
+        expr(e[4])
+        pop_scope()
+    } else if k == "call" {
+        call(e[1], e[2], e[3], e[4])
+    }
+}
+
+fn call(line: int, f: list, args: list, named: list) {
+    expr(f)
+    var special = ""
+    if f[0] == "name" and has(["push", "remove", "add"], f[2]) {
+        if lookup(f[2]) == "builtin" { special = f[2] }
+    }
+    if special == "push" {
+        if len(args) != 2 {
+            fail("push() takes a list and a value", line, "e.g. push(items, 5)")
+            return
+        }
+        if not check_mutable(args[0], line, "push()") { return }
+        expr(args[0])
+        expr(args[1])
+        return
+    }
+    if special == "remove" {
+        if len(args) != 2 or len(named) > 0 {
+            fail("remove() takes a map and a key", line, "e.g. remove(ages, \"ravi\")")
+            return
+        }
+        if not check_mutable(args[0], line, "remove()") { return }
+        expr(args[0])
+        expr(args[1])
+        return
+    }
+    if special == "add" {
+        var options_ok = true
+        for p in named {
+            if p[0] != "vector" { options_ok = false }
+        }
+        if len(args) < 2 or len(args) > 3 or not options_ok {
+            fail("add() takes a store, a value and optional details", line,
+                 "e.g. add(docs, \"some text\", {\"source\": \"notes.txt\"})")
+            return
+        }
+        if not check_mutable(args[0], line, "add()") { return }
+    }
+    for a in args { expr(a) }
+    for p in named { expr(p[1]) }
+}
+
+// ------------------------------------------------------------ the whole program
+
+// "ok", or the first mistake as `ganitc check` shows it (without the source line):
+//     Error on line 2: 'totl' has not been declared
+//       Hint: did you mean 'total'?
+fn check_program(src: text) -> text {
+    let prog = ps.parse_program(src)
+    if ps.ERR != "" { return "Error on line " + text(ps.ERR_LINE) + ": " + ps.ERR }
+    depth = 0
+    ERR = ""
+    ERR_LINE = 0
+    HINT = ""
+    push_scope(declared_names(prog), false)
+    block(prog)
+    pop_scope()
+    if ERR == "" { return "ok" }
+    var out = "Error on line " + text(ERR_LINE) + ": " + ERR
+    if HINT != "" { out = out + "\n  Hint: " + HINT }
+    return out
+}

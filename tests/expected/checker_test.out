@@ -1,0 +1,59 @@
+Error on line 2: 'totl' has not been declared
+  Hint: did you mean 'total'?
+--
+Error on line 1: 'zzqx' has not been declared
+  Hint: declare it first: let zzqx = ...
+--
+Error on line 2: 'x' was declared with let, so it cannot change
+  Hint: declare it with var x = ... if it should change
+--
+Error on line 2: 'x' is already declared here
+  Hint: use x = ... to change it (declare it with var)
+--
+Error on line 2: 'n' was declared with let, so it cannot change
+  Hint: declare it with var n = ... if it should change
+--
+ok
+--
+Error on line 2: 'inside' has not been declared
+  Hint: did you mean 'inside'?
+--
+Error on line 2: 'xs' was declared with let, so it cannot change
+  Hint: declare it with var xs = ... if it should change
+--
+Error on line 1: push() needs a variable to change
+--
+Error on line 1: push() takes a list and a value
+  Hint: e.g. push(items, 5)
+--
+Error on line 2: remove() takes a map and a key
+  Hint: e.g. remove(ages, "ravi")
+--
+Error on line 2: 's' was declared with let, so it cannot change
+  Hint: declare it with var s = ... if it should change
+--
+Error on line 1: 'i' was declared with let, so it cannot change
+  Hint: declare it with var i = ... if it should change
+--
+Error on line 1: 'i' has not been declared
+  Hint: did you mean 'pi'?
+--
+Error on line 1: 'y' has not been declared
+  Hint: declare it first: let y = ...
+--
+Error on line 2: 'geo' is already declared here
+  Hint: use geo = ... to change it (declare it with var)
+--
+Error on line 1: 'print' was declared with let, so it cannot change
+  Hint: declare it with var print = ... if it should change
+--
+Error on line 1: 'undefined_thing' has not been declared
+  Hint: declare it first: var undefined_thing = ...
+--
+ok
+--
+Error on line 2: 'a' has not been declared
+  Hint: declare it first: let a = ...
+--
+Error on line 1: expected a variable name but found '='
+--
