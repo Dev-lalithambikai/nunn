@@ -1132,6 +1132,8 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         "min" | "max" => {
             let items: Vec<Value> = match args {
                 [Value::List(l)] => l.borrow().clone(),
+                // one text: its characters, as in Python
+                [Value::Text(t)] => t.chars().map(|c| Value::text(&c.to_string())).collect(),
                 _ => args.to_vec(),
             };
             if items.is_empty() {
@@ -1139,6 +1141,13 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             let mut best = items[0].clone();
             for x in &items[1..] {
+                // texts are ordered by Unicode code point (Rust's str order is the same)
+                if let (Value::Text(a), Value::Text(b)) = (x, &best) {
+                    if (name == "min" && a < b) || (name == "max" && a > b) {
+                        best = x.clone();
+                    }
+                    continue;
+                }
                 let quantities = matches!(x, Value::Qty(_)) || matches!(best, Value::Qty(_));
                 if !quantities && (!x.is_num() || !best.is_num()) {
                     return Err(bad());
