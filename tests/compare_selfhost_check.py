@@ -6,10 +6,10 @@ name used before it exists, push() onto a let, ...).
 
     python3 tests/compare_selfhost_check.py [--native] [--interpreter]
 
-So far the Ganit checker knows names and scopes, not types. So:
-  - when it reports a mistake, the Rust checker must report exactly the same one, or a
-    mistake of a kind the Ganit checker does not look for yet (a type mistake found
-    earlier in the program);
+So far the Ganit checker knows names and scopes and the types of plain values (not
+units, tensors, records or what functions return). So:
+  - when it reports a mistake, the Rust checker must report exactly the same one, or an
+    earlier mistake (on the same line or before) that the Ganit checker does not find;
   - when the Rust checker reports a name mistake, the Ganit checker must report it too;
   - when the Rust checker accepts a program, so must the Ganit checker.
 The summary also says how many of the Rust checker's mistakes the Ganit one finds.
@@ -39,6 +39,11 @@ def rust_check(path):
 def message(report):
     m = re.match(r"Error on line \d+: (.*)", report.splitlines()[0])
     return m.group(1) if m else None
+
+
+def line_of(report):
+    m = re.match(r"Error on line (\d+): ", report.splitlines()[0])
+    return int(m.group(1)) if m else None
 
 
 def parse_error(path):
@@ -78,6 +83,19 @@ def variants(src):
     out.append(("misspelt built-in", src + "\nprint(lenn([1]))\n"))
     out.append(("loop variable changed", src + "\nfor zz_i in 1..2 { zz_i = 3 }\n"))
     out.append(("record default", src + "\nrecord ZzR { a: int = zz_nope }\n"))
+    # type mistakes with plain values
+    out.append(("wrong declared type", src + "\nlet zz_t: int = \"seven\"\n"))
+    out.append(("number as condition", src + "\nif len([1]) + 1 { print(1) }\nwhile 0 { }\n"))
+    out.append(("text minus number", src + "\nlet zz_s = \"a\"\nprint(zz_s - 1)\n"))
+    out.append(("division by zero", src + "\nlet zz_n = 4\nprint(zz_n % 0)\n"))
+    out.append(("wrong list item", src + "\nlet zz_l: list<f64> = [1, 2.5, \"x\"]\n"))
+    out.append(("wrong map value", src + "\nvar zz_m: map<text,int> = {\"a\": 1, \"b\": true}\n"))
+    out.append(("wrong result", src + "\nfn zz_r(a: int) -> text {\n    return a * 2\n}\n"))
+    out.append(("chained comparison", src + "\nprint(1 < 2 < 3)\n"))
+    out.append(("loop over a number", src + "\nfor zz_k in 5 { }\n"))
+    out.append(("typed var changed", src + "\nvar zz_v: bool = true\nzz_v = none\n"))
+    if lets:
+        out.append(("let as condition", src + f"\nif {lets[0]} {{ print(1) }}\n"))
     return out
 
 
@@ -150,14 +168,19 @@ def main():
                 bad.append((name, mine, want))
                 continue
             theirs = message(want)
-            if want != "ok" and not NAME_KINDS.search(theirs or ""):
-                masked += 1     # a mistake of a kind the Ganit checker does not look for yet
+            # the Rust checker found a mistake first that the Ganit checker does not look for
+            # (yet): fine, as long as it is no name mistake and comes no later than the Ganit one
+            if want != "ok" and not NAME_KINDS.search(theirs or "") and (
+                    mine == "ok" or (line_of(mine) or 0) >= (line_of(want) or 0)):
+                masked += 1
+                if mine != "ok" and os.environ.get("SHOW_MASKED"):
+                    print(f"MASKED: {name}\n  Ganit: {mine!r}\n  Rust:  {want!r}")
                 continue
             bad.append((name, mine, want))
         for name, mine, want in bad[:5]:
             print(f"DIFFERS: {name}\n  Ganit checker: {mine!r}\n  Rust checker:  {want!r}")
         print(f"{len(sources)} programs checked by the Ganit checker written in Ganit: {agree} agree with "
-              f"`ganitc check`, {masked} have a type mistake the Ganit checker does not look for yet, "
+              f"`ganitc check`, {masked} have a mistake the Ganit checker does not look for yet, "
               f"{len(bad)} differ; it finds {ganit_found} of the Rust checker's {rust_found} mistakes")
         sys.exit(1 if bad else 0)
     finally:

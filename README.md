@@ -16,7 +16,7 @@ quantum machines.
 | `aios/` | AIOS components: the hardware planner, in Python and in Ganit (`planner.gn`, `aios.gn`), and power modes in Ganit (`power.gn`, `aios-power.gn`) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
-| `selfhost/` | The self-hosting compiler, written in Ganit: so far the lexer, the parser and the first part of the checker (`lexer.gn`, `parser.gn`, `checker.gn`) |
+| `selfhost/` | The self-hosting compiler, written in Ganit: so far the lexer, the parser and the checker for names and plain-value types (`lexer.gn`, `parser.gn`, `checker.gn`) |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it
@@ -52,7 +52,7 @@ compiler/target/release/ganitc ir examples/hello.gn --ssa   # the IR in SSA form
 python3 tests/compare_opt.py --native            # random constant-and-branch programs: optimised = not = interpreted
 python3 tests/compare_selfhost.py --native       # the Ganit lexer and parser written in Ganit = the Rust ones, on every program
 python3 tests/compare_chars.py                   # char_kind() and names: same Unicode rules everywhere
-python3 tests/compare_selfhost_check.py --native # the Ganit checker written in Ganit = `ganitc check` on name mistakes
+python3 tests/compare_selfhost_check.py --native # the Ganit checker written in Ganit = `ganitc check` on name and type mistakes
 ```
 
 New to Ganit? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every

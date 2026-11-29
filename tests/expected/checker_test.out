@@ -57,3 +57,45 @@ Error on line 2: 'a' has not been declared
 --
 Error on line 1: expected a variable name but found '='
 --
+Error on line 1: 'n' should be int but got text
+--
+Error on line 1: 'w' should be a force but this is a plain number
+  Hint: check the units on the right-hand side
+--
+Error on line 2: 'ok' should be bool but got none
+--
+Error on line 1: item 2 of 'xs' should be f64 but got text
+--
+Error on line 1: the key 7 in 'ages' should be text but got int
+--
+ok
+--
+Error on line 1: a condition must be true or false, not int
+  Hint: compare it, e.g. x > 0 or x == 0
+--
+Error on line 1: '-' needs numbers, but got text
+--
+Error on line 1: '-' needs numbers, but got bool
+--
+Error on line 1: comparisons cannot be chained like a < b < c
+  Hint: write it as a < b and b < c
+--
+Error on line 2: division by zero
+  Hint: check the divisor is not 0 before dividing
+--
+Error on line 1: ranges need whole numbers, like 1..10
+--
+Error on line 1: cannot loop over a int
+  Hint: loop over a list, text or range like 1..10
+--
+Error on line 2: a int is not a function
+--
+Error on line 2: push() needs a list, not a int
+--
+ok
+--
+Error on line 1: a memory limit must be a data size
+  Hint: e.g. memory <= 512 KB
+--
+Error on line 2: 'b' should be int but got f64
+--

@@ -234,3 +234,21 @@ Key decisions so far:
     failed in compiled code. Decision: they order text by Unicode code point everywhere, and
     one text gives its characters (max("hello") is "o"), as in Python
     (tests/cases/text_order.gn). The `<` and `>` operators still take only numbers.
+35. The Ganit checker knows plain values (29 Nov 2026): the second part of selfhost/checker.gn
+    gives every expression a type (int, f64, int-or-f64, bool, text, none, list of, map of, or
+    Unknown) with the same rules as compiler/src/check.rs, and reports the Rust checker's type
+    mistakes about them: values of the wrong declared type (variables, typed `var`s when they
+    change, function results, items of a written-out list or map, unit kinds and records given
+    a plain value), conditions that are not true/false, `-` and other maths on text, true/false
+    or none, chained comparisons, division by a literal 0, ranges of non-whole numbers, looping
+    over a number, calling a number, push()/remove()/add() on the wrong kind of value, and task
+    limits that are plain values. Decision: anything this part does not model yet (units,
+    tensors, records, what functions and built-ins return, untyped `var`s, whose type the Rust
+    checker follows through every assignment and loop) is Unknown, and Unknown never causes a
+    report, so the Ganit checker can only miss mistakes, never invent them. A typed `var` always
+    holds its declared type, as in the Rust checker. tests/compare_selfhost_check.py is stricter
+    now: a mistake the Ganit checker reports must be exactly the Rust checker's, unless the
+    Rust checker found a mistake on the same line or earlier that the Ganit checker does not
+    look for; 11 kinds of type-mistake variants were added. Result: 2088 programs and variants,
+    0 differ; it finds 1328 of the Rust checker's 1904 mistakes. Next part: units (quantities,
+    conversions, unit kinds), then what built-ins and functions return.

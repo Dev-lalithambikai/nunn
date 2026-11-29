@@ -1,15 +1,22 @@
-// selfhost/checker.gn - the Ganit type checker, written in Ganit (first part: names).
+// selfhost/checker.gn - the Ganit type checker, written in Ganit.
 //
 // The third piece of the self-hosting compiler. It follows compiler/src/check.rs and
-// reports the same mistakes with the same messages and hints. This first part knows
-// names and scopes, not types:
-//     'x' has not been declared            (with "did you mean 'y'?")
-//     'x' is already declared here
-//     'x' was declared with let, so it cannot change
-//     push() / remove() / add() given the wrong values or a place that cannot change
+// reports the same mistakes with the same messages and hints. It is built in parts:
+//   1. names and scopes:
+//        'x' has not been declared            (with "did you mean 'y'?")
+//        'x' is already declared here
+//        'x' was declared with let, so it cannot change
+//        push() / remove() / add() given the wrong values or a place that cannot change
+//   2. types of plain values (int, f64, bool, text, none, list, map):
+//        'x' should be int but got text        (declared variables, results, items written out)
+//        a condition must be true or false, not int
+//        '-' needs numbers, but got text, chained comparisons, division by a literal 0,
+//        ranges of non-whole numbers, looping over a number, calling a number, ...
+// Units, tensors, records, functions and the other values come in later parts; until
+// then their types are Unknown, and an Unknown type never causes a report.
 // It walks the program in the same order as the Rust checker, so its first mistake is
-// the Rust checker's first mistake, unless the Rust checker finds a type mistake (which
-// this part does not look for) earlier. tests/compare_selfhost_check.py holds it to that.
+// the Rust checker's first mistake, unless the Rust checker finds a mistake of a kind
+// this checker does not look for yet earlier. tests/compare_selfhost_check.py holds it to that.
 import parser as ps
 
 let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min", "max", "sum", "sqrt", "value", "unit",
@@ -22,7 +29,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
 
 // The scopes, innermost last. Ganit has no way to shorten a list, so the lists keep
 // their length and `depth` says how many scopes are open.
-var SV = []        // per scope: name -> true when declared with var
+var SV = []        // per scope: name -> [declared with var, type, declared type or "_"]
 var SF = []        // per scope: names the block declares anywhere (a function body may use them early)
 var SB = []        // per scope: true for the first scope of a function body
 var depth = 0
@@ -30,9 +37,10 @@ var depth = 0
 var ERR = ""
 var ERR_LINE = 0
 var HINT = ""
+var QUIET = 0      // > 0 while working out a type again without reporting
 
 fn fail(msg: text, line: int, hint: text) {
-    if ERR == "" {
+    if ERR == "" and QUIET == 0 {
         ERR = msg
         ERR_LINE = line
         HINT = hint
@@ -115,6 +123,222 @@ fn closest(word: text, candidates: list, cutoff: f64) -> text {
     return best
 }
 
+// ------------------------------------------------------------ types
+// A type is a list: ["int"], ["f64"], ["num"] (int or f64), ["bool"], ["text"], ["none"],
+// ["list", item], ["map", key, value], or ["?"] when it depends on the run.
+// This part only knows plain values. Everything else (units, tensors, records, functions,
+// media, stores, modules) is ["?"], which never causes a report, so every mistake this
+// checker reports is one the Rust checker reports too.
+
+let UNKNOWN = ["?"]
+let KIND_NAMES = ["Length", "Mass", "Time", "Current", "Temperature", "Amount", "Speed", "Velocity",
+    "Acceleration", "Force", "Newton", "Energy", "Joule", "Power", "Watt", "Pressure", "Frequency", "Charge",
+    "Voltage", "Area", "Volume", "Data", "Dimensionless"]
+let TENSOR_NAMES = ["Tensor", "Matrix", "Vector"]
+let UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+fn known(t: list) -> bool { return t[0] != "?" }
+fn is_num(t: list) -> bool { return t[0] == "int" or t[0] == "f64" or t[0] == "num" }
+
+// the interpreter's type_name(), or "" when it depends on the run
+fn ty_name(t: list) -> text {
+    if t[0] == "?" or t[0] == "num" { return "" }
+    return t[0]
+}
+
+// the type a value can have after two different paths
+fn join_ty(a: list, b: list) -> list {
+    if a == b { return a }
+    if is_num(a) and is_num(b) { return ["num"] }
+    if a[0] == "list" and b[0] == "list" { return ["list", join_ty(a[1], b[1])] }
+    if a[0] == "map" and b[0] == "map" { return ["map", join_ty(a[1], b[1]), join_ty(a[2], b[2])] }
+    return UNKNOWN
+}
+
+// 'map<text,list<int>>' -> ["map", "text", "list<int>"]: the base, then the arguments
+fn split_type(t: text) -> list {
+    let i = find(t, "<")
+    if i < 0 { return [t] }
+    var head = ""
+    for j in 0..i - 1 { head = head + t[j] }
+    var out = [head]
+    var cur = ""
+    var level = 0
+    var k = i + 1
+    while k < len(t) - 1 {
+        let ch = t[k]
+        if ch == "<" { level = level + 1 }
+        if ch == ">" { level = level - 1 }
+        if ch == "," and level == 0 {
+            push(out, cur)
+            cur = ""
+        } else {
+            cur = cur + ch
+        }
+        k = k + 1
+    }
+    push(out, cur)
+    return out
+}
+
+// the type a declared type promises
+fn decl_ty(t: text) -> list {
+    let parts = split_type(t)
+    let base = parts[0]
+    if base == "int" { return ["int"] }
+    if base == "f64" or base == "f32" { return ["num"] }
+    if base == "text" { return ["text"] }
+    if base == "bool" { return ["bool"] }
+    if base == "list" {
+        if len(parts) > 1 { return ["list", decl_ty(parts[1])] }
+        return ["list", UNKNOWN]
+    }
+    if base == "map" {
+        if len(parts) == 3 { return ["map", decl_ty(parts[1]), decl_ty(parts[2])] }
+        return ["map", UNKNOWN, UNKNOWN]
+    }
+    return UNKNOWN      // a unit kind, a tensor or a record: not known to this part
+}
+
+// what a variable, parameter or result declared t holds: a place declared f64 holds a decimal
+fn place_ty(t: text) -> list {
+    let base = split_type(t)[0]
+    if base == "f64" or base == "f32" { return ["f64"] }
+    return decl_ty(t)
+}
+
+// a value of type v stored in a place declared t
+fn stored(t: text, v: list) -> list {
+    let base = split_type(t)[0]
+    if (base == "f64" or base == "f32") and is_num(v) { return ["f64"] }
+    return v
+}
+
+// a type as a person writes it
+fn type_text(t: text) -> text { return replace(t, ",", ", ") }
+
+// the number a literal stands for, as text ("" when it is not a literal number)
+fn literal_number(e: list) -> text {
+    if e[0] == "int" { return text(float(replace(e[2], "_", ""))) }
+    if e[0] == "float" { return text(float(e[2])) }
+    if e[0] == "un" and e[2] == "-" {
+        let v = literal_number(e[3])
+        if v == "" { return "" }
+        return text(0.0 - float(v))
+    }
+    return ""
+}
+
+fn is_literal_zero(e: list) -> bool {
+    let v = literal_number(e)
+    return v != "" and float(v) == 0.0
+}
+
+// how a literal map key or list position is shown in a message ("" when it is not one)
+fn literal_text(e: list) -> text {
+    if e[0] == "str" { return "\"" + replace(e[2], "\"", "\\\"") + "\"" }
+    if e[0] == "int" { return text(int(replace(e[2], "_", ""))) }
+    if e[0] == "un" and e[2] == "-" and e[3][0] == "int" { return "-" + literal_text(e[3]) }
+    return ""
+}
+
+fn first_upper(s: text) -> bool {
+    return s != "" and find(UPPER, s[0]) >= 0
+}
+
+// The interpreter's check_type, before the program runs: [message, hint], or [] when
+// there is nothing certain to report. `who` is "" for a declared variable (then it is
+// 'name'); `e` is the value's expression, to check the items of a written-out list or map.
+fn type_error(val: list, e: list, typ: text, name: text, who_in: text) -> list {
+    let decl = who_in == ""
+    var who = who_in
+    if decl { who = "'" + name + "'" }
+    if not known(val) { return [] }
+    let parts = split_type(typ)
+    let base = parts[0]
+    if has(TENSOR_NAMES, base) {
+        if ty_name(val) == "" { return [] }
+        return [who + " should be a " + base + " but this is a " + ty_name(val),
+                "make one with tensor([...]), zeros(...) or ones(...)"]
+    }
+    if has(KIND_NAMES, base) {
+        var what = ""
+        if is_num(val) {
+            if base == "Dimensionless" { return [] }
+            what = "a plain number"
+        } else {
+            what = "a " + ty_name(val)
+        }
+        var hint = "check the units of the value"
+        if decl { hint = "check the units on the right-hand side" }
+        return [who + " should be a " + lower(base) + " but this is " + what, hint]
+    }
+    if first_upper(base) {
+        if ty_name(val) == "" or ty_name(val) == base { return [] }
+        return [who + " should be a " + base + " but this is a " + ty_name(val), ""]
+    }
+    var ok = true
+    if base == "int" {
+        if val[0] == "num" { return [] }
+        ok = val[0] == "int"
+    } else if base == "f64" or base == "f32" {
+        ok = is_num(val)
+    } else if base == "text" or base == "bool" or base == "list" or base == "map" {
+        ok = val[0] == base
+    }
+    if not ok {
+        if ty_name(val) == "" { return [] }
+        return [who + " should be " + type_text(typ) + " but got " + ty_name(val), ""]
+    }
+    // list<T> and map<K, V>: every item, when the items are written out
+    if base == "list" and len(parts) == 2 and e[0] == "list" {
+        var i = 0
+        for item in e[2] {
+            let t = quiet_ty(item)
+            let r = type_error(t, item, parts[1], name + "[" + text(i) + "]", "item " + text(i) + " of " + who)
+            if len(r) > 0 or not known(t) { return r }
+            i = i + 1
+        }
+    }
+    if base == "map" and len(parts) == 3 and e[0] == "map" {
+        for p in e[2] {
+            let shown = literal_text(p[0])
+            if shown == "" { return [] }
+            let r = type_error(quiet_ty(p[0]), p[0], parts[1], name, "the key " + shown + " in " + who)
+            if len(r) > 0 { return r }
+            let vt = quiet_ty(p[1])
+            let r2 = type_error(vt, p[1], parts[2], name, "the value for " + shown + " in " + who)
+            if len(r2) > 0 or not known(vt) { return r2 }
+        }
+    }
+    return []
+}
+
+fn check_type(val: list, e: list, typ: text, name: text, line: int, who: text) {
+    let r = type_error(val, e, typ, name, who)
+    if len(r) > 0 { fail(r[0], line, r[1]) }
+}
+
+// The type of an expression already checked once, without reporting again.
+fn quiet_ty(e: list) -> list {
+    QUIET = QUIET + 1
+    let t = expr(e)
+    QUIET = QUIET - 1
+    return t
+}
+
+fn truthy(t: list, line: int) {
+    if known(t) and t[0] != "bool" and ty_name(t) != "" {
+        fail("a condition must be true or false, not " + ty_name(t), line, "compare it, e.g. x > 0 or x == 0")
+    }
+}
+
+fn need_num(t: list, op: text, line: int) -> list {
+    if is_num(t) or not known(t) { return UNKNOWN }
+    if ty_name(t) != "" { fail("'" + op + "' needs numbers, but got " + ty_name(t), line, "") }
+    return UNKNOWN
+}
+
 // ------------------------------------------------------------ scopes
 
 // The names a block declares anywhere in it.
@@ -146,26 +370,40 @@ fn pop_scope() {
     depth = depth - 1
 }
 
-fn declare(name: text, mutable: bool) {
-    SV[depth - 1][name] = mutable
+// A name's entry is [mutable, type, declared type or "_"].
+fn declare_typed(name: text, mutable: bool, t: list, declared: text) {
+    SV[depth - 1][name] = [mutable, t, declared]
 }
 
-// "var", "let", "builtin", or "" when the name does not exist here
-fn lookup(name: text) -> text {
+fn declare(name: text, mutable: bool) {
+    declare_typed(name, mutable, UNKNOWN, "_")
+}
+
+// [kind, type, declared]: kind is "var", "let", "builtin", or "" when the name does not exist here
+fn lookup_info(name: text) -> list {
     var crossed = false     // looking from inside a function into its closure
     var k = depth - 1
     while k >= 0 {
         if has(SV[k], name) {
-            if SV[k][name] { return "var" }
-            return "let"
+            let v = SV[k][name]
+            if v[0] {
+                // an untyped var's type depends on the run; a typed one always holds its type
+                if v[2] == "_" { return ["var", UNKNOWN, "_"] }
+                return ["var", place_ty(v[2]), v[2]]
+            }
+            return ["let", v[1], v[2]]
         }
         // declared later around the function: it exists by the time the function runs
-        if crossed and has(SF[k], name) { return "var" }
+        if crossed and has(SF[k], name) { return ["var", UNKNOWN, "_"] }
         if SB[k] { crossed = true }
         k = k - 1
     }
-    if has(BUILTIN_NAMES, name) { return "builtin" }
-    return ""
+    if has(BUILTIN_NAMES, name) { return ["builtin", UNKNOWN, "_"] }
+    return ["", UNKNOWN, "_"]
+}
+
+fn lookup(name: text) -> text {
+    return lookup_info(name)[0]
 }
 
 // every name in sight, for "did you mean"
@@ -216,6 +454,11 @@ fn check_mutable(target: list, line: int, what: text) -> bool {
     return true
 }
 
+// The functions being checked, innermost last: their names and declared result types.
+var FN_NAMES = []
+var FN_RETS = []
+var fdepth = 0
+
 // ------------------------------------------------------------ statements
 
 fn block(body: list) {
@@ -242,14 +485,25 @@ fn stmt(s: list) {
             fail("'" + name + "' is already declared here", line, "use " + name + " = ... to change it (declare it with var)")
             return
         }
-        expr(s[5])
-        declare(name, s[2] == "var")
+        let mutable = s[2] == "var"
+        let decl = s[4]
+        let vt = expr(s[5])
+        var t = vt
+        if decl != "_" {
+            check_type(vt, s[5], decl, name, line, "")
+            if mutable or not known(vt) {
+                t = place_ty(decl)
+            } else {
+                t = stored(decl, vt)
+            }
+        }
+        declare_typed(name, mutable, t, decl)
     } else if k == "assign" {
         assign(line, s[2], s[3])
     } else if k == "fn" {
-        function(s[2], s[3], [], s[5])
+        function(s[2], s[3], s[4], [], s[5])
     } else if k == "task" {
-        function(s[2], s[3], s[5], s[6])
+        function(s[2], s[3], s[4], s[5], s[6])
     } else if k == "record" {
         let name = s[2]
         if has(SV[depth - 1], name) {
@@ -272,48 +526,83 @@ fn stmt(s: list) {
         }
         declare(alias, false)
     } else if k == "return" {
-        if s[2][0] != "nil" { expr(s[2]) }
+        if s[2][0] != "nil" {
+            let t = expr(s[2])
+            if fdepth > 0 and FN_RETS[fdepth - 1] != "_" and t[0] != "none" {
+                let fname = FN_NAMES[fdepth - 1]
+                check_type(t, s[2], FN_RETS[fdepth - 1], fname, line, "the result of " + fname + "()")
+            }
+        }
     } else if k == "if" {
-        expr(s[2])
+        truthy(expr(s[2]), line)
         scoped_block(s[3])
         if s[5] { scoped_block(s[4]) }
     } else if k == "while" {
-        expr(s[2])
+        truthy(expr(s[2]), line)
         scoped_block(s[3])
     } else if k == "for" {
-        expr(s[3])
+        let it = expr(s[3])
+        var item = UNKNOWN
+        if it[0] == "list" {
+            item = it[1]
+        } else if it[0] == "text" {
+            item = ["text"]
+        } else if it[0] == "map" {
+            item = it[1]
+        } else if ty_name(it) != "" {
+            fail("cannot loop over a " + ty_name(it), line, "loop over a list, text or range like 1..10")
+        }
         push_scope(declared_names(s[4]), false)
-        declare(s[2], false)
+        declare_typed(s[2], false, item, "_")
         block(s[4])
         pop_scope()
     }
 }
 
-fn function(name: text, params: list, contracts: list, body: list) {
+fn function(name: text, params: list, ret: text, contracts: list, body: list) {
     // a function replaces any earlier value of its name, as in the interpreter
     declare(name, false)
     // contracts are worked out in the closure each time the task is called
     push_scope({}, true)
     for c in contracts {
-        if c[0] != "power" { expr(c[2]) }
+        if c[0] == "memory" {
+            if known(expr(c[2])) { fail("a memory limit must be a data size", c[1], "e.g. memory <= 512 KB") }
+        } else if c[0] == "latency" {
+            if known(expr(c[2])) { fail("a latency limit must be a time", c[1], "e.g. latency < 200 ms") }
+        }
     }
     pop_scope()
     push_scope(declared_names(body), true)
-    for p in params { declare(p[0], false) }
+    for p in params {
+        var t = UNKNOWN
+        if p[1] != "_" { t = place_ty(p[1]) }
+        declare_typed(p[0], false, t, p[1])
+    }
+    if len(FN_NAMES) > fdepth {
+        FN_NAMES[fdepth] = name
+        FN_RETS[fdepth] = ret
+    } else {
+        push(FN_NAMES, name)
+        push(FN_RETS, ret)
+    }
+    fdepth = fdepth + 1
     block(body)
+    fdepth = fdepth - 1
     pop_scope()
 }
 
 fn assign(line: int, target: list, value: list) {
-    expr(value)
+    let vt = expr(value)
     let k = target[0]
     if k == "name" {
         let name = target[2]
-        let found = lookup(name)
-        if found == "" {
+        let found = lookup_info(name)
+        if found[0] == "" {
             fail("'" + name + "' has not been declared", line, "declare it first: var " + name + " = ...")
-        } else if found != "var" {
+        } else if found[0] != "var" {
             let_error(name, line)
+        } else if found[2] != "_" {
+            check_type(vt, value, found[2], name, line, "")
         }
     } else if k == "field" {
         if check_mutable(target, line, "changing a field") { expr(target[2]) }
@@ -327,47 +616,146 @@ fn assign(line: int, target: list, value: list) {
 
 // ------------------------------------------------------------ expressions
 
-fn expr(e: list) {
-    if ERR != "" { return }
+fn expr(e: list) -> list {
+    if ERR != "" { return UNKNOWN }
     let k = e[0]
+    let line = e[1]
+    if k == "int" { return ["int"] }
+    if k == "float" { return ["f64"] }
+    if k == "str" { return ["text"] }
+    if k == "bool" { return ["bool"] }
+    if k == "none" { return ["none"] }
     if k == "name" {
         let n = e[2]
-        if lookup(n) == "" {
+        let found = lookup_info(n)
+        if found[0] == "" {
             let c = closest(n, all_names(), 0.6)
             var hint = "declare it first: let " + n + " = ..."
             if c != "" { hint = "did you mean '" + c + "'?" }
-            fail("'" + n + "' has not been declared", e[1], hint)
+            fail("'" + n + "' has not been declared", line, hint)
         }
-    } else if k == "convert" or k == "field" {
-        expr(e[2])
-    } else if k == "un" {
-        expr(e[3])
-    } else if k == "bin" {
-        expr(e[3])
-        expr(e[4])
-    } else if k == "range" or k == "index" {
-        expr(e[2])
-        expr(e[3])
-    } else if k == "list" {
-        for x in e[2] { expr(x) }
-    } else if k == "map" {
-        for p in e[2] {
-            expr(p[0])
-            expr(p[1])
-        }
-    } else if k == "sum" {
-        expr(e[3])
-        push_scope({}, false)
-        declare(e[2], false)
-        expr(e[4])
-        pop_scope()
-    } else if k == "call" {
-        call(e[1], e[2], e[3], e[4])
+        return found[1]
     }
+    if k == "convert" or k == "field" {
+        expr(e[2])
+        return UNKNOWN
+    }
+    if k == "un" {
+        let t = expr(e[3])
+        if e[2] == "not" {
+            truthy(t, line)
+            return ["bool"]
+        }
+        if not known(t) or is_num(t) or t[0] == "list" { return t }
+        return need_num(t, "-", line)
+    }
+    if k == "bin" {
+        let op = e[2]
+        if op == "and" or op == "or" {
+            truthy(expr(e[3]), line)
+            truthy(expr(e[4]), line)
+            return ["bool"]
+        }
+        let ta = expr(e[3])
+        let tb = expr(e[4])
+        return binop(op, ta, tb, e[4], line)
+    }
+    if k == "range" {
+        let ta = expr(e[2])
+        let tb = expr(e[3])
+        if not whole(ta) or not whole(tb) {
+            fail("ranges need whole numbers, like 1..10", line, "")
+            return UNKNOWN
+        }
+        return ["list", ["int"]]
+    }
+    if k == "index" {
+        expr(e[2])
+        expr(e[3])
+        return UNKNOWN
+    }
+    if k == "list" {
+        var t = []
+        for x in e[2] {
+            let xt = expr(x)
+            if len(t) == 0 {
+                t = xt
+            } else {
+                t = join_ty(t, xt)
+            }
+        }
+        if len(t) == 0 { t = UNKNOWN }
+        return ["list", t]
+    }
+    if k == "map" {
+        var kt = []
+        var vt = []
+        for p in e[2] {
+            let a = expr(p[0])
+            let b = expr(p[1])
+            if len(kt) == 0 {
+                kt = a
+                vt = b
+            } else {
+                kt = join_ty(kt, a)
+                vt = join_ty(vt, b)
+            }
+        }
+        if len(kt) == 0 { return ["map", UNKNOWN, UNKNOWN] }
+        return ["map", kt, vt]
+    }
+    if k == "sum" {
+        let it = expr(e[3])
+        var item = UNKNOWN
+        if it[0] == "list" or it[0] == "map" { item = it[1] }
+        if it[0] == "text" { item = ["text"] }
+        push_scope({}, false)
+        declare_typed(e[2], false, item, "_")
+        let bt = expr(e[4])
+        pop_scope()
+        if is_num(bt) { return bt }
+        return UNKNOWN
+    }
+    if k == "call" { return call(line, e[2], e[3], e[4]) }
+    return UNKNOWN      // a quantity like 5 kg: units come in a later part
 }
 
-fn call(line: int, f: list, args: list, named: list) {
-    expr(f)
+fn whole(t: list) -> bool {
+    return t[0] == "int" or t[0] == "bool" or t[0] == "num" or t[0] == "?"
+}
+
+fn binop(op_in: text, a: list, b: list, bexpr: list, line: int) -> list {
+    if op_in == "==" or op_in == "!=" { return ["bool"] }
+    if not known(a) or not known(b) { return UNKNOWN }
+    var op = op_in
+    if op == "·" {
+        if a[0] == "list" and b[0] == "list" { return UNKNOWN }
+        op = "*"
+    }
+    // lists work item by item; a later part follows them
+    if a[0] == "list" or b[0] == "list" { return UNKNOWN }
+    if op == "+" and (a[0] == "text" or b[0] == "text") { return ["text"] }
+    let compare = op == "<" or op == "<=" or op == ">" or op == ">="
+    if compare and a[0] == "bool" and b[0] != "bool" {
+        fail("comparisons cannot be chained like a < b < c", line, "write it as a < b and b < c")
+        return UNKNOWN
+    }
+    if not is_num(a) { return need_num(a, op, line) }
+    if not is_num(b) { return need_num(b, op, line) }
+    if (op == "/" or op == "%") and is_literal_zero(bexpr) {
+        fail("division by zero", line, "check the divisor is not 0 before dividing")
+        return UNKNOWN
+    }
+    if compare { return ["bool"] }
+    let both_int = a[0] == "int" and b[0] == "int"
+    let any_float = a[0] == "f64" or b[0] == "f64"
+    if both_int and (op == "+" or op == "-" or op == "*" or op == "%") { return ["int"] }
+    if any_float and (op == "+" or op == "-" or op == "*" or op == "%" or op == "/" or op == "^") { return ["f64"] }
+    return ["num"]
+}
+
+fn call(line: int, f: list, args: list, named: list) -> list {
+    let ft = expr(f)
     var special = ""
     if f[0] == "name" and has(["push", "remove", "add"], f[2]) {
         if lookup(f[2]) == "builtin" { special = f[2] }
@@ -375,22 +763,36 @@ fn call(line: int, f: list, args: list, named: list) {
     if special == "push" {
         if len(args) != 2 {
             fail("push() takes a list and a value", line, "e.g. push(items, 5)")
-            return
+            return UNKNOWN
         }
-        if not check_mutable(args[0], line, "push()") { return }
-        expr(args[0])
-        expr(args[1])
-        return
+        if not check_mutable(args[0], line, "push()") { return UNKNOWN }
+        let lt = expr(args[0])
+        if known(lt) and lt[0] != "list" and ty_name(lt) != "" {
+            fail("push() needs a list, not a " + ty_name(lt), line, "")
+            return UNKNOWN
+        }
+        let vt = expr(args[1])
+        if args[0][0] == "name" {
+            let d = split_type(lookup_info(args[0][2])[2])
+            if d[0] == "list" and len(d) == 2 {
+                check_type(vt, args[1], d[1], "", line, "the item pushed onto '" + args[0][2] + "'")
+            }
+        }
+        return ["none"]
     }
     if special == "remove" {
         if len(args) != 2 or len(named) > 0 {
             fail("remove() takes a map and a key", line, "e.g. remove(ages, \"ravi\")")
-            return
+            return UNKNOWN
         }
-        if not check_mutable(args[0], line, "remove()") { return }
-        expr(args[0])
+        if not check_mutable(args[0], line, "remove()") { return UNKNOWN }
+        let mt = expr(args[0])
         expr(args[1])
-        return
+        if known(mt) and mt[0] != "map" and ty_name(mt) != "" {
+            fail("remove() needs a map, not a " + ty_name(mt), line, "")
+            return UNKNOWN
+        }
+        return ["none"]
     }
     if special == "add" {
         var options_ok = true
@@ -400,12 +802,34 @@ fn call(line: int, f: list, args: list, named: list) {
         if len(args) < 2 or len(args) > 3 or not options_ok {
             fail("add() takes a store, a value and optional details", line,
                  "e.g. add(docs, \"some text\", {\"source\": \"notes.txt\"})")
-            return
+            return UNKNOWN
         }
-        if not check_mutable(args[0], line, "add()") { return }
+        if not check_mutable(args[0], line, "add()") { return UNKNOWN }
+        let st = expr(args[0])
+        // this part knows no stores, so any type it knows is not one
+        if known(st) and ty_name(st) != "" {
+            fail("add() needs a store, not a " + ty_name(st), line, "make one with: var docs = store()")
+            return UNKNOWN
+        }
+        var k = 1
+        while k < len(args) {
+            expr(args[k])
+            k = k + 1
+        }
+        for p in named { expr(p[1]) }
+        return ["int"]
     }
     for a in args { expr(a) }
     for p in named { expr(p[1]) }
+    // functions, records and built-ins are Unknown to this part, so a known type is not callable
+    if known(ft) {
+        if len(named) > 0 {
+            fail("this does not take named values", line, "")
+        } else if ty_name(ft) != "" {
+            fail("a " + ty_name(ft) + " is not a function", line, "")
+        }
+    }
+    return UNKNOWN
 }
 
 // ------------------------------------------------------------ the whole program
@@ -417,6 +841,8 @@ fn check_program(src: text) -> text {
     let prog = ps.parse_program(src)
     if ps.ERR != "" { return "Error on line " + text(ps.ERR_LINE) + ": " + ps.ERR }
     depth = 0
+    fdepth = 0
+    QUIET = 0
     ERR = ""
     ERR_LINE = 0
     HINT = ""
