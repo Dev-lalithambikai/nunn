@@ -162,7 +162,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     map of tensors: model weights); `write(path, v)` saves text, PNG, WAV or a map of
     tensors as .safetensors. `exists(path)` says whether a file or folder is there,
     `files(folder)` lists a folder's files in order, `delete(path)` removes a file and
-    `sleep(time)` waits (`sleep(50 ms)`; a bare number is a mistake).
+    `sleep(time)` waits (`sleep(50 ms)`; a bare number is a mistake), and
+    `from_json(text)` reads JSON into maps, lists, numbers, text, bool and none.
     Paths start from the program's folder. Images and audio
     never change in place: `gray`, `resize`, `crop`, `flip`, `trim`, `volume`, `mix`
     return new values, and `a + b` joins two audio clips. Times and frequencies take

@@ -369,6 +369,33 @@ Key decisions so far:
     `delete(path)` and `sleep(time)`, in the interpreter, both checkers, the runtime and
     native code (tests/cases/files_and_sleep.nn). A socket can come later for speed.
 
+45. `from_json(text)` (1 Dec 2026): JSON to Nunn values (objects to maps in order, arrays to
+    lists, whole numbers to int, or f64 past 64 bits, other numbers to f64, true/false,
+    null to none). The interpreter uses Python's json; the runtime has its own strict
+    reader (compiler/src/json.rs). tests/compare_json.py feeds both random documents and
+    broken copies: the same values and the same mistakes. Decision: reading JSON is a
+    built-in because model folders (config.json, tokenizer.json) and most data exchange
+    use it; NaN, Infinity and lone surrogates are mistakes, as in strict JSON. Writing JSON
+    can come later.
+46. Llama-family models (1 Dec 2026): aios/ai/llama.nn runs the models published in the
+    Hugging Face layout (config.json, model.safetensors or split files with
+    model.safetensors.index.json, tokenizer.json): RoPE, grouped-query attention, SwiGLU,
+    RMSNorm, tied or separate output, and GPT-2's byte-level BPE tokenizer (its
+    pre-tokenizer pattern written out with char_kind). Weights stay [outputs, inputs] as
+    published, so each layer is W · x and nothing is transposed. tests/compare_llama.py
+    builds small random models and a BPE tokenizer trained on aios/ai/notes.txt and checks
+    the token ids against GPT-2's pattern run by Python's re, the scores against an
+    independent numpy Llama (1e-4) and the greedy text, in the interpreter, `nunnc run` and
+    natively. A model shaped like SmolLM-135M with 6 of its 30 layers (50M weights) loads
+    and makes a token in well under a second compiled. Not tested on a real published model
+    here (this machine cannot download them); `aios/ai/llama_run.nn <folder> "<prompt>"` is
+    the way to try one. Matrix products were sped up for this: `W · x` reads the weights
+    in place instead of copying them (same sums, same order).
+    Limits: tensors are kept as 64-bit numbers inside the compiled runtime, so a model
+    takes 8 bytes per weight in memory (a 135M model about 1.1 GB); keeping f32 and bf16
+    as themselves is the next step for larger models. Special tokens inside the prompt
+    text are not recognised yet.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

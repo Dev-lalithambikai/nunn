@@ -9,7 +9,7 @@ finally by a compiler written in Nunn itself (self-hosting).
 Run a file:   python3 nunn.py program.nn
 Interactive:  python3 nunn.py
 """
-import difflib, math, re, sys, time, unicodedata
+import difflib, json, math, re, sys, time, unicodedata
 import tensors as T
 from tensors import Tensor, TensorError
 try:
@@ -819,6 +819,25 @@ def _join(items, sep=" "):
         raise TensorError("join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")")
     return sep.join(items)
 
+def _from_json(t):
+    """from_json('{"a": [1, 2.5]}'): JSON to Nunn values (maps, lists, int, f64, bool, none)."""
+    if not isinstance(t, str):
+        raise TensorError(f"this needs text, not a {type_name(t)}")
+    def no_constant(_):
+        raise ValueError("NaN and Infinity are not JSON")
+    def fix(v):   # whole numbers past 64 bits become decimals; lone surrogates are mistakes
+        if isinstance(v, bool) or v is None or isinstance(v, float): return v
+        if isinstance(v, int): return v if -2 ** 63 <= v < 2 ** 63 else float(v)
+        if isinstance(v, str):
+            if any(0xD800 <= ord(c) <= 0xDFFF for c in v): raise ValueError("lone surrogate")
+            return v
+        if isinstance(v, list): return [fix(x) for x in v]
+        return {fix(k): fix(x) for k, x in v.items()}
+    try:
+        return fix(json.loads(t, parse_constant=no_constant))
+    except (ValueError, RecursionError):
+        raise TensorError("this is not valid JSON", 'JSON looks like {"name": [1, 2.5, true, null]}')
+
 def _sleep(t):
     """sleep(200 ms): wait. It needs a time, so a bare number is a mistake."""
     if not isinstance(t, Quantity) or t.dims != UNITS["s"][1]:
@@ -854,7 +873,7 @@ MEDIA_BUILTINS = {
     "char_kind": _text(lambda t: _char_kind(t)),
     "code": _text(_code), "char": _char,
     "args": lambda: list(PROGRAM_ARGS),
-    "files": _media("files"), "delete": _media("delete"), "sleep": _sleep,
+    "files": _media("files"), "delete": _media("delete"), "sleep": _sleep, "from_json": _from_json,
 }
 BUILTINS.update(MEDIA_BUILTINS)
 

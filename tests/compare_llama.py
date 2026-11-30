@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""aios/ai/llama.nn (Llama-family models in Nunn) against numpy, on small random models
+saved the way Hugging Face publishes models: config.json, model.safetensors (BF16,
+weights [outputs, inputs], HF names) and tokenizer.json (byte-level BPE, merges learned
+here from a little text).
+
+Checked: the token ids of each prompt (against GPT-2's pattern run with Python's re and
+the GPT-2 BPE loop written here), decoding back to the prompt, the next-token scores
+(to 1e-4) and the greedy continuation, for a model with tied embeddings and one with
+lm_head, saved in two files with an index, both with grouped-query attention. The interpreter, `nunnc run` and (with
+--native) a native build must print the same.
+
+    python3 tests/compare_llama.py [--native]
+"""
+import json, pathlib, re, struct, subprocess, sys, tempfile, unicodedata
+
+import numpy as np
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
+CORPUS = (ROOT / "aios" / "ai" / "notes.txt").read_text(encoding="utf-8").replace("|", " ")
+PROMPTS = ["The Sun is a star.", "Water boils at 100 degrees", "  two  spaces\nand lines\n\n",
+           "Nunn's compiler, nunnc; it's fast!", "தமிழ் is old", "x²+y = 3.14 ✓ don't"]
+N = 12
+
+# ------------------------------------------------------------------ reference tokenizer
+
+def byte_chars():
+    bs = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
+    cs, n = bs[:], 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    m = dict(zip(bs, (chr(c) for c in cs)))
+    return [m[b] for b in range(256)]
+
+def pattern(text):
+    chars = set(text)
+    esc = lambda cs: "".join(re.escape(c) for c in sorted(cs)) or "\\x00"
+    L = esc(c for c in chars if unicodedata.category(c).startswith("L"))
+    N = esc(c for c in chars if unicodedata.category(c).startswith("N"))
+    return re.compile(rf"'s|'t|'re|'ve|'m|'ll|'d| ?[{L}]+| ?[{N}]+| ?[^\s{L}{N}]+|\s+(?!\S)|\s+")
+
+def bpe(word, ranks):
+    parts = list(word)
+    while len(parts) > 1:
+        pairs = [(ranks.get((a, b)), i) for i, (a, b) in enumerate(zip(parts, parts[1:]))]
+        pairs = [p for p in pairs if p[0] is not None]
+        if not pairs:
+            break
+        r = min(pairs)[0]
+        a, b = [k for k, v in ranks.items() if v == r][0]
+        out, i = [], 0
+        while i < len(parts):
+            if i < len(parts) - 1 and parts[i] == a and parts[i + 1] == b:
+                out.append(a + b)
+                i += 2
+            else:
+                out.append(parts[i])
+                i += 1
+        parts = out
+    return parts
+
+def encode(text, vocab, ranks):
+    bc = byte_chars()
+    ids = []
+    for piece in pattern(text).findall(text):
+        word = "".join(bc[b] for b in piece.encode("utf-8"))
+        ids += [vocab[p] for p in bpe(word, ranks)]
+    return ids
+
+def train_bpe(text, merges):
+    bc = byte_chars()
+    words = {}
+    for piece in pattern(text).findall(text):
+        w = tuple(bc[b] for b in piece.encode("utf-8"))
+        words[w] = words.get(w, 0) + 1
+    out = []
+    for _ in range(merges):
+        counts = {}
+        for w, n in words.items():
+            for p in zip(w, w[1:]):
+                counts[p] = counts.get(p, 0) + n
+        if not counts:
+            break
+        best = max(sorted(counts), key=lambda p: counts[p])
+        out.append(best)
+        new = {}
+        for w, n in words.items():
+            ws, i = [], 0
+            while i < len(w):
+                if i < len(w) - 1 and (w[i], w[i + 1]) == best:
+                    ws.append(w[i] + w[i + 1])
+                    i += 2
+                else:
+                    ws.append(w[i])
+                    i += 1
+            new[tuple(ws)] = new.get(tuple(ws), 0) + n
+        words = new
+    return out
+
+# ------------------------------------------------------------------ reference model
+
+def bf16(a):
+    u = np.asarray(a, dtype="<f4").view("<u4").astype("uint64")
+    return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype("<u2")
+
+def save_file(path, w):
+    header, body = {}, b""
+    for k, v in w.items():
+        raw = bf16(v).tobytes()
+        header[k] = {"dtype": "BF16", "shape": list(v.shape), "data_offsets": [len(body), len(body) + len(raw)]}
+        body += raw
+    h = json.dumps(header).encode()
+    h += b" " * (-len(h) % 8)
+    path.write_bytes(struct.pack("<Q", len(h)) + h + body)
+
+def save_model(folder, cfg, w, shards=1):
+    """model.safetensors, or (shards > 1) model-0000i-of-0000n.safetensors and the index."""
+    if shards == 1:
+        save_file(folder / "model.safetensors", w)
+    else:
+        names = list(w)
+        index = {}
+        for i in range(shards):
+            file = f"model-{i + 1:05d}-of-{shards:05d}.safetensors"
+            part = {k: w[k] for k in names[i::shards]}
+            save_file(folder / file, part)
+            index.update({k: file for k in part})
+        (folder / "model.safetensors.index.json").write_text(json.dumps({"metadata": {}, "weight_map": index}))
+    (folder / "config.json").write_text(json.dumps(cfg, indent=2))
+    # the values the model really has: BF16 read back as f32
+    return {k: (bf16(v).astype("uint32") << 16).view("<f4").reshape(v.shape) for k, v in w.items()}
+
+def make_model(rng, V, tied, eos):
+    d, H, KV, L, ff = 32, 4, 2, 2, 48
+    hd = d // H
+    cfg = {"architectures": ["LlamaForCausalLM"], "hidden_size": d, "intermediate_size": ff,
+           "num_attention_heads": H, "num_key_value_heads": KV, "num_hidden_layers": L, "rms_norm_eps": 1e-5,
+           "rope_theta": 10000.0, "vocab_size": V, "tie_word_embeddings": tied, "eos_token_id": eos,
+           "max_position_embeddings": 256, "torch_dtype": "bfloat16"}
+    r = lambda *s: rng.standard_normal(s).astype("float32") * 0.3
+    w = {"model.embed_tokens.weight": r(V, d)}
+    for l in range(L):
+        p = f"model.layers.{l}."
+        w[p + "input_layernorm.weight"] = 1 + r(d) * 0.3
+        w[p + "self_attn.q_proj.weight"] = r(H * hd, d)
+        w[p + "self_attn.k_proj.weight"] = r(KV * hd, d)
+        w[p + "self_attn.v_proj.weight"] = r(KV * hd, d)
+        w[p + "self_attn.o_proj.weight"] = r(d, H * hd)
+        w[p + "post_attention_layernorm.weight"] = 1 + r(d) * 0.3
+        w[p + "mlp.gate_proj.weight"] = r(ff, d)
+        w[p + "mlp.up_proj.weight"] = r(ff, d)
+        w[p + "mlp.down_proj.weight"] = r(d, ff)
+    w["model.norm.weight"] = 1 + r(d) * 0.3
+    if not tied:
+        w["lm_head.weight"] = r(V, d)
+    return cfg, w
+
+def forward(cfg, w, ids):
+    """The logits after the last id, the whole sequence at once, as transformers'
+    LlamaForCausalLM computes them."""
+    d, H, KV = cfg["hidden_size"], cfg["num_attention_heads"], cfg["num_key_value_heads"]
+    hd, T, eps = d // H, len(ids), cfg["rms_norm_eps"]
+    rms = lambda x, g: x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * g
+    inv = 1.0 / cfg["rope_theta"] ** (np.arange(0, hd, 2) / hd)
+    ang = np.outer(np.arange(T), inv)
+    cos, sin = np.cos(np.concatenate([ang, ang], 1)), np.sin(np.concatenate([ang, ang], 1))
+    rot = lambda x: np.concatenate([-x[..., hd // 2:], x[..., :hd // 2]], -1)
+    x = w["model.embed_tokens.weight"][ids]
+    for l in range(cfg["num_hidden_layers"]):
+        p = f"model.layers.{l}."
+        a = rms(x, w[p + "input_layernorm.weight"])
+        q = (a @ w[p + "self_attn.q_proj.weight"].T).reshape(T, H, hd).transpose(1, 0, 2)
+        k = (a @ w[p + "self_attn.k_proj.weight"].T).reshape(T, KV, hd).transpose(1, 0, 2)
+        v = (a @ w[p + "self_attn.v_proj.weight"].T).reshape(T, KV, hd).transpose(1, 0, 2)
+        q, k = q * cos + rot(q) * sin, k * cos + rot(k) * sin
+        k, v = np.repeat(k, H // KV, 0), np.repeat(v, H // KV, 0)
+        att = q @ k.transpose(0, 2, 1) / np.sqrt(hd) + np.triu(np.full((T, T), -np.inf), 1)
+        att = np.exp(att - att.max(-1, keepdims=True))
+        att /= att.sum(-1, keepdims=True)
+        o = (att @ v).transpose(1, 0, 2).reshape(T, H * hd)
+        x = x + o @ w[p + "self_attn.o_proj.weight"].T
+        b = rms(x, w[p + "post_attention_layernorm.weight"])
+        g = b @ w[p + "mlp.gate_proj.weight"].T
+        x = x + ((g / (1 + np.exp(-g))) * (b @ w[p + "mlp.up_proj.weight"].T)) @ w[p + "mlp.down_proj.weight"].T
+    f = rms(x[-1], w["model.norm.weight"])
+    out = w["lm_head.weight"] if "lm_head.weight" in w else w["model.embed_tokens.weight"]
+    return out @ f
+
+def greedy(cfg, w, ids, n):
+    ids, out = list(ids), []
+    for _ in range(n):
+        nxt = int(np.argmax(forward(cfg, w, ids)))
+        out.append(nxt)
+        ids.append(nxt)
+        if nxt == cfg["eos_token_id"]:
+            break
+    return out
+
+# ------------------------------------------------------------------ the comparison
+
+def main():
+    native = "--native" in sys.argv
+    rng = np.random.default_rng(5)
+    bc = byte_chars()
+    merges = train_bpe(CORPUS, 300)
+    vocab = {c: i for i, c in enumerate(bc)}
+    for a, b in merges:
+        vocab.setdefault(a + b, len(vocab))
+    eos = len(vocab)
+    ranks = {m: i for i, m in enumerate(merges)}
+    tokenizer = {"version": "1.0", "added_tokens": [{"id": eos, "content": "<|endoftext|>", "special": True}],
+                 "pre_tokenizer": {"type": "ByteLevel"},
+                 "model": {"type": "BPE", "vocab": vocab, "merges": [f"{a} {b}" for a, b in merges]}}
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        models = {}
+        for name, tied in (("tied", True), ("head", False)):
+            folder = tmp / name
+            folder.mkdir()
+            cfg, w = make_model(rng, eos + 1, tied, eos)
+            models[name] = (cfg, save_model(folder, cfg, w, 1 if tied else 2))
+            tk = dict(tokenizer)
+            if not tied:   # the newer merges format: pairs
+                tk["model"] = dict(tk["model"], merges=[[a, b] for a, b in merges])
+            (folder / "tokenizer.json").write_text(json.dumps(tk, ensure_ascii=False), encoding="utf-8")
+        (tmp / "llama.nn").write_text((ROOT / "aios" / "ai" / "llama.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        lines = ["import llama", "var out = []"]
+        for name in models:
+            lines += [f'let m_{name} = llama.load("{tmp / name}")', f'let t_{name} = llama.tokenizer("{tmp / name}")']
+            for p in PROMPTS:
+                lit = json.dumps(p, ensure_ascii=False)
+                lines += [f"print(llama.encode(t_{name}, {lit}))",
+                          f"print(llama.decode(t_{name}, llama.encode(t_{name}, {lit})) == {lit})",
+                          f"print(llama.run(m_{name}, llama.encode(t_{name}, {lit}), {N}))",
+                          "out = []",
+                          f"for x in llama.next_scores(m_{name}, llama.encode(t_{name}, {lit})) {{ push(out, text(x)) }}",
+                          'print(join(out, " "))']
+        prog = tmp / "llama_check.nn"
+        prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
+                "nunnc run": [str(NUNNC), "run", str(prog)]}
+        if native:
+            exe = tmp / "llama_check"
+            subprocess.run([str(NUNNC), "build", str(prog), "-o", str(exe)], check=True, capture_output=True)
+            runs["native"] = [str(exe)]
+        outs = {k: subprocess.run(c, capture_output=True, text=True, timeout=900) for k, c in runs.items()}
+        outs = {k: r.stdout + r.stderr for k, r in outs.items()}
+        for k, o in outs.items():
+            if o != outs["interpreter"]:
+                print(f"DIFFER: {k} prints something else than the interpreter")
+                bad += 1
+        got = outs["interpreter"].splitlines()
+        if len(got) != 4 * len(PROMPTS) * len(models):
+            print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
+            sys.exit(1)
+        at = 0
+        for name, (cfg, w) in models.items():
+            for p in PROMPTS:
+                ids = encode(p, vocab, ranks)
+                cont = greedy(cfg, w, ids, N)
+                scores = np.array([float(x) for x in got[at + 3].split()])
+                err = float(np.abs(scores - forward(cfg, w, ids)).max())
+                checks = [got[at] == json.dumps(ids).replace(",", ", ") or got[at] == str(ids),
+                          got[at + 1] == "true", got[at + 2] == str(cont), err < 1e-4]
+                ok = all(checks)
+                bad += not ok
+                print(f"{'ok  ' if ok else 'DIFF'} {name} {p!r}: {len(ids)} tokens, continues {cont[:6]}..., "
+                      f"scores within {err:.1e}" + ("" if ok else f"  {checks} {got[at:at + 3]}"))
+                at += 4
+    print(f"{len(PROMPTS) * 2} prompts on 2 models, {len(runs)} ways of running Nunn: {bad} differ")
+    sys.exit(1 if bad else 0)
+
+if __name__ == "__main__":
+    main()

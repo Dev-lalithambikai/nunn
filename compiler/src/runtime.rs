@@ -908,7 +908,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "code", "char", "args", "files", "delete", "sleep", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
+    "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add",
@@ -1225,6 +1225,13 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 .map_err(|e| err(format!("delete() could not use those values ({})", e), line))?;
             Value::None
         }
+        "from_json" => match one()? {
+            Value::Text(t) => match crate::json::parse(t) {
+                Some(v) => v,
+                None => return Err(err(format!("from_json(): {}", crate::json::BAD), line).hint(crate::json::BAD_HINT)),
+            },
+            other => return Err(err(format!("from_json(): this needs text, not a {}", other.type_name()), line)),
+        },
         "sleep" => match one()? {
             Value::Qty(q) if q.dims == crate::types::TIME => {
                 std::thread::sleep(std::time::Duration::from_secs_f64(q.value.max(0.0)));

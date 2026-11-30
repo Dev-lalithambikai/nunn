@@ -1,0 +1,2 @@
+Error on line 1: from_json(): this needs text, not a int
+    1 | print(from_json(42))

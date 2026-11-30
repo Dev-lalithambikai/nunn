@@ -267,6 +267,10 @@ impl Tensor {
             None => self.size() * self.dtype.size(),
         }
     }
+    /// The number type of real(): a quantized tensor's values are f32.
+    fn dtype_after_real(&self) -> DType {
+        if self.scale.is_some() { F32 } else { self.dtype }
+    }
     pub fn dtype_name(&self) -> &'static str {
         if self.bits == Some(4) { "i4" } else { self.dtype.name() }
     }
@@ -296,6 +300,37 @@ impl Tensor {
         wrap(Tensor { dtype: self.dtype, shape: inner, store: self.store.clone(), offset: self.offset + i * n,
                       bits: None, scale: None })
     }
+}
+
+/// A tensor's values as dt (a float type) for reading: its own storage when it already
+/// holds dt, otherwise a converted copy.
+enum Floats<'a> {
+    Shared(std::cell::Ref<'a, [f64]>),
+    Own(Vec<f64>),
+}
+
+impl std::ops::Deref for Floats<'_> {
+    type Target = [f64];
+    fn deref(&self) -> &[f64] {
+        match self {
+            Floats::Shared(r) => r,
+            Floats::Own(v) => v,
+        }
+    }
+}
+
+fn floats_as(t: &Tensor, dt: DType) -> Floats<'_> {
+    if t.scale.is_none() && t.dtype == dt {
+        let (from, to) = (t.offset, t.offset + t.size());
+        if let Ok(r) = std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
+            Data::F(v) => Some(&v[from..to]),
+            Data::I(_) => None,
+        }) {
+            return Floats::Shared(r);
+        }
+    }
+    let r = t.real();
+    Floats::Own((0..r.size()).map(|i| round_f(dt, r.get(i).f())).collect())
 }
 
 /// numpy result -> Nunn value: 0-d arrays become plain numbers.
@@ -650,32 +685,49 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
         return terr_h(format!("cannot multiply shapes {} · {}: inner sizes {} and {} differ", shape_text(&sa),
                               shape_text(&sb), inner_a, inner_b), hint);
     }
-    let (ra, rb) = (a.real(), b.real());
-    let dt = promote(ra.dtype, rb.dtype);
+    let dt = promote(a.dtype_after_real(), b.dtype_after_real());
     let (n, k) = if sa.len() == 2 { (sa[0], sa[1]) } else { (1, sa[0]) };
     let m = if sb.len() == 2 { sb[1] } else { 1 };
     let mut vals = Vec::with_capacity(n * m);
-    for i in 0..n {
-        for j in 0..m {
-            let x = |p: usize| ra.get(i * k + p);
-            let y = |p: usize| rb.get(p * m + j);
-            if dt.is_float() {
-                // a plain sum of products in order: no fused multiply-add, no reordering
-                let mut s = 0.0f64;
-                for p in 0..k {
-                    let (u, w) = (round_f(dt, x(p).f()), round_f(dt, y(p).f()));
-                    s = match dt {
-                        F64 => s + u * w,
-                        _ => {
-                            let prod = round_f(dt, (u as f32 * w as f32) as f64);
-                            round_f(dt, (s as f32 + prod as f32) as f64)
+    if dt.is_float() {
+        // a plain sum of products in order: no fused multiply-add, no reordering
+        let (xa, xb) = (floats_as(a, dt), floats_as(b, dt));
+        for i in 0..n {
+            let row = &xa[i * k..(i + 1) * k];
+            for j in 0..m {
+                let s = match dt {
+                    F64 => {
+                        let mut s = 0.0f64;
+                        for p in 0..k {
+                            s = s + row[p] * xb[p * m + j];
                         }
-                    };
-                }
+                        s
+                    }
+                    F32 => {
+                        let mut s = 0.0f32;
+                        for p in 0..k {
+                            s = s + row[p] as f32 * xb[p * m + j] as f32;
+                        }
+                        s as f64
+                    }
+                    _ => {
+                        let mut s = 0.0f64;
+                        for p in 0..k {
+                            let prod = round_f(dt, (row[p] as f32 * xb[p * m + j] as f32) as f64);
+                            s = round_f(dt, (s as f32 + prod as f32) as f64);
+                        }
+                        s
+                    }
+                };
                 vals.push(Num::F(s));
-            } else {
+            }
+        }
+    } else {
+        let (ra, rb) = (a.real(), b.real());
+        for i in 0..n {
+            for j in 0..m {
                 let v = (0..k).fold(0i64, |s, p| {
-                    let (Num::I(u), Num::I(w)) = (x(p), y(p)) else { unreachable!() };
+                    let (Num::I(u), Num::I(w)) = (ra.get(i * k + p), rb.get(p * m + j)) else { unreachable!() };
                     wrap_i(dt, s.wrapping_add(u.wrapping_mul(w)))
                 });
                 vals.push(Num::I(v));

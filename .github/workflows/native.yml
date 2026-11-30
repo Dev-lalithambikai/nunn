@@ -38,6 +38,8 @@ jobs:
       - run: python3 tests/compare_selfhost.py --native && python3 tests/compare_selfhost.py
       - run: python3 tests/compare_chars.py
       - run: python3 tests/compare_llm.py --native
+      - run: python3 tests/compare_llama.py --native
+      - run: python3 tests/compare_json.py
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
     runs-on: ubuntu-latest

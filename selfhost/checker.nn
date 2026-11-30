@@ -23,7 +23,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
     "mean", "keys", "values", "has", "norm", "tensor", "zeros", "ones", "eye", "rand", "seed", "reshape", "quantize",
     "dequantize", "transpose", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
     "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
-    "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "delete", "sleep", "store", "vectors",
+    "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "store", "vectors",
     "search", "embed", "get", "memory_used", "power_mode", "push", "remove", "add"]
 
 // ------------------------------------------------------------ the checker's state
@@ -2397,7 +2397,7 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
     } else if has(["volume", "mix", "loudness", "samples"], name) {
         want = "audio"
         what = "audio"
-    } else if has(["words", "tokens", "lines", "split", "lower", "upper", "replace", "find", "char_kind", "code"], name) {
+    } else if has(["words", "tokens", "lines", "split", "lower", "upper", "replace", "find", "char_kind", "code", "from_json"], name) {
         want = "text"
         what = "text"
     } else if name == "search" or name == "get" {

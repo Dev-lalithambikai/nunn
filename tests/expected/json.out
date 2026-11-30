@@ -1,0 +1,5 @@
+{"hidden_size": 576, "rms_norm_eps": 1e-05, "tie": true, "name": "tiny", "layers": [1, 2.5, none], "nested": {"a": {"b": []}}}
+["hidden_size", "rms_norm_eps", "tie", "name", "layers", "nested"] 577 f64 2.5
+["தமிழ்", "😀", "a/b
+"]
+0 1.23456789e+19 -1500 {"k": 2}
