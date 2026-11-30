@@ -9,7 +9,7 @@ finally by a compiler written in Nunn itself (self-hosting).
 Run a file:   python3 nunn.py program.nn
 Interactive:  python3 nunn.py
 """
-import difflib, json, math, re, sys, time, unicodedata
+import difflib, json, math, re, struct, sys, time, unicodedata
 import tensors as T
 from tensors import Tensor, TensorError
 try:
@@ -838,6 +838,18 @@ def _from_json(t):
     except (ValueError, RecursionError):
         raise TensorError("this is not valid JSON", 'JSON looks like {"name": [1, 2.5, true, null]}')
 
+def _bits(x):
+    """bits(x): the 64 bits of a decimal (IEEE 754) as a whole number, like Rust's to_bits."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        raise TensorError(f"this needs a number, not a {type_name(x)}")
+    return struct.unpack("<q", struct.pack("<d", float(x)))[0]
+
+def _from_bits(n):
+    """from_bits(n): the decimal whose 64 bits are n (the other way from bits)."""
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TensorError(f"this needs a whole number, not a {type_name(n)}")
+    return struct.unpack("<d", struct.pack("<q", n))[0]
+
 def _sleep(t):
     """sleep(200 ms): wait. It needs a time, so a bare number is a mistake."""
     if not isinstance(t, Quantity) or t.dims != UNITS["s"][1]:
@@ -874,6 +886,7 @@ MEDIA_BUILTINS = {
     "code": _text(_code), "char": _char,
     "args": lambda: list(PROGRAM_ARGS),
     "files": _media("files"), "delete": _media("delete"), "sleep": _sleep, "from_json": _from_json,
+    "bits": _bits, "from_bits": _from_bits,
 }
 BUILTINS.update(MEDIA_BUILTINS)
 

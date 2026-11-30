@@ -164,6 +164,7 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     `files(folder)` lists a folder's files in order, `delete(path)` removes a file and
     `sleep(time)` waits (`sleep(50 ms)`; a bare number is a mistake), and
     `from_json(text)` reads JSON into maps, lists, numbers, text, bool and none.
+    `bits(x)` gives a decimal's 64 bits as a whole number and `from_bits(n)` the decimal back.
     Paths start from the program's folder. Images and audio
     never change in place: `gray`, `resize`, `crop`, `flip`, `trim`, `volume`, `mix`
     return new values, and `a + b` joins two audio clips. Times and frequencies take

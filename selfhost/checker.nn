@@ -23,7 +23,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
     "mean", "keys", "values", "has", "norm", "tensor", "zeros", "ones", "eye", "rand", "seed", "reshape", "quantize",
     "dequantize", "transpose", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
     "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
-    "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "store", "vectors",
+    "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "bits", "from_bits", "store", "vectors",
     "search", "embed", "get", "memory_used", "power_mode", "push", "remove", "add"]
 
 // ------------------------------------------------------------ the checker's state
@@ -2417,8 +2417,8 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
     if name == "len" or name == "find" or name == "code" { return ["int"] }
     if has(["text", "type", "unit", "join", "lower", "upper", "replace", "power_mode", "char_kind", "char"], name) { return ["text"] }
     if name == "has" or name == "exists" { return ["bool"] }
-    if name == "int" { return ["int"] }
-    if name == "float" { return ["f64"] }
+    if name == "int" or name == "bits" { return ["int"] }
+    if name == "float" or name == "from_bits" { return ["f64"] }
     if name == "sizeof" or name == "memory_used" { return ["qty", DATA] }
     if (name == "floor" or name == "ceil") and all_num { return ["int"] }
     if name == "round" and len(a) == 1 and all_num { return ["int"] }

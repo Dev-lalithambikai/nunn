@@ -180,8 +180,10 @@ fn next_scores(m: Llama, ids: list) -> Tensor {
 }
 
 fn generate(m: Llama, tok: Tokenizer, prompt: text, n: int) -> text {
-    var ids = run(m, encode(tok, prompt), n)
-    if len(ids) > 0 and ids[len(ids) - 1] == m.eos { remove(ids, len(ids) - 1) }
+    var ids = []
+    for id in run(m, encode(tok, prompt), n) {
+        if id != m.eos { push(ids, id) }     // the end-of-text token is not text
+    }
     return prompt + decode(tok, ids)
 }
 

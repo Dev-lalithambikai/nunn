@@ -908,7 +908,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
+    "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add",
@@ -1225,6 +1225,15 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 .map_err(|e| err(format!("delete() could not use those values ({})", e), line))?;
             Value::None
         }
+        "bits" => match one()? {
+            Value::Float(f) => Value::Int(f.to_bits() as i64),
+            Value::Int(i) => Value::Int((*i as f64).to_bits() as i64),
+            other => return Err(err(format!("bits(): this needs a number, not a {}", other.type_name()), line)),
+        },
+        "from_bits" => match one()? {
+            Value::Int(i) => Value::Float(f64::from_bits(*i as u64)),
+            other => return Err(err(format!("from_bits(): this needs a whole number, not a {}", other.type_name()), line)),
+        },
         "from_json" => match one()? {
             Value::Text(t) => match crate::json::parse(t) {
                 Some(v) => v,

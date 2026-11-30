@@ -2,8 +2,9 @@
 //
 // The fourth piece of the self-hosting compiler: a port of compiler/src/lower.rs. It
 // turns the parser's tree into the same IR as the Rust compiler, instruction for
-// instruction and register for register, and prints it exactly as `nunnc ir` does with
-// the optimiser off (NUNN_NO_OPT=1); tests/compare_selfhost_ir.py holds it to that.
+// instruction and register for register, and prints it exactly as `nunnc ir` does, with
+// the optimiser off (NUNN_NO_OPT=1) and on (selfhost/opt.nn, optimise_module);
+// tests/compare_selfhost_ir.py holds it to that.
 //
 // Each variable gets one IR type for its whole life: i64, f64 or bool when every value it
 // ever holds has that type, otherwise val. A variable's type is first guessed from its
@@ -17,11 +18,12 @@
 //   a function is [name, file ([name, source] for a module, else []), params, param decls, captures, task, result type, register
 //   types, blocks]; a check against a declared type is [type, name, who] (who none: 'name').
 import parser as ps
+import opt
 
 let BUILTINS = ["print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float",
     "type", "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize",
+    "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize",
     "transpose", "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip",
     "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors",
     "search", "embed", "get", "add"]
@@ -2130,17 +2132,34 @@ fn plain_decimal(ds: list, exp: int) -> text {
 
 fn debug_float(v: f64, src: text) -> text {
     if src == "inf" { return "inf" }
+    if v != v { return "NaN" }
+    if bits(v) < 0 { return "-" + debug_float(0.0 - v, "") }
+    if v == ∞ { return "inf" }
     if v == 0.0 { return "0.0" }
-    let ld = literal_digits(src)
-    var ds = strip_zeros(ld[0])
+    // the exact value's digits, then the fewest digits that read back as v (Rust's {:?})
+    let ld = literal_digits(exact_decimal(v))
+    let all = ld[0]
+    var ds = all
     var exp = ld[1]
     var n = 1
     var found = false
     while n <= 17 and not found {
-        let c = round_digits(ds, exp, n)
-        if float(plain_decimal(c[0], c[1])) == v {
-            ds = strip_zeros(c[0])
-            exp = c[1]
+        let down = first_n(all, min(n, len(all)))
+        let up = round_digits(concat_lists(down, [9]), exp, n)       // down + one in the last place
+        let down_ok = float(plain_decimal(down, exp)) == v
+        let up_ok = len(all) > n and float(plain_decimal(up[0], up[1])) == v
+        if down_ok or up_ok {
+            var take_up = up_ok and not down_ok
+            if down_ok and up_ok {
+                let c = rest_vs_half(all, n)
+                take_up = c > 0 or (c == 0 and down[n - 1] % 2 == 1)
+            }
+            if take_up {
+                ds = strip_zeros(up[0])
+                exp = up[1]
+            } else {
+                ds = strip_zeros(down)
+            }
             found = true
         }
         n = n + 1
@@ -2157,6 +2176,131 @@ fn debug_float(v: f64, src: text) -> text {
         return mant + "e" + text(exp)
     }
     return plain_decimal(ds, exp)
+}
+
+// The digits after the first n against one half in the last place: -1 less, 0 equal, 1 more.
+fn rest_vs_half(ds: list, n: int) -> int {
+    if len(ds) <= n { return -1 }
+    if ds[n] > 5 { return 1 }
+    if ds[n] < 5 { return -1 }
+    var i = n + 1
+    while i < len(ds) {
+        if ds[i] != 0 { return 1 }
+        i = i + 1
+    }
+    return 0
+}
+
+// The exact value of a positive decimal, written out in full (every f64 is a whole
+// number times a power of two, so its decimal digits end).
+fn exact_decimal(v: f64) -> text {
+    let b = bits(v)
+    var e = floor(b / 4503599627370496)
+    var m = b - e * 4503599627370496
+    if m < 0 {
+        e = e - 1
+        m = m + 4503599627370496
+    }
+    if m >= 4503599627370496 {
+        e = e + 1
+        m = m - 4503599627370496
+    }
+    var e2 = -1074
+    if e > 0 {
+        m = m + 4503599627370496
+        e2 = e - 1075
+    }
+    // m * 2^e2: digits of a whole number, least significant first
+    var ds = []
+    var x = m
+    while x > 0 {
+        push(ds, x % 10)
+        x = floor((x - x % 10) / 10)
+    }
+    if e2 >= 0 {
+        var k = e2
+        while k > 0 {
+            var step = min(k, 20)
+            ds = times_small(ds, power_of_two(step))
+            k = k - step
+        }
+        return digits_text(reversed(ds)) + ".0"
+    }
+    // m * 2^e2 = m * 5^-e2 / 10^-e2
+    var k = 0 - e2
+    while k > 0 {
+        var step = min(k, 13)
+        ds = times_small(ds, power_of_five(step))
+        k = k - step
+    }
+    var whole = reversed(ds)
+    let point = len(whole) - (0 - e2)
+    if point <= 0 {
+        var z = "0."
+        var i = 0
+        while i < 0 - point {
+            z = z + "0"
+            i = i + 1
+        }
+        return z + digits_text(whole)
+    }
+    return digits_text(first_n(whole, point)) + "." + digits_text(rest_from(whole, point))
+}
+
+fn power_of_two(n: int) -> int {
+    var p = 1
+    var i = 0
+    while i < n {
+        p = p * 2
+        i = i + 1
+    }
+    return p
+}
+
+fn power_of_five(n: int) -> int {
+    var p = 1
+    var i = 0
+    while i < n {
+        p = p * 5
+        i = i + 1
+    }
+    return p
+}
+
+// digits (least significant first) times a small whole number
+fn times_small(ds: list, f: int) -> list {
+    var out = []
+    var carry = 0
+    for d in ds {
+        let t = d * f + carry
+        push(out, t % 10)
+        carry = floor((t - t % 10) / 10)
+    }
+    while carry > 0 {
+        push(out, carry % 10)
+        carry = floor((carry - carry % 10) / 10)
+    }
+    return out
+}
+
+fn reversed(xs: list) -> list {
+    var out = []
+    var i = len(xs) - 1
+    while i >= 0 {
+        push(out, xs[i])
+        i = i - 1
+    }
+    return out
+}
+
+fn rest_from(xs: list, n: int) -> list {
+    var out = []
+    var i = n
+    while i < len(xs) {
+        push(out, xs[i])
+        i = i + 1
+    }
+    return out
 }
 
 fn check_text(c: list) -> text {
@@ -2289,6 +2433,22 @@ fn ir_file(path: text) -> text {
     var root = "."
     if len(parts) > 1 { root = join(first_n(parts, len(parts) - 1), "/") }
     return ir_source(read(path), root)
+}
+
+// The IR of a program in a file, optimised (as `nunnc ir` prints it).
+fn ir_file_opt(path: text) -> text {
+    let parts = split(path, "/")
+    var root = "."
+    if len(parts) > 1 { root = join(first_n(parts, len(parts) - 1), "/") }
+    let result = lower_source(read(path), root)
+    if result != "ok" { return result }
+    optimise_module()
+    return show_module()
+}
+
+// Runs the optimiser (selfhost/opt.nn) over every function lowered.
+fn optimise_module() {
+    FUNCS = opt.optimise(FUNCS)
 }
 
 // The IR of a program's text; `root` is its folder, where imports start.

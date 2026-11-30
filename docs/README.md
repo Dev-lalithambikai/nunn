@@ -330,7 +330,7 @@ Key decisions so far:
     object names, because the C compiler records its temporary file names in the program
     and two links of the same assembly would otherwise differ. A decimal's bits (for
     `movabsq`) are worked out exactly with halving and doubling, since Nunn has no way to
-    look at a number's bits.
+    look at a number's bits (bits() came later, decision 47).
 
 41. Model weights (1 Dec 2026): `read("model.safetensors")` gives a map from each tensor's
     name to the tensor, in the file's order, and `write("model.safetensors", map)` saves one
@@ -395,6 +395,27 @@ Key decisions so far:
     takes 8 bytes per weight in memory (a 135M model about 1.1 GB); keeping f32 and bf16
     as themselves is the next step for larger models. Special tokens inside the prompt
     text are not recognised yet.
+
+47. `bits(x)` and `from_bits(n)` (1 Dec 2026): a decimal's 64 bits (IEEE 754) as a whole
+    number, and back, like Rust's to_bits and from_bits. Decision: added because the
+    compiler written in Nunn must write a decimal's exact bits into assembly and tell 0.0
+    from -0.0 (which print the same), which the earlier halving-and-doubling could not;
+    selfhost/x86.nn now uses bits(). tests/cases/bits.nn.
+48. The optimiser in Nunn (1 Dec 2026): selfhost/opt.nn ports compiler/src/opt.rs and the
+    constant propagation of ssa.rs: copy coalescing, folding inside blocks, SSA form
+    (Cooper-Harvey-Kennedy dominators, dominance frontiers, semi-pruned phis, renaming
+    along the dominator tree), sparse conditional constant propagation, dead code and
+    unreachable blocks. `compare_selfhost_ir.py --opt` and `compare_selfhost_asm.py --opt`
+    hold it to `nunnc ir` and `nunnc asm` with the optimiser on, and selfhost/nunnc.nn now
+    optimises by default (`--no-opt` leaves it out, like NUNN_NO_OPT=1), so
+    tools/bootstrap.sh compares the self-built compiler with `nunnc asm` as it is normally
+    used, and with the optimiser off as well. Decisions: whole-number folding checks for
+    overflow with comparisons and 21-bit limbs, since an overflowing Nunn program stops
+    with a mistake; a decimal the optimiser works out has no literal to copy, so the IR
+    printer now writes every decimal as Rust's {:?} does from its exact value (all its
+    digits, from bits()), then the fewest digits that read back the same, the nearer of
+    the two candidates and the even one on a tie (checked against Python's repr on 1500
+    random decimals).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

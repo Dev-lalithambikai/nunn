@@ -5,7 +5,10 @@ x86-64`, compiler/src/x86.rs with the optimiser off), line for line, for every p
 the repository that the checker accepts and for changed versions of them, and the same
 mistake where the Rust compiler stops.
 
-    python3 tests/compare_selfhost_asm.py [--native] [--interpreter]
+    python3 tests/compare_selfhost_asm.py [--native] [--interpreter] [--opt]
+
+With --opt the optimiser is on in both: selfhost/opt.nn against `nunnc asm` without
+NUNN_NO_OPT (compiler/src/opt.rs and ssa.rs).
 
 Without an option the code generator runs compiled (`nunnc run`); --native builds it to
 machine code first (fastest); --interpreter runs it in interpreter/nunn.py (slow).
@@ -21,11 +24,13 @@ from compare_checker import variants as mistake_variants  # noqa: E402
 PER_PROGRAM = int(os.environ.get("PER_PROGRAM", "20"))
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# --opt: with the optimiser on, written in Nunn (selfhost/opt.nn) and in Rust (opt.rs, ssa.rs)
+OPT = "--opt" in sys.argv
 NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
 
 
 def rust_ir(path):
-    env = dict(os.environ, NUNN_NO_OPT="1")
+    env = dict(os.environ) if OPT else dict(os.environ, NUNN_NO_OPT="1")
     r = subprocess.run([NUNNC, "asm", str(path), "--target", "x86-64"], capture_output=True, text=True, env=env)
     if r.returncode:
         lines = r.stderr.splitlines()
@@ -61,7 +66,7 @@ def main():
             f"for path in lines(read(\"{listing}\")) {{\n"
             "    if path != \"\" {\n"
             "        print(\"#FILE \" + path)\n"
-            "        print(xg.asm_path(path))\n"
+            "        print(xg.asm_path" + ("_opt" if OPT else "") + "(path))\n"
             "    }\n"
             "}\n", encoding="utf-8")
         if "--interpreter" in sys.argv:

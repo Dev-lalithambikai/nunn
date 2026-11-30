@@ -1,4 +1,6 @@
 // files(folder), delete(path) and sleep(time): what a service needs to watch a folder.
+if exists("out/inbox/sub") { for f in files("out/inbox/sub") { delete("out/inbox/sub/" + f) } }
+if exists("out/inbox") { for f in files("out/inbox") { delete("out/inbox/" + f) } }
 write("out/inbox/b.txt", "second")
 write("out/inbox/a.txt", "first")
 write("out/inbox/sub/c.txt", "inside a folder, not listed")

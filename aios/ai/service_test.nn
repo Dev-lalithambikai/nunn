@@ -4,6 +4,10 @@ import rag
 import service
 let folder = "out/ai"
 service.prepare(folder)
+// start from empty folders
+for sub in ["/ask/", "/answers/"] {
+    for f in files(folder + sub) { delete(folder + sub + f) }
+}
 let m = llm.load("tiny.safetensors")
 let notes = rag.notes_from("notes.txt")
 write(folder + "/ask/1-freeze.txt", "When does water freeze?")

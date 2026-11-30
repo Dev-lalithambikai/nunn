@@ -1,8 +1,9 @@
 // selfhost/nunnc.nn - the Nunn compiler written in Nunn: the driver.
 //
 //     nunnc-nn check <program.nn>          the checker's verdict: ok, or the first mistake
-//     nunnc-nn ir <program.nn>             the IR (as `NUNN_NO_OPT=1 nunnc ir` prints it)
-//     nunnc-nn asm <program.nn> [out.s]    x86-64 assembly (as `NUNN_NO_OPT=1 nunnc asm`)
+//     nunnc-nn ir <program.nn>             the optimised IR (as `nunnc ir` prints it)
+//     nunnc-nn asm <program.nn> [out.s]    x86-64 assembly (as `nunnc asm` makes it)
+//     add --no-opt to leave out the optimiser (as NUNN_NO_OPT=1 does for nunnc)
 //
 // Build it with the Rust compiler (`nunnc build selfhost/nunnc.nn -o nunnc-nn`) or with
 // itself (tools/bootstrap.sh). Give paths as absolute paths: a Nunn program's files are
@@ -11,7 +12,7 @@ import checker as ck
 import lower as lw
 import x86 as xg
 
-let USAGE = "usage: nunnc-nn check|ir|asm <program.nn> [out.s]"
+let USAGE = "usage: nunnc-nn check|ir|asm <program.nn> [out.s] [--no-opt]"
 
 fn folder(path: text) -> text {
     let parts = split(path, "/")
@@ -19,7 +20,12 @@ fn folder(path: text) -> text {
     return join(lw.first_n(parts, len(parts) - 1), "/")
 }
 
-fn main(a: list) -> text {
+fn main(words: list) -> text {
+    var a = []
+    var optimise = true
+    for w in words {
+        if w == "--no-opt" { optimise = false } else { push(a, w) }
+    }
     if len(a) < 2 or not has(["check", "ir", "asm"], a[0]) { return USAGE }
     let path = a[1]
     if not exists(path) { return "Error: cannot read " + path }
@@ -29,6 +35,7 @@ fn main(a: list) -> text {
     let root = folder(path)
     let lowered = lw.lower_source(src, root)
     if lowered != "ok" { return lowered }
+    if optimise { lw.optimise_module() }
     if a[0] == "ir" { return lw.show_module() }
     let asm = xg.generate(src, root)
     if len(a) > 2 {

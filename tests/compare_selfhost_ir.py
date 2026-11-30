@@ -5,7 +5,10 @@ the same functions, registers, blocks and instructions, printed the same way, fo
 program in the repository that the checker accepts, and the same "cannot build yet"
 mistake where the Rust compiler stops.
 
-    python3 tests/compare_selfhost_ir.py [--native] [--interpreter]
+    python3 tests/compare_selfhost_ir.py [--native] [--interpreter] [--opt]
+
+With --opt the optimiser is on in both: selfhost/opt.nn against `nunnc ir` without
+NUNN_NO_OPT (compiler/src/opt.rs and ssa.rs).
 
 Without an option the lowering runs compiled (`nunnc run`); --native builds it to
 machine code first (fastest); --interpreter runs it in interpreter/nunn.py (slow).
@@ -21,11 +24,13 @@ from compare_checker import variants as mistake_variants  # noqa: E402
 PER_PROGRAM = int(os.environ.get("PER_PROGRAM", "20"))
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# --opt: with the optimiser on, written in Nunn (selfhost/opt.nn) and in Rust (opt.rs, ssa.rs)
+OPT = "--opt" in sys.argv
 NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
 
 
 def rust_ir(path):
-    env = dict(os.environ, NUNN_NO_OPT="1")
+    env = dict(os.environ) if OPT else dict(os.environ, NUNN_NO_OPT="1")
     r = subprocess.run([NUNNC, "ir", str(path)], capture_output=True, text=True, env=env)
     if r.returncode:
         lines = r.stderr.splitlines()
@@ -61,7 +66,7 @@ def main():
             f"for path in lines(read(\"{listing}\")) {{\n"
             "    if path != \"\" {\n"
             "        print(\"#FILE \" + path)\n"
-            "        print(lw.ir_file(path))\n"
+            "        print(lw.ir_file" + ("_opt" if OPT else "") + "(path))\n"
             "    }\n"
             "}\n", encoding="utf-8")
         if "--interpreter" in sys.argv:

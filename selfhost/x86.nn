@@ -89,43 +89,10 @@ fn guard(cond_ok: text, line: int, msg: text, hint: text) {
 
 // ------------------------------------------------------------ numbers as machine words
 
-let TWO52 = 4503599627370496.0
 
 // The bits of a decimal (IEEE 754 double) as a signed 64-bit whole number: f64::to_bits.
 fn f64_bits(x: f64) -> int {
-    if x != x { return 9221120237041090560 }       // NaN
-    var neg = x < 0.0 or (x == 0.0 and text(x) == "-0")
-    var a = abs(x)
-    var bits = 0
-    if a == ∞ {
-        bits = 2047 * 4503599627370496
-    } else if a != 0.0 {
-        var e = 0
-        var m = a
-        while m >= 2.0 {
-            m = m / 2.0
-            e = e + 1
-        }
-        while m < 1.0 {
-            m = m * 2.0
-            e = e - 1
-        }
-        let biased = e + 1023
-        if biased >= 1 {
-            bits = biased * 4503599627370496 + int((m - 1.0) * TWO52)
-        } else {
-            // subnormal: a = mantissa * 2^-1074
-            var s = a
-            var k = 0
-            while k < 1074 {
-                s = s * 2.0
-                k = k + 1
-            }
-            bits = int(s)
-        }
-    }
-    if neg { return bits - 9223372036854775807 - 1 }
-    return bits
+    return bits(x)
 }
 
 // ------------------------------------------------------------ text as assembly
@@ -1736,4 +1703,15 @@ fn asm_file(path: text, root: text) -> text {
 fn asm_path(path: text) -> text {
     let parts = split(path, "/")
     return asm_file(path, join(lw.first_n(parts, len(parts) - 1), "/"))
+}
+
+// The same with the optimiser on (as `nunnc asm` makes it).
+fn asm_path_opt(path: text) -> text {
+    let parts = split(path, "/")
+    let root = join(lw.first_n(parts, len(parts) - 1), "/")
+    let src = read(path)
+    let result = lw.lower_source(src, root)
+    if result != "ok" { return result }
+    lw.optimise_module()
+    return generate(src, root)
 }

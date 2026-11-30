@@ -6,7 +6,7 @@
 #   stage 1: nunnc (Rust) builds selfhost/nunnc.nn                -> stage1
 #   stage 2: stage1 compiles selfhost/nunnc.nn to assembly         -> stage2.s -> stage2
 #   stage 3: stage2 compiles selfhost/nunnc.nn to assembly again   -> stage3.s -> stage3
-#   checks:  stage2.s = stage3.s = `NUNN_NO_OPT=1 nunnc asm` (the Rust compiler's output),
+#   checks:  stage2.s = stage3.s = `nunnc asm` (the Rust compiler's output, optimised),
 #            and the stage2 and stage3 programs are identical files.
 #
 # Usage: sh tools/bootstrap.sh [work folder]     (x86-64 Linux; needs cc and cargo)
@@ -37,7 +37,8 @@ seconds() { date +%s; }
 
 echo "stage 1: nunnc (Rust) builds the Nunn compiler"
 "$NUNNC" build "$SRC" -o "$WORK/stage1"
-NUNN_NO_OPT=1 "$NUNNC" asm "$SRC" > "$WORK/rust.s"
+"$NUNNC" asm "$SRC" > "$WORK/rust.s"
+NUNN_NO_OPT=1 "$NUNNC" asm "$SRC" > "$WORK/rust-noopt.s"
 
 t=$(seconds)
 echo "stage 2: the Nunn compiler (built by Rust) compiles itself"
@@ -55,6 +56,9 @@ cmp "$WORK/stage2.s" "$WORK/rust.s" || { echo "FAIL: stage 2 assembly differs fr
 cmp "$WORK/stage2.s" "$WORK/stage3.s" || { echo "FAIL: stage 3 assembly differs from stage 2"; exit 1; }
 cmp "$WORK/stage2" "$WORK/stage3" || { echo "FAIL: the stage 2 and stage 3 programs differ"; exit 1; }
 echo "ok: stage2.s = stage3.s = nunnc's assembly, and stage2 = stage3 ($(sha256sum < "$WORK/stage2" | cut -c1-16)...)"
+"$WORK/stage3" asm "$SRC" "$WORK/noopt.s" --no-opt
+cmp "$WORK/noopt.s" "$WORK/rust-noopt.s" || { echo "FAIL: with --no-opt, the assembly differs from NUNN_NO_OPT=1 nunnc"; exit 1; }
+echo "ok: with the optimiser off too, the assembly is nunnc's"
 
 # the self-built compiler still compiles other programs correctly
 for p in examples/hello.nn examples/physics.nn; do
