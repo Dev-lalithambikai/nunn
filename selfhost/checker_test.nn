@@ -1,4 +1,4 @@
-// selfhost/checker_test.gn - the Ganit checker (written in Ganit) on small pieces of Ganit.
+// selfhost/checker_test.nn - the Nunn checker (written in Nunn) on small pieces of Nunn.
 import checker as ck
 
 let samples = [

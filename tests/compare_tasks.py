@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Random task programs: memory_used() and budget errors must match exactly in the
-interpreter, the IR machine (ganitc run) and native code.
+interpreter, the IR machine (nunnc run) and native code.
 
     python3 tests/compare_tasks.py [seed] [count]
 """
@@ -45,11 +45,11 @@ def prog():
 bad = 0
 for i in range(int(args[1]) if len(args) > 1 else 200):
     t = prog()
-    path = os.path.join(S, "f.gn")
+    path = os.path.join(S, "f.nn")
     open(path, "w").write(t)
-    a = subprocess.run(["python3", "interpreter/ganit.py", path], capture_output=True, text=True)
-    b = subprocess.run(["compiler/target/release/ganitc", "run", path], capture_output=True, text=True)
-    subprocess.run(["compiler/target/release/ganitc", "build", path, "-o", os.path.join(S, "fx")] + BUILD, capture_output=True)
+    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True)
+    b = subprocess.run(["compiler/target/release/nunnc", "run", path], capture_output=True, text=True)
+    subprocess.run(["compiler/target/release/nunnc", "build", path, "-o", os.path.join(S, "fx")] + BUILD, capture_output=True)
     c = subprocess.run(EXEC + [os.path.join(S, "fx")], capture_output=True, text=True)
     if not (a.stdout + a.stderr == b.stdout + b.stderr == c.stdout + c.stderr):
         bad += 1

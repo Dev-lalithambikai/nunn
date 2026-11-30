@@ -1,6 +1,6 @@
-# Ganit grammar, v0.5
+# Nunn grammar, v0.5
 
-This is the exact definition of Ganit's syntax as of 24 Nov 2026. The Python
+This is the exact definition of Nunn's syntax as of 24 Nov 2026. The Python
 interpreter follows it today, and the Rust compiler will be built from it.
 When the two disagree, this document is fixed first, then the code.
 
@@ -64,7 +64,7 @@ target      = IDENT { "[" expression "]" | "." IDENT } ;
 
 record      = "record" IDENT "{" { field [ "," ] } "}" ;
 field       = IDENT ":" type [ "=" expression ] ;         (* a default value *)
-import      = "import" IDENT { "." IDENT } [ "as" IDENT ] ;   (* lib.geometry -> lib/geometry.gn *)
+import      = "import" IDENT { "." IDENT } [ "as" IDENT ] ;   (* lib.geometry -> lib/geometry.nn *)
 
 function    = "fn" IDENT "(" [ params ] ")" [ "->" type ] block ;
 task        = "task" IDENT "(" [ params ] ")" [ "->" type ] { contract } block ;
@@ -151,7 +151,7 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    `remove(m, k)` (which needs a `var` map, like `push`).
 9. **Tensor shapes.** In `Vector<t, n>`, `Matrix<t, r, c>` and `Tensor<t, [dims]>`
    a number must match exactly, a name must be the same size everywhere it appears
-   (`Matrix<f64, n, n>` is square), and `_` matches any size. `ganitc check` follows
+   (`Matrix<f64, n, n>` is square), and `_` matches any size. `nunnc check` follows
    shapes written as numbers (`zeros(3, 4)`, `tensor([[1, 2], [3, 4]])`, declared
    types) through `·`, `+ - * /`, `.T`, `transpose` and `reshape` before the program
    runs. The value is stored as
@@ -172,7 +172,7 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     and value. `int` is accepted where `f64` is asked for; a kind (`Length`, `Force`)
     needs a quantity with those units. Lower-case type names are checked when the
     program is read, so `x: flaot` is an error even in a function that never runs.
-    Leaving the type off still accepts anything. `ganitc check` finds many of these
+    Leaving the type off still accepts anything. `nunnc check` finds many of these
     mistakes before the program runs (see docs/README.md, decision 14).
 12. **Stores** are searchable collections: `store(dim: 256)` makes an empty one and
     `vectors("folder")` indexes every text, image and WAV file in a folder. `add(s, value,

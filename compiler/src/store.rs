@@ -1,4 +1,4 @@
-//! The vector store for compiled Ganit programs, following interpreter/vectors.py
+//! The vector store for compiled Nunn programs, following interpreter/vectors.py
 //! exactly: the built-in embedders (hashed words and trigrams, image layout and
 //! colour, audio frequency bands), 8-bit and f16 storage, the HNSW graph (with
 //! Python's heapq order), BM25 keywords, hybrid ranking, filters and folders.
@@ -785,7 +785,7 @@ fn sentence_chunks(text: &str, words: &Value) -> SRes<Vec<String>> {
     Ok(out)
 }
 
-const TEXT_EXT: &[&str] = &["txt", "md", "csv", "gn", "html", "json", "log"];
+const TEXT_EXT: &[&str] = &["txt", "md", "csv", "nn", "html", "json", "log"];
 const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "webp", "ppm", "pgm"];
 
 /// vectors(folder, words, piece, dim)

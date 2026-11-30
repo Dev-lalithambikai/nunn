@@ -2,45 +2,45 @@
 """Compiled programs must behave exactly like interpreted ones.
 
 For every program in the repository (plus variants with realistic mistakes, unless
---quick), runs `ganitc run` (check, compile to Ganit IR, run the IR) and the
+--quick), runs `nunnc run` (check, compile to Nunn IR, run the IR) and the
 interpreter, and compares what they print:
 
   - the compiler cannot build it yet      -> skipped, counted
-  - ganitc check stops it before running  -> the error must be the interpreter's (or
+  - nunnc check stops it before running  -> the error must be the interpreter's (or
                                              another real mistake, on another line)
   - otherwise                             -> output and errors must be identical
 
-    python3 tests/compare_run.py [--quick]     # build ganitc first: cargo build --release
+    python3 tests/compare_run.py [--quick]     # build nunnc first: cargo build --release
 """
 import os, pathlib, random, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 sys.path.insert(0, str(ROOT / "tests"))
 from compare_checker import interpret_full, variants  # noqa: E402
 
-def ganitc(cmd, path):
-    r = subprocess.run([str(GANITC), cmd, str(path)], capture_output=True, text=True, timeout=60)
+def nunnc(cmd, path):
+    r = subprocess.run([str(NUNNC), cmd, str(path)], capture_output=True, text=True, timeout=60)
     return r.returncode, r.stdout, r.stderr
 
 def main():
-    if not GANITC.exists():
+    if not NUNNC.exists():
         sys.exit("build the compiler first: cd compiler && cargo build --release")
     quick = "--quick" in sys.argv
-    files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn")) + sorted(ROOT.glob("aios/*_test.gn")) + sorted(ROOT.glob("selfhost/*_test.gn"))
+    files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
     rng = random.Random(11)
     total = same = before = elsewhere = skipped = differ = 0
     for f in files:
         src = f.read_text(encoding="utf-8")
         texts = [src] + ([] if quick else variants(src, rng)[:15])
         for k, text in enumerate(texts):
-            fd, name = tempfile.mkstemp(suffix=".gn", dir=f.parent)
+            fd, name = tempfile.mkstemp(suffix=".nn", dir=f.parent)
             probe = pathlib.Path(name)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(text)
-                code, out, err = ganitc("run", probe)
-                checked = ganitc("check", probe)
+                code, out, err = nunnc("run", probe)
+                checked = nunnc("check", probe)
                 expected = interpret_full(text, probe)
             finally:
                 probe.unlink()

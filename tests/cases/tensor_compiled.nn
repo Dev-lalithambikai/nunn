@@ -1,4 +1,4 @@
-// Tensors behave the same interpreted, compiled to Ganit IR and as native code:
+// Tensors behave the same interpreted, compiled to Nunn IR and as native code:
 // number types, rounding, random numbers, quantization and value semantics.
 seed(3)
 let W: Matrix<f32, 2, 3> = rand(2, 3)          // stored as f32, as the type says

@@ -1,3 +1,3 @@
-Ganit is a programming language for mathematics, science and AI.
+Nunn is a programming language for mathematics, science and AI.
 It runs on old phones and new servers alike.
 Every value knows its units, its shape and its size.

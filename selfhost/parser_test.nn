@@ -1,4 +1,4 @@
-// selfhost/parser_test.gn - the Ganit parser (written in Ganit) on small pieces of Ganit.
+// selfhost/parser_test.nn - the Nunn parser (written in Nunn) on small pieces of Nunn.
 import parser as ps
 
 let samples = [

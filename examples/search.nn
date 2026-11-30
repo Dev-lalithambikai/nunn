@@ -1,4 +1,4 @@
-// search.gn - the built-in vector store: search text, images and audio by meaning
+// search.nn - the built-in vector store: search text, images and audio by meaning
 
 // --- build a store from a folder: every file is split into chunks and indexed
 let library = vectors("data/library", words: 20)

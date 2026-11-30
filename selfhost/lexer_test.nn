@@ -1,4 +1,4 @@
-// selfhost/lexer_test.gn - the Ganit lexer (written in Ganit) on small pieces of Ganit.
+// selfhost/lexer_test.nn - the Nunn lexer (written in Nunn) on small pieces of Nunn.
 import lexer as lx
 
 let samples = [

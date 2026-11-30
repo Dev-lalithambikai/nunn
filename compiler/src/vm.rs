@@ -1,8 +1,8 @@
-//! Runs Ganit IR directly. This is the reference for the native code generators:
+//! Runs Nunn IR directly. This is the reference for the native code generators:
 //! whatever machine code is produced must print exactly what this prints, and this
 //! must print exactly what the interpreter prints (tests/compare_run.py).
 
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::ir::*;
 use crate::runtime::{self, err, RtResult, Value};
 use std::cell::RefCell;
@@ -25,7 +25,7 @@ pub struct Vm<'a> {
     depth: usize,
 }
 
-/// Python stops at about 1000 frames; a Ganit call takes several of them.
+/// Python stops at about 1000 frames; a Nunn call takes several of them.
 const MAX_DEPTH: usize = 900;
 
 impl<'a> Vm<'a> {
@@ -43,7 +43,7 @@ impl<'a> Vm<'a> {
     fn call(&mut self, f: usize, args: Vec<R>, line: usize) -> RtResult<R> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            return Err(GanitError::new("a function called itself too many times", 0)
+            return Err(NunnError::new("a function called itself too many times", 0)
                 .hint("check that the recursion has a stopping case"));
         }
         let func = &self.m.funcs[f];

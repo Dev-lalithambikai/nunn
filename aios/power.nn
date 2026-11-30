@@ -1,13 +1,13 @@
-// aios/power.gn - AIOS acting on power modes, written in Ganit.
+// aios/power.nn - AIOS acting on power modes, written in Nunn.
 //
-// A Ganit task can declare `power eco`, `power balanced` or `power max`. This module
+// A Nunn task can declare `power eco`, `power balanced` or `power max`. This module
 // turns a mode into what Linux can do about it on this machine:
 //   - the cpufreq governor (and, with intel_pstate / amd-pstate, the energy-performance
 //     preference),
 //   - a frequency cap in eco mode,
 //   - which cores the AI work runs on: the efficiency cores of a big.LITTLE or hybrid
 //     CPU in eco mode, every core otherwise.
-// script() writes it as shell commands for root to run (aios/aios-power.gn,
+// script() writes it as shell commands for root to run (aios/aios-power.nn,
 // aios/aios-power.service); nothing here changes the machine by itself.
 
 record Cpu {

@@ -2,9 +2,9 @@
 //!
 //! The same plan as x86.rs, made to fit a 32-bit machine:
 //! - every IR register has an 8-byte stack slot below %ebp; whole numbers are 64-bit
-//!   (low word first), as on every Ganit machine, so `+` and `-` use add/adc and sub/sbb
+//!   (low word first), as on every Nunn machine, so `+` and `-` use add/adc and sub/sbb
 //!   with the overflow flag, and `*`, `%` and whole-number `/` call small helpers in
-//!   runtime/ganit_rt.c that give the same errors;
+//!   runtime/nunn_rt.c that give the same errors;
 //! - decimals use SSE2 (Pentium 4 and later, the oldest x86 CPUs AIOS supports),
 //!   so f64 maths rounds exactly as on x86-64; C functions return decimals on the
 //!   x87 stack (st0), which is stored straight to memory;
@@ -15,7 +15,7 @@
 //!
 //! Programs are linked with `cc -m32 -no-pie`.
 
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::ir::*;
 use crate::runtime::Value;
 use crate::x86::{data_section, fusable, intern, lazy_regs, reachable, unsupported, writes, Origin};
@@ -80,7 +80,7 @@ fn m(off: i64) -> String {
     format!("{}(%ebp)", off)
 }
 
-pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError> {
+pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, NunnError> {
     let mut g = Gen { m, out: String::new(), strings: vec![], label: 0, root: root.to_string(), fused: HashSet::new() };
     g.out.push_str("    .text\n");
     for (i, f) in m.funcs.iter().enumerate() {
@@ -220,7 +220,7 @@ impl<'a> Gen<'a> {
         self.here(&ok);
     }
 
-    fn function(&mut self, id: usize, f: &Func) -> Result<(), GanitError> {
+    fn function(&mut self, id: usize, f: &Func) -> Result<(), NunnError> {
         let live = reachable(f);
         let lazy = lazy_regs(f, &live);
         let mut scratch = 1;
@@ -373,7 +373,7 @@ impl<'a> Gen<'a> {
 
     /// Copies the given val registers into the scratch array.
     fn scratch_array(&mut self, regs: &[Reg], ctx: &Ctx, f: &Func, lazy: &HashMap<Reg, Origin>)
-                     -> Result<(), GanitError> {
+                     -> Result<(), NunnError> {
         for (i, r) in regs.iter().enumerate() {
             if f.regs[*r] != IrTy::Val || lazy.contains_key(r) {
                 return Err(unsupported(format!("this call in {}()", f.name)));
@@ -439,7 +439,7 @@ impl<'a> Gen<'a> {
 
     /// Returns the jcc of a comparison whose flags the next branch uses.
     fn inst(&mut self, inst: &Inst, f: &Func, lazy: &HashMap<Reg, Origin>, ctx: &Ctx)
-            -> Result<Option<&'static str>, GanitError> {
+            -> Result<Option<&'static str>, NunnError> {
         use Inst::*;
         let ty = |r: Reg| f.regs[r];
         if let Some(d) = writes(inst).first() {
@@ -881,7 +881,7 @@ impl<'a> Gen<'a> {
     }
 
     fn unbox_lazy(&mut self, d: Reg, s: Reg, o: &Origin, check: &Option<TypeCheck>, line: usize, f: &Func, ctx: &Ctx)
-                  -> Result<(), GanitError> {
+                  -> Result<(), NunnError> {
         match (o, check) {
             (Origin::Native, None) => self.copy64(lo(s), lo(d)),
             (Origin::Boxed(r, _), None) => self.copy64(lo(*r), lo(d)),
@@ -913,7 +913,7 @@ impl<'a> Gen<'a> {
         self.emit(&format!("divsd {}, %xmm0", m(ctx.tmp3)));
     }
 
-    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func, ctx: &Ctx) -> Result<(), GanitError> {
+    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func, ctx: &Ctx) -> Result<(), NunnError> {
         for (i, a) in args.iter().enumerate() {
             if i > 0 {
                 self.call("gn_print_space", &[]);
@@ -950,7 +950,7 @@ impl<'a> Gen<'a> {
 
     /// A one-number maths built-in on a machine number, kept in the lazy register's slot.
     fn math(&mut self, d: Reg, name: &str, args: &[Reg], line: usize, lazy: &HashMap<Reg, Origin>, ctx: &Ctx)
-            -> Result<(), GanitError> {
+            -> Result<(), NunnError> {
         let Some(Origin::Boxed(src, t)) = lazy.get(&args[0]).cloned() else {
             return Err(unsupported(format!("{}() with this value", name)));
         };
@@ -994,7 +994,7 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    /// %edx:%eax = a / b, the remainder in ctx.tmp (gn_div64 in ganit_rt.c).
+    /// %edx:%eax = a / b, the remainder in ctx.tmp (gn_div64 in nunn_rt.c).
     fn int_divide(&mut self, a: Reg, b: Reg, line: usize, ctx: &Ctx) {
         self.call("gn_div64", &[A::W(a), A::W(b), A::Imm64(line as i64), A::Addr(ctx.tmp)]);
     }

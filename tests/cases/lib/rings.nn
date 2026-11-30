@@ -1,4 +1,4 @@
-// a module that imports another module (tests/cases/nested_imports.gn)
+// a module that imports another module (tests/cases/nested_imports.nn)
 import lib.shapes as sh
 
 fn ring(outer: f64, inner: f64) -> f64 {

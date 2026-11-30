@@ -1,4 +1,4 @@
-// physics.gn - units and dimensions in Ganit
+// physics.nn - units and dimensions in Nunn
 // Every quantity carries its unit. The language converts between units
 // automatically and refuses to mix things that don't belong together.
 

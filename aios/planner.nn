@@ -1,12 +1,12 @@
-// aios/planner.gn - the AIOS planner, written in Ganit.
+// aios/planner.nn - the AIOS planner, written in Nunn.
 //
-// The first AIOS component in Ganit. It works out how to run a local LLM on a
+// The first AIOS component in Nunn. It works out how to run a local LLM on a
 // machine: which model and quantization fit, how long a context, how many layers
 // go on the GPU and how many CPU threads to use, without starving the rest of the
 // system. Same rules as aios/aios_planner.py (tests/compare_planner.py checks that
 // both give the same plan for hundreds of machines).
 //
-// Import it (`import planner`) and call plan(); aios/aios.gn probes this machine
+// Import it (`import planner`) and call plan(); aios/aios.nn probes this machine
 // and prints its plan.
 
 record Model {

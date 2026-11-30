@@ -1,9 +1,9 @@
-// aios/aios-power.gn - print the shell commands that put this machine in the AIOS
+// aios/aios-power.nn - print the shell commands that put this machine in the AIOS
 // power mode named in /etc/aios/power-mode (eco, balanced or max; balanced if the
 // file is missing). aios-power.service runs them as root at boot.
 //
-//     python3 interpreter/ganit.py aios/aios-power.gn
-//     compiler/target/release/ganitc build aios/aios-power.gn -o aios-power && ./aios-power | sudo sh
+//     python3 interpreter/nunn.py aios/aios-power.nn
+//     compiler/target/release/nunnc build aios/aios-power.nn -o aios-power && ./aios-power | sudo sh
 import power as pw
 
 var mode = "balanced"

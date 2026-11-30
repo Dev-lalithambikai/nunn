@@ -1,5 +1,5 @@
-// hello.gn - the first Ganit program
-print("Namaste from Ganit v0.1")
+// hello.nn - the first Nunn program
+print("Namaste from Nunn v0.1")
 
 // --- functions and maths written like on paper
 fn area(r: f64) -> f64 {

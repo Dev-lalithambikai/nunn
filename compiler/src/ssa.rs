@@ -1,9 +1,9 @@
-//! SSA form for Ganit IR, and the global constant propagation it makes possible.
+//! SSA form for Nunn IR, and the global constant propagation it makes possible.
 //!
 //! Lowering gives a variable one register that is written many times. `to_ssa` builds
 //! the SSA form of a function: every whole-number, decimal and true/false register
 //! is split into versions that are each written exactly once, and where control flow
-//! joins, a phi chooses the version that arrives (`ganitc ir --ssa` prints it).
+//! joins, a phi chooses the version that arrives (`nunnc ir --ssa` prints it).
 //! `val` registers are left as they are: they hold runtime values that are owned
 //! by their register, and nothing below needs them.
 //!

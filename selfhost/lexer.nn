@@ -1,6 +1,6 @@
-// selfhost/lexer.gn - the Ganit lexer, written in Ganit.
+// selfhost/lexer.nn - the Nunn lexer, written in Nunn.
 //
-// The first piece of the self-hosting compiler (roadmap: "Ganit in Ganit"). It turns
+// The first piece of the self-hosting compiler (roadmap: "Nunn in Nunn"). It turns
 // source text into the same tokens as the Rust lexer (compiler/src/lexer.rs, which
 // follows docs/grammar.md section 1): tests/compare_selfhost.py checks both on every
 // program in the repository.

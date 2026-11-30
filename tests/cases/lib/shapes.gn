@@ -1,4 +1,0 @@
-// a small module for tests/cases/local_records.gn
-fn area(r: f64) -> f64 {
-    return π * r²
-}

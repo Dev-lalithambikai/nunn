@@ -2,7 +2,7 @@
 //!
 //! The same plan as x86.rs, instruction for instruction: whole numbers, decimals and
 //! true/false are machine values; `val` registers are pointers handled by the runtime
-//! library (libganit_rt + runtime/ganit_rt.c, the same C interface on every machine).
+//! library (libnunn_rt + runtime/nunn_rt.c, the same C interface on every machine).
 //! The analyses (which registers are lazy, which comparisons feed a branch, which
 //! registers live in callee-saved machine registers) are shared with x86.rs, so both
 //! targets compile every program the same way.
@@ -13,7 +13,7 @@
 //! units array and the room for callee-saved registers. x9-x11 are scratch, x16 forms
 //! global addresses and x17 forms large frame offsets.
 
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::ir::*;
 use crate::runtime::Value;
 use crate::x86::{allocate, data_section, fusable, intern, lazy_regs, reachable, unsupported, writes, Origin};
@@ -56,7 +56,7 @@ fn cond(op: &str) -> &'static str {
     }
 }
 
-pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError> {
+pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, NunnError> {
     let mut g = Gen {
         m,
         out: String::new(),
@@ -226,7 +226,7 @@ impl<'a> Gen<'a> {
         self.here(&l);
     }
 
-    fn function(&mut self, id: usize, f: &Func) -> Result<(), GanitError> {
+    fn function(&mut self, id: usize, f: &Func) -> Result<(), NunnError> {
         let live = reachable(f);
         let lazy = lazy_regs(f, &live);
         let mut scratch = 1;
@@ -390,7 +390,7 @@ impl<'a> Gen<'a> {
 
     /// Puts the given val registers into the scratch array; x = its address.
     fn scratch_array(&mut self, regs: &[Reg], ctx: &Ctx, f: &Func, lazy: &HashMap<Reg, Origin>, x: &str)
-                     -> Result<(), GanitError> {
+                     -> Result<(), NunnError> {
         for (i, r) in regs.iter().enumerate() {
             if f.regs[*r] != IrTy::Val || lazy.contains_key(r) {
                 return Err(unsupported(format!("this call in {}()", f.name)));
@@ -444,7 +444,7 @@ impl<'a> Gen<'a> {
         self.call("gn_v_check");
     }
 
-    fn inst(&mut self, inst: &Inst, f: &Func, lazy: &HashMap<Reg, Origin>, ctx: &Ctx) -> Result<(), GanitError> {
+    fn inst(&mut self, inst: &Inst, f: &Func, lazy: &HashMap<Reg, Origin>, ctx: &Ctx) -> Result<(), NunnError> {
         use Inst::*;
         let ty = |r: Reg| f.regs[r];
         if let Some(d) = writes(inst).first() {
@@ -997,7 +997,7 @@ impl<'a> Gen<'a> {
 
     /// gn_b<id>(args, line): calls function `id` with boxed arguments and gives back a
     /// boxed result (see x86.rs).
-    fn boxed_entry(&mut self, id: usize, f: &Func) -> Result<(), GanitError> {
+    fn boxed_entry(&mut self, id: usize, f: &Func) -> Result<(), NunnError> {
         let n = f.params.len();
         let (ni, nf) = f.params.iter().fold((0, 0), |(i, x), p| if f.regs[*p] == IrTy::F64 { (i, x + 1) } else { (i + 1, x) });
         if ni > 8 || nf > 8 {
@@ -1061,7 +1061,7 @@ impl<'a> Gen<'a> {
     }
 
     fn unbox_lazy(&mut self, d: Reg, s: Reg, o: &Origin, check: &Option<TypeCheck>, line: usize, f: &Func)
-                  -> Result<(), GanitError> {
+                  -> Result<(), NunnError> {
         match (o, check) {
             (Origin::Native, None) => {
                 self.ld(s, "x9");
@@ -1098,7 +1098,7 @@ impl<'a> Gen<'a> {
         self.emit("fdiv d0, d0, d1");
     }
 
-    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func) -> Result<(), GanitError> {
+    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func) -> Result<(), NunnError> {
         for (i, a) in args.iter().enumerate() {
             if i > 0 {
                 self.call("gn_print_space");
@@ -1145,7 +1145,7 @@ impl<'a> Gen<'a> {
 
     /// A one-number maths built-in on a machine number, kept in the lazy register's slot.
     fn math(&mut self, d: Reg, name: &str, args: &[Reg], line: usize, lazy: &HashMap<Reg, Origin>)
-            -> Result<(), GanitError> {
+            -> Result<(), NunnError> {
         let Some(Origin::Boxed(src, t)) = lazy.get(&args[0]).cloned() else {
             return Err(unsupported(format!("{}() with this value", name)));
         };

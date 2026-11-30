@@ -5,7 +5,7 @@
 
 Key decisions so far:
 1. Build a new language rather than adopt an existing one, for full independence.
-2. Bootstrap path: Python interpreter (design) -> Rust compiler -> self-hosting Ganit compiler.
+2. Bootstrap path: Python interpreter (design) -> Rust compiler -> self-hosting Nunn compiler.
 3. Ranges are inclusive (`1..10` includes 10), as in mathematics.
 4. `let` never changes; `var` can.
 5. Conditions must be true/false; numbers are not silently treated as booleans.
@@ -23,7 +23,7 @@ Key decisions so far:
 10. Tensors: shapes are part of the type (`Matrix<f32, n, n>`) and checked on every
     operation; `·` is matrix multiplication; quantize() stores 8-bit or 4-bit integers
     with one scale. The prototype uses numpy; the compiler will emit vector instructions.
-11. Text, images and audio: PNG and WAV are read and written by Ganit's own code
+11. Text, images and audio: PNG and WAV are read and written by Nunn's own code
     (zlib only), checked pixel for pixel against Pillow; Pillow is optional, for JPEG and
     other formats. Images and audio are immutable values; durations and rates carry units.
 12. Vector store: a built-in deterministic embedder (hashed words and letter-trigrams for
@@ -36,12 +36,12 @@ Key decisions so far:
     semantics like every other value. Spec syntax `store library = vectors(...)` became
     `let library = vectors(...)`.
 13. Rust compiler front end (`compiler/`, no outside crates): lexer, parser and syntax tree
-    mirroring interpreter/ganit.py rule for rule, including error messages and "did you
+    mirroring interpreter/nunn.py rule for rule, including error messages and "did you
     mean" suggestions (a port of difflib). tests/compare_frontends.py runs both on every
     program and thousands of broken variants; they must agree exactly. Fixed on the way:
     names may contain combining marks (Hindi/Tamil vowel signs), and errors at the end of
     a file say "the end of the program" instead of 'None'.
-14. Type checker (`ganitc check`, compiler/src/check.rs), 26 Nov 2026. It finds mistakes
+14. Type checker (`nunnc check`, compiler/src/check.rs), 26 Nov 2026. It finds mistakes
     before the program runs and prints exactly the interpreter's message: unit mismatches,
     wrong values for declared types (including list and map items written out), undeclared
     names with "did you mean", changing a `let`, wrong arguments to functions, records,
@@ -53,7 +53,7 @@ Key decisions so far:
     types. Loops are re-checked until variable types settle. tests/compare_checker.py runs
     every program and ~1100 variants with realistic mistakes through both; any checker error
     that differs from the interpreter's on the same line fails the test.
-    `ganitc parse` is the old syntax-only check. Tensor shapes known from the program
+    `nunnc parse` is the old syntax-only check. Tensor shapes known from the program
     text (zeros(3, 4), tensor literals, Matrix<f32, 4, 3>) are followed through ·,
     element-wise maths with numpy broadcasting, .T, transpose, reshape and indexing, so
     shape mistakes are found before running; a shape that depends on the run is unknown.
@@ -61,40 +61,40 @@ Key decisions so far:
     (they used to crash the interpreter). A wrong result type is reported at the `return`
     line rather than the call. `·` on two lists checks each item, and tensor arithmetic
     with any non-number gives a friendly error (both used to crash).
-16. Ganit IR (docs/ir.md), 26 Nov 2026: basic blocks over numbered registers, each register
+16. Nunn IR (docs/ir.md), 26 Nov 2026: basic blocks over numbered registers, each register
     one of i64, f64, bool (plain machine values) or val (known only while running, handled
     by the runtime library). Variables get the narrowest type that holds every value they
     ever take; lowering retries with `val` when a later assignment disagrees. Not SSA yet.
-    `ganitc run` runs the IR on a reference machine (vm.rs); it prints exactly what the
+    `nunnc run` runs the IR on a reference machine (vm.rs); it prints exactly what the
     interpreter prints (tests/compare_run.py, 0 differences) and runs fib(24) ~50x faster.
     Decision: compiled whole numbers are 64-bit, and overflow is an error.
     Units, maps, records and modules compile too. Not compiled yet: tasks, tensors,
     media, stores.
-17. Native code, 26 Nov 2026: `ganitc build` emits x86-64 assembly (System V) and links it
-    with compiler/runtime/ganit_rt.c and libganit_rt.a (the IR machine's own runtime.rs
+17. Native code, 26 Nov 2026: `nunnc build` emits x86-64 assembly (System V) and links it
+    with compiler/runtime/nunn_rt.c and libnunn_rt.a (the IR machine's own runtime.rs
     behind a C interface) through the system C compiler, so no new Rust crates and no
     assembler of our own yet. Numbers and booleans are machine values; text, lists, maps,
     records and quantities are runtime values owned by their stack slot. fib(27) runs
-    ~1200x faster than the interpreter; hello.gn, physics.gn and 117 test programs run
+    ~1200x faster than the interpreter; hello.nn, physics.nn and 117 test programs run
     natively with identical output. Whole-number `/` keeps the interpreter's rule
     (whole when exact): with a declared `int` it compiles to a machine division plus a
     check. Open question for the founder: an explicit whole-number division operator
     (like `div`) would let more integer code compile without checks.
-18. The AIOS planner in Ganit (aios/planner.gn + aios/aios.gn), 27 Nov 2026: the first AIOS
-    component written in Ganit. Same rules as aios_planner.py; tests/compare_planner.py
-    checks 400 made-up machines through the interpreter, `ganitc run` and a native
+18. The AIOS planner in Nunn (aios/planner.nn + aios/aios.nn), 27 Nov 2026: the first AIOS
+    component written in Nunn. Same rules as aios_planner.py; tests/compare_planner.py
+    checks 400 made-up machines through the interpreter, `nunnc run` and a native
     build: all plans identical. The native planner runs in ~2 ms. Probing is Linux only
     (/proc/meminfo, /proc/cpuinfo, cgroup limit, /dev/dri), which is what AIOS runs on;
-    NVIDIA/AMD probing needs running commands, which Ganit cannot do yet.
+    NVIDIA/AMD probing needs running commands, which Nunn cannot do yet.
     New built-in `exists(path)`. The compiled runtime now has read() for text files and
     the text built-ins (split, lines, replace, find, trim); paths start from the
     program's folder, as in the interpreter.
 
-19. Tasks compiled, 27 Nov 2026: `ganitc run` and `ganitc build` now compile tasks with their
+19. Tasks compiled, 27 Nov 2026: `nunnc run` and `nunnc build` now compile tasks with their
     memory, latency and power contracts. The interpreter's memory model (what each list,
     map, record, copy and joined text costs, and when a copy is made) is reproduced
     exactly with IR `charge` instructions, emitted only in programs that have tasks, so
-    plain programs pay nothing. Checked by tests/cases/task_memory.gn and a random-program
+    plain programs pay nothing. Checked by tests/cases/task_memory.nn and a random-program
     comparison of interpreter, IR machine and native code (memory_used() after every
     step). Known corner the compiler does not copy: when a function returns a built-in's
     result unchanged, the interpreter skips the copy on binding; the compiler counts it.
@@ -106,13 +106,13 @@ Key decisions so far:
     differently. Items of a `list<f64>`, map values and record fields keep what they are.
     Printing is unchanged (3.0 prints as 3). The checker now knows such places hold f64.
     Function values also compile to native code now.
-21. Tensors compiled (27 Nov 2026): `ganitc run` and native builds handle tensors with the
+21. Tensors compiled (27 Nov 2026): `nunnc run` and native builds handle tensors with the
     interpreter's exact results, checked by a random-program comparison (hundreds of
     programs mixing every number type, operator and tensor built-in). rand() matches numpy's
     generator bit for bit.
     Decision: maths on tensors gives the same answer on every machine. numpy's own fast
     exp, log and power, and BLAS matrix products, give different last digits on different
-    CPUs; Ganit now defines exp, log and ^ on tensors as the C library's f64 result rounded
+    CPUs; Nunn now defines exp, log and ^ on tensors as the C library's f64 result rounded
     to the tensor's type, and `·` as a plain sum of products in order (no fused
     multiply-add, no reordering). The interpreter follows the same rules.
     Also: a whole number too big for a tensor's type (tensor([300], "i8"), or i8 + 1000)
@@ -125,7 +125,7 @@ Key decisions so far:
     gray() adds r·0.299 + g·0.587 + b·0.114 in f32 in that order (no BLAS), the same on
     every machine; crop() and resize() say plainly when they are not given whole pixels.
 23. Vector stores compiled (27 Nov 2026), native too: every program in the repository now
-    compiles to Ganit IR and to x86-64 with output identical to the interpreter's.
+    compiles to Nunn IR and to x86-64 with output identical to the interpreter's.
     tests/compare_stores.py checks random store programs (text in several scripts, vectors,
     tones, images, copies, every search mode and filter), including graph sizes.
 24. Closures compiled (27 Nov 2026): functions inside functions and blocks share the variables
@@ -139,10 +139,10 @@ Key decisions so far:
     (b) the whole-number division operator from decision 17; (c) whether a task called from
     inside another task should count against both budgets (it does today, as in the
     interpreter's nested regions).
-26. ARM64 code generation (27 Nov 2026): `ganitc build` makes AArch64 programs on ARM64 Linux
+26. ARM64 code generation (27 Nov 2026): `nunnc build` makes AArch64 programs on ARM64 Linux
     (Raspberry Pi 3+, phones, ARM servers) with compiler/src/arm64.rs, and `--target arm64`
-    or `--target x86-64` builds for the other machine (a cross C compiler, or $GANIT_CC, and
-    the runtime built with `cargo build --release --lib --target <triple>`, or $GANIT_RT;
+    or `--target x86-64` builds for the other machine (a cross C compiler, or $NUNN_CC, and
+    the runtime built with `cargo build --release --lib --target <triple>`, or $NUNN_RT;
     cross builds are linked statically). Both generators share the analyses (lazy values,
     fused compare-and-branch, register choice) and the data section, so a program compiles
     the same way on both. ARM64 keeps up to 10 whole numbers in x19-x28 (x86-64 has 5).
@@ -160,7 +160,7 @@ Key decisions so far:
     CI runs every comparison for both: i686 natively on x86-64, armv7 under qemu-arm; 322
     programs identical to the interpreter on each, 0 differences.
 28. SSA form (27 Nov 2026): compiler/src/ssa.rs builds SSA form for whole-number, decimal and
-    true/false registers (`ganitc ir --ssa` prints it) and runs sparse conditional constant
+    true/false registers (`nunnc ir --ssa` prints it) and runs sparse conditional constant
     propagation on it inside the optimiser. Decision: the IR the code generators see stays
     in its "a variable is one register" shape; SSA is built for analysis and its results
     are written back, so no back end needed changing and nothing risks the exact output.
@@ -174,36 +174,36 @@ Key decisions so far:
     vector extension yet. RISC-V has no overflow flag, so `+`, `-` and `*` check overflow by
     comparing results, which costs two or three extra instructions. CI runs every comparison
     under qemu-riscv64.
-30. AIOS acts on power modes (27 Nov 2026): aios/power.gn maps eco / balanced / max to the
+30. AIOS acts on power modes (27 Nov 2026): aios/power.nn maps eco / balanced / max to the
     cpufreq governor, the energy-performance preference (intel_pstate, amd-pstate), an eco
     frequency cap (70% of the eco cores' fastest clock, only where there is no preference to
     ask for) and the cores for AI work (`taskset -c`): the slowest cluster of a big.LITTLE or
     hybrid CPU in eco mode, half the cores on a uniform CPU, all of them otherwise. Decision:
-    Ganit cannot write to /sys or set CPU affinity itself yet (no system calls), so
-    aios-power.gn prints shell commands and aios-power.service runs them as root; the mode
+    Nunn cannot write to /sys or set CPU affinity itself yet (no system calls), so
+    aios-power.nn prints shell commands and aios-power.service runs them as root; the mode
     comes from /etc/aios/power-mode. The mode of a running task (power_mode()) is not yet
     passed to the OS while it runs; that needs a small AIOS daemon.
-31. Self-hosting starts (27 Nov 2026): selfhost/lexer.gn is the Ganit lexer written in Ganit.
+31. Self-hosting starts (27 Nov 2026): selfhost/lexer.nn is the Nunn lexer written in Nunn.
     tests/compare_selfhost.py lexes every program in the repository (and broken variants)
-    with it, interpreted, compiled and native, and checks the tokens against `ganitc tokens`:
+    with it, interpreted, compiled and native, and checks the tokens against `nunnc tokens`:
     303 programs, 27517 tokens, 0 differences; natively it lexes them all in about a second.
     Decision: the self-hosting compiler is written module by module in the same order as the
     Rust one (lexer, parser, checker, IR, code generation), each checked against its Rust
     counterpart before the next starts, and only uses language features both front ends
-    already support. Known gap: Ganit has no Unicode character tables, so outside ASCII any
-    character that is not a Ganit symbol counts as part of a name (the Rust lexer accepts only
+    already support. Known gap: Nunn has no Unicode character tables, so outside ASCII any
+    character that is not a Nunn symbol counts as part of a name (the Rust lexer accepts only
     letters, digits and marks); a `char_kind()` built-in would close it. Also, `"\r"` is not an
-    escape in Ganit text (only \n and \t are), so a carriage return cannot be written in a
+    escape in Nunn text (only \n and \t are), so a carriage return cannot be written in a
     program; reading files already turns line ends into \n.
-32. The parser in Ganit (27 Nov 2026): selfhost/parser.gn follows compiler/src/parser.rs rule
-    for rule. Decisions: a tree node is a plain list (kind, line, parts), since Ganit has no
+32. The parser in Nunn (27 Nov 2026): selfhost/parser.nn follows compiler/src/parser.rs rule
+    for rule. Decisions: a tree node is a plain list (kind, line, parts), since Nunn has no
     sum types yet; the first mistake is kept in a module variable and every rule returns
-    early once it is set, since Ganit has no exceptions; `ganitc sexpr` prints the Rust tree
+    early once it is set, since Nunn has no exceptions; `nunnc sexpr` prints the Rust tree
     as S-expressions so the two parsers can be compared text for text (889 programs and
     broken variants, 0 differences). Writing it found a compiler bug (a module importing
     another module could not be called through its alias) and made text indexing in
     compiled code 5x faster for ASCII text. Proposals for the founder, to make compilers
-    in Ganit nicer: sum types (`enum Expr { Int(text), Bin(text, Expr, Expr) }`) and a way to
+    in Nunn nicer: sum types (`enum Expr { Int(text), Bin(text, Expr, Expr) }`) and a way to
     report errors without checking after every call (a `?` operator or exceptions).
 33. Unicode character kinds (27 Nov 2026): new built-in `char_kind(c)` gives "letter", "number",
     "mark", "space" or "other" for one character, by Unicode category (Python: unicodedata;
@@ -211,30 +211,30 @@ Key decisions so far:
     and squared letters counted as symbols, as Unicode's categories do). Decision: the names
     both lexers accept are defined by the same function (a letter, _ or π τ ∞, then letters,
     numbers except ² ³, and marks; docs/grammar.md), replacing the Rust lexer's approximate
-    "Indic block" mark rule, so the interpreter, the Rust lexer and selfhost/lexer.gn agree on
+    "Indic block" mark rule, so the interpreter, the Rust lexer and selfhost/lexer.nn agree on
     every character. tests/compare_chars.py checks char_kind() interpreted, compiled and native
     on all 149868 characters Python's Unicode 15.1 tables know, and both lexers on 277731 names:
     0 differences. This closes the self-hosted lexer's Unicode gap from decision 31. Also `\r`
-    in text is now a carriage return (it used to be just `r`), so the Ganit lexer can skip
+    in text is now a carriage return (it used to be just `r`), so the Nunn lexer can skip
     carriage returns like the Rust one.
-34. The checker in Ganit begins (28 Nov 2026): selfhost/checker.gn is the first part of the type
-    checker written in Ganit. It follows compiler/src/check.rs for names and scopes: undeclared
-    names with the same "did you mean" (difflib ported to Ganit), names declared twice, changing
+34. The checker in Nunn begins (28 Nov 2026): selfhost/checker.nn is the first part of the type
+    checker written in Nunn. It follows compiler/src/check.rs for names and scopes: undeclared
+    names with the same "did you mean" (difflib ported to Nunn), names declared twice, changing
     a `let` (assignments, items, fields, push/remove/add), the closure rule that lets a function
     body use names declared later around it, records, imports, loops and ∑. Decision: the
-    checker is built in parts like the Rust one, and each part is held to `ganitc check` by
-    tests/compare_selfhost_check.py: whenever the Ganit checker reports a mistake it must be the
+    checker is built in parts like the Rust one, and each part is held to `nunnc check` by
+    tests/compare_selfhost_check.py: whenever the Nunn checker reports a mistake it must be the
     Rust checker's exact message and hint (or the Rust checker found a type mistake earlier,
     which this part does not look for yet); whenever the Rust checker reports a name mistake
-    the Ganit one must too; a program the Rust checker accepts must be accepted. First run:
+    the Nunn one must too; a program the Rust checker accepts must be accepted. First run:
     930 programs and name-mistake variants, 0 differ; it finds 584 of the Rust checker's 822
     mistakes (the rest are type mistakes). Next part: types of values (numbers, text, lists,
     maps, units). The interpreter runs it but slowly; use the compiled or --native comparison.
     Found on the way: min() and max() on text worked in the interpreter (Python's order) but
     failed in compiled code. Decision: they order text by Unicode code point everywhere, and
     one text gives its characters (max("hello") is "o"), as in Python
-    (tests/cases/text_order.gn). The `<` and `>` operators still take only numbers.
-35. The Ganit checker knows plain values (29 Nov 2026): the second part of selfhost/checker.gn
+    (tests/cases/text_order.nn). The `<` and `>` operators still take only numbers.
+35. The Nunn checker knows plain values (29 Nov 2026): the second part of selfhost/checker.nn
     gives every expression a type (int, f64, int-or-f64, bool, text, none, list of, map of, or
     Unknown) with the same rules as compiler/src/check.rs, and reports the Rust checker's type
     mistakes about them: values of the wrong declared type (variables, typed `var`s when they
@@ -245,10 +245,15 @@ Key decisions so far:
     limits that are plain values. Decision: anything this part does not model yet (units,
     tensors, records, what functions and built-ins return, untyped `var`s, whose type the Rust
     checker follows through every assignment and loop) is Unknown, and Unknown never causes a
-    report, so the Ganit checker can only miss mistakes, never invent them. A typed `var` always
+    report, so the Nunn checker can only miss mistakes, never invent them. A typed `var` always
     holds its declared type, as in the Rust checker. tests/compare_selfhost_check.py is stricter
-    now: a mistake the Ganit checker reports must be exactly the Rust checker's, unless the
-    Rust checker found a mistake on the same line or earlier that the Ganit checker does not
+    now: a mistake the Nunn checker reports must be exactly the Rust checker's, unless the
+    Rust checker found a mistake on the same line or earlier that the Nunn checker does not
     look for; 11 kinds of type-mistake variants were added. Result: 2088 programs and variants,
     0 differ; it finds 1328 of the Rust checker's 1904 mistakes. Next part: units (quantities,
     conversions, unit kinds), then what built-ins and functions return.
+
+Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
+நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
+Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
+the working name until this date; older commit messages still use it.

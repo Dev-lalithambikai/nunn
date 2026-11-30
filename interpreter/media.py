@@ -1,7 +1,7 @@
 """
-Text, image and audio for Ganit.
+Text, image and audio for Nunn.
 
-PNG and WAV are read and written by Ganit's own code (only zlib from the
+PNG and WAV are read and written by Nunn's own code (only zlib from the
 standard library), so these formats need no outside package. Other image
 formats (JPEG, GIF, WebP, BMP) use Pillow when it is installed.
 Images and audio are immutable values: every operation returns a new one.
@@ -75,7 +75,7 @@ def read_png(data):
     w, h, depth, colour, _, _, interlace = ihdr
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(colour)
     if depth != 8 or channels is None or interlace:
-        raise MediaError("this PNG uses a format Ganit cannot read yet",
+        raise MediaError("this PNG uses a format Nunn cannot read yet",
                          "8-bit gray, RGB or RGBA without interlacing is supported")
     raw = np.frombuffer(zlib.decompress(b"".join(idat)), np.uint8).reshape(h, 1 + w * channels)
     out = np.zeros((h, w * channels), np.int32)
@@ -295,7 +295,7 @@ def _path(p):
         raise MediaError("a file path must be text, e.g. \"notes.txt\"")
     return os.path.join(ROOT, p)
 
-TEXT_EXT = {".txt", ".md", ".csv", ".json", ".gn", ".html", ".xml", ".log", ""}
+TEXT_EXT = {".txt", ".md", ".csv", ".json", ".nn", ".html", ".xml", ".log", ""}
 
 def read(p):
     path = _path(p)

@@ -1,5 +1,5 @@
 """
-The Ganit vector store: search text, images and audio by meaning.
+The Nunn vector store: search text, images and audio by meaning.
 
 How it works
 - embed(): turns any value into a fixed-length vector. The built-in embedder is
@@ -411,7 +411,7 @@ def sentence_chunks(text, words):
         out.append(" ".join(cur))
     return out
 
-TEXT_EXT = {".txt", ".md", ".csv", ".gn", ".html", ".json", ".log"}
+TEXT_EXT = {".txt", ".md", ".csv", ".nn", ".html", ".json", ".log"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ppm", ".pgm"}
 
 def from_folder(root, folder, words=64, piece=None, dim=DIM):

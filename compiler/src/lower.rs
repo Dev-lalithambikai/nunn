@@ -1,4 +1,4 @@
-//! Syntax tree -> Ganit IR.
+//! Syntax tree -> Nunn IR.
 //!
 //! Each variable gets one IR type for its whole life: `i64`, `f64` or `bool` when
 //! every value it ever holds has that type, otherwise `val`. A variable's type is
@@ -12,14 +12,14 @@
 //! functions inside blocks) are reported as such.
 
 use crate::ast::*;
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::ir::*;
 use crate::runtime::{Value, BUILTINS};
 use crate::types::split_type;
 use std::collections::{HashMap, HashSet};
 
 enum LErr {
-    Fail(GanitError),
+    Fail(NunnError),
     /// a variable turned out to hold more than one type: try again with it as `val`
     Restart(String),
 }
@@ -28,8 +28,8 @@ type LResult<T> = Result<T, LErr>;
 
 fn unsupported<T>(what: &str, line: usize) -> LResult<T> {
     Err(LErr::Fail(
-        GanitError::new(format!("the compiler cannot build {} yet", what), line)
-            .hint("run this program with the interpreter: python3 interpreter/ganit.py"),
+        NunnError::new(format!("the compiler cannot build {} yet", what), line)
+            .hint("run this program with the interpreter: python3 interpreter/nunn.py"),
     ))
 }
 
@@ -315,7 +315,7 @@ fn fresh(e: &Expr) -> bool {
 const TASKS_KEY: &str = "@tasks";
 
 /// Lowers a program; `root` is its folder, where imports start.
-pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, GanitError> {
+pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, NunnError> {
     let mut forced = HashSet::new();
     for _ in 0..200 {
         let mut l = Lowerer::new(forced.clone(), root);
@@ -323,14 +323,14 @@ pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, GanitError
             Ok(m) => return Ok(m),
             Err(LErr::Fail(e)) => return Err(e),
             Err(LErr::Restart(key)) => {
-                if std::env::var("GANIT_DEBUG").is_ok() {
+                if std::env::var("NUNN_DEBUG").is_ok() {
                     eprintln!("restart: {}", key);
                 }
                 forced.insert(key);
             }
         }
     }
-    Err(GanitError::new("the compiler could not settle the types of this program", 1))
+    Err(NunnError::new("the compiler could not settle the types of this program", 1))
 }
 
 impl Lowerer {
@@ -621,14 +621,14 @@ impl Lowerer {
 
     /// import lib.geometry as geo: lowers the module once and runs its top level here.
     fn import(&mut self, line: usize, path: &str, alias: &str) -> LResult<()> {
-        let rel: std::path::PathBuf = path.split('.').collect::<std::path::PathBuf>().with_extension("gn");
+        let rel: std::path::PathBuf = path.split('.').collect::<std::path::PathBuf>().with_extension("nn");
         let full = self.root.join(&rel);
         let key = std::fs::canonicalize(&full).unwrap_or(full.clone());
         let (ns_index, init) = match self.module_paths.get(&key) {
             Some(x) => *x,
             None => {
                 let src = std::fs::read_to_string(&full).map_err(|_| {
-                    LErr::Fail(GanitError::new(format!("cannot find module '{}'", path), line))
+                    LErr::Fail(NunnError::new(format!("cannot find module '{}'", path), line))
                 })?;
                 let prog = crate::parser::parse(&src).map_err(LErr::Fail)?;
                 let init = self.funcs.len();

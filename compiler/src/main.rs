@@ -1,16 +1,16 @@
-//! ganitc - the Ganit compiler. Phase 2: the front end.
+//! nunnc - the Nunn compiler. Phase 2: the front end.
 //!
-//!   ganitc check program.gn   check syntax and types before running; prints "ok" or the error
-//!   ganitc parse program.gn   check the syntax only
-//!   ganitc ir program.gn [--ssa]   print the program as Ganit IR (--ssa: in SSA form)
-//!   ganitc run program.gn     check, compile to IR and run it
-//!   ganitc build program.gn [-o out] [--target x86-64|arm64|i686|armv7|riscv64]
+//!   nunnc check program.nn   check syntax and types before running; prints "ok" or the error
+//!   nunnc parse program.nn   check the syntax only
+//!   nunnc ir program.nn [--ssa]   print the program as Nunn IR (--ssa: in SSA form)
+//!   nunnc run program.nn     check, compile to IR and run it
+//!   nunnc build program.nn [-o out] [--target x86-64|arm64|i686|armv7|riscv64]
 //!                             compile to a native program (needs a C compiler: cc);
 //!                             the target is this machine's unless given
-//!   ganitc asm program.gn [--target ...]   print the assembly
-//!   ganitc ast program.gn     print the syntax tree
-//!   ganitc tokens program.gn  print the tokens
-//!   ganitc sexpr program.gn   print the syntax tree as S-expressions, one statement a line
+//!   nunnc asm program.nn [--target ...]   print the assembly
+//!   nunnc ast program.nn     print the syntax tree
+//!   nunnc tokens program.nn  print the tokens
+//!   nunnc sexpr program.nn   print the syntax tree as S-expressions, one statement a line
 
 mod ast;
 mod check;
@@ -71,7 +71,7 @@ fn main() -> ExitCode {
     if bad || args.len() != 3
         || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens", "sexpr"].contains(&args[1].as_str())
     {
-        eprintln!("usage: ganitc check|parse|ir|run|ast|tokens|sexpr <program.gn>\n       ganitc ir <program.gn> --ssa\n       ganitc build <program.gn> [-o out] [--target x86-64|arm64|i686|armv7|riscv64]\n       ganitc asm <program.gn> [--target x86-64|arm64|i686|armv7|riscv64]");
+        eprintln!("usage: nunnc check|parse|ir|run|ast|tokens|sexpr <program.nn>\n       nunnc ir <program.nn> --ssa\n       nunnc build <program.nn> [-o out] [--target x86-64|arm64|i686|armv7|riscv64]\n       nunnc asm <program.nn> [--target x86-64|arm64|i686|armv7|riscv64]");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {
@@ -103,7 +103,7 @@ fn main() -> ExitCode {
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
             check::check_program(&prog, root)?;
             let mut module = lower::lower(&prog, root)?;
-            if std::env::var("GANIT_NO_OPT").is_err() {
+            if std::env::var("NUNN_NO_OPT").is_err() {
                 opt::optimise(&mut module);
             }
             let abs = std::fs::canonicalize(root).unwrap_or(root.to_path_buf());
@@ -129,7 +129,7 @@ fn main() -> ExitCode {
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
             check::check_program(&prog, root)?;
             let mut module = lower::lower(&prog, root)?;
-            if std::env::var("GANIT_NO_OPT").is_err() {
+            if std::env::var("NUNN_NO_OPT").is_err() {
                 opt::optimise(&mut module);
             }
             if args[1] == "ir" && show_ssa {
@@ -163,7 +163,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The machines `ganitc build` can make programs for.
+/// The machines `nunnc build` can make programs for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Target {
     X86_64,
@@ -235,26 +235,26 @@ impl Target {
     }
 }
 
-/// Assembles the program and links it with the runtime library (runtime/ganit_rt.c).
-/// For this machine: cc and the libganit_rt.a built next to ganitc. For another machine:
-/// its cross compiler (or $GANIT_CC) and the runtime built with
-/// `cargo build --release --lib --target <triple>` (or $GANIT_RT), linked statically so
+/// Assembles the program and links it with the runtime library (runtime/nunn_rt.c).
+/// For this machine: cc and the libnunn_rt.a built next to nunnc. For another machine:
+/// its cross compiler (or $NUNN_CC) and the runtime built with
+/// `cargo build --release --lib --target <triple>` (or $NUNN_RT), linked statically so
 /// the program runs on any Linux of that kind.
 fn build(asm: &str, out: &str, target: Target) -> error::Result<()> {
-    let fail = |msg: String| error::GanitError::new(msg, 0);
-    let dir = std::env::temp_dir().join(format!("ganitc-{}", std::process::id()));
+    let fail = |msg: String| error::NunnError::new(msg, 0);
+    let dir = std::env::temp_dir().join(format!("nunnc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| fail(format!("cannot make a work folder ({})", e)))?;
-    let (s, c) = (dir.join("program.s"), dir.join("ganit_rt.c"));
+    let (s, c) = (dir.join("program.s"), dir.join("nunn_rt.c"));
     std::fs::write(&s, asm).map_err(|e| fail(format!("cannot write {} ({})", s.display(), e)))?;
-    std::fs::write(&c, include_str!("../runtime/ganit_rt.c")).map_err(|e| fail(format!("cannot write ({})", e)))?;
-    let exe = std::env::current_exe().map_err(|e| fail(format!("cannot find ganitc itself ({})", e)))?;
+    std::fs::write(&c, include_str!("../runtime/nunn_rt.c")).map_err(|e| fail(format!("cannot write ({})", e)))?;
+    let exe = std::env::current_exe().map_err(|e| fail(format!("cannot find nunnc itself ({})", e)))?;
     let cross = target != Target::host();
-    let lib = match std::env::var("GANIT_RT") {
+    let lib = match std::env::var("NUNN_RT") {
         Ok(p) => std::path::PathBuf::from(p),
-        // target/release/ganitc -> target/<triple>/release/libganit_rt.a
+        // target/release/nunnc -> target/<triple>/release/libnunn_rt.a
         Err(_) if cross => exe.parent().and_then(|p| p.parent()).unwrap_or(std::path::Path::new("."))
-            .join(target.triple()).join("release").join("libganit_rt.a"),
-        Err(_) => exe.with_file_name("libganit_rt.a"),
+            .join(target.triple()).join("release").join("libnunn_rt.a"),
+        Err(_) => exe.with_file_name("libnunn_rt.a"),
     };
     if !lib.exists() {
         let how = if cross {
@@ -264,7 +264,7 @@ fn build(asm: &str, out: &str, target: Target) -> error::Result<()> {
         };
         return Err(fail(format!("cannot find the runtime library {}", lib.display())).hint(&how));
     }
-    let cc = std::env::var("GANIT_CC").unwrap_or_else(|_| if cross { target.cross_cc() } else { "cc" }.to_string());
+    let cc = std::env::var("NUNN_CC").unwrap_or_else(|_| if cross { target.cross_cc() } else { "cc" }.to_string());
     let mut cmd = std::process::Command::new(&cc);
     cmd.args(["-O2", "-o", out]);
     cmd.args(target.cc_flags(cross));

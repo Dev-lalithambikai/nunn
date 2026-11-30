@@ -1,4 +1,4 @@
-// selfhost/checker.gn - the Ganit type checker, written in Ganit.
+// selfhost/checker.nn - the Nunn type checker, written in Nunn.
 //
 // The third piece of the self-hosting compiler. It follows compiler/src/check.rs and
 // reports the same mistakes with the same messages and hints. It is built in parts:
@@ -27,7 +27,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
     "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "store", "vectors",
     "search", "embed", "get", "memory_used", "power_mode", "push", "remove", "add"]
 
-// The scopes, innermost last. Ganit has no way to shorten a list, so the lists keep
+// The scopes, innermost last. Nunn has no way to shorten a list, so the lists keep
 // their length and `depth` says how many scopes are open.
 var SV = []        // per scope: name -> [declared with var, type, declared type or "_"]
 var SF = []        // per scope: names the block declares anywhere (a function body may use them early)
@@ -834,7 +834,7 @@ fn call(line: int, f: list, args: list, named: list) -> list {
 
 // ------------------------------------------------------------ the whole program
 
-// "ok", or the first mistake as `ganitc check` shows it (without the source line):
+// "ok", or the first mistake as `nunnc check` shows it (without the source line):
 //     Error on line 2: 'totl' has not been declared
 //       Hint: did you mean 'total'?
 fn check_program(src: text) -> text {

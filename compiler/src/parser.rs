@@ -1,15 +1,15 @@
-//! Tokens -> syntax tree. Follows docs/grammar.md and mirrors interpreter/ganit.py's
+//! Tokens -> syntax tree. Follows docs/grammar.md and mirrors interpreter/nunn.py's
 //! Parser rule for rule, so both accept the same programs and report the same errors.
 
 use crate::ast::*;
-use crate::error::{GanitError, Result};
+use crate::error::{NunnError, Result};
 use crate::lexer::{Kind, Tok};
 use crate::similar::closest;
 use crate::units::UNIT_NAMES;
 
 const SCALAR_TYPES: &[&str] = &["bool", "f32", "f64", "int", "list", "map", "text"];
 const TENSOR_TYPES: &[&str] = &["Tensor", "Matrix", "Vector"];
-/// Type names from other languages, so the error can say what Ganit calls them.
+/// Type names from other languages, so the error can say what Nunn calls them.
 const TYPE_ALIASES: &[(&str, &str)] = &[
     ("array", "list"), ("boolean", "bool"), ("dict", "map"), ("double", "f64"), ("float", "f64"),
     ("float32", "f32"), ("float64", "f64"), ("hashmap", "map"), ("i32", "int"), ("i64", "int"),
@@ -51,7 +51,7 @@ impl Parser {
     fn expect(&mut self, val: &str, hint: Option<&str>) -> Result<Tok> {
         if !self.at(val) {
             let tok = self.peek();
-            let mut e = GanitError::new(format!("expected '{}' but found {}", val, tok.found()), tok.line);
+            let mut e = NunnError::new(format!("expected '{}' but found {}", val, tok.found()), tok.line);
             if let Some(h) = hint {
                 e = e.hint(h);
             }
@@ -67,7 +67,7 @@ impl Parser {
                 self.p += 1;
                 Ok(s)
             }
-            _ => Err(GanitError::new(format!("expected {} but found {}", what, tok.found()), tok.line)),
+            _ => Err(NunnError::new(format!("expected {} but found {}", what, tok.found()), tok.line)),
         }
     }
     fn is_id(&self, tok: &Tok, val: &str) -> bool {
@@ -88,7 +88,7 @@ impl Parser {
         let mut body = Vec::new();
         while !self.at("}") {
             if self.peek().kind == Kind::Eof {
-                return Err(GanitError::new("a block was opened with { but never closed", self.peek().line)
+                return Err(NunnError::new("a block was opened with { but never closed", self.peek().line)
                     .hint("add a closing }"));
             }
             body.push(self.statement()?);
@@ -114,7 +114,7 @@ impl Parser {
                 Some(s) => format!("did you mean '{}'?", s),
                 None => "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name".into(),
             };
-            return Err(GanitError::new(format!("unknown type '{}'", name), line).hint(hint));
+            return Err(NunnError::new(format!("unknown type '{}'", name), line).hint(hint));
         }
         if !self.at("<") {
             return Ok(name);
@@ -130,7 +130,7 @@ impl Parser {
             self.expect(">", Some(&format!("close the type with >, e.g. {}", example)))?;
             let want = if name == "list" { 1 } else { 2 };
             if args.len() != want {
-                return Err(GanitError::new(
+                return Err(NunnError::new(
                     format!("{} takes {} type{} inside < >, not {}", name, want, if want > 1 { "s" } else { "" }, args.len()),
                     line,
                 )
@@ -139,7 +139,7 @@ impl Parser {
             return Ok(format!("{}<{}>", name, args.join(",")));
         }
         if !TENSOR_TYPES.contains(&name.as_str()) {
-            return Err(GanitError::new(format!("the type {} does not take anything inside < >", name), line)
+            return Err(NunnError::new(format!("the type {} does not take anything inside < >", name), line)
                 .hint("only list, map, Vector, Matrix and Tensor do"));
         }
         let (mut depth, mut args) = (0i32, Vec::new());
@@ -153,7 +153,7 @@ impl Parser {
                         break;
                     }
                 }
-                Kind::Eof => return Err(GanitError::new("type is missing its closing >", tok.line)),
+                Kind::Eof => return Err(NunnError::new("type is missing its closing >", tok.line)),
                 Kind::Op(s) if s == "," => {}
                 _ => args.push(tok.text()),
             }
@@ -229,7 +229,7 @@ impl Parser {
         }
         if self.at("return") {
             if self.fns == 0 {
-                return Err(GanitError::new("'return' can only be used inside a function", line)
+                return Err(NunnError::new("'return' can only be used inside a function", line)
                     .hint("return gives back the result of a fn or task"));
             }
             self.next();
@@ -243,7 +243,7 @@ impl Parser {
             self.next();
             if self.loops == 0 {
                 let word = if is_break { "break" } else { "continue" };
-                return Err(GanitError::new(format!("'{}' can only be used inside a loop", word), line).hint(
+                return Err(NunnError::new(format!("'{}' can only be used inside a loop", word), line).hint(
                     if self.fns == 0 {
                         "use it inside a while or for loop"
                     } else {
@@ -274,7 +274,7 @@ impl Parser {
         if self.at("=") {
             self.next();
             if !matches!(e, Expr::Name(..) | Expr::Index(..) | Expr::Field(..)) {
-                return Err(GanitError::new("you can only assign to a variable or a list item", line));
+                return Err(NunnError::new("you can only assign to a variable or a list item", line));
             }
             let value = self.expr()?;
             return Ok(Stmt::Assign { line, target: e, value });
@@ -296,13 +296,13 @@ impl Parser {
         let mut fields: Vec<Field> = Vec::new();
         while !self.at("}") {
             if self.peek().kind == Kind::Eof {
-                return Err(GanitError::new(format!("record {} was opened with {{ but never closed", name), line)
+                return Err(NunnError::new(format!("record {} was opened with {{ but never closed", name), line)
                     .hint("add a closing }"));
             }
             let fline = self.peek().line;
             let fname = self.ident("a field name")?;
             if fields.iter().any(|f| f.name == fname) {
-                return Err(GanitError::new(format!("field '{}' appears twice in record {}", fname, name), fline));
+                return Err(NunnError::new(format!("field '{}' appears twice in record {}", fname, name), fline));
             }
             self.expect(":", Some(&format!("give the field a type, e.g. {}: f64", fname)))?;
             let ty = self.parse_type()?;
@@ -329,7 +329,7 @@ impl Parser {
             let word = match &tok.kind {
                 Kind::Id(s) if s == "memory" || s == "latency" || s == "power" => s.clone(),
                 _ => {
-                    return Err(GanitError::new(
+                    return Err(NunnError::new(
                         format!("expected a contract (memory, latency or power) or '{{' but found {}", tok.found()),
                         tok.line,
                     )
@@ -338,20 +338,20 @@ impl Parser {
             };
             self.next();
             if seen.contains(&word) {
-                return Err(GanitError::new(format!("'{}' is given twice for this task", word), tok.line));
+                return Err(NunnError::new(format!("'{}' is given twice for this task", word), tok.line));
             }
             seen.push(word.clone());
             if word == "power" {
                 let mode = self.ident("a power mode")?;
                 if !["eco", "balanced", "max"].contains(&mode.as_str()) {
-                    return Err(GanitError::new(format!("unknown power mode '{}'", mode), tok.line)
+                    return Err(NunnError::new(format!("unknown power mode '{}'", mode), tok.line)
                         .hint("use eco, balanced or max"));
                 }
                 out.push(Contract::Power(tok.line, mode));
             } else {
                 if !(self.at("<=") || self.at("<")) {
                     let hint = if word == "memory" { "e.g. memory <= 1 MB" } else { "e.g. latency < 200 ms" };
-                    return Err(GanitError::new(format!("write the limit as {} <= amount", word), tok.line).hint(hint));
+                    return Err(NunnError::new(format!("write the limit as {} <= amount", word), tok.line).hint(hint));
                 }
                 self.next();
                 let limit = self.add()?;
@@ -423,7 +423,7 @@ impl Parser {
         if self.is_id(&tok, "to") && !tok.nl {
             self.next();
             if !self.is_unit(self.peek()) {
-                return Err(GanitError::new(format!("{} is not a unit I know", self.peek().found()), tok.line)
+                return Err(NunnError::new(format!("{} is not a unit I know", self.peek().found()), tok.line)
                     .hint("e.g. distance to km, speed to km/h"));
             }
             let units = self.unit_atoms();
@@ -520,13 +520,13 @@ impl Parser {
                         let key = self.next().text();
                         self.next();
                         if named.iter().any(|(k, _)| *k == key) {
-                            return Err(GanitError::new(format!("'{}' is given twice", key), aline));
+                            return Err(NunnError::new(format!("'{}' is given twice", key), aline));
                         }
                         let v = self.expr()?;
                         named.push((key, v));
                     } else {
                         if !named.is_empty() {
-                            return Err(GanitError::new("positional values must come before named ones", self.peek().line)
+                            return Err(NunnError::new("positional values must come before named ones", self.peek().line)
                                 .hint("e.g. Point(1, y: 2)"));
                         }
                         args.push(self.expr()?);
@@ -619,7 +619,7 @@ impl Parser {
                 let body = self.unary()?;
                 Ok(Expr::Sum(line, var, Box::new(iter), Box::new(body)))
             }
-            _ => Err(GanitError::new(format!("expected a value but found {}", tok.found()), line)),
+            _ => Err(NunnError::new(format!("expected a value but found {}", tok.found()), line)),
         }
     }
 }

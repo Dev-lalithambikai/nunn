@@ -1,4 +1,4 @@
-// Tasks compiled to Ganit IR and native code keep the interpreter's memory
+// Tasks compiled to Nunn IR and native code keep the interpreter's memory
 // accounting exactly: every list, map, record, copy and joined text counts.
 record Point { x: int, y: int = 2 }
 

@@ -1,4 +1,4 @@
-// aios/power_test.gn - what each power mode does on made-up machines (run by
+// aios/power_test.nn - what each power mode does on made-up machines (run by
 // tests/run_tests.py, interpreted, compiled and native).
 import power as pw
 

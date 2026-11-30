@@ -1,13 +1,13 @@
-// selfhost/parser.gn - the Ganit parser, written in Ganit.
+// selfhost/parser.nn - the Nunn parser, written in Nunn.
 //
 // The second piece of the self-hosting compiler. It follows compiler/src/parser.rs rule
 // for rule (which follows docs/grammar.md and the interpreter), builds the same syntax
 // tree and reports the same mistakes. tests/compare_selfhost.py checks it against
-// `ganitc sexpr` on every program in the repository and on broken variants.
+// `nunnc sexpr` on every program in the repository and on broken variants.
 //
 // A tree node is a list: its kind, its line, then its parts, e.g.
 //     ["bin", 3, "+", ["int", 3, "1"], ["name", 3, "x"]]
-// Ganit has no exceptions yet, so the first mistake is kept in ERR / ERR_LINE and every
+// Nunn has no exceptions yet, so the first mistake is kept in ERR / ERR_LINE and every
 // rule returns early once it is set.
 import lexer as lx
 
@@ -714,7 +714,7 @@ fn primary() -> list {
 }
 
 // ------------------------------------------------------------ the tree as S-expressions
-// (the same form as `ganitc sexpr`)
+// (the same form as `nunnc sexpr`)
 
 fn q(s: text) -> text {
     var v = replace(s, "\\", "\\\\")

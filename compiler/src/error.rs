@@ -1,7 +1,7 @@
 //! Friendly errors, printed exactly like the Python interpreter prints them.
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct GanitError {
+pub struct NunnError {
     pub msg: String,
     pub line: usize,
     pub hint: Option<String>,
@@ -9,9 +9,9 @@ pub struct GanitError {
     pub file: Option<(String, String)>,
 }
 
-impl GanitError {
+impl NunnError {
     pub fn new(msg: impl Into<String>, line: usize) -> Self {
-        GanitError { msg: msg.into(), line, hint: None, file: None }
+        NunnError { msg: msg.into(), line, hint: None, file: None }
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -60,4 +60,4 @@ impl GanitError {
     }
 }
 
-pub type Result<T> = std::result::Result<T, GanitError>;
+pub type Result<T> = std::result::Result<T, NunnError>;

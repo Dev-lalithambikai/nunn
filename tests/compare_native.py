@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Native programs (ganitc build, for this machine: x86-64 or ARM64) must print exactly what the interpreter prints.
+"""Native programs (nunnc build, for this machine: x86-64 or ARM64) must print exactly what the interpreter prints.
 
 Every program in the repository, plus variants with realistic mistakes of the ones
 the native code generator can build, is built to machine code, run, and compared
 with the interpreter. Programs using parts the native code generator cannot build
-yet are counted and skipped (`ganitc run` covers them: tests/compare_run.py).
+yet are counted and skipped (`nunnc run` covers them: tests/compare_run.py).
 
-    python3 tests/compare_native.py          # needs cc; build ganitc first
+    python3 tests/compare_native.py          # needs cc; build nunnc first
 
-For another machine, set GANIT_TARGET (passed to ganitc build --target) and GANIT_EXEC
+For another machine, set NUNN_TARGET (passed to nunnc build --target) and NUNN_EXEC
 (how to run its programs here), for example
-    GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_native.py
+    NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_native.py
 """
 import os, pathlib, platform, random, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 sys.path.insert(0, str(ROOT / "tests"))
 from compare_checker import interpret_full, variants  # noqa: E402
 
@@ -24,7 +24,7 @@ MACHINE = TARGET or ("ARM64" if platform.machine().lower() in ("aarch64", "arm64
 
 def native(path, exe):
     target = ["--target", TARGET] if TARGET else []
-    b = subprocess.run([str(GANITC), "build", str(path), "-o", str(exe)] + target, capture_output=True, text=True, timeout=60)
+    b = subprocess.run([str(NUNNC), "build", str(path), "-o", str(exe)] + target, capture_output=True, text=True, timeout=60)
     if b.returncode != 0:
         return None, b.stderr
     try:
@@ -35,7 +35,7 @@ def native(path, exe):
     return r.stdout + r.stderr, None
 
 def main():
-    files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn")) + sorted(ROOT.glob("aios/*_test.gn")) + sorted(ROOT.glob("selfhost/*_test.gn"))
+    files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
     rng = random.Random(5)
     total = same = skipped = before = differ = slow = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -46,7 +46,7 @@ def main():
             k = 0
             while k < len(texts):
                 text = texts[k]
-                fd, name = tempfile.mkstemp(suffix=".gn", dir=f.parent)
+                fd, name = tempfile.mkstemp(suffix=".nn", dir=f.parent)
                 probe = pathlib.Path(name)
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:

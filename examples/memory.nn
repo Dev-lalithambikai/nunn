@@ -1,4 +1,4 @@
-// memory.gn - Ganit's memory model, the parts a programmer sees
+// memory.nn - Nunn's memory model, the parts a programmer sees
 
 // --- 1. Value semantics: every variable owns its value
 let prices = [100, 200, 300]

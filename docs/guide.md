@@ -1,18 +1,18 @@
-# Learn Ganit
+# Learn Nunn
 
-A short tour for someone writing their first Ganit program. Every example below is a
+A short tour for someone writing their first Nunn program. Every example below is a
 complete program; the box after it is exactly what it prints. `tests/check_guide.py`
 runs them all through the interpreter and the compiler, so this guide stays true.
 
-Run a program with `python3 interpreter/ganit.py program.gn`, or compile it with
-`compiler/target/release/ganitc build program.gn -o program` (see the README).
+Run a program with `python3 interpreter/nunn.py program.nn`, or compile it with
+`compiler/target/release/nunnc build program.nn -o program` (see the README).
 
 ## 1. Values and names
 
 `let` gives a name to a value that never changes; `var` makes a variable you can change.
 Whole numbers, decimals, text, true/false and `none` are the basic values.
 
-```ganit
+```nunn
 let name = "Meena"
 var age = 14
 age = age + 1
@@ -31,7 +31,7 @@ int f64 text bool
 
 ## 2. Maths written like on paper
 
-```ganit
+```nunn
 fn area(r: f64) -> f64 {
     return π * r²
 }
@@ -51,7 +51,7 @@ a typing-friendly form: `pi`, `sqrt(x)`, `<=`, `!=`.
 
 ## 3. Lists and maps
 
-```ganit
+```nunn
 var marks = [72, 85, 91]
 push(marks, 64)
 print(marks, len(marks), marks[0], sum(marks) / len(marks))
@@ -67,7 +67,7 @@ print(ages["meena"], keys(ages), has(ages, "ravi"))
 
 Giving a list to a new name makes a real copy, so changing one never changes the other:
 
-```ganit
+```nunn
 let a = [1, 2, 3]
 var b = a
 b[0] = 100
@@ -82,7 +82,7 @@ print(a, b)
 
 Conditions must be true or false (a number is never treated as one).
 
-```ganit
+```nunn
 for n in 1..15 {
     if n % 15 == 0 { print("FizzBuzz") }
     else if n % 3 == 0 { print("Fizz") }
@@ -112,7 +112,7 @@ FizzBuzz
 Types on parameters and results are optional; when given, they are checked. Values can
 be given by name.
 
-```ganit
+```nunn
 fn greet(who: text, times: int) -> text {
     var out = ""
     for i in 1..times { out = out + "namaste " }
@@ -132,7 +132,7 @@ namaste namaste Asha
 
 Functions can live inside functions and keep the variables around them:
 
-```ganit
+```nunn
 fn counter() {
     var n = 0
     fn next() -> int {
@@ -151,9 +151,9 @@ print(tick(), tick(), tick())
 
 ## 6. Mistakes are explained
 
-Ganit finds many mistakes before the program runs and says how to fix them:
+Nunn finds many mistakes before the program runs and says how to fix them:
 
-```ganit
+```nunn
 let speed = 5 km + 3 kg
 ```
 
@@ -167,7 +167,7 @@ Error on line 1: cannot use '+' on length and mass
 
 Quantities carry their units. Results are shown in familiar units and convert with `to`.
 
-```ganit
+```nunn
 let weight = 70 kg * 9.8 m/s²
 let trip = 5 km + 300 m
 print(weight, trip, trip / 15 min to km/h)
@@ -182,7 +182,7 @@ true 1.15 GB
 
 ## 8. Records
 
-```ganit
+```nunn
 record Student { name: text, marks: list, school: text = "KV Chennai" }
 let s = Student("Divya", [88, 92])
 print(s.name, s.school, sum(s.marks))
@@ -198,7 +198,7 @@ Student(name: "Divya", marks: [88, 92], school: "KV Chennai")
 
 Tensors are the numbers of AI. Shapes are checked on every operation.
 
-```ganit
+```nunn
 let W = tensor([[1, 2], [3, 4]])
 let x = tensor([1.0, -1.0])
 print(W · x, relu(W · x), W.T, W.shape)
@@ -213,8 +213,8 @@ print(q, dequantize(q))
 
 ## 10. Text, images and sound
 
-```ganit
-print(tokens("Ganit பாடம் हिंदी lesson"))
+```nunn
+print(tokens("Nunn பாடம் हिंदी lesson"))
 let beep = tone(440 Hz, 250 ms)
 print(beep, beep.duration)
 let img = image(ones(4, 6, 3) * tensor([1.0, 0.5, 0.0]))
@@ -222,7 +222,7 @@ print(img, gray(img))
 ```
 
 ```output
-["ganit", "பாடம்", "हिंदी", "lesson"]
+["nunn", "பாடம்", "हिंदी", "lesson"]
 audio 0.25 s, 16000 Hz, mono 0.25 s
 image 6×4 RGB image 6×4 gray
 ```
@@ -230,7 +230,7 @@ image 6×4 RGB image 6×4 gray
 Text is indexed by character, and `char_kind` says what kind of character one is, by
 Unicode: letter, number, mark (like the vowel sign in "ि"), space or other.
 
-```ganit
+```nunn
 let word = "गणित 1"
 print(word[1], char_kind(word[1]), char_kind(word[2]), char_kind(word[5]), char_kind("+"))
 ```
@@ -243,7 +243,7 @@ print(word[1], char_kind(word[1]), char_kind(word[2]), char_kind(word[5]), char_
 
 A store keeps text, images, sound or vectors and finds the closest ones.
 
-```ganit
+```nunn
 var notes = store()
 add(notes, "Rice needs standing water in the early weeks", {"topic": "farming"})
 add(notes, "Share prices rose after the results", {"topic": "markets"})
@@ -263,7 +263,7 @@ farming | Drip irrigation saves water in dry seasons
 A task is a function with a contract: how much memory it may use, how long it may take
 and how much power it should draw. Going over a limit is a clear error.
 
-```ganit
+```nunn
 task average(xs: list) -> f64
     memory <= 1 KB
     latency < 1 s

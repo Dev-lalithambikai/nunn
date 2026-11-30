@@ -1,17 +1,17 @@
 [package]
-name = "ganitc"
+name = "nunnc"
 version = "0.1.0"
 edition = "2021"
-description = "The Ganit compiler: parser, type checker, IR, x86-64 code and its runtime library"
+description = "The Nunn compiler: parser, type checker, IR, x86-64 code and its runtime library"
 
 [lib]
-name = "ganit_rt"
+name = "nunn_rt"
 path = "src/rtlib.rs"
 crate-type = ["staticlib"]
 test = false
 
 [[bin]]
-name = "ganitc"
+name = "nunnc"
 path = "src/main.rs"
 
 [dependencies]

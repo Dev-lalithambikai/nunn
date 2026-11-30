@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""The Ganit checker written in Ganit (selfhost/checker.gn) must report what the Rust
-checker (`ganitc check`) reports, on every program in the repository and on variants
+"""The Nunn checker written in Nunn (selfhost/checker.nn) must report what the Rust
+checker (`nunnc check`) reports, on every program in the repository and on variants
 with name mistakes (a misspelt name, a let that is changed, a name declared twice, a
 name used before it exists, push() onto a let, ...).
 
     python3 tests/compare_selfhost_check.py [--native] [--interpreter]
 
-So far the Ganit checker knows names and scopes and the types of plain values (not
+So far the Nunn checker knows names and scopes and the types of plain values (not
 units, tensors, records or what functions return). So:
   - when it reports a mistake, the Rust checker must report exactly the same one, or an
-    earlier mistake (on the same line or before) that the Ganit checker does not find;
-  - when the Rust checker reports a name mistake, the Ganit checker must report it too;
-  - when the Rust checker accepts a program, so must the Ganit checker.
-The summary also says how many of the Rust checker's mistakes the Ganit one finds.
+    earlier mistake (on the same line or before) that the Nunn checker does not find;
+  - when the Rust checker reports a name mistake, the Nunn checker must report it too;
+  - when the Rust checker accepts a program, so must the Nunn checker.
+The summary also says how many of the Rust checker's mistakes the Nunn one finds.
 """
 import os, pathlib, re, signal, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_target import BUILD, EXEC  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GANITC = str(ROOT / "compiler" / "target" / "release" / "ganitc")
+NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
 
-# the mistakes selfhost/checker.gn looks for
+# the mistakes selfhost/checker.nn looks for
 NAME_KINDS = re.compile(
     r"has not been declared$|is already declared here$|was declared with let, so it cannot change$"
     r"|needs a variable to change$|^push\(\) takes a list and a value$|^remove\(\) takes a map and a key$"
@@ -29,7 +29,7 @@ NAME_KINDS = re.compile(
 
 
 def rust_check(path):
-    r = subprocess.run([GANITC, "check", str(path)], capture_output=True, text=True)
+    r = subprocess.run([NUNNC, "check", str(path)], capture_output=True, text=True)
     if r.returncode == 0:
         return "ok"
     lines = r.stderr.splitlines()
@@ -47,7 +47,7 @@ def line_of(report):
 
 
 def parse_error(path):
-    return subprocess.run([GANITC, "parse", str(path)], capture_output=True, text=True).returncode != 0
+    return subprocess.run([NUNNC, "parse", str(path)], capture_output=True, text=True).returncode != 0
 
 
 DECL = re.compile(r"^(let|var) (\w+)", re.M)
@@ -102,7 +102,7 @@ def variants(src):
 def main():
     # a killed run still removes the variants it wrote next to the programs
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
-    files = sorted(p for d in ("examples", "tests/cases", "aios", "selfhost") for p in (ROOT / d).glob("*.gn")
+    files = sorted(p for d in ("examples", "tests/cases", "aios", "selfhost") for p in (ROOT / d).glob("*.nn")
                    if not p.name.startswith("."))
     sources = []
     for f in files:
@@ -115,10 +115,10 @@ def main():
     paths = []
     tag = f".chk{os.getpid()}_"
     tmp = pathlib.Path(tempfile.mkdtemp())
-    driver = ROOT / "selfhost" / f".check_driver_{os.getpid()}.gn"
+    driver = ROOT / "selfhost" / f".check_driver_{os.getpid()}.nn"
     try:
         for k, (f, _, src) in enumerate(sources):
-            p = f.parent / f"{tag}{k}.gn"
+            p = f.parent / f"{tag}{k}.nn"
             p.write_text(src, encoding="utf-8")
             paths.append(p)
         listing = tmp / "files.txt"
@@ -132,22 +132,22 @@ def main():
             "    }\n"
             "}\n", encoding="utf-8")
         if "--interpreter" in sys.argv:
-            r = subprocess.run([sys.executable, str(ROOT / "interpreter" / "ganit.py"), str(driver)],
+            r = subprocess.run([sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(driver)],
                                capture_output=True, text=True)
         elif "--native" in sys.argv:
             exe = tmp / "checker"
-            b = subprocess.run([GANITC, "build", str(driver), "-o", str(exe)] + BUILD, capture_output=True, text=True)
+            b = subprocess.run([NUNNC, "build", str(driver), "-o", str(exe)] + BUILD, capture_output=True, text=True)
             if b.returncode:
                 print(b.stderr)
                 sys.exit(1)
             r = subprocess.run(EXEC + [str(exe)], capture_output=True, text=True)
         else:
-            r = subprocess.run([GANITC, "run", str(driver)], capture_output=True, text=True)
+            r = subprocess.run([NUNNC, "run", str(driver)], capture_output=True, text=True)
         if r.returncode:
             print(r.stdout[-2000:], r.stderr)
             sys.exit(1)
         chunks = ("\n" + r.stdout).split("\n#FILE ")[1:]
-        agree = masked = rust_found = ganit_found = 0
+        agree = masked = rust_found = nunn_found = 0
         bad = []
         for (_, name, _), p, chunk in zip(sources, paths, chunks):
             head, _, mine = chunk.partition("\n")
@@ -159,7 +159,7 @@ def main():
             if mine == want:
                 agree += 1
                 if want != "ok" and not parse_error(p):
-                    ganit_found += 1
+                    nunn_found += 1
                 continue
             if parse_error(p):
                 if mine.splitlines()[0] == want.splitlines()[0]:
@@ -168,20 +168,20 @@ def main():
                 bad.append((name, mine, want))
                 continue
             theirs = message(want)
-            # the Rust checker found a mistake first that the Ganit checker does not look for
-            # (yet): fine, as long as it is no name mistake and comes no later than the Ganit one
+            # the Rust checker found a mistake first that the Nunn checker does not look for
+            # (yet): fine, as long as it is no name mistake and comes no later than the Nunn one
             if want != "ok" and not NAME_KINDS.search(theirs or "") and (
                     mine == "ok" or (line_of(mine) or 0) >= (line_of(want) or 0)):
                 masked += 1
                 if mine != "ok" and os.environ.get("SHOW_MASKED"):
-                    print(f"MASKED: {name}\n  Ganit: {mine!r}\n  Rust:  {want!r}")
+                    print(f"MASKED: {name}\n  Nunn: {mine!r}\n  Rust:  {want!r}")
                 continue
             bad.append((name, mine, want))
         for name, mine, want in bad[:5]:
-            print(f"DIFFERS: {name}\n  Ganit checker: {mine!r}\n  Rust checker:  {want!r}")
-        print(f"{len(sources)} programs checked by the Ganit checker written in Ganit: {agree} agree with "
-              f"`ganitc check`, {masked} have a mistake the Ganit checker does not look for yet, "
-              f"{len(bad)} differ; it finds {ganit_found} of the Rust checker's {rust_found} mistakes")
+            print(f"DIFFERS: {name}\n  Nunn checker: {mine!r}\n  Rust checker:  {want!r}")
+        print(f"{len(sources)} programs checked by the Nunn checker written in Nunn: {agree} agree with "
+              f"`nunnc check`, {masked} have a mistake the Nunn checker does not look for yet, "
+              f"{len(bad)} differ; it finds {nunn_found} of the Rust checker's {rust_found} mistakes")
         sys.exit(1 if bad else 0)
     finally:
         driver.unlink(missing_ok=True)

@@ -1,5 +1,5 @@
 # Native code for the machines the sandbox cannot run:
-#  - arm64: the whole test suite on a real ARM64 machine, where `ganitc build` makes
+#  - arm64: the whole test suite on a real ARM64 machine, where `nunnc build` makes
 #    ARM64 programs (compiler/src/arm64.rs); every comparison with the interpreter must hold.
 #  - i686: 32-bit x86 programs (compiler/src/i386.rs), built with --target i686 and run
 #    on a 64-bit x86 machine, compared with the interpreter.
@@ -45,15 +45,15 @@ jobs:
       - run: rustup target add i686-unknown-linux-gnu
       - run: python3 -m pip install --quiet numpy
       - run: cd compiler && cargo build --release && cargo build --release --lib --target i686-unknown-linux-gnu
-      - run: GANIT_TARGET=i686 python3 tests/compare_native.py
-      - run: GANIT_TARGET=i686 python3 tests/compare_planner.py
-      - run: GANIT_TARGET=i686 python3 tests/compare_tensors.py --native
-      - run: GANIT_TARGET=i686 python3 tests/compare_tasks.py
-      - run: GANIT_TARGET=i686 python3 tests/compare_stores.py --native
-      - run: GANIT_TARGET=i686 python3 tests/compare_closures.py --native
-      - run: GANIT_TARGET=i686 python3 tests/compare_opt.py --native
-      - run: GANIT_TARGET=i686 python3 tests/compare_selfhost.py --native
-      - run: GANIT_TARGET=i686 python3 tests/compare_chars.py
+      - run: NUNN_TARGET=i686 python3 tests/compare_native.py
+      - run: NUNN_TARGET=i686 python3 tests/compare_planner.py
+      - run: NUNN_TARGET=i686 python3 tests/compare_tensors.py --native
+      - run: NUNN_TARGET=i686 python3 tests/compare_tasks.py
+      - run: NUNN_TARGET=i686 python3 tests/compare_stores.py --native
+      - run: NUNN_TARGET=i686 python3 tests/compare_closures.py --native
+      - run: NUNN_TARGET=i686 python3 tests/compare_opt.py --native
+      - run: NUNN_TARGET=i686 python3 tests/compare_selfhost.py --native
+      - run: NUNN_TARGET=i686 python3 tests/compare_chars.py
   armv7:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -63,14 +63,14 @@ jobs:
       - run: rustup target add armv7-unknown-linux-gnueabihf
       - run: python3 -m pip install --quiet numpy
       - run: cd compiler && cargo build --release && cargo build --release --lib --target armv7-unknown-linux-gnueabihf
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_native.py
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_planner.py
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_tensors.py --native
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_tasks.py
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_stores.py --native
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_closures.py --native
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_opt.py --native
-      - run: GANIT_TARGET=armv7 GANIT_EXEC=qemu-arm python3 tests/compare_selfhost.py --native
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_native.py
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_planner.py
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_tensors.py --native
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_tasks.py
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_stores.py --native
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_closures.py --native
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_opt.py --native
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_selfhost.py --native
   riscv64:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -80,11 +80,11 @@ jobs:
       - run: rustup target add riscv64gc-unknown-linux-gnu
       - run: python3 -m pip install --quiet numpy
       - run: cd compiler && cargo build --release && cargo build --release --lib --target riscv64gc-unknown-linux-gnu
-      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_native.py
-      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_planner.py
-      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_tensors.py --native
-      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_tasks.py
-      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_stores.py --native
-      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_closures.py --native
-      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_opt.py --native
-      - run: GANIT_TARGET=riscv64 GANIT_EXEC=qemu-riscv64 python3 tests/compare_selfhost.py --native
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_native.py
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_planner.py
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_tensors.py --native
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_tasks.py
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_stores.py --native
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_closures.py --native
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_opt.py --native
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_selfhost.py --native

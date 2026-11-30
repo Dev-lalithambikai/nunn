@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The AIOS planner in Ganit (aios/planner.gn) must make the same plan as the Python
+"""The AIOS planner in Nunn (aios/planner.nn) must make the same plan as the Python
 one (aios/aios_planner.py) for every machine: 400 made-up machines (RAM, free RAM,
 cores, GPU, power mode, a chosen model or not), run with the interpreter, with
-`ganitc run` and as a native program built by `ganitc build`.
+`nunnc run` and as a native program built by `nunnc build`.
 
     python3 tests/compare_planner.py
 """
@@ -14,8 +14,8 @@ import aios_planner as py  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_target import BUILD, EXEC  # noqa: E402
 
-GANIT = ROOT / "interpreter" / "ganit.py"
-GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
+NUNN = ROOT / "interpreter" / "nunn.py"
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 GiB = 1024 ** 3
 
 def machines(n=400):
@@ -39,7 +39,7 @@ def machines(n=400):
     return out
 
 def show(v):
-    """How Ganit prints a number."""
+    """How Nunn prints a number."""
     return str(int(v)) if float(v).is_integer() else repr(v)
 
 def python_line(m):
@@ -54,7 +54,7 @@ def python_line(m):
     return (f"{p['model']} {p['quant']} {p['ctx']} {p['kv_bits']} {p['gpu_layers']} {p['threads']} "
             f"{show(p['tps'])} | {p['command']}")
 
-def ganit_program(ms):
+def nunn_program(ms):
     def gpu(g):
         return (f'p.Gpu("{g["name"]}", "{g["backend"]}", {float(g["vram_total"])!r}, '
                 f'{float(g["vram_free"])!r}, {str(g["unified"]).lower()})')
@@ -75,17 +75,17 @@ def ganit_program(ms):
 def main():
     ms = machines()
     expected = [python_line(m) for m in ms]
-    fd, name = tempfile.mkstemp(suffix=".gn", dir=ROOT / "aios")
+    fd, name = tempfile.mkstemp(suffix=".nn", dir=ROOT / "aios")
     probe = pathlib.Path(name)
     failed = 0
     try:
         with os.fdopen(fd, "w") as fh:
-            fh.write(ganit_program(ms))
-        runs = [("interpreter", [sys.executable, str(GANIT), str(probe)])]
-        if GANITC.exists():
-            runs.append(("ganitc run", [str(GANITC), "run", str(probe)]))
+            fh.write(nunn_program(ms))
+        runs = [("interpreter", [sys.executable, str(NUNN), str(probe)])]
+        if NUNNC.exists():
+            runs.append(("nunnc run", [str(NUNNC), "run", str(probe)]))
             exe = pathlib.Path(tempfile.mkdtemp()) / "plans"
-            b = subprocess.run([str(GANITC), "build", str(probe), "-o", str(exe)] + BUILD, capture_output=True, text=True)
+            b = subprocess.run([str(NUNNC), "build", str(probe), "-o", str(exe)] + BUILD, capture_output=True, text=True)
             if b.returncode == 0:
                 runs.append(("native", EXEC + [str(exe)]))
             else:
@@ -99,7 +99,7 @@ def main():
                 failed += 1
                 i = bad[0] if bad else len(ms)
                 print(f"{label}: {len(bad)} plans differ; first, machine {i}: {ms[i] if i < len(ms) else ''}\n"
-                      f"  python: {expected[i] if i < len(ms) else ''}\n  ganit : {got[i] if i < len(got) else ''}")
+                      f"  python: {expected[i] if i < len(ms) else ''}\n  nunn : {got[i] if i < len(got) else ''}")
             else:
                 print(f"{label}: all {len(ms)} plans match the Python planner")
     finally:

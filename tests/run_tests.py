@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Runs every Ganit program in examples/, tests/cases/, aios/*_test.gn and selfhost/*_test.gn and compares the
+"""Runs every Nunn program in examples/, tests/cases/, aios/*_test.nn and selfhost/*_test.nn and compares the
 output with tests/expected/. Run with --update to record new expected output."""
 import pathlib, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GANIT = ROOT / "interpreter" / "ganit.py"
+NUNN = ROOT / "interpreter" / "nunn.py"
 EXPECTED = ROOT / "tests" / "expected"
 
 def run(prog):
-    r = subprocess.run([sys.executable, str(GANIT), str(prog)], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([sys.executable, str(NUNN), str(prog)], capture_output=True, text=True, timeout=60)
     return r.stdout + r.stderr
 
 def main():
     update = "--update" in sys.argv
-    progs = (sorted((ROOT / "examples").glob("*.gn")) + sorted((ROOT / "tests" / "cases").glob("*.gn"))
-             + sorted((ROOT / "aios").glob("*_test.gn")) + sorted((ROOT / "selfhost").glob("*_test.gn")))
+    progs = (sorted((ROOT / "examples").glob("*.nn")) + sorted((ROOT / "tests" / "cases").glob("*.nn"))
+             + sorted((ROOT / "aios").glob("*_test.nn")) + sorted((ROOT / "selfhost").glob("*_test.nn")))
     failed = 0
     for prog in progs:
         out, exp = run(prog), EXPECTED / (prog.stem + ".out")

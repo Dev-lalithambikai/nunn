@@ -1,6 +1,6 @@
 //! Turns source text into tokens. Follows docs/grammar.md, section 1.
 
-use crate::error::{GanitError, Result};
+use crate::error::{NunnError, Result};
 use crate::wordchars::char_kind;
 
 pub const KEYWORDS: &[&str] = &[
@@ -164,7 +164,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
                     j += 2;
                 } else {
                     if chars[j] == '\n' {
-                        return Err(GanitError::new("text is missing its closing quote", line)
+                        return Err(NunnError::new("text is missing its closing quote", line)
                             .hint("end the text with \""));
                     }
                     buf.push(chars[j]);
@@ -172,7 +172,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
                 }
             }
             if j >= chars.len() {
-                return Err(GanitError::new("text is missing its closing quote", line).hint("end the text with \""));
+                return Err(NunnError::new("text is missing its closing quote", line).hint("end the text with \""));
             }
             toks.push(Tok { kind: Kind::Str(buf), line, nl });
             i = j + 1;
@@ -197,7 +197,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
                 i += s.chars().count();
                 nl = false;
             }
-            None => return Err(GanitError::new(format!("I don't recognise the character '{}'", c), line)),
+            None => return Err(NunnError::new(format!("I don't recognise the character '{}'", c), line)),
         }
     }
     toks.push(Tok { kind: Kind::Eof, line, nl: true });

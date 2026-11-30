@@ -69,8 +69,8 @@ pub enum Stmt {
 }
 
 // ------------------------------------------------------------------ S-expressions
-// `ganitc sexpr` prints the tree in this form; selfhost/parser.gn (the parser written
-// in Ganit) prints the same form, and tests/compare_selfhost.py compares the two.
+// `nunnc sexpr` prints the tree in this form; selfhost/parser.nn (the parser written
+// in Nunn) prints the same form, and tests/compare_selfhost.py compares the two.
 
 fn q(s: &str) -> String {
     let mut out = String::from("\"");

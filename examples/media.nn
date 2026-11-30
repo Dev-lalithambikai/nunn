@@ -1,4 +1,4 @@
-// media.gn - text, images and audio as built-in values
+// media.nn - text, images and audio as built-in values
 
 // ---------- text
 let notes = read("data/notes.txt")
@@ -6,7 +6,7 @@ print("lines:", len(lines(notes)), "| words:", len(words(notes)))
 print("first tokens:", tokens(lines(notes)[0]))
 print("pieces of 8 words:", len(chunks(notes, 8)))
 print("upper:", upper("namaste"), "| find 'phones':", find(notes, "phones") > 0)
-print(join(["Ganit", "AIOS"], " + "))
+print(join(["Nunn", "AIOS"], " + "))
 
 // ---------- images: make one from a tensor, save it, read it back
 let h = 48

@@ -1,3 +1,3 @@
 Error on line 1: cannot find module 'nothing_here'
     1 | import nothing_here
-  Hint: looked for nothing_here.gn next to the main program
+  Hint: looked for nothing_here.nn next to the main program

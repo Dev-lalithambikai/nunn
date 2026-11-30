@@ -1,4 +1,4 @@
-//! Unit and builtin tables, kept in step with interpreter/units.py and ganit.py
+//! Unit and builtin tables, kept in step with interpreter/units.py and nunn.py
 //! (tests/compare_frontends.py checks that they match).
 
 pub const UNIT_NAMES: &[&str] = &["m", "km", "cm", "mm", "nm", "kg", "g", "mg", "s", "ms", "min", "h", "day", "A", "K", "mol", "cd", "L", "mL", "N", "J", "kJ", "Wh", "kWh", "W", "kW", "Pa", "kPa", "Hz", "kHz", "MHz", "GHz", "C", "V", "B", "KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB"];

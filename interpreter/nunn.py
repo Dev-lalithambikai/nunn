@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Ganit v0.1 - the first interpreter (bootstrap stage).
+Nunn v0.1 - the first interpreter (bootstrap stage).
 
 This is temporary scaffolding written in Python. Its job is to let us design
 and test the language quickly. Later it is replaced by a real compiler, and
-finally by a compiler written in Ganit itself (self-hosting).
+finally by a compiler written in Nunn itself (self-hosting).
 
-Run a file:   python3 ganit.py program.gn
-Interactive:  python3 ganit.py
+Run a file:   python3 nunn.py program.nn
+Interactive:  python3 nunn.py
 """
 import difflib, math, re, sys, time, unicodedata
 import tensors as T
@@ -27,7 +27,7 @@ except ImportError:           # numpy missing: text still works, images and audi
 from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, describe
 
 # ============================================================ errors
-class GanitError(Exception):
+class NunnError(Exception):
     def __init__(self, msg, line=None, hint=None):
         self.msg, self.line, self.hint = msg, line, hint
         self.file, self.src = None, None   # set when the error is inside an imported module
@@ -72,7 +72,7 @@ def is_name_char(c):
 
 SCALAR_TYPES = {"int", "f64", "f32", "text", "bool", "list", "map"}
 TENSOR_TYPES = ("Tensor", "Matrix", "Vector")
-# Type names from other languages, so the error can say what Ganit calls them.
+# Type names from other languages, so the error can say what Nunn calls them.
 TYPE_ALIASES = {"float": "f64", "double": "f64", "number": "f64", "float64": "f64", "float32": "f32",
                 "integer": "int", "i32": "int", "i64": "int", "string": "text", "str": "text",
                 "boolean": "bool", "array": "list", "vec": "list", "dict": "map", "hashmap": "map"}
@@ -137,10 +137,10 @@ def lex(src):
                     buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(src[j + 1], src[j + 1])); j += 2
                 else:
                     if src[j] == "\n":
-                        raise GanitError("text is missing its closing quote", line, 'end the text with "')
+                        raise NunnError("text is missing its closing quote", line, 'end the text with "')
                     buf.append(src[j]); j += 1
             if j >= len(src):
-                raise GanitError("text is missing its closing quote", line, 'end the text with "')
+                raise NunnError("text is missing its closing quote", line, 'end the text with "')
             toks.append(Tok("str", "".join(buf), line, nl)); i, nl = j + 1, False; continue
         if is_name_start(c):
             j = i + 1
@@ -154,7 +154,7 @@ def lex(src):
                 toks.append(Tok("op", ALIASES.get(s, s), line, nl))
                 i += len(s); nl = False; break
         else:
-            raise GanitError(f"I don't recognise the character '{c}'", line)
+            raise NunnError(f"I don't recognise the character '{c}'", line)
     toks.append(Tok("eof", None, line, True))
     return toks
 
@@ -174,13 +174,13 @@ class Parser:
         tok = self.peek()
         if not self.at(val):
             found = "the end of the program" if tok.kind == "eof" else f"'{tok.val}'"
-            raise GanitError(f"expected '{val}' but found {found}", tok.line, hint)
+            raise NunnError(f"expected '{val}' but found {found}", tok.line, hint)
         return self.next()
 
     def ident(self, what="a name"):
         tok = self.peek()
         if tok.kind != "id":
-            raise GanitError(f"expected {what} but found {tok.found()}", tok.line)
+            raise NunnError(f"expected {what} but found {tok.found()}", tok.line)
         return self.next().val
 
     def program(self):
@@ -194,7 +194,7 @@ class Parser:
         body = []
         while not self.at("}"):
             if self.peek().kind == "eof":
-                raise GanitError("a block was opened with { but never closed", self.peek().line, "add a closing }")
+                raise NunnError("a block was opened with { but never closed", self.peek().line, "add a closing }")
             body.append(self.statement())
         self.next()
         return body
@@ -209,7 +209,7 @@ class Parser:
             close = [TYPE_ALIASES[name]] if name in TYPE_ALIASES else \
                 difflib.get_close_matches(name, sorted(SCALAR_TYPES) + sorted(TYPE_ALIASES), n=1, cutoff=0.5)
             close = [TYPE_ALIASES.get(c, c) for c in close]
-            raise GanitError(f"unknown type '{name}'", tok.line,
+            raise NunnError(f"unknown type '{name}'", tok.line,
                              f"did you mean '{close[0]}'?" if close else
                              "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name")
         if not self.at("<"):
@@ -222,11 +222,11 @@ class Parser:
             self.expect(">", f"close the type with >, e.g. {'list<f64>' if name == 'list' else 'map<text, int>'}")
             want = 1 if name == "list" else 2
             if len(args) != want:
-                raise GanitError(f"{name} takes {want} type{'s' if want > 1 else ''} inside < >, not {len(args)}",
+                raise NunnError(f"{name} takes {want} type{'s' if want > 1 else ''} inside < >, not {len(args)}",
                                  tok.line, "e.g. list<f64> or map<text, int>")
             return f"{name}<{','.join(args)}>"
         if name not in TENSOR_TYPES:
-            raise GanitError(f"the type {name} does not take anything inside < >", tok.line,
+            raise NunnError(f"the type {name} does not take anything inside < >", tok.line,
                              "only list, map, Vector, Matrix and Tensor do")
         depth, args = 0, []
         if self.at("<"):
@@ -237,7 +237,7 @@ class Parser:
                     depth -= 1
                     if depth == 0: break
                 elif tok.kind == "eof":
-                    raise GanitError("type is missing its closing >", tok.line)
+                    raise NunnError("type is missing its closing >", tok.line)
                 elif tok.val != ",":
                     args.append(str(tok.val))
         return name + ("<" + ",".join(args) + ">" if args else "")
@@ -289,7 +289,7 @@ class Parser:
             return ("task", line, name, params, contracts, body, ptypes, ret)
         if self.at("return"):
             if not self.fns:
-                raise GanitError("'return' can only be used inside a function", line,
+                raise NunnError("'return' can only be used inside a function", line,
                                  "return gives back the result of a fn or task")
             self.next()
             if self.at("}"):
@@ -298,7 +298,7 @@ class Parser:
         if self.at("break") or self.at("continue"):
             word = self.next().val
             if not self.loops:
-                raise GanitError(f"'{word}' can only be used inside a loop", line,
+                raise NunnError(f"'{word}' can only be used inside a loop", line,
                                  "use it inside a while or for loop" if not self.fns else
                                  "a function cannot stop the loop that called it; return a value and test it there")
             return (word, line)
@@ -316,7 +316,7 @@ class Parser:
         if self.at("="):
             self.next()
             if e[0] not in ("name", "index", "field"):
-                raise GanitError("you can only assign to a variable or a list item", line)
+                raise NunnError("you can only assign to a variable or a list item", line)
             return ("assign", line, e, self.expr())
         return ("expr", line, e)
 
@@ -334,11 +334,11 @@ class Parser:
         fields = []
         while not self.at("}"):
             if self.peek().kind == "eof":
-                raise GanitError(f"record {name} was opened with {{ but never closed", line, "add a closing }")
+                raise NunnError(f"record {name} was opened with {{ but never closed", line, "add a closing }")
             fline = self.peek().line
             fname = self.ident("a field name")
             if any(f[0] == fname for f in fields):
-                raise GanitError(f"field '{fname}' appears twice in record {name}", fline)
+                raise NunnError(f"field '{fname}' appears twice in record {name}", fline)
             self.expect(":", f"give the field a type, e.g. {fname}: f64")
             ftype = self.parse_type()
             default = None
@@ -358,19 +358,19 @@ class Parser:
             tok = self.peek()
             if tok.kind != "id" or tok.val not in ("memory", "latency", "power"):
                 found = "the end of the program" if tok.kind == "eof" else f"'{tok.val}'"
-                raise GanitError(f"expected a contract (memory, latency or power) or '{{' but found {found}",
+                raise NunnError(f"expected a contract (memory, latency or power) or '{{' but found {found}",
                                  tok.line, "e.g. memory <= 1 MB, latency < 200 ms, power eco")
             self.next()
             if tok.val in out:
-                raise GanitError(f"'{tok.val}' is given twice for this task", tok.line)
+                raise NunnError(f"'{tok.val}' is given twice for this task", tok.line)
             if tok.val == "power":
                 mode = self.ident("a power mode")
                 if mode not in ("eco", "balanced", "max"):
-                    raise GanitError(f"unknown power mode '{mode}'", tok.line, "use eco, balanced or max")
+                    raise NunnError(f"unknown power mode '{mode}'", tok.line, "use eco, balanced or max")
                 out["power"] = mode
             else:
                 if not (self.at("<=") or self.at("<")):
-                    raise GanitError(f"write the limit as {tok.val} <= amount", tok.line,
+                    raise NunnError(f"write the limit as {tok.val} <= amount", tok.line,
                                      "e.g. memory <= 1 MB" if tok.val == "memory" else "e.g. latency < 200 ms")
                 self.next()
                 out[tok.val] = (tok.line, self.add())
@@ -420,7 +420,7 @@ class Parser:
         if tok.kind == "id" and tok.val == "to" and not tok.nl:
             self.next()
             if not self.is_unit(self.peek()):
-                raise GanitError(f"{self.peek().found()} is not a unit I know", tok.line,
+                raise NunnError(f"{self.peek().found()} is not a unit I know", tok.line,
                                  "e.g. distance to km, speed to km/h")
             e = ("convert", tok.line, e, *parse_unit_atoms(self.unit_atoms()))
         return e
@@ -481,11 +481,11 @@ class Parser:
                         aline = self.peek().line
                         key = self.next().val; self.next()
                         if any(k == key for k, _ in named):
-                            raise GanitError(f"'{key}' is given twice", aline)
+                            raise NunnError(f"'{key}' is given twice", aline)
                         named.append((key, self.expr()))
                     else:
                         if named:
-                            raise GanitError("positional values must come before named ones",
+                            raise NunnError("positional values must come before named ones",
                                              self.peek().line, "e.g. Point(1, y: 2)")
                         args.append(self.expr())
                     if not self.at(")"):
@@ -540,7 +540,7 @@ class Parser:
             self.expect("("); var = self.ident(); self.expect("in"); it = self.expr(); self.expect(")")
             return ("sum", tok.line, var, it, self.unary())
         found = "the end of the program" if tok.kind == "eof" else f"'{tok.val}'"
-        raise GanitError(f"expected a value but found {found}", tok.line)
+        raise NunnError(f"expected a value but found {found}", tok.line)
 
 # ============================================================ interpreter
 class ReturnSignal(Exception):
@@ -675,24 +675,24 @@ def _builtin(fn, name):
     def wrapped(line, *args, **kw):
         try:
             return fn(*args, **kw)
-        except GanitError:
+        except NunnError:
             raise
         except UnitError as e:
-            raise GanitError(f"{name}(): {e.msg}", line, e.hint)
+            raise NunnError(f"{name}(): {e.msg}", line, e.hint)
         except (TensorError, MediaError) as e:
-            raise GanitError(f"{name}(): {e.msg}", line, e.hint)
+            raise NunnError(f"{name}(): {e.msg}", line, e.hint)
         except TypeError as e:
             m = re.search(r"unexpected keyword argument '(\w+)'", str(e))
             if m:
-                raise GanitError(f"{name}() has no option '{m.group(1)}'", line)
-            raise GanitError(f"{name}() could not use those values ({e})", line)
+                raise NunnError(f"{name}() has no option '{m.group(1)}'", line)
+            raise NunnError(f"{name}() could not use those values ({e})", line)
         except (TypeError, ValueError) as e:
-            raise GanitError(f"{name}() could not use those values ({e})", line)
+            raise NunnError(f"{name}() could not use those values ({e})", line)
     return wrapped
 
 def _dot(a, b):
     if len(a) != len(b):
-        raise GanitError(f"vectors must be the same length for · (got {len(a)} and {len(b)})")
+        raise NunnError(f"vectors must be the same length for · (got {len(a)} and {len(b)})")
     return sum(x * y for x, y in zip(a, b))
 
 BUILTINS = {
@@ -898,7 +898,7 @@ class Interpreter:
             if r["budget"] is not None and r["used"] > r["budget"]:
                 need = show(Quantity(r["used"], UNITS["B"][1]).to(*UNITS[pick_unit(r["used"])], pick_unit(r["used"])))
                 have = show(Quantity(r["budget"], UNITS["B"][1]).to(*UNITS[pick_unit(r["budget"])], pick_unit(r["budget"])))
-                raise GanitError(f"task '{r['name']}' went over its memory budget ({need} needed, {have} allowed)",
+                raise NunnError(f"task '{r['name']}' went over its memory budget ({need} needed, {have} allowed)",
                                  line, "raise the budget, or process the data in smaller pieces")
 
     def own(self, node, val, line):
@@ -917,10 +917,10 @@ class Interpreter:
         while root[0] in ("index", "field"):
             root = root[2]
         if root[0] != "name":
-            raise GanitError(f"{what} needs a variable to change", line)
+            raise NunnError(f"{what} needs a variable to change", line)
         owner = env.find(root[2])
         if owner and not owner.mut[root[2]]:
-            raise GanitError(f"'{root[2]}' was declared with let, so it cannot change", line,
+            raise NunnError(f"'{root[2]}' was declared with let, so it cannot change", line,
                              f"declare it with var {root[2]} = ... if it should change")
 
     def run(self, prog):
@@ -940,7 +940,7 @@ class Interpreter:
         if kind == "decl":
             _, _, name, e, mut, typ = st
             if name in env.vars:
-                raise GanitError(f"'{name}' is already declared here", line,
+                raise NunnError(f"'{name}' is already declared here", line,
                                  f"use {name} = ... to change it (declare it with var)")
             val = self.own(e, self.eval(e, env), line)
             val = self.check_type(val, typ, name, line, place=True)
@@ -952,17 +952,17 @@ class Interpreter:
             if target[0] == "name":
                 name = target[2]; owner = env.find(name)
                 if not owner:
-                    raise GanitError(f"'{name}' has not been declared", line,
+                    raise NunnError(f"'{name}' has not been declared", line,
                                      f"declare it first: var {name} = ...")
                 if not owner.mut[name]:
-                    raise GanitError(f"'{name}' was declared with let, so it cannot change", line,
+                    raise NunnError(f"'{name}' was declared with let, so it cannot change", line,
                                      f"declare it with var {name} = ... if it should change")
                 owner.vars[name] = self.check_type(val, owner.types.get(name), name, line, place=True)
             elif target[0] == "field":
                 self.check_mutable(target, env, line, "changing a field")
                 obj = self.eval(target[2], env)
                 if isinstance(obj, Module):
-                    raise GanitError(f"cannot change '{target[3]}' inside module {obj.name}", line)
+                    raise NunnError(f"cannot change '{target[3]}' inside module {obj.name}", line)
                 self.field_of(obj, target[3], line)  # checks the field exists
                 obj.fields[target[3]] = self.check_field_type(obj.rtype, target[3], val, line)
             else:
@@ -970,7 +970,7 @@ class Interpreter:
                 lst, idx = self.eval(target[2], env), self.eval(target[3], env)
                 if isinstance(lst, Tensor):
                     try: T.set_index(lst, idx, val)
-                    except TensorError as err: raise GanitError(err.msg, line, err.hint)
+                    except TensorError as err: raise NunnError(err.msg, line, err.hint)
                     return None
                 base, args = split_type(self.declared_type(target[2], env) or "")
                 where = f"'{self.place_text(target[2])}'"
@@ -995,12 +995,12 @@ class Interpreter:
             return None
         if kind == "record":
             if st[2] in env.vars:
-                raise GanitError(f"'{st[2]}' is already declared here", line)
+                raise NunnError(f"'{st[2]}' is already declared here", line)
             env.vars[st[2]], env.mut[st[2]] = RecordType(st[2], st[3], env), False
             return None
         if kind == "import":
             if st[3] in env.vars:
-                raise GanitError(f"'{st[3]}' is already declared here", line,
+                raise NunnError(f"'{st[3]}' is already declared here", line,
                                  f"import it under another name: import {st[2]} as other")
             env.vars[st[3]], env.mut[st[3]] = self.load_module(st[2], line), False
             return None
@@ -1019,7 +1019,7 @@ class Interpreter:
             while self.truthy(self.eval(st[2], env), line):
                 guard += 1
                 if guard > 10_000_000:
-                    raise GanitError("this loop ran 10 million times and was stopped", line,
+                    raise NunnError("this loop ran 10 million times and was stopped", line,
                                      "check that the loop condition eventually becomes false")
                 try: self.exec_block(st[3], Env(env))
                 except BreakSignal: break
@@ -1032,7 +1032,7 @@ class Interpreter:
             if isinstance(items, Tensor):
                 items = [T.index(items, i) for i in range(len(items))]  # a tensor loops over its rows
             if not isinstance(items, (list, str, range)):
-                raise GanitError(f"cannot loop over a {type_name(items)}", line,
+                raise NunnError(f"cannot loop over a {type_name(items)}", line,
                                  "loop over a list, text or range like 1..10")
             for item in items:
                 inner = Env(env); inner.vars[st[2]], inner.mut[st[2]] = item, False
@@ -1040,7 +1040,7 @@ class Interpreter:
                 except BreakSignal: break
                 except ContinueSignal: continue
             return None
-        raise GanitError(f"unknown statement {kind}", line)
+        raise NunnError(f"unknown statement {kind}", line)
 
     def declared_type(self, node, env):
         """The declared type of a place that can change (a variable, an item, a field),
@@ -1079,29 +1079,29 @@ class Interpreter:
         base, args = split_type(typ)
         if base in TENSOR_TYPES or isinstance(val, Tensor):
             if not isinstance(val, Tensor):
-                raise GanitError(f"{who} should be a {base} but this is a {type_name(val)}", line,
+                raise NunnError(f"{who} should be a {base} but this is a {type_name(val)}", line,
                                  "make one with tensor([...]), zeros(...) or ones(...)")
             if base not in TENSOR_TYPES:
-                raise GanitError(f"{who} should be {type_text(typ)} but this is a tensor", line)
+                raise NunnError(f"{who} should be {type_text(typ)} but this is a tensor", line)
             try:
                 return T.check_shape(val, base, args)
             except TensorError as err:
-                raise GanitError(f"{who}: {err.msg}", line, err.hint)
+                raise NunnError(f"{who}: {err.msg}", line, err.hint)
         if base in KINDS:
             got = val.dims if isinstance(val, Quantity) else ZERO
             if got != KINDS[base] or not isinstance(val, (Quantity, int, float)) or isinstance(val, bool):
                 what = describe(got) if isinstance(val, (Quantity, int, float)) and not isinstance(val, bool) \
                     else f"a {type_name(val)}"
-                raise GanitError(f"{who} should be a {base.lower()} but this is {what}", line,
+                raise NunnError(f"{who} should be a {base.lower()} but this is {what}", line,
                                  "check the units on the right-hand side" if decl else "check the units of the value")
             return val
         if base[:1].isupper():  # a record type
             got = val.rtype.name if isinstance(val, Record) else type_name(val)
             if got != base:
-                raise GanitError(f"{who} should be a {base} but this is a {got}", line)
+                raise NunnError(f"{who} should be a {base} but this is a {got}", line)
             return val
         if isinstance(val, Quantity) and base in ("int", "f64", "f32"):
-            raise GanitError(f"{who} should be a plain {base} but this is a {describe(val.dims)}", line,
+            raise NunnError(f"{who} should be a plain {base} but this is a {describe(val.dims)}", line,
                              f"declare it as let {name}: {describe(val.dims).capitalize()} = ..." if decl
                              else f"pass a plain number, or change the type to {describe(val.dims).capitalize()}")
         ok = {"int": isinstance(val, int) and not isinstance(val, bool),
@@ -1110,7 +1110,7 @@ class Interpreter:
               "text": isinstance(val, str), "bool": isinstance(val, bool),
               "list": isinstance(val, list), "map": isinstance(val, dict)}.get(base, True)
         if not ok:
-            raise GanitError(f"{who} should be {type_text(typ)} but got {type_name(val)}", line)
+            raise NunnError(f"{who} should be {type_text(typ)} but got {type_name(val)}", line)
         if base == "list" and args:  # list<T>: every item
             for i, item in enumerate(val):
                 self.check_type(item, args[0], f"{name}[{i}]", line, f"item {i} of {who}")
@@ -1124,16 +1124,16 @@ class Interpreter:
 
     def check_index(self, lst, idx, line):
         if not isinstance(lst, (list, str)):
-            raise GanitError(f"cannot index into a {type_name(lst)}", line)
+            raise NunnError(f"cannot index into a {type_name(lst)}", line)
         if not isinstance(idx, int) or isinstance(idx, bool):
-            raise GanitError("list positions must be whole numbers", line)
+            raise NunnError("list positions must be whole numbers", line)
         if not -len(lst) <= idx < len(lst):
-            raise GanitError(f"position {idx} is outside the list (it has {len(lst)} items)", line,
+            raise NunnError(f"position {idx} is outside the list (it has {len(lst)} items)", line,
                              f"positions start at 0, so the last one is {len(lst) - 1}")
 
     def truthy(self, v, line):
         if isinstance(v, bool): return v
-        raise GanitError(f"a condition must be true or false, not {type_name(v)}", line,
+        raise NunnError(f"a condition must be true or false, not {type_name(v)}", line,
                          "compare it, e.g. x > 0 or x == 0")
 
     def eval(self, e, env):
@@ -1145,15 +1145,15 @@ class Interpreter:
         if kind == "convert":
             v = self.eval(e[2], env)
             if not isinstance(v, Quantity):
-                raise GanitError(f"cannot convert a {type_name(v)} to {e[5]}", line,
+                raise NunnError(f"cannot convert a {type_name(v)} to {e[5]}", line,
                                  "only quantities with units can be converted")
             try: return v.to(e[3], e[4], e[5])
-            except UnitError as err: raise GanitError(err.msg, line, err.hint)
+            except UnitError as err: raise NunnError(err.msg, line, err.hint)
         if kind == "name":
             owner = env.find(e[2])
             if owner: return owner.vars[e[2]]
             close = difflib.get_close_matches(e[2], env.all_names(), n=1)
-            raise GanitError(f"'{e[2]}' has not been declared", line,
+            raise NunnError(f"'{e[2]}' has not been declared", line,
                              f"did you mean '{close[0]}'?" if close else f"declare it first: let {e[2]} = ...")
         if kind == "map":
             m = {}
@@ -1173,7 +1173,7 @@ class Interpreter:
         if kind == "range":
             a, b = self.eval(e[2], env), self.eval(e[3], env)
             if not all(isinstance(x, int) for x in (a, b)):
-                raise GanitError("ranges need whole numbers, like 1..10", line)
+                raise NunnError("ranges need whole numbers, like 1..10", line)
             items = list(range(a, b + 1))  # inclusive, as in mathematics
             self.alloc(24 + 8 * len(items), line)
             return items
@@ -1187,12 +1187,12 @@ class Interpreter:
             lst, idx = self.eval(e[2], env), self.eval(e[3], env)
             if isinstance(lst, Tensor):
                 try: return T.index(lst, idx)
-                except TensorError as err: raise GanitError(err.msg, line, err.hint)
+                except TensorError as err: raise NunnError(err.msg, line, err.hint)
             if isinstance(lst, dict):
                 if idx not in lst:
                     by_text = {str(k): k for k in lst}
                     close = difflib.get_close_matches(str(idx), list(by_text), n=1)
-                    raise GanitError(f"{show_inner(idx)} is not in the map", line,
+                    raise NunnError(f"{show_inner(idx)} is not in the map", line,
                                      f"did you mean {show_inner(by_text[close[0]])}?" if close
                                      else "check first with has(map, key)")
                 return lst[idx]
@@ -1220,24 +1220,24 @@ class Interpreter:
             named = e[4] if len(e) > 4 else []
             if f == "remove":
                 if len(e[3]) != 2 or named:
-                    raise GanitError("remove() takes a map and a key", line, 'e.g. remove(ages, "ravi")')
+                    raise NunnError("remove() takes a map and a key", line, 'e.g. remove(ages, "ravi")')
                 self.check_mutable(e[3][0], env, line, "remove()")
                 m, k = self.eval(e[3][0], env), self.eval(e[3][1], env)
                 if not isinstance(m, dict):
-                    raise GanitError(f"remove() needs a map, not a {type_name(m)}", line)
+                    raise NunnError(f"remove() needs a map, not a {type_name(m)}", line)
                 if k not in m:
-                    raise GanitError(f"{show_inner(k)} is not in the map", line)
+                    raise NunnError(f"{show_inner(k)} is not in the map", line)
                 del m[k]
                 return None
             if f == "add":
                 # add(store, value, details?, vector: t) changes its store, like push()
                 if not 2 <= len(e[3]) <= 3 or any(k != "vector" for k, _ in named):
-                    raise GanitError("add() takes a store, a value and optional details", line,
+                    raise NunnError("add() takes a store, a value and optional details", line,
                                      'e.g. add(docs, "some text", {"source": "notes.txt"})')
                 self.check_mutable(e[3][0], env, line, "add()")
                 st = self.eval(e[3][0], env)
                 if not isinstance(st, Store):
-                    raise GanitError(f"add() needs a store, not a {type_name(st)}", line,
+                    raise NunnError(f"add() needs a store, not a {type_name(st)}", line,
                                      "make one with: var docs = store()")
                 vals = [self.own(a, self.eval(a, env), line) for a in e[3][1:]]
                 vec = self.eval(named[0][1], env) if named else None
@@ -1245,16 +1245,16 @@ class Interpreter:
                 try:
                     i = st.add(*vals, vector=vec)
                 except MediaError as err:
-                    raise GanitError(f"add(): {err.msg}", line, err.hint)
+                    raise NunnError(f"add(): {err.msg}", line, err.hint)
                 self.alloc(st.nbytes - before, line)
                 return i
             if f == "push":
                 if len(e[3]) != 2:
-                    raise GanitError("push() takes a list and a value", line, "e.g. push(items, 5)")
+                    raise NunnError("push() takes a list and a value", line, "e.g. push(items, 5)")
                 self.check_mutable(e[3][0], env, line, "push()")
                 lst = self.eval(e[3][0], env)
                 if not isinstance(lst, list):
-                    raise GanitError(f"push() needs a list, not a {type_name(lst)}", line)
+                    raise NunnError(f"push() needs a list, not a {type_name(lst)}", line)
                 v = self.own(e[3][1], self.eval(e[3][1], env), line)
                 base, args = split_type(self.declared_type(e[3][0], env) or "")
                 if base == "list" and args:
@@ -1270,7 +1270,7 @@ class Interpreter:
             if isinstance(f, Function):
                 args = self.bind_named(f, args, kw, line)
             elif kw and not callable(f):
-                raise GanitError("this does not take named values", line)
+                raise NunnError("this does not take named values", line)
             if isinstance(f, Task):
                 return self.call_task(f, args, line)
             if isinstance(f, Function):
@@ -1282,31 +1282,31 @@ class Interpreter:
                     if isinstance(result, (Tensor, Image, Audio)):
                         self.alloc(result.nbytes, line)
                 return result
-            raise GanitError(f"a {type_name(f)} is not a function", line)
-        raise GanitError(f"unknown expression {kind}", line)
+            raise NunnError(f"a {type_name(f)} is not a function", line)
+        raise NunnError(f"unknown expression {kind}", line)
 
     # ---- records
     def construct(self, rt, args, kw, line):
         if len(args) > len(rt.fields):
-            raise GanitError(f"{rt.name} has {len(rt.fields)} field(s) but got {len(args)} values", line)
+            raise NunnError(f"{rt.name} has {len(rt.fields)} field(s) but got {len(args)} values", line)
         names = [f[0] for f in rt.fields]
         for k in kw:
             if k not in names:
                 close = difflib.get_close_matches(k, names, n=1)
-                raise GanitError(f"{rt.name} has no field '{k}'", line,
+                raise NunnError(f"{rt.name} has no field '{k}'", line,
                                  f"did you mean '{close[0]}'?" if close else "fields: " + ", ".join(names))
         values = {}
         for i, (fname, ftype, default) in enumerate(rt.fields):
             if i < len(args):
                 if fname in kw:
-                    raise GanitError(f"'{fname}' is given twice", line)
+                    raise NunnError(f"'{fname}' is given twice", line)
                 v = args[i]
             elif fname in kw:
                 v = kw[fname]
             elif default is not None:
                 v = self.eval(default, rt.env)
             else:
-                raise GanitError(f"{rt.name} needs a value for '{fname}'", line,
+                raise NunnError(f"{rt.name} needs a value for '{fname}'", line,
                                  f"e.g. {rt.name}({', '.join(f'{n}: ...' for n in names)})")
             values[fname] = self.check_field_type(rt, fname, v, line)
         rec = Record(rt, values)
@@ -1324,42 +1324,42 @@ class Interpreter:
         if isinstance(obj, Store):
             if name == "dim": return obj.dim
             if name == "count": return len(obj)
-            raise GanitError(f"a store has no field '{name}'", line, "fields: dim, count")
+            raise NunnError(f"a store has no field '{name}'", line, "fields: dim, count")
         if isinstance(obj, Image):
             fields = {"width": obj.width, "height": obj.height, "channels": obj.channels,
                       "mode": M.MODES.get(obj.channels)}
             if name in fields: return fields[name]
-            raise GanitError(f"an image has no field '{name}'", line, "fields: width, height, channels, mode")
+            raise NunnError(f"an image has no field '{name}'", line, "fields: width, height, channels, mode")
         if isinstance(obj, Audio):
             if name == "duration": return Quantity(obj.seconds, UNITS["s"][1], "s", 1)
             if name == "rate": return Quantity(obj.rate, UNITS["Hz"][1], "Hz", 1)
             if name == "channels": return obj.channels
             if name == "frames": return obj.frames
-            raise GanitError(f"audio has no field '{name}'", line, "fields: duration, rate, channels, frames")
+            raise NunnError(f"audio has no field '{name}'", line, "fields: duration, rate, channels, frames")
         if isinstance(obj, Tensor):
             try: return T.field(obj, name)
-            except TensorError as err: raise GanitError(err.msg, line, err.hint)
+            except TensorError as err: raise NunnError(err.msg, line, err.hint)
         if isinstance(obj, Record):
             if name in obj.fields:
                 return obj.fields[name]
             close = difflib.get_close_matches(name, list(obj.fields), n=1)
-            raise GanitError(f"{obj.rtype.name} has no field '{name}'", line,
+            raise NunnError(f"{obj.rtype.name} has no field '{name}'", line,
                              f"did you mean '{close[0]}'?" if close else "fields: " + ", ".join(obj.fields))
         if isinstance(obj, Module):
             if name in obj.env.vars and not name.startswith("_"):
                 return obj.env.vars[name]
             public = [n for n in obj.env.vars if not n.startswith("_")]
             if name in obj.env.vars:
-                raise GanitError(f"'{name}' is private to module {obj.name}", line,
+                raise NunnError(f"'{name}' is private to module {obj.name}", line,
                                  "names starting with _ are not visible outside their file")
             close = difflib.get_close_matches(name, public, n=1)
-            raise GanitError(f"module {obj.name} has no '{name}'", line,
+            raise NunnError(f"module {obj.name} has no '{name}'", line,
                              f"did you mean '{close[0]}'?" if close else None)
-        raise GanitError(f"a {type_name(obj)} has no fields", line, "only records and modules have fields")
+        raise NunnError(f"a {type_name(obj)} has no fields", line, "only records and modules have fields")
 
     def check_key(self, k, line):
         if isinstance(k, bool) or not isinstance(k, (str, int, float)):
-            raise GanitError(f"a map key must be text or a number, not {type_name(k)}", line)
+            raise NunnError(f"a map key must be text or a number, not {type_name(k)}", line)
 
     def bind_named(self, f, args, kw, line):
         if not kw:
@@ -1372,22 +1372,22 @@ class Interpreter:
                 break
         if kw:
             k = next(iter(kw))
-            raise GanitError(f"{f.name}() has no parameter '{k}' (or it was given twice)", line,
+            raise NunnError(f"{f.name}() has no parameter '{k}' (or it was given twice)", line,
                              "parameters: " + ", ".join(f.params))
         return args
 
     # ---- modules
     def load_module(self, name, line):
         import os
-        rel = os.path.join(*name.split(".")) + ".gn"
+        rel = os.path.join(*name.split(".")) + ".nn"
         path = os.path.abspath(os.path.join(self.root, rel))
         if path in self.loading:
             chain = " -> ".join(os.path.basename(p) for p in self.loading + [path])
-            raise GanitError(f"circular import: {chain}", line, "move the shared parts into a third module")
+            raise NunnError(f"circular import: {chain}", line, "move the shared parts into a third module")
         if path in self.modules:
             return self.modules[path]
         if not os.path.exists(path):
-            raise GanitError(f"cannot find module '{name}'", line,
+            raise NunnError(f"cannot find module '{name}'", line,
                              f"looked for {rel} next to the main program")
         with open(path, encoding="utf-8") as fh:
             src = fh.read()
@@ -1396,7 +1396,7 @@ class Interpreter:
         try:
             for st in Parser(lex(src)).program():
                 self.exec(st, env)
-        except GanitError as err:
+        except NunnError as err:
             if err.file is None:
                 err.file, err.src = os.path.basename(path), src.splitlines()
             raise
@@ -1408,7 +1408,7 @@ class Interpreter:
 
     def call_function(self, f, args, line):
         if len(args) != len(f.params):
-            raise GanitError(f"{f.name}() takes {len(f.params)} value(s) but got {len(args)}", line)
+            raise NunnError(f"{f.name}() takes {len(f.params)} value(s) but got {len(args)}", line)
         inner = Env(f.closure)
         for p, typ, a in zip(f.params, f.ptypes, args):
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()", place=True)
@@ -1421,7 +1421,7 @@ class Interpreter:
             result, rline = r.value, r.line   # a wrong result is reported at its return
         if f.ret:
             if result is None:
-                raise GanitError(f"{f.name}() should give back {type_text(f.ret)} but ended without a result", line,
+                raise NunnError(f"{f.name}() should give back {type_text(f.ret)} but ended without a result", line,
                                  f"end every path through {f.name}() with return ...")
             result = self.check_type(result, f.ret, f.name, rline, f"the result of {f.name}()", place=True)
         return result
@@ -1432,13 +1432,13 @@ class Interpreter:
             cl, node = t.contracts["memory"]
             budget = self.eval(node, t.closure)
             if not (isinstance(budget, Quantity) and budget.dims == UNITS["B"][1]):
-                raise GanitError("a memory limit must be a data size", cl, "e.g. memory <= 512 KB")
+                raise NunnError("a memory limit must be a data size", cl, "e.g. memory <= 512 KB")
             budget = budget.value
         if "latency" in t.contracts:
             cl, node = t.contracts["latency"]
             latency = self.eval(node, t.closure)
             if not (isinstance(latency, Quantity) and latency.dims == UNITS["s"][1]):
-                raise GanitError("a latency limit must be a time", cl, "e.g. latency < 200 ms")
+                raise NunnError("a latency limit must be a time", cl, "e.g. latency < 200 ms")
             latency = latency.value
         region = {"name": t.name, "budget": budget, "used": 0, "power": t.contracts.get("power")}
         self.regions.append(region)
@@ -1449,7 +1449,7 @@ class Interpreter:
             self.regions.pop()  # the whole region is released in one step
         took = time.perf_counter() - start
         if latency is not None and took > latency:
-            raise GanitError(f"task '{t.name}' took {took * 1000:.0f} ms, over its {latency * 1000:.0f} ms limit",
+            raise NunnError(f"task '{t.name}' took {took * 1000:.0f} ms, over its {latency * 1000:.0f} ms limit",
                              line, "make the work smaller or raise the latency limit")
         return result
 
@@ -1468,21 +1468,21 @@ class Interpreter:
             if op == ">": return a > b
             if op == ">=": return a >= b
         except UnitError as err:
-            raise GanitError(err.msg, line, err.hint)
+            raise NunnError(err.msg, line, err.hint)
         except ZeroDivisionError:
-            raise GanitError("division by zero", line, "check the divisor is not 0 before dividing")
-        raise GanitError(f"'{op}' does not work on quantities with units", line)
+            raise NunnError("division by zero", line, "check the divisor is not 0 before dividing")
+        raise NunnError(f"'{op}' does not work on quantities with units", line)
 
     def tensor_op(self, op, a, b, line):
         for v in (a, b):
             if isinstance(v, Quantity):
-                raise GanitError("tensors with units are not supported yet", line,
+                raise NunnError("tensors with units are not supported yet", line,
                                  "use value() to take the plain number first")
             if not isinstance(v, (Tensor, int, float)) or isinstance(v, bool):
-                raise GanitError(f"cannot use '{op}' on a tensor and a {type_name(v)}", line,
+                raise NunnError(f"cannot use '{op}' on a tensor and a {type_name(v)}", line,
                                  "turn a list into a tensor with tensor([...])" if isinstance(v, list) else None)
         if op in ("<", "<=", ">", ">="):
-            raise GanitError("tensors cannot be compared with '" + op + "'", line,
+            raise NunnError("tensors cannot be compared with '" + op + "'", line,
                              "compare a single value, e.g. max(t) > 1, or use ==")
         try:
             if op == "·":
@@ -1493,14 +1493,14 @@ class Interpreter:
             else:
                 result = T.elementwise(op, a, b)
         except TensorError as err:
-            raise GanitError(err.msg, line, err.hint)
+            raise NunnError(err.msg, line, err.hint)
         if isinstance(result, Tensor):
             self.alloc(result.nbytes, line)
         return result
 
     def need_num(self, v, op, line):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
-            raise GanitError(f"'{op}' needs numbers, but got {type_name(v)}", line)
+            raise NunnError(f"'{op}' needs numbers, but got {type_name(v)}", line)
 
     def binop(self, op, a, b, line):
         if op == "==": return a == b
@@ -1510,14 +1510,14 @@ class Interpreter:
         if isinstance(a, (Image, Audio)) or isinstance(b, (Image, Audio)):
             if op == "+" and isinstance(a, Audio) and isinstance(b, Audio):
                 try: return M.join_audio(a, b)
-                except MediaError as err: raise GanitError(err.msg, line, err.hint)
-            raise GanitError(f"'{op}' does not work on {type_name(a)} and {type_name(b)}", line,
+                except MediaError as err: raise NunnError(err.msg, line, err.hint)
+            raise NunnError(f"'{op}' does not work on {type_name(a)} and {type_name(b)}", line,
                              "audio clips join with +; use mix(a, b) to play them together")
         # vector maths: list (op) list, list (op) number
         if op == "·":
             if isinstance(a, list) and isinstance(b, list):
                 if len(a) != len(b):
-                    raise GanitError(f"vectors must be the same length for · (got {len(a)} and {len(b)})", line)
+                    raise NunnError(f"vectors must be the same length for · (got {len(a)} and {len(b)})", line)
                 total = 0   # element by element, so mixed-up items get a proper message
                 for x, y in zip(a, b):
                     total = self.binop("+", total, self.binop("*", x, y, line), line)
@@ -1525,7 +1525,7 @@ class Interpreter:
             op = "*"
         if isinstance(a, list) or isinstance(b, list):
             if op == "+" and isinstance(a, list) and isinstance(b, list) and len(a) != len(b):
-                raise GanitError(f"cannot add vectors of length {len(a)} and {len(b)}", line)
+                raise NunnError(f"cannot add vectors of length {len(a)} and {len(b)}", line)
             if isinstance(a, list) and isinstance(b, list):
                 return [self.binop(op, x, y, line) for x, y in zip(a, b)]
             if isinstance(a, list): return [self.binop(op, x, b, line) for x in a]
@@ -1535,7 +1535,7 @@ class Interpreter:
         if isinstance(a, Quantity) or isinstance(b, Quantity):
             return self.quantity_op(op, a, b, line)
         if op in ("<", "<=", ">", ">=") and isinstance(a, bool) and not isinstance(b, bool):
-            raise GanitError("comparisons cannot be chained like a < b < c", line,
+            raise NunnError("comparisons cannot be chained like a < b < c", line,
                              "write it as a < b and b < c")
         self.need_num(a, op, line); self.need_num(b, op, line)
         try:
@@ -1552,8 +1552,8 @@ class Interpreter:
             if op == ">": return a > b
             if op == ">=": return a >= b
         except ZeroDivisionError:
-            raise GanitError("division by zero", line, "check the divisor is not 0 before dividing")
-        raise GanitError(f"unknown operator {op}", line)
+            raise NunnError("division by zero", line, "check the divisor is not 0 before dividing")
+        raise NunnError(f"unknown operator {op}", line)
 
 # ============================================================ entry points
 def run_source(src, interp=None, path=None):
@@ -1566,20 +1566,20 @@ def run_source(src, interp=None, path=None):
     lines = src.splitlines()
     try:
         return interp.run(Parser(lex(src)).program())
-    except GanitError as e:
+    except NunnError as e:
         print(e.pretty(lines), file=sys.stderr)
-        return GanitError
+        return NunnError
     except RecursionError:
         print("Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case",
               file=sys.stderr)
-        return GanitError
+        return NunnError
 
 def repl():
-    print("Ganit v0.1  -  type code, or 'exit' to quit")
+    print("Nunn v0.1  -  type code, or 'exit' to quit")
     interp, buf = Interpreter(), ""
     while True:
         try:
-            line = input("... " if buf else "ganit> ")
+            line = input("... " if buf else "nunn> ")
         except EOFError:
             print(); break
         if not buf and line.strip() == "exit":
@@ -1588,7 +1588,7 @@ def repl():
         if buf.count("{") > buf.count("}"):
             continue
         result = run_source(buf, interp)
-        if result is not None and result is not GanitError:
+        if result is not None and result is not NunnError:
             print(show(result))
         buf = ""
 
@@ -1599,11 +1599,11 @@ if __name__ == "__main__":
         try:
             Parser(lex(src)).program()
             print("ok")
-        except GanitError as e:
+        except NunnError as e:
             print(e.pretty(src.splitlines()), file=sys.stderr)
             sys.exit(1)
         sys.exit(0)
     if len(sys.argv) > 1:
         with open(sys.argv[1], encoding="utf-8") as f:
-            sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is GanitError else 0)
+            sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is NunnError else 0)
     repl()

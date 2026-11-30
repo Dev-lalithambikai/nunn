@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Random programs full of constants, branches and loops must print the same
 interpreted, compiled with the optimiser (SSA constant propagation included), compiled
-without it (GANIT_NO_OPT=1) and, with --native, as native code.
+without it (NUNN_NO_OPT=1) and, with --native, as native code.
 
     python3 tests/compare_opt.py [seed] [count] [--native]
 """
@@ -16,7 +16,7 @@ args = [a for a in sys.argv[1:] if not a.startswith("--")]
 rng = random.Random(int(args[0]) if args else 1)
 N = int(args[1]) if len(args) > 1 else 150
 NATIVE = "--native" in sys.argv
-GANITC = "compiler/target/release/ganitc"
+NUNNC = "compiler/target/release/nunnc"
 
 
 def ival(names):
@@ -100,17 +100,17 @@ def gen():
 bad = compared = 0
 for i in range(N):
     t = gen()
-    path = os.path.join(S, "opt.gn")
+    path = os.path.join(S, "opt.nn")
     open(path, "w").write(t)
-    if subprocess.run([GANITC, "check", path], capture_output=True).returncode:
+    if subprocess.run([NUNNC, "check", path], capture_output=True).returncode:
         continue
-    a = subprocess.run(["python3", "interpreter/ganit.py", path], capture_output=True, text=True)
-    b = subprocess.run([GANITC, "run", path], capture_output=True, text=True)
-    c = subprocess.run([GANITC, "run", path], capture_output=True, text=True, env={**os.environ, "GANIT_NO_OPT": "1"})
+    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True)
+    b = subprocess.run([NUNNC, "run", path], capture_output=True, text=True)
+    c = subprocess.run([NUNNC, "run", path], capture_output=True, text=True, env={**os.environ, "NUNN_NO_OPT": "1"})
     outs = [("interp", a), ("optimised", b), ("not optimised", c)]
     if NATIVE:
         exe = os.path.join(S, "optx")
-        bb = subprocess.run([GANITC, "build", path, "-o", exe] + BUILD, capture_output=True, text=True)
+        bb = subprocess.run([NUNNC, "build", path, "-o", exe] + BUILD, capture_output=True, text=True)
         outs.append(("native", bb if bb.returncode else subprocess.run(EXEC + [exe], capture_output=True, text=True)))
     compared += 1
     texts = [o.stdout + o.stderr for _, o in outs]

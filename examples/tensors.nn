@@ -1,4 +1,4 @@
-// tensors.gn - the core data type of AI, with shapes checked on every step
+// tensors.nn - the core data type of AI, with shapes checked on every step
 
 let A: Matrix<f64, 2, 3> = tensor([[1, 2, 3],
                                    [4, 5, 6]])

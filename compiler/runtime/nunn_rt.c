@@ -1,7 +1,7 @@
-/* ganit_rt.c - the runtime library linked into native Ganit programs.
+/* nunn_rt.c - the runtime library linked into native Nunn programs.
  *
- * Printing and errors follow the interpreter exactly (interpreter/ganit.py), so a
- * native program prints what `ganitc run` and the interpreter print. The code
+ * Printing and errors follow the interpreter exactly (interpreter/nunn.py), so a
+ * native program prints what `nunnc run` and the interpreter print. The code
  * generators (compiler/src/x86.rs, arm64.rs, i386.rs, armv7.rs) call these functions; everything else is plain
  * machine code. Whole numbers are 64-bit (long long) on every machine, 32-bit ones
  * included, to match the generated code and capi.rs. Kept in C with no libraries beyond libc and libm, so it builds

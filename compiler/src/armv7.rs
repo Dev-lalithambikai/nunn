@@ -3,9 +3,9 @@
 //!
 //! The plan of i386.rs, made to fit 32-bit ARM:
 //! - every IR register has an 8-byte stack slot below the frame pointer (fp = r11);
-//!   whole numbers are 64-bit (low word first) as on every Ganit machine, so `+` and `-`
+//!   whole numbers are 64-bit (low word first) as on every Nunn machine, so `+` and `-`
 //!   use adds/adcs and subs/sbcs with the overflow flag, and `*`, `%` and whole-number
-//!   `/` call the helpers in runtime/ganit_rt.c that give the same errors;
+//!   `/` call the helpers in runtime/nunn_rt.c that give the same errors;
 //! - decimals use VFP (vfpv3-d16, which every ARMv7 Linux phone and board has), so
 //!   f64 maths rounds exactly as on the other machines;
 //! - calls follow AAPCS-VFP: 4-byte values in r0-r3, 8-byte whole numbers in an even
@@ -16,7 +16,7 @@
 //!
 //! Programs are ARM code (not Thumb); the linker joins them to a Thumb C library.
 
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::ir::*;
 use crate::runtime::Value;
 use crate::x86::{data_section_eabi, fusable, intern, lazy_regs, reachable, unsupported, writes, Origin};
@@ -166,7 +166,7 @@ fn swap_or(op: &str) -> &'static str {
     }
 }
 
-pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError> {
+pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, NunnError> {
     let mut g = Gen { m, out: String::new(), strings: vec![], label: 0, root: root.to_string(), fused: HashSet::new() };
     g.out.push_str("    .syntax unified\n    .arch armv7-a\n    .fpu vfpv3-d16\n    .arm\n");
     // the same build attributes as gcc's armhf code, so the linker accepts the mix
@@ -383,7 +383,7 @@ impl<'a> Gen<'a> {
         self.here(&ok);
     }
 
-    fn function(&mut self, id: usize, f: &Func) -> Result<(), GanitError> {
+    fn function(&mut self, id: usize, f: &Func) -> Result<(), NunnError> {
         let live = reachable(f);
         let lazy = lazy_regs(f, &live);
         let mut scratch = 1;
@@ -556,7 +556,7 @@ impl<'a> Gen<'a> {
 
     /// Copies the given val registers into the scratch array.
     fn scratch_array(&mut self, regs: &[Reg], ctx: &Ctx, f: &Func, lazy: &HashMap<Reg, Origin>)
-                     -> Result<(), GanitError> {
+                     -> Result<(), NunnError> {
         for (i, r) in regs.iter().enumerate() {
             if f.regs[*r] != IrTy::Val || lazy.contains_key(r) {
                 return Err(unsupported(format!("this call in {}()", f.name)));
@@ -623,7 +623,7 @@ impl<'a> Gen<'a> {
 
     /// Returns the condition of a comparison whose flags the next branch uses.
     fn inst(&mut self, inst: &Inst, f: &Func, lazy: &HashMap<Reg, Origin>, ctx: &Ctx)
-            -> Result<Option<&'static str>, GanitError> {
+            -> Result<Option<&'static str>, NunnError> {
         use Inst::*;
         let ty = |r: Reg| f.regs[r];
         let w = |r: Reg| if f.regs[r] == IrTy::F64 { A::F(r) } else { A::W(r) };
@@ -1056,7 +1056,7 @@ impl<'a> Gen<'a> {
     }
 
     fn unbox_lazy(&mut self, d: Reg, s: Reg, o: &Origin, check: &Option<TypeCheck>, line: usize, f: &Func, ctx: &Ctx)
-                  -> Result<(), GanitError> {
+                  -> Result<(), NunnError> {
         match (o, check) {
             (Origin::Native, None) => self.copy64(lo(s), lo(d)),
             (Origin::Boxed(r, _), None) => self.copy64(lo(*r), lo(d)),
@@ -1093,7 +1093,7 @@ impl<'a> Gen<'a> {
         self.emit("vdiv.f64 d0, d0, d1");
     }
 
-    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func, ctx: &Ctx) -> Result<(), GanitError> {
+    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func, ctx: &Ctx) -> Result<(), NunnError> {
         for (i, a) in args.iter().enumerate() {
             if i > 0 {
                 self.call("gn_print_space", &[]);
@@ -1126,7 +1126,7 @@ impl<'a> Gen<'a> {
 
     /// A one-number maths built-in on a machine number, kept in the lazy register's slot.
     fn math(&mut self, d: Reg, name: &str, args: &[Reg], line: usize, lazy: &HashMap<Reg, Origin>, _ctx: &Ctx)
-            -> Result<(), GanitError> {
+            -> Result<(), NunnError> {
         let Some(Origin::Boxed(src, t)) = lazy.get(&args[0]).cloned() else {
             return Err(unsupported(format!("{}() with this value", name)));
         };
@@ -1167,7 +1167,7 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    /// r0:r1 = a / b, the remainder in ctx.tmp (gn_div64 in ganit_rt.c).
+    /// r0:r1 = a / b, the remainder in ctx.tmp (gn_div64 in nunn_rt.c).
     fn int_divide(&mut self, a: Reg, b: Reg, line: usize, ctx: &Ctx) {
         self.call("gn_div64", &[A::W(a), A::W(b), A::Imm64(line as i64), A::Addr(ctx.tmp)]);
     }

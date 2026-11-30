@@ -1,4 +1,4 @@
-//! Images and audio for compiled Ganit programs, following interpreter/media.py
+//! Images and audio for compiled Nunn programs, following interpreter/media.py
 //! exactly: PNG and WAV read and written by our own code (including the zlib
 //! decompressor), the same pixel and sample arithmetic, the same messages.
 //! Images and audio are immutable values: every operation makes a new one.
@@ -389,7 +389,7 @@ fn read_png(data: &[u8]) -> MRes<Image> {
         _ => 0,
     };
     if depth != 8 || c == 0 || interlace != 0 {
-        return merr_h("this PNG uses a format Ganit cannot read yet",
+        return merr_h("this PNG uses a format Nunn cannot read yet",
                       "8-bit gray, RGB or RGBA without interlacing is supported");
     }
     let raw = inflate(&idat).ok_or_else(damaged)?;

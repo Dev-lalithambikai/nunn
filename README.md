@@ -1,22 +1,22 @@
-# Ganit
+# Nunn
 
-**Ganit** (गणित, "mathematics") is an indigenous programming language designed for
+**Nunn** (நுண், "fine, precise"; the root of நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus) is an indigenous programming language designed for
 mathematics, science and AI, and the foundation of **AIOS**, a hardware-adaptive
 operating system that runs efficiently on everything from old phones to future
 quantum machines.
 
-> Status: v0.1, bootstrap stage. "Ganit" is a working name.
+> Status: v0.1, bootstrap stage. "Nunn" is a working name.
 
 ## Repository layout
 
 | Folder | What it holds |
 | --- | --- |
-| `interpreter/` | Ganit v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Ganit compiler) |
-| `examples/` | Ganit programs (`.gn`) |
-| `aios/` | AIOS components: the hardware planner, in Python and in Ganit (`planner.gn`, `aios.gn`), and power modes in Ganit (`power.gn`, `aios-power.gn`) |
+| `interpreter/` | Nunn v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Nunn compiler) |
+| `examples/` | Nunn programs (`.nn`) |
+| `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
-| `compiler/` | `ganitc`, the Rust compiler (Phase 2): parser, type checker, Ganit IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
-| `selfhost/` | The self-hosting compiler, written in Ganit: so far the lexer, the parser and the checker for names and plain-value types (`lexer.gn`, `parser.gn`, `checker.gn`) |
+| `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
+| `selfhost/` | The self-hosting compiler, written in Nunn: so far the lexer, the parser and the checker for names and plain-value types (`lexer.nn`, `parser.nn`, `checker.nn`) |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it
@@ -25,40 +25,40 @@ Needs Python 3.10+. Tensors also need numpy (`pip install numpy`); everything el
 has no dependencies.
 
 ```sh
-python3 interpreter/ganit.py examples/hello.gn   # run a program
-python3 interpreter/ganit.py                     # interactive mode
+python3 interpreter/nunn.py examples/hello.nn   # run a program
+python3 interpreter/nunn.py                     # interactive mode
 python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
-python3 interpreter/ganit.py aios/aios.gn        # the same planner, written in Ganit
-compiler/target/release/ganitc build aios/aios.gn -o aios-plan && ./aios-plan   # ...as a native program
-python3 interpreter/ganit.py aios/aios-power.gn  # what the power mode would set on this machine (as shell commands)
-python3 tests/compare_planner.py                 # Ganit and Python planners agree on 400 machines
+python3 interpreter/nunn.py aios/aios.nn        # the same planner, written in Nunn
+compiler/target/release/nunnc build aios/aios.nn -o aios-plan && ./aios-plan   # ...as a native program
+python3 interpreter/nunn.py aios/aios-power.nn  # what the power mode would set on this machine (as shell commands)
+python3 tests/compare_planner.py                 # Nunn and Python planners agree on 400 machines
 python3 tests/run_tests.py                       # run the test suite
 cd compiler && cargo build --release && cd ..    # build the Rust compiler front end
-compiler/target/release/ganitc check examples/physics.gn   # find mistakes before running
+compiler/target/release/nunnc check examples/physics.nn   # find mistakes before running
 python3 tests/compare_frontends.py               # Rust and Python must agree on every program
 python3 tests/compare_checker.py                 # the checker never raises a false alarm
-compiler/target/release/ganitc ir examples/hello.gn    # the program as Ganit IR (docs/ir.md)
-compiler/target/release/ganitc run examples/hello.gn   # compile to IR and run it
+compiler/target/release/nunnc ir examples/hello.nn    # the program as Nunn IR (docs/ir.md)
+compiler/target/release/nunnc run examples/hello.nn   # compile to IR and run it
 python3 tests/compare_run.py                     # compiled programs print what interpreted ones print
-compiler/target/release/ganitc build tests/cases/native_numbers.gn -o numbers && ./numbers   # x86-64 machine code
+compiler/target/release/nunnc build tests/cases/native_numbers.nn -o numbers && ./numbers   # x86-64 machine code
 python3 tests/compare_native.py                  # native programs print what interpreted ones print
-compiler/target/release/ganitc asm examples/hello.gn --target arm64   # ARM64 assembly (also: riscv64, i686, armv7; docs/ir.md)
+compiler/target/release/nunnc asm examples/hello.nn --target arm64   # ARM64 assembly (also: riscv64, i686, armv7; docs/ir.md)
 python3 tests/compare_tensors.py                 # random tensor programs: compiled = interpreted
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 python3 tests/compare_stores.py                  # random vector-store programs: same results
 python3 tests/compare_closures.py                # random programs with nested functions: same results
 python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
-compiler/target/release/ganitc ir examples/hello.gn --ssa   # the IR in SSA form
+compiler/target/release/nunnc ir examples/hello.nn --ssa   # the IR in SSA form
 python3 tests/compare_opt.py --native            # random constant-and-branch programs: optimised = not = interpreted
-python3 tests/compare_selfhost.py --native       # the Ganit lexer and parser written in Ganit = the Rust ones, on every program
+python3 tests/compare_selfhost.py --native       # the Nunn lexer and parser written in Nunn = the Rust ones, on every program
 python3 tests/compare_chars.py                   # char_kind() and names: same Unicode rules everywhere
-python3 tests/compare_selfhost_check.py --native # the Ganit checker written in Ganit = `ganitc check` on name and type mistakes
+python3 tests/compare_selfhost_check.py --native # the Nunn checker written in Nunn = `nunnc check` on name and type mistakes
 ```
 
-New to Ganit? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every
+New to Nunn? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every
 example is checked by `python3 tests/check_guide.py`.
 
-## A taste of Ganit
+## A taste of Nunn
 
 ```
 fn area(r: f64) -> f64 {

@@ -1,7 +1,7 @@
-# Ganit IR, v0.1
+# Nunn IR, v0.1
 
-Ganit IR is the chip-independent code between the syntax tree and machine code
-(`compiler/src/ir.rs`). `ganitc ir program.gn` prints it; `ganitc run program.gn`
+Nunn IR is the chip-independent code between the syntax tree and machine code
+(`compiler/src/ir.rs`). `nunnc ir program.nn` prints it; `nunnc run program.nn`
 checks the program, lowers it to IR (`lower.rs`) and runs the IR (`vm.rs`).
 
 ## Shape
@@ -63,7 +63,7 @@ fn fib(k: int) -> int {                fn #2 fib(%0: i64) -> i64 {
 ## Optimiser
 
 `compiler/src/opt.rs` runs on every module before it is run or turned into machine
-code (`GANIT_NO_OPT=1` turns it off, to compare): copy coalescing (`%t = op; %v = %t`
+code (`NUNN_NO_OPT=1` turns it off, to compare): copy coalescing (`%t = op; %v = %t`
 becomes `%v = op` when %t has no other use), constant folding inside each block (never
 folding anything that could fail, like an overflow or a division by 0), global constant
 propagation through SSA form (below), branches on known true/false become jumps, and
@@ -78,7 +78,7 @@ SSA form: every `i64`, `f64` and `bool` register is split into versions written 
 once, with a `phi` where paths join (`val` registers keep their numbers: they own runtime
 values). Dominators use Cooper, Harvey and Kennedy's algorithm; phis go on the iterated
 dominance frontier of each variable that is read in some block before being written there
-(semi-pruned SSA); renaming walks the dominator tree. `ganitc ir program.gn --ssa` prints it:
+(semi-pruned SSA); renaming walks the dominator tree. `nunnc ir program.nn --ssa` prints it:
 
 ```
 b1:
@@ -97,7 +97,7 @@ on a known condition reaches only one side. What it learns is written back into 
 ordinary function: operations whose result is the same constant on every path become
 constants, branches that always go one way become jumps, and blocks no path reaches
 are emptied. This sees across blocks and loops (`let debug = false` before a loop
-removes the `if debug` inside it). `GANIT_NO_SSA=1` leaves this step out, to compare;
+removes the `if debug` inside it). `NUNN_NO_SSA=1` leaves this step out, to compare;
 tests/compare_opt.py checks random constant-and-branch programs interpreted, optimised,
 not optimised and native.
 
@@ -161,15 +161,15 @@ not optimised and native.
 
 ## Native code (x86-64), v0.2
 
-`ganitc build program.gn -o program` turns the IR into x86-64 assembly
+`nunnc build program.nn -o program` turns the IR into x86-64 assembly
 (`compiler/src/x86.rs`, System V calling convention: Linux and BSD) and links it with
-the runtime library using the system C compiler (`cc`). `ganitc asm program.gn`
+the runtime library using the system C compiler (`cc`). `nunnc asm program.nn`
 prints the assembly.
 
 - `i64`, `f64` and `bool` registers become plain machine instructions. `val`
-  registers are pointers to run-time values handled by `libganit_rt.a`: the very same
+  registers are pointers to run-time values handled by `libnunn_rt.a`: the very same
   runtime.rs the IR machine uses, behind a C interface (`compiler/src/capi.rs`), built
-  by `cargo build --release` next to `ganitc`. `compiler/runtime/ganit_rt.c` holds
+  by `cargo build --release` next to `nunnc`. `compiler/runtime/nunn_rt.c` holds
   `main`, printing and error reporting, so all output goes through one channel.
 - A `val` slot owns its value: it is dropped when overwritten and when the function
   returns (2 million list and map creations run in 2.4 MB). Values passed to a
@@ -202,17 +202,17 @@ prints the assembly.
 
 ## Other machines
 
-`ganitc build --target <machine>` (or `ganitc asm --target ...`) makes programs for other
+`nunnc build --target <machine>` (or `nunnc asm --target ...`) makes programs for other
 machines from the same IR, with the same runtime library built for that machine
-(`cargo build --release --lib --target <triple>`, or `$GANIT_RT`) and its C compiler
-(`$GANIT_CC`); programs for another machine are linked statically. Every target runs
+(`cargo build --release --lib --target <triple>`, or `$NUNN_RT`) and its C compiler
+(`$NUNN_CC`); programs for another machine are linked statically. Every target runs
 the whole comparison suite in CI (`.github/workflows/native.yml`).
 
 | Target | File | Machines | Notes |
 | --- | --- | --- | --- |
 | `x86-64` | x86.rs | PCs, servers | System V; 5 whole numbers in rbx, r12-r15 |
 | `arm64` | arm64.rs | Raspberry Pi 3+, phones, ARM servers | AAPCS64; up to 10 whole numbers in x19-x28; tested on a real ARM64 machine |
-| `i686` | i386.rs | 32-bit PCs and netbooks (Pentium 4+) | cdecl, SSE2 decimals; whole numbers stay 64-bit (add/adc, sub/sbb; `*`, `%`, `/` call helpers in ganit_rt.c) |
+| `i686` | i386.rs | 32-bit PCs and netbooks (Pentium 4+) | cdecl, SSE2 decimals; whole numbers stay 64-bit (add/adc, sub/sbb; `*`, `%`, `/` call helpers in nunn_rt.c) |
 | `armv7` | armv7.rs | Raspberry Pi 2, older phones and boards | Linux armhf (AAPCS-VFP, vfpv3-d16); 64-bit whole numbers in register pairs (adds/adcs); tested under qemu-arm |
 | `riscv64` | riscv64.rs | RISC-V boards (VisionFive, Milk-V, ...) | RV64GC, lp64d; up to 11 whole numbers in s1-s11; no flags, so a comparison feeding a branch is one compare-and-branch and overflow is checked by comparing results; tested under qemu-riscv64 |
 

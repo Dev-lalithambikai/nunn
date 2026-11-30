@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The Ganit lexer and parser written in Ganit (selfhost/lexer.gn, selfhost/parser.gn)
-must give the same tokens and syntax trees as the Rust ones (`ganitc tokens`,
-`ganitc sexpr`) for every program in the repository, and for broken variants of them
+"""The Nunn lexer and parser written in Nunn (selfhost/lexer.nn, selfhost/parser.nn)
+must give the same tokens and syntax trees as the Rust ones (`nunnc tokens`,
+`nunnc sexpr`) for every program in the repository, and for broken variants of them
 (an unclosed text, a stray character, a missing brace, ...), mistakes included.
 
     python3 tests/compare_selfhost.py [--native] [--interpreter]
 
-By default the Ganit lexer runs compiled (`ganitc run`); --native builds it as a native
+By default the Nunn lexer runs compiled (`nunnc run`); --native builds it as a native
 program, --interpreter runs it in the Python interpreter (slower).
 """
 import ast, os, pathlib, re, subprocess, sys, tempfile
@@ -14,11 +14,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_target import BUILD, EXEC  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GANITC = str(ROOT / "compiler" / "target" / "release" / "ganitc")
+NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
 
 
 def rust_tokens(path):
-    r = subprocess.run([GANITC, "tokens", str(path)], capture_output=True, text=True)
+    r = subprocess.run([NUNNC, "tokens", str(path)], capture_output=True, text=True)
     out = []
     for line in r.stdout.splitlines():
         m = re.match(r"\s*(\d+)([* ]) (\w+)(?:\((.*)\))?$", line)
@@ -37,7 +37,7 @@ def rust_tokens(path):
     return out
 
 
-def ganit_tokens(text):
+def nunn_tokens(text):
     out = []
     for line in text.splitlines():
         m = re.match(r"(\d+)([* ]) (\w+) ?(.*)$", line)
@@ -47,7 +47,7 @@ def ganit_tokens(text):
 
 
 def rust_sexpr(path):
-    r = subprocess.run([GANITC, "sexpr", str(path)], capture_output=True, text=True)
+    r = subprocess.run([NUNNC, "sexpr", str(path)], capture_output=True, text=True)
     if r.returncode:
         return r.stderr.splitlines()[0]
     return r.stdout.rstrip("\n")
@@ -79,13 +79,13 @@ def same(a, b):
 
 
 def main():
-    files = sorted(p for d in ("examples", "tests/cases", "aios", "selfhost") for p in (ROOT / d).glob("*.gn"))
+    files = sorted(p for d in ("examples", "tests/cases", "aios", "selfhost") for p in (ROOT / d).glob("*.nn"))
     tmp = pathlib.Path(tempfile.mkdtemp())
     sources = []
     for f in files:
         src = f.read_text(encoding="utf-8")
         sources.append((f.relative_to(ROOT), src))
-        # broken variants: an unclosed text, characters Ganit does not know
+        # broken variants: an unclosed text, characters Nunn does not know
         sources.append((f"{f.relative_to(ROOT)} (unclosed text)", src + '\nprint("never closed\n'))
         sources.append((f"{f.relative_to(ROOT)} (stray @)", src.replace("=", "@", 1)))
         sources.append((f"{f.relative_to(ROOT)} (stray €)", src.replace("=", "€", 1)))
@@ -104,12 +104,12 @@ def main():
         sources.append((f"{f.relative_to(ROOT)} (bad type)", src.replace(": int", ": integer", 1)))
     paths = []
     for k, (_, src) in enumerate(sources):
-        p = tmp / f"s{k}.gn"
+        p = tmp / f"s{k}.nn"
         p.write_text(src, encoding="utf-8")
         paths.append(p)
     listing = tmp / "files.txt"
     listing.write_text("\n".join(str(p) for p in paths) + "\n", encoding="utf-8")
-    driver = ROOT / "selfhost" / f".compare_driver_{os.getpid()}.gn"
+    driver = ROOT / "selfhost" / f".compare_driver_{os.getpid()}.nn"
     driver.write_text(
         "import lexer as lx\nimport parser as ps\n"
         f"for path in lines(read(\"{listing}\")) {{\n"
@@ -122,17 +122,17 @@ def main():
         "}\n", encoding="utf-8")
     try:
         if "--interpreter" in sys.argv:
-            r = subprocess.run([sys.executable, str(ROOT / "interpreter" / "ganit.py"), str(driver)],
+            r = subprocess.run([sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(driver)],
                                capture_output=True, text=True)
         elif "--native" in sys.argv:
             exe = tmp / "lexer"
-            b = subprocess.run([GANITC, "build", str(driver), "-o", str(exe)] + BUILD, capture_output=True, text=True)
+            b = subprocess.run([NUNNC, "build", str(driver), "-o", str(exe)] + BUILD, capture_output=True, text=True)
             if b.returncode:
                 print(b.stderr)
                 sys.exit(1)
             r = subprocess.run(EXEC + [str(exe)], capture_output=True, text=True)
         else:
-            r = subprocess.run([GANITC, "run", str(driver)], capture_output=True, text=True)
+            r = subprocess.run([NUNNC, "run", str(driver)], capture_output=True, text=True)
     finally:
         driver.unlink()
     if r.returncode:
@@ -150,23 +150,23 @@ def main():
             if pbad <= 3:
                 for k, (x, y) in enumerate(zip(tree.splitlines(), want.splitlines())):
                     if x != y:
-                        print(f"PARSE DIFFERS: {name}, statement {k}:\n  Ganit parser: {x}\n  Rust parser:  {y}")
+                        print(f"PARSE DIFFERS: {name}, statement {k}:\n  Nunn parser: {x}\n  Rust parser:  {y}")
                         break
                 else:
-                    print(f"PARSE DIFFERS: {name}: {len(tree.splitlines())} statements from Ganit, {len(want.splitlines())} from Rust")
-        mine, theirs = ganit_tokens(body), rust_tokens(p)
+                    print(f"PARSE DIFFERS: {name}: {len(tree.splitlines())} statements from Nunn, {len(want.splitlines())} from Rust")
+        mine, theirs = nunn_tokens(body), rust_tokens(p)
         if not same(mine, theirs):
             bad += 1
             if bad <= 3:
                 for k, (x, y) in enumerate(zip(mine, theirs)):
                     if x != y:
-                        print(f"DIFFERENT: {name}, token {k}: Ganit lexer {x}, Rust lexer {y}")
+                        print(f"DIFFERENT: {name}, token {k}: Nunn lexer {x}, Rust lexer {y}")
                         break
                 else:
-                    print(f"DIFFERENT: {name}: {len(mine)} tokens from the Ganit lexer, {len(theirs)} from Rust")
-    ntok = sum(len(ganit_tokens(c.partition("\n")[2].partition("#PARSE\n")[0])) for c in chunks)
-    print(f"{len(sources)} programs ({ntok} tokens) lexed by the Ganit lexer written in Ganit: {bad} differ from the Rust lexer")
-    print(f"{len(sources)} programs parsed by the Ganit parser written in Ganit: {pbad} differ from the Rust parser")
+                    print(f"DIFFERENT: {name}: {len(mine)} tokens from the Nunn lexer, {len(theirs)} from Rust")
+    ntok = sum(len(nunn_tokens(c.partition("\n")[2].partition("#PARSE\n")[0])) for c in chunks)
+    print(f"{len(sources)} programs ({ntok} tokens) lexed by the Nunn lexer written in Nunn: {bad} differ from the Rust lexer")
+    print(f"{len(sources)} programs parsed by the Nunn parser written in Nunn: {pbad} differ from the Rust parser")
     sys.exit(1 if bad or pbad else 0)
 
 

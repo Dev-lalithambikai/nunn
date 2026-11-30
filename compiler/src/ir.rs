@@ -1,4 +1,4 @@
-//! Ganit IR: the chip-independent intermediate code between the syntax tree and
+//! Nunn IR: the chip-independent intermediate code between the syntax tree and
 //! machine code.
 //!
 //! A program is a list of functions (function 0 runs the top level). A function is
@@ -11,7 +11,7 @@
 //! `val` instructions become runtime calls.
 //!
 //! Registers may be written more than once (a variable is a register); the optimiser
-//! builds SSA form from this for its analyses (ssa.rs, `ganitc ir --ssa`).
+//! builds SSA form from this for its analyses (ssa.rs, `nunnc ir --ssa`).
 
 use crate::runtime::Value;
 use std::fmt;

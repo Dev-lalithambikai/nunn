@@ -1,4 +1,4 @@
-//! libganit_rt: the runtime library native Ganit programs link with. It is the same
+//! libnunn_rt: the runtime library native Nunn programs link with. It is the same
 //! runtime the IR machine uses (runtime.rs), behind a C interface (capi.rs).
 #![allow(dead_code)]
 

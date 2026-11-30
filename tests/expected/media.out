@@ -1,8 +1,8 @@
 lines: 3 | words: 29
-first tokens: ["ganit", "is", "a", "programming", "language", "for", "mathematics", "science", "and", "ai"]
+first tokens: ["nunn", "is", "a", "programming", "language", "for", "mathematics", "science", "and", "ai"]
 pieces of 8 words: 4
 upper: NAMASTE | find 'phones': true
-Ganit + AIOS
+Nunn + AIOS
 image 64×48 RGB | 64 × 48
 read back the same? true
 thumbnail: image 16×12 gray | size 256 B

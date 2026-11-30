@@ -8,7 +8,7 @@ pub fn is_word_char(c: char) -> bool {
 
 /// The kind of one character, for the char_kind() built-in and the lexer's names:
 /// "space", "mark" (Unicode M*), "number" (N*), "letter" (alphabetic, not a mark or
-/// number: Unicode L*) or "other". Same answers as interpreter/ganit.py's char_kind.
+/// number: Unicode L*) or "other". Same answers as interpreter/nunn.py's char_kind.
 pub fn char_kind(c: char) -> &'static str {
     let u = c as u32;
     if c.is_whitespace() || matches!(u, 0x1C..=0x1F) {

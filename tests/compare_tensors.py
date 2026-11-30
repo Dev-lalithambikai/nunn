@@ -2,7 +2,7 @@
 """Random tensor programs must print the same interpreted and compiled.
 
 Makes programs mixing every tensor number type, operator and built-in, runs them
-through the interpreter and ganitc run (or a native build with --native) and
+through the interpreter and nunnc run (or a native build with --native) and
 compares the output exactly. Programs the checker stops are left to compare_checker.
 
     python3 tests/compare_tensors.py [seed] [count] [--native]
@@ -78,17 +78,17 @@ bad = 0
 compared = 0
 for i in range(N):
     t = gen()
-    path = os.path.join(S, "ft.gn")
+    path = os.path.join(S, "ft.nn")
     open(path, "w").write(t)
-    a = subprocess.run(["python3", "interpreter/ganit.py", path], capture_output=True, text=True)
-    if subprocess.run(["compiler/target/release/ganitc", "check", path], capture_output=True).returncode:
+    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True)
+    if subprocess.run(["compiler/target/release/nunnc", "check", path], capture_output=True).returncode:
         continue   # stopped before running: compare_checker's business
     if NATIVE:
-        bb = subprocess.run(["compiler/target/release/ganitc", "build", path, "-o", os.path.join(S, "ftx")] + BUILD,
+        bb = subprocess.run(["compiler/target/release/nunnc", "build", path, "-o", os.path.join(S, "ftx")] + BUILD,
                             capture_output=True, text=True)
         b = bb if bb.returncode else subprocess.run(EXEC + [os.path.join(S, "ftx")], capture_output=True, text=True)
     else:
-        b = subprocess.run(["compiler/target/release/ganitc", "run", path], capture_output=True, text=True)
+        b = subprocess.run(["compiler/target/release/nunnc", "run", path], capture_output=True, text=True)
     compared += 1
     if "cannot build" in b.stderr:
         print("SKIP", b.stderr.splitlines()[0])

@@ -1,5 +1,5 @@
 """
-Units and dimensions for Ganit.
+Units and dimensions for Nunn.
 
 Every quantity is stored in SI base units plus a dimension vector, so
 `5 km + 300 m` works, `5 kg + 3 m` is an error, and `9.8 m/s² * 70 kg`

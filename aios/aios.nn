@@ -1,7 +1,7 @@
-// aios/aios.gn - probe this machine and print the plan for running a local LLM.
+// aios/aios.nn - probe this machine and print the plan for running a local LLM.
 //
-//     python3 interpreter/ganit.py aios/aios.gn
-//     compiler/target/release/ganitc build aios/aios.gn -o aios-plan && ./aios-plan
+//     python3 interpreter/nunn.py aios/aios.nn
+//     compiler/target/release/nunnc build aios/aios.nn -o aios-plan && ./aios-plan
 import planner as p
 
 let hw = p.probe()

@@ -5,5 +5,5 @@ models/
 .DS_Store
 examples/out/
 compiler/target/
-tmp*.gn
+tmp*.nn
 tests/cases/out/

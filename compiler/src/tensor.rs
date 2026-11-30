@@ -1,4 +1,4 @@
-//! Tensors for compiled Ganit programs: n-dimensional arrays of numbers with
+//! Tensors for compiled Nunn programs: n-dimensional arrays of numbers with
 //! numpy's number types and rules. The interpreter (interpreter/tensors.py) uses
 //! numpy; this follows it exactly (same results, same printing, same messages):
 //! type promotion, f32 and f16 arithmetic, wrapping whole numbers, pairwise
@@ -290,7 +290,7 @@ impl Tensor {
     }
 }
 
-/// numpy result -> Ganit value: 0-d arrays become plain numbers.
+/// numpy result -> Nunn value: 0-d arrays become plain numbers.
 pub fn wrap(t: Tensor) -> Value {
     if t.shape.is_empty() {
         return t.get(0).value();

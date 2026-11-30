@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""Holds the Rust type checker (ganitc check) to its promise: it only reports an
+"""Holds the Rust type checker (nunnc check) to its promise: it only reports an
 error when the program would really fail there, and with exactly the
 interpreter's message.
 
 For every program in the repository, plus thousands of variants with realistic
 mistakes (a wrong unit, a number replaced by text, a wrong declared type, let
 instead of var, a misspelt name), it runs the program with the interpreter and
-checks it with ganitc:
+checks it with nunnc:
 
-  - ganitc says ok                          -> fine (an error it does not catch yet)
-  - ganitc reports the interpreter's error  -> caught before running
-  - both fail, on different lines           -> ganitc found another real mistake that the
+  - nunnc says ok                          -> fine (an error it does not catch yet)
+  - nunnc reports the interpreter's error  -> caught before running
+  - both fail, on different lines           -> nunnc found another real mistake that the
                                                run never reached (a function body checked
                                                before it is called, or a later line)
   - anything else                           -> a false alarm: the test fails
 
-    python3 tests/compare_checker.py          # build ganitc first: cargo build --release
+    python3 tests/compare_checker.py          # build nunnc first: cargo build --release
 """
 import contextlib, io, os, pathlib, random, re, signal, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 sys.path.insert(0, str(ROOT / "interpreter"))
-import ganit  # noqa: E402
+import nunn  # noqa: E402
 sys.setrecursionlimit(4000)
 
 class Timeout(Exception):
@@ -38,7 +38,7 @@ def interpret_full(src, path):
     signal.alarm(5)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            ganit.run_source(src, path=str(path))
+            nunn.run_source(src, path=str(path))
     except Timeout:
         return out.getvalue(), "timeout\n"
     except Exception as e:
@@ -54,17 +54,17 @@ def interpret(src, path):
     signal.alarm(5)
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            result = ganit.run_source(src, path=str(path))
+            result = nunn.run_source(src, path=str(path))
     except Timeout:
         return "timeout"
-    except Exception as e:          # a crash inside the interpreter: not a Ganit error
+    except Exception as e:          # a crash inside the interpreter: not a Nunn error
         return f"crash: {type(e).__name__}"
     finally:
         signal.alarm(0)
-    return err.getvalue().strip() if result is ganit.GanitError else None
+    return err.getvalue().strip() if result is nunn.NunnError else None
 
 def check(path):
-    r = subprocess.run([str(GANITC), "check", str(path)], capture_output=True, text=True, timeout=30)
+    r = subprocess.run([str(NUNNC), "check", str(path)], capture_output=True, text=True, timeout=30)
     return None if r.returncode == 0 else r.stderr.strip()
 
 UNITS_BY_KIND = [["m", "km", "cm"], ["kg", "g"], ["s", "ms", "min", "h"], ["N"], ["J", "kWh"], ["W"],
@@ -91,7 +91,7 @@ def variants(src, rng):
         out.append(src[:m.start()] + "let" + src[m.end():])
     # a name misspelt: drop its last letter
     for m in re.finditer(r"\b[a-z_][a-z_0-9]{3,}\b", src):
-        if m.group() in ganit.KEYWORDS:
+        if m.group() in nunn.KEYWORDS:
             continue
         out.append(src[:m.end() - 1] + src[m.end():])
     # an operator changed
@@ -101,10 +101,10 @@ def variants(src, rng):
     return out[:60]
 
 def main():
-    if not GANITC.exists():
+    if not NUNNC.exists():
         sys.exit("build the compiler first: cd compiler && cargo build --release")
     quick = "--quick" in sys.argv
-    files = sorted(ROOT.glob("examples/*.gn")) + sorted(ROOT.glob("tests/cases/*.gn")) + sorted(ROOT.glob("aios/*_test.gn")) + sorted(ROOT.glob("selfhost/*_test.gn"))
+    files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
     rng = random.Random(7)
     total = caught = elsewhere = alarms = 0
     for f in files:
@@ -112,7 +112,7 @@ def main():
         texts = [src] + ([] if quick else variants(src, rng))
         for k, text in enumerate(texts):
             # variants sit next to the original, so imports and data files still resolve
-            fd, name = tempfile.mkstemp(suffix=".gn", dir=f.parent)
+            fd, name = tempfile.mkstemp(suffix=".nn", dir=f.parent)
             probe = pathlib.Path(name)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -138,7 +138,7 @@ def main():
                 continue
             if alarms <= 8:
                 print(f"FALSE ALARM: {f.relative_to(ROOT)} variant {k}\n--- program ---\n{text}\n"
-                      f"--- interpreter ---\n{ran}\n--- ganitc check ---\n{checked}\n")
+                      f"--- interpreter ---\n{ran}\n--- nunnc check ---\n{checked}\n")
     print(f"{total} programs: {caught} errors caught before running (same message), "
           f"{elsewhere} with another mistake found first, {alarms} false alarms")
     sys.exit(1 if alarms else 0)

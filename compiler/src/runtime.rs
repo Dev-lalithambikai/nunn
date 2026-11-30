@@ -1,9 +1,9 @@
 //! The runtime library: values whose type is only known while the program runs,
-//! and the operations on them. It follows interpreter/ganit.py exactly (same
+//! and the operations on them. It follows interpreter/nunn.py exactly (same
 //! results, same printing, same error messages), so compiled programs behave like
 //! interpreted ones. The IR machine (vm.rs) uses it today; native code will call it.
 
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::types::{ddiv, describe, dmul, dpow, Dims, ZERO};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -55,10 +55,10 @@ pub struct RecVal {
     pub fields: RefCell<Vec<(Rc<str>, Value)>>,
 }
 
-pub type RtResult<T> = Result<T, GanitError>;
+pub type RtResult<T> = Result<T, NunnError>;
 
-pub fn err(msg: impl Into<String>, line: usize) -> GanitError {
-    GanitError::new(msg, line)
+pub fn err(msg: impl Into<String>, line: usize) -> NunnError {
+    NunnError::new(msg, line)
 }
 
 impl Value {
@@ -274,7 +274,7 @@ pub fn check_key(k: &Value, line: usize) -> RtResult<()> {
     }
 }
 
-fn missing_key(m: &[(Value, Value)], k: &Value, line: usize) -> GanitError {
+fn missing_key(m: &[(Value, Value)], k: &Value, line: usize) -> NunnError {
     let texts: Vec<String> = m.iter().map(|(x, _)| key_text(x)).collect();
     let refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
     let hint = match crate::similar::closest(&key_text(k), &refs, 0.6) {
@@ -393,11 +393,11 @@ fn need_num(v: &Value, op: &str, line: usize) -> RtResult<()> {
     }
 }
 
-fn zero_div(line: usize) -> GanitError {
+fn zero_div(line: usize) -> NunnError {
     err("division by zero", line).hint("check the divisor is not 0 before dividing")
 }
 
-fn too_big(line: usize) -> GanitError {
+fn too_big(line: usize) -> NunnError {
     err("this whole number is too big for 64 bits", line)
         .hint("compiled programs use 64-bit whole numbers; use a decimal (1.0) for larger values")
 }
@@ -548,7 +548,7 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
     }
 }
 
-fn unit_error(msg: String, line: usize) -> GanitError {
+fn unit_error(msg: String, line: usize) -> NunnError {
     err(msg, line).hint("both sides must measure the same kind of thing")
 }
 
@@ -656,8 +656,8 @@ pub fn truthy(v: &Value, line: usize) -> RtResult<bool> {
     }
 }
 
-/// A tensor mistake as a Ganit error.
-pub fn terr(e: crate::tensor::TErr, line: usize) -> GanitError {
+/// A tensor mistake as a Nunn error.
+pub fn terr(e: crate::tensor::TErr, line: usize) -> NunnError {
     let g = err(e.0, line);
     match e.1 {
         Some(h) => g.hint(h),
@@ -1419,12 +1419,12 @@ fn py_type(v: &Value) -> &'static str {
 }
 
 /// math.sqrt("x") and friends.
-fn not_real(name: &str, v: &Value, line: usize) -> GanitError {
+fn not_real(name: &str, v: &Value, line: usize) -> NunnError {
     err(format!("{}() could not use those values (must be real number, not {})", name, py_type(v)), line)
 }
 
 /// A built-in's unit mistakes are reported as "name(): message".
-fn prefixed(name: &str, e: GanitError) -> GanitError {
+fn prefixed(name: &str, e: NunnError) -> NunnError {
     let mut e = e;
     e.msg = format!("{}(): {}", name, e.msg);
     e

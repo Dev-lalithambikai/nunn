@@ -1,4 +1,4 @@
-// lib/geometry.gn - a module: everything not starting with _ is visible to importers
+// lib/geometry.nn - a module: everything not starting with _ is visible to importers
 
 record Point {
     x: f64

@@ -3,8 +3,8 @@
 //! Whole numbers, decimals and true/false (`i64`, `f64`, `bool` registers) become
 //! plain machine instructions. Values whose type is only known while running (`val`
 //! registers: text, lists, maps, records, quantities) are pointers handled by the
-//! runtime library (libganit_rt, the same runtime.rs the IR machine uses, through
-//! capi.rs). Printing and errors go through runtime/ganit_rt.c, so a native program
+//! runtime library (libnunn_rt, the same runtime.rs the IR machine uses, through
+//! capi.rs). Printing and errors go through runtime/nunn_rt.c, so a native program
 //! prints exactly what the interpreter prints.
 //!
 //! Every virtual register lives in a stack slot; each instruction loads its operands
@@ -14,7 +14,7 @@
 //! Values that are only printed or passed to a maths built-in are never boxed
 //! ("lazy"): `print("x =", x)` with an i64 x prints straight from the register.
 
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::ir::*;
 use crate::runtime::Value;
 use std::collections::{HashMap, HashSet};
@@ -51,9 +51,9 @@ struct Ctx {
     dims: usize,
 }
 
-pub(crate) fn unsupported(what: String) -> GanitError {
-    GanitError::new(format!("the native code generator cannot build {} yet", what), 0)
-        .hint("run the program with: ganitc run")
+pub(crate) fn unsupported(what: String) -> NunnError {
+    NunnError::new(format!("the native code generator cannot build {} yet", what), 0)
+        .hint("run the program with: nunnc run")
 }
 
 const INT_ARGS: [&str; 6] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"];
@@ -73,7 +73,7 @@ fn slot(r: Reg) -> String {
     format!("-{}(%rbp)", (r + 1) * 8)
 }
 
-/// Callee-saved registers, which calls (to the runtime or to Ganit functions) keep.
+/// Callee-saved registers, which calls (to the runtime or to Nunn functions) keep.
 const SAVED: [&str; 5] = ["%rbx", "%r12", "%r13", "%r14", "%r15"];
 
 /// Whole-number constants that need no register: every use reads them with an
@@ -196,7 +196,7 @@ pub(crate) fn allocate(f: &Func, live: &[bool], skip: &HashSet<Reg>, saved: &[&s
     ranked.into_iter().take(saved.len()).enumerate().map(|(i, (r, _))| (r, saved[i].to_string())).collect()
 }
 
-pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, GanitError> {
+pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, NunnError> {
     let mut g = Gen { m, out: String::new(), strings: vec![], label: 0, root: root.to_string() };
     g.out.push_str("    .text\n");
     for (i, f) in m.funcs.iter().enumerate() {
@@ -550,7 +550,7 @@ impl<'a> Gen<'a> {
         self.here(&ok);
     }
 
-    fn function(&mut self, id: usize, f: &Func) -> Result<(), GanitError> {
+    fn function(&mut self, id: usize, f: &Func) -> Result<(), NunnError> {
         let live = reachable(f);
         let lazy = lazy_regs(f, &live);
         // scratch room for argument arrays
@@ -718,7 +718,7 @@ impl<'a> Gen<'a> {
 
     /// Puts the given val registers into the scratch array; rsi = its address.
     fn scratch_array(&mut self, regs: &[Reg], ctx: &Ctx, f: &Func, lazy: &HashMap<Reg, Origin>)
-                     -> Result<(), GanitError> {
+                     -> Result<(), NunnError> {
         for (i, r) in regs.iter().enumerate() {
             if f.regs[*r] != IrTy::Val || lazy.contains_key(r) {
                 return Err(unsupported(format!("this call in {}()", f.name)));
@@ -748,7 +748,7 @@ impl<'a> Gen<'a> {
         c.as_ref().map(|c| c.place.clone()).unwrap_or_default()
     }
 
-    fn inst(&mut self, inst: &Inst, f: &Func, lazy: &HashMap<Reg, Origin>, ctx: &Ctx) -> Result<(), GanitError> {
+    fn inst(&mut self, inst: &Inst, f: &Func, lazy: &HashMap<Reg, Origin>, ctx: &Ctx) -> Result<(), NunnError> {
         use Inst::*;
         let ty = |r: Reg| f.regs[r];
         if let Some(d) = writes(inst).first() {
@@ -1304,7 +1304,7 @@ impl<'a> Gen<'a> {
 
     /// gn_b<id>(args, line): calls function `id` with boxed arguments (already checked
     /// by gn_v_callval against its parameter types) and gives back a boxed result.
-    fn boxed_entry(&mut self, id: usize, f: &Func) -> Result<(), GanitError> {
+    fn boxed_entry(&mut self, id: usize, f: &Func) -> Result<(), NunnError> {
         let n = f.params.len();
         let (ni, nf) = f.params.iter().fold((0, 0), |(i, x), p| if f.regs[*p] == IrTy::F64 { (i, x + 1) } else { (i + 1, x) });
         if ni > 6 || nf > 8 {
@@ -1396,7 +1396,7 @@ impl<'a> Gen<'a> {
     }
 
     fn unbox_lazy(&mut self, d: Reg, s: Reg, o: &Origin, check: &Option<TypeCheck>, line: usize, f: &Func)
-                  -> Result<(), GanitError> {
+                  -> Result<(), NunnError> {
         match (o, check) {
             (Origin::Native, None) => {
                 // the maths built-in left a machine number in its own slot
@@ -1427,7 +1427,7 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func) -> Result<(), GanitError> {
+    fn print(&mut self, args: &[Reg], lazy: &HashMap<Reg, Origin>, f: &Func) -> Result<(), NunnError> {
         for (i, a) in args.iter().enumerate() {
             if i > 0 {
                 self.emit("call gn_print_space");
@@ -1479,7 +1479,7 @@ impl<'a> Gen<'a> {
     /// A one-number maths built-in on a machine number; the result stays a machine
     /// number in the lazy register's slot.
     fn math(&mut self, d: Reg, name: &str, args: &[Reg], line: usize, lazy: &HashMap<Reg, Origin>)
-            -> Result<(), GanitError> {
+            -> Result<(), NunnError> {
         let Some(Origin::Boxed(src, t)) = lazy.get(&args[0]).cloned() else {
             return Err(unsupported(format!("{}() with this value", name)));
         };

@@ -62,17 +62,17 @@ def gen():
 bad = compared = 0
 for i in range(N):
     t = gen()
-    path = os.path.join(S, "st.gn")
+    path = os.path.join(S, "st.nn")
     open(path, "w").write(t)
-    a = subprocess.run(["python3", "interpreter/ganit.py", path], capture_output=True, text=True)
-    if subprocess.run(["compiler/target/release/ganitc", "check", path], capture_output=True).returncode:
+    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True)
+    if subprocess.run(["compiler/target/release/nunnc", "check", path], capture_output=True).returncode:
         continue
     if NATIVE:
-        bb = subprocess.run(["compiler/target/release/ganitc", "build", path, "-o", os.path.join(S, "stx")] + BUILD,
+        bb = subprocess.run(["compiler/target/release/nunnc", "build", path, "-o", os.path.join(S, "stx")] + BUILD,
                             capture_output=True, text=True)
         b = bb if bb.returncode else subprocess.run(EXEC + [os.path.join(S, "stx")], capture_output=True, text=True)
     else:
-        b = subprocess.run(["compiler/target/release/ganitc", "run", path], capture_output=True, text=True)
+        b = subprocess.run(["compiler/target/release/nunnc", "run", path], capture_output=True, text=True)
     compared += 1
     if a.stdout + a.stderr != b.stdout + b.stderr:
         bad += 1

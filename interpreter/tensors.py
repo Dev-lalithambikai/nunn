@@ -1,5 +1,5 @@
 """
-Tensors for Ganit: n-dimensional arrays of numbers with shapes checked on
+Tensors for Nunn: n-dimensional arrays of numbers with shapes checked on
 every operation, storage types from f64 down to 4-bit, and the operations
 AI models are built from.
 
@@ -12,7 +12,7 @@ import math
 try:
     import numpy as np
     np.seterr(all="ignore")  # overflow in a tensor wraps or gives inf, as in compiled code
-except ImportError:  # tensors are optional; the rest of Ganit runs without numpy
+except ImportError:  # tensors are optional; the rest of Nunn runs without numpy
     np = None
 
 DTYPES = {"f64": "float64", "f32": "float32", "f16": "float16",
@@ -67,7 +67,7 @@ class Tensor:
         return Tensor(self.a.copy(), self.bits, self.scale)
 
 def wrap(x):
-    """numpy result -> Ganit value: 0-d arrays become plain numbers."""
+    """numpy result -> Nunn value: 0-d arrays become plain numbers."""
     if isinstance(x, np.ndarray) and x.ndim > 0:
         return Tensor(x)
     v = x.item() if hasattr(x, "item") else x
@@ -124,7 +124,7 @@ def make(kind, args, rng):
 def _libm(fn, A, dtype):
     """fn on every value, worked out in f64 by the C maths library and rounded to
     dtype. numpy's own fast versions of exp, log and power give different last
-    digits on different CPUs; Ganit gives the same answer on every machine."""
+    digits on different CPUs; Nunn gives the same answer on every machine."""
     def safe(x):
         try:
             return fn(x)

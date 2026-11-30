@@ -3,9 +3,9 @@
 Python (unicodedata) and in compiled code (Rust's tables plus compiler/src/wordchars.rs).
 
 Every character Python's Unicode tables know (except surrogates, private use and line
-ends) is written to a file; a Ganit program reads it and prints char_kind() of each one,
-interpreted, compiled (`ganitc run`) and native. Then every letter, number and mark is
-tried as a name in both front ends (`ganitc tokens` and the interpreter's lexer).
+ends) is written to a file; a Nunn program reads it and prints char_kind() of each one,
+interpreted, compiled (`nunnc run`) and native. Then every letter, number and mark is
+tried as a name in both front ends (`nunnc tokens` and the interpreter's lexer).
 
     python3 tests/compare_chars.py
 
@@ -17,9 +17,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_target import BUILD, EXEC  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GANITC = str(ROOT / "compiler" / "target" / "release" / "ganitc")
+NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
 sys.path.insert(0, str(ROOT / "interpreter"))
-import ganit  # noqa: E402
+import nunn  # noqa: E402
 
 PROGRAM = """let chars = read("chars.txt")
 var out = []
@@ -33,7 +33,7 @@ print(join(out, ","))
 
 
 def rust_name(tok):
-    """The name in `ganitc tokens` output, Id("..."), read from Rust's Debug form."""
+    """The name in `nunnc tokens` output, Id("..."), read from Rust's Debug form."""
     if not (tok.startswith('Id("') and tok.endswith('")')):
         return None
     raw = re.sub(r"\\u\{([0-9a-f]+)\}", lambda k: "\\U%08x" % int(k.group(1), 16), tok[3:-1])
@@ -51,17 +51,17 @@ def characters():
 
 def main():
     chars = list(characters())
-    want = [ganit.char_kind(c) for c in chars]
+    want = [nunn.char_kind(c) for c in chars]
     fails = 0
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "chars.txt").write_text("".join(chars), encoding="utf-8")
-        prog = d / "kinds.gn"
+        prog = d / "kinds.nn"
         prog.write_text(PROGRAM, encoding="utf-8")
-        runs = {"interpreted": [sys.executable, str(ROOT / "interpreter" / "ganit.py"), str(prog)],
-                "compiled": [GANITC, "run", str(prog)]}
+        runs = {"interpreted": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
+                "compiled": [NUNNC, "run", str(prog)]}
         exe = d / "kinds"
-        b = subprocess.run([GANITC, "build", str(prog), "-o", str(exe)] + BUILD, capture_output=True, text=True)
+        b = subprocess.run([NUNNC, "build", str(prog), "-o", str(exe)] + BUILD, capture_output=True, text=True)
         if b.returncode:
             print("native build failed:", b.stderr)
             fails += 1
@@ -86,14 +86,14 @@ def main():
         tries = ["x" + c for c, k in zip(chars, want) if k in ("letter", "number", "mark") and c not in "²³"]
         tries += [c for c, k in zip(chars, want) if k == "letter"]
         src = "".join(t + "\n" for t in tries)
-        f = d / "names.gn"
+        f = d / "names.nn"
         f.write_text(src, encoding="utf-8")
-        r = subprocess.run([GANITC, "tokens", str(f)], capture_output=True, text=True, encoding="utf-8")
+        r = subprocess.run([NUNNC, "tokens", str(f)], capture_output=True, text=True, encoding="utf-8")
         rust = [ln.split(None, 1)[1] for ln in r.stdout.splitlines()][:-1]
         rust = [rust_name(x) for x in rust]
         try:
-            py = [(t.kind, t.val) for t in ganit.lex(src)][:-1]
-        except ganit.GanitError as e:
+            py = [(t.kind, t.val) for t in nunn.lex(src)][:-1]
+        except nunn.NunnError as e:
             py = []
             print("interpreter lexer:", e.args[0] if e.args else e)
         bad_r = sum(1 for g, w in zip(rust, tries) if g != w) + abs(len(rust) - len(tries))

@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 """Every example in docs/guide.md must print exactly what the guide says, in the
-interpreter and compiled (ganitc run, when the compiler is built).
+interpreter and compiled (nunnc run, when the compiler is built).
 
     python3 tests/check_guide.py [--show]     # --show prints what each example printed
 """
 import pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-GANITC = ROOT / "compiler" / "target" / "release" / "ganitc"
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 
 def main():
     text = (ROOT / "docs" / "guide.md").read_text(encoding="utf-8")
-    pairs = re.findall(r"```ganit\n(.*?)```\s*```output\n(.*?)```", text, re.S)
+    pairs = re.findall(r"```nunn\n(.*?)```\s*```output\n(.*?)```", text, re.S)
     show = "--show" in sys.argv
     failed = 0
     with tempfile.TemporaryDirectory() as d:
-        prog = pathlib.Path(d) / "example.gn"
+        prog = pathlib.Path(d) / "example.nn"
         for n, (code, expected) in enumerate(pairs, 1):
             prog.write_text(code, encoding="utf-8")
-            runs = [("interpreter", [sys.executable, str(ROOT / "interpreter" / "ganit.py"), str(prog)])]
-            if GANITC.exists():
-                runs.append(("compiled", [str(GANITC), "run", str(prog)]))
+            runs = [("interpreter", [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)])]
+            if NUNNC.exists():
+                runs.append(("compiled", [str(NUNNC), "run", str(prog)]))
             for who, cmd in runs:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
                 got = r.stdout + r.stderr

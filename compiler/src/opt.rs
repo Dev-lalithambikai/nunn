@@ -1,4 +1,4 @@
-//! The Ganit IR optimiser: small, safe rewrites that never change what a program
+//! The Nunn IR optimiser: small, safe rewrites that never change what a program
 //! prints or which mistake it reports.
 //!
 //! 1. Copy coalescing: `%t = op ...; %v = %t` with %t used nowhere else becomes
@@ -26,8 +26,8 @@ pub fn optimise(m: &mut Module) {
 }
 
 pub fn optimise_func(f: &mut Func) {
-    // GANIT_NO_SSA=1 leaves out step 3, to compare
-    let ssa = std::env::var("GANIT_NO_SSA").is_err();
+    // NUNN_NO_SSA=1 leaves out step 3, to compare
+    let ssa = std::env::var("NUNN_NO_SSA").is_err();
     for _ in 0..4 {
         let mut changed = coalesce(f);
         changed |= fold(f);

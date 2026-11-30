@@ -3,10 +3,10 @@
 //! A run-time value is passed as a pointer to a boxed `Value` (`V`). Every pointer a
 //! function returns is owned by the caller, who gives it back with `gn_v_drop`;
 //! arguments are only borrowed. All printing goes through the C side
-//! (runtime/ganit_rt.c), so output stays in order; mistakes are reported with the
+//! (runtime/nunn_rt.c), so output stays in order; mistakes are reported with the
 //! C side's `gn_fail`, exactly as the interpreter prints them.
 
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::runtime::{self, Value};
 use std::ffi::{c_char, CStr, CString};
 
@@ -32,13 +32,13 @@ unsafe fn text<'a>(s: *const c_char) -> &'a str {
     CStr::from_ptr(s).to_str().unwrap_or("")
 }
 
-fn fail(e: GanitError) -> ! {
+fn fail(e: NunnError) -> ! {
     let msg = CString::new(e.msg.replace('\0', " ")).unwrap();
     let hint = CString::new(e.hint.unwrap_or_default().replace('\0', " ")).unwrap();
     unsafe { gn_fail(e.line as i64, msg.as_ptr(), hint.as_ptr()) }
 }
 
-fn ok<T>(r: Result<T, GanitError>) -> T {
+fn ok<T>(r: Result<T, NunnError>) -> T {
     match r {
         Ok(v) => v,
         Err(e) => fail(e),
@@ -202,7 +202,7 @@ pub unsafe extern "C" fn gn_v_setindex(o: V, i: V, v: V, typ: *const c_char, pla
 pub unsafe extern "C" fn gn_v_push(l: V, v: V, typ: *const c_char, place: *const c_char, line: i64) {
     let (list, value, line) = (get(l), get(v).clone(), line as usize);
     let Value::List(items) = list else {
-        fail(GanitError::new(format!("push() needs a list, not a {}", list.type_name()), line));
+        fail(NunnError::new(format!("push() needs a list, not a {}", list.type_name()), line));
     };
     if !typ.is_null() {
         if let ("list", args) = crate::types::split_type(text(typ)) {
@@ -225,14 +225,14 @@ pub unsafe extern "C" fn gn_v_checkkey(k: V, line: i64) {
 pub unsafe extern "C" fn gn_v_remove(m: V, k: V, line: i64) {
     let (map, key, line) = (get(m), get(k), line as usize);
     let Value::Map(entries) = map else {
-        fail(GanitError::new(format!("remove() needs a map, not a {}", map.type_name()), line));
+        fail(NunnError::new(format!("remove() needs a map, not a {}", map.type_name()), line));
     };
     let pos = entries.borrow().iter().position(|(x, _)| x == key);
     match pos {
         Some(p) => {
             entries.borrow_mut().remove(p);
         }
-        None => fail(GanitError::new(format!("{} is not in the map", runtime::show_inner(key)), line)),
+        None => fail(NunnError::new(format!("{} is not in the map", runtime::show_inner(key)), line)),
     }
 }
 
@@ -391,7 +391,7 @@ pub extern "C" fn gn_v_fn(i: i64) -> V {
     new(Value::Fn(i as usize))
 }
 
-/// Calls a function value (a Ganit function or a built-in) with boxed arguments.
+/// Calls a function value (a Nunn function or a built-in) with boxed arguments.
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_callval(f: V, n: i64, args: *const V, line: i64) -> V {
     let a: Vec<Value> = (0..n as usize).map(|i| get(*args.add(i)).clone()).collect();

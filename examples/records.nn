@@ -1,4 +1,4 @@
-// records.gn - records, maps and modules
+// records.nn - records, maps and modules
 
 // --- modules: code from another file, under a short name
 import lib.geometry as geo

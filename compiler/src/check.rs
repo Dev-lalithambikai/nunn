@@ -1,6 +1,6 @@
 //! The type checker: finds mistakes before the program runs.
 //!
-//! It follows the interpreter's rules (interpreter/ganit.py) and reports the same
+//! It follows the interpreter's rules (interpreter/nunn.py) and reports the same
 //! messages, but without running anything: unit mismatches (5 kg + 3 m), values of
 //! the wrong type for a declared type, names that were never declared, changing a
 //! `let`, calling a function with the wrong values, unknown record fields and module
@@ -13,7 +13,7 @@
 //! it must either accept or print exactly the interpreter's error.
 
 use crate::ast::*;
-use crate::error::GanitError;
+use crate::error::NunnError;
 use crate::similar::closest;
 use crate::types::*;
 use crate::units::BUILTIN_NAMES;
@@ -63,7 +63,7 @@ pub struct Checker {
     fns: Vec<FnCtx>,
     /// > 0 while trying a loop body to find the types its variables settle on.
     silent: usize,
-    errors: Vec<GanitError>,
+    errors: Vec<NunnError>,
     /// Untyped `var`s changed inside some function: their type depends on calls.
     fn_assigned: HashSet<String>,
     root: PathBuf,
@@ -75,7 +75,7 @@ pub struct Checker {
 }
 
 /// Checks a whole program. `root` is the program's folder, where imports start.
-pub fn check_program(prog: &[Stmt], root: &Path) -> Result<(), GanitError> {
+pub fn check_program(prog: &[Stmt], root: &Path) -> Result<(), NunnError> {
     let mut c = Checker {
         scopes: vec![],
         fns: vec![],
@@ -230,7 +230,7 @@ const TENSOR_TYPES: &[&str] = &["Tensor", "Matrix", "Vector"];
 
 impl Checker {
     // -------------------------------------------------------------- errors
-    fn err(&mut self, e: GanitError) -> Ty {
+    fn err(&mut self, e: NunnError) -> Ty {
         if self.silent == 0 {
             self.errors.push(e);
         }
@@ -333,7 +333,7 @@ impl Checker {
     /// The interpreter's check_type, before the program runs. `expr` is the value's
     /// expression, used to check the items of a literal list or map.
     fn type_error(&mut self, val: &Ty, expr: Option<&Expr>, typ: &str, name: &str, line: usize,
-                  who: Option<String>) -> Option<GanitError> {
+                  who: Option<String>) -> Option<NunnError> {
         let decl = who.is_none();
         let who = who.unwrap_or_else(|| format!("'{}'", name));
         if !val.known() {
@@ -344,11 +344,11 @@ impl Checker {
         if TENSOR_TYPES.contains(&base.as_str()) || val.is_tensor() {
             if !val.is_tensor() {
                 let got = val.name()?;
-                return Some(GanitError::new(format!("{} should be a {} but this is a {}", who, base, got), line)
+                return Some(NunnError::new(format!("{} should be a {} but this is a {}", who, base, got), line)
                     .hint("make one with tensor([...]), zeros(...) or ones(...)"));
             }
             if !TENSOR_TYPES.contains(&base.as_str()) {
-                return Some(GanitError::new(format!("{} should be {} but this is a tensor", who, type_text(typ)), line));
+                return Some(NunnError::new(format!("{} should be {} but this is a tensor", who, type_text(typ)), line));
             }
             if let Ty::Tensor(Some(shape)) = val {
                 if let Some(e) = shape_error(&base, &args, shape) {
@@ -369,7 +369,7 @@ impl Checker {
                 }
                 v => format!("a {}", v.name()?),
             };
-            return Some(GanitError::new(format!("{} should be a {} but this is {}", who, base.to_lowercase(), what), line)
+            return Some(NunnError::new(format!("{} should be a {} but this is {}", who, base.to_lowercase(), what), line)
                 .hint(if decl { "check the units on the right-hand side" } else { "check the units of the value" }));
         }
         if base.chars().next().is_some_and(|c| c.is_uppercase()) {
@@ -378,14 +378,14 @@ impl Checker {
                 v => v.name()?,
             };
             if got != base {
-                return Some(GanitError::new(format!("{} should be a {} but this is a {}", who, base, got), line));
+                return Some(NunnError::new(format!("{} should be a {} but this is a {}", who, base, got), line));
             }
             return None;
         }
         if let Ty::Qty(d) = val {
             if ["int", "f64", "f32"].contains(&base.as_str()) {
                 let kind = capitalize(&describe(d));
-                return Some(GanitError::new(
+                return Some(NunnError::new(
                     format!("{} should be a plain {} but this is a {}", who, base, describe(d)), line)
                     .hint(if decl {
                         format!("declare it as let {}: {} = ...", name, kind)
@@ -409,7 +409,7 @@ impl Checker {
         };
         if !ok {
             let got = val.name()?;
-            return Some(GanitError::new(format!("{} should be {} but got {}", who, type_text(typ), got), line));
+            return Some(NunnError::new(format!("{} should be {} but got {}", who, type_text(typ), got), line));
         }
         // list<T> and map<K, V>: every item, when the items are written out
         if base == "list" && !args.is_empty() {
@@ -462,7 +462,7 @@ impl Checker {
     fn truthy(&mut self, t: &Ty, line: usize) {
         if t.known() && *t != Ty::Bool {
             if let Some(n) = t.name() {
-                self.err(GanitError::new(format!("a condition must be true or false, not {}", n), line)
+                self.err(NunnError::new(format!("a condition must be true or false, not {}", n), line)
                     .hint("compare it, e.g. x > 0 or x == 0"));
             }
         }
@@ -492,11 +492,11 @@ impl Checker {
     /// check_mutable: the place must start at a variable declared with var.
     fn check_mutable(&mut self, target: &Expr, line: usize, what: &str) -> bool {
         let Some(root) = root_name(target) else {
-            self.err(GanitError::new(format!("{} needs a variable to change", what), line));
+            self.err(NunnError::new(format!("{} needs a variable to change", what), line));
             return false;
         };
         if let Some((_, false, _)) = self.lookup(root) {
-            self.err(GanitError::new(format!("'{}' was declared with let, so it cannot change", root), line)
+            self.err(NunnError::new(format!("'{}' was declared with let, so it cannot change", root), line)
                 .hint(format!("declare it with var {} = ... if it should change", root)));
             return false;
         }
@@ -603,7 +603,7 @@ impl Checker {
             }
             Stmt::Decl { line, name, ty, value, mutable } => {
                 if self.scopes.last().unwrap().get(name).is_some() {
-                    self.err(GanitError::new(format!("'{}' is already declared here", name), *line)
+                    self.err(NunnError::new(format!("'{}' is already declared here", name), *line)
                         .hint(format!("use {} = ... to change it (declare it with var)", name)));
                     return;
                 }
@@ -626,7 +626,7 @@ impl Checker {
             }
             Stmt::Record { line, name, fields } => {
                 if self.scopes.last().unwrap().get(name).is_some() {
-                    self.err(GanitError::new(format!("'{}' is already declared here", name), *line));
+                    self.err(NunnError::new(format!("'{}' is already declared here", name), *line));
                     return;
                 }
                 // defaults are worked out when a record is built, like a function body
@@ -644,7 +644,7 @@ impl Checker {
             }
             Stmt::Import { line, path, alias } => {
                 if self.scopes.last().unwrap().get(alias).is_some() {
-                    self.err(GanitError::new(format!("'{}' is already declared here", alias), *line)
+                    self.err(NunnError::new(format!("'{}' is already declared here", alias), *line)
                         .hint(format!("import it under another name: import {} as other", path)));
                     return;
                 }
@@ -694,7 +694,7 @@ impl Checker {
                     Ty::Unknown | Ty::Tensor(_) => Ty::Unknown,
                     other => {
                         if let Some(n) = other.name() {
-                            self.err(GanitError::new(format!("cannot loop over a {}", n), *line)
+                            self.err(NunnError::new(format!("cannot loop over a {}", n), *line)
                                 .hint("loop over a list, text or range like 1..10"));
                         }
                         Ty::Unknown
@@ -728,13 +728,13 @@ impl Checker {
                 Contract::Memory(l, e) => {
                     let t = self.expr(e);
                     if t.known() && t != Ty::Qty(DATA) {
-                        self.err(GanitError::new("a memory limit must be a data size", *l).hint("e.g. memory <= 512 KB"));
+                        self.err(NunnError::new("a memory limit must be a data size", *l).hint("e.g. memory <= 512 KB"));
                     }
                 }
                 Contract::Latency(l, e) => {
                     let t = self.expr(e);
                     if t.known() && t != Ty::Qty(TIME) {
-                        self.err(GanitError::new("a latency limit must be a time", *l).hint("e.g. latency < 200 ms"));
+                        self.err(NunnError::new("a latency limit must be a time", *l).hint("e.g. latency < 200 ms"));
                     }
                 }
                 Contract::Power(..) => {}
@@ -757,12 +757,12 @@ impl Checker {
         match target {
             Expr::Name(_, name) => {
                 let Some((_, mutable, declared)) = self.lookup(name) else {
-                    self.err(GanitError::new(format!("'{}' has not been declared", name), line)
+                    self.err(NunnError::new(format!("'{}' has not been declared", name), line)
                         .hint(format!("declare it first: var {} = ...", name)));
                     return;
                 };
                 if !mutable {
-                    self.err(GanitError::new(format!("'{}' was declared with let, so it cannot change", name), line)
+                    self.err(NunnError::new(format!("'{}' was declared with let, so it cannot change", name), line)
                         .hint(format!("declare it with var {} = ... if it should change", name)));
                     return;
                 }
@@ -787,7 +787,7 @@ impl Checker {
                 }
                 let ot = self.expr(obj);
                 if let Ty::Module(m) = &ot {
-                    self.err(GanitError::new(format!("cannot change '{}' inside module {}", field, m.name), line));
+                    self.err(NunnError::new(format!("cannot change '{}' inside module {}", field, m.name), line));
                     return;
                 }
                 self.field_of(&ot, field, line);
@@ -850,7 +850,7 @@ impl Checker {
 
     // -------------------------------------------------------------- modules
     fn load_module(&mut self, path: &str, line: usize) -> Ty {
-        let rel: PathBuf = path.split('.').collect::<PathBuf>().with_extension("gn");
+        let rel: PathBuf = path.split('.').collect::<PathBuf>().with_extension("nn");
         let full = self.root.join(&rel);
         let key = std::fs::canonicalize(&full).unwrap_or(full.clone());
         if self.loading.contains(&key) {
@@ -860,7 +860,7 @@ impl Checker {
                 .chain(std::iter::once(&key))
                 .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
                 .collect();
-            return self.err(GanitError::new(format!("circular import: {}", chain.join(" -> ")), line)
+            return self.err(NunnError::new(format!("circular import: {}", chain.join(" -> ")), line)
                 .hint("move the shared parts into a third module"));
         }
         if let Some(m) = self.modules.get(&key) {
@@ -868,11 +868,11 @@ impl Checker {
         }
         let Ok(src) = std::fs::read_to_string(&full) else {
             let shown = rel.to_string_lossy().into_owned();
-            return self.err(GanitError::new(format!("cannot find module '{}'", path), line)
+            return self.err(NunnError::new(format!("cannot find module '{}'", path), line)
                 .hint(format!("looked for {} next to the main program", shown)));
         };
         let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let in_module = |mut e: GanitError| {
+        let in_module = |mut e: NunnError| {
             if e.file.is_none() {
                 e.file = Some((file.clone(), src.clone()));
             }
@@ -943,7 +943,7 @@ impl Checker {
             Ty::Text | Ty::Int | Ty::F64 | Ty::Num | Ty::Unknown => true,
             other => {
                 if let Some(n) = other.name() {
-                    self.err(GanitError::new(format!("a map key must be text or a number, not {}", n), line));
+                    self.err(NunnError::new(format!("a map key must be text or a number, not {}", n), line));
                 }
                 false
             }
@@ -953,13 +953,13 @@ impl Checker {
     /// t[i]: the position must be a whole number inside the first size.
     fn tensor_position(&mut self, shape: &Shape, it: &Ty, idx: Option<&Expr>, line: usize) -> Ty {
         if it.known() && !matches!(it, Ty::Int | Ty::Num) {
-            return self.err(GanitError::new("tensor positions must be whole numbers", line));
+            return self.err(NunnError::new("tensor positions must be whole numbers", line));
         }
         let Some(sh) = shape else { return Ty::Unknown };
         if let (Some(Some(n)), Some(i)) = (sh.first(), idx.and_then(literal_number)) {
             let i = i as i64;
             if !(-n <= i && i < *n) {
-                return self.err(GanitError::new(format!("position {} is outside the tensor (its first size is {})", i, n), line)
+                return self.err(NunnError::new(format!("position {} is outside the tensor (its first size is {})", i, n), line)
                     .hint(format!("positions start at 0, so the last one is {}", n - 1)));
             }
         }
@@ -978,7 +978,7 @@ impl Checker {
         if op == "·" && a.is_tensor() && b.is_tensor() {
             let (Some(sa), Some(sb)) = (sa, sb) else { return Ty::Unknown };
             if sa.len() > 2 || sb.len() > 2 {
-                return self.err(GanitError::new("· works on vectors and matrices; use matmul over batches later", line));
+                return self.err(NunnError::new("· works on vectors and matrices; use matmul over batches later", line));
             }
             if sa.is_empty() || sb.is_empty() {
                 return Ty::Unknown;
@@ -991,7 +991,7 @@ impl Checker {
                     } else {
                         "the last size on the left must equal the first size on the right"
                     };
-                    return self.err(GanitError::new(format!("cannot multiply shapes {} · {}: inner sizes {} and {} differ",
+                    return self.err(NunnError::new(format!("cannot multiply shapes {} · {}: inner sizes {} and {} differ",
                                                             shape_text(&fa), shape_text(&fb), x, y), line).hint(hint));
                 }
             }
@@ -1013,7 +1013,7 @@ impl Checker {
                 (Some(x), Some(y)) if x == y => Some(x),
                 (Some(_), Some(_)) => {
                     if let (Some(fa), Some(fb)) = (full(&sa), full(&sb)) {
-                        return self.err(GanitError::new(
+                        return self.err(NunnError::new(
                             format!("cannot use '{}' on shapes {} and {}", op, shape_text(&fa), shape_text(&fb)), line)
                             .hint("shapes must match, or one side must be a single number or a row that repeats"));
                     }
@@ -1028,21 +1028,21 @@ impl Checker {
     fn check_index(&mut self, lt: &Ty, it: &Ty, line: usize) -> bool {
         if !matches!(lt, Ty::List(_) | Ty::Text) {
             if let Some(n) = lt.name() {
-                self.err(GanitError::new(format!("cannot index into a {}", n), line));
+                self.err(NunnError::new(format!("cannot index into a {}", n), line));
             }
             return false;
         }
         if it.known() && !matches!(it, Ty::Int | Ty::Num) {
-            self.err(GanitError::new("list positions must be whole numbers", line));
+            self.err(NunnError::new("list positions must be whole numbers", line));
             return false;
         }
         true
     }
 
     fn field_of(&mut self, ot: &Ty, name: &str, line: usize) -> Ty {
-        let fixed = |fields: &[(&str, Ty)], what: &str, all: &str| -> Result<Ty, GanitError> {
+        let fixed = |fields: &[(&str, Ty)], what: &str, all: &str| -> Result<Ty, NunnError> {
             fields.iter().find(|(n, _)| *n == name).map(|(_, t)| t.clone()).ok_or_else(|| {
-                GanitError::new(format!("{} has no field '{}'", what, name), line).hint(format!("fields: {}", all))
+                NunnError::new(format!("{} has no field '{}'", what, name), line).hint(format!("fields: {}", all))
             })
         };
         let r = match ot {
@@ -1051,7 +1051,7 @@ impl Checker {
                 if name == "T" {
                     return match shape {
                         Some(sh) if sh.len() == 2 => Ty::Tensor(Some(vec![sh[1], sh[0]])),
-                        Some(sh) => self.err(GanitError::new(".T transposes a matrix (2 dimensions)", line)
+                        Some(sh) => self.err(NunnError::new(".T transposes a matrix (2 dimensions)", line)
                             .hint(format!("this tensor has {}; use transpose()", sh.len()))),
                         None => Ty::Tensor(None),
                     };
@@ -1075,7 +1075,7 @@ impl Checker {
                         Some(c) => format!("did you mean '{}'?", c),
                         None => format!("fields: {}", names.join(", ")),
                     };
-                    Err(GanitError::new(format!("{} has no field '{}'", r.name, name), line).hint(hint))
+                    Err(NunnError::new(format!("{} has no field '{}'", r.name, name), line).hint(hint))
                 }
             },
             Ty::Module(m) => {
@@ -1083,17 +1083,17 @@ impl Checker {
                     if !name.starts_with('_') {
                         return t.clone();
                     }
-                    Err(GanitError::new(format!("'{}' is private to module {}", name, m.name), line)
+                    Err(NunnError::new(format!("'{}' is private to module {}", name, m.name), line)
                         .hint("names starting with _ are not visible outside their file"))
                 } else {
                     let public: Vec<&str> =
                         m.vars.iter().map(|(n, _)| n.as_str()).filter(|n| !n.starts_with('_')).collect();
-                    Err(GanitError::new(format!("module {} has no '{}'", m.name, name), line)
+                    Err(NunnError::new(format!("module {} has no '{}'", m.name, name), line)
                         .maybe_hint(closest(name, &public, 0.6).map(|c| format!("did you mean '{}'?", c))))
                 }
             }
             other => match other.name() {
-                Some(n) => Err(GanitError::new(format!("a {} has no fields", n), line)
+                Some(n) => Err(NunnError::new(format!("a {} has no fields", n), line)
                     .hint("only records and modules have fields")),
                 None => return Ty::Unknown,
             },
@@ -1120,11 +1120,11 @@ impl Checker {
                 let (d, label) = unit_expr(atoms);
                 match t {
                     Ty::Qty(have) if have == d => Ty::Qty(d),
-                    Ty::Qty(have) => self.err(GanitError::new(
+                    Ty::Qty(have) => self.err(NunnError::new(
                         format!("cannot convert {} to {}", describe(&have), describe(&d)), *line)),
                     Ty::Unknown => Ty::Qty(d),
                     other => match other.name() {
-                        Some(n) => self.err(GanitError::new(format!("cannot convert a {} to {}", n, label), *line)
+                        Some(n) => self.err(NunnError::new(format!("cannot convert a {} to {}", n, label), *line)
                             .hint("only quantities with units can be converted")),
                         None => Ty::Unknown,
                     },
@@ -1139,7 +1139,7 @@ impl Checker {
                         Some(c) => format!("did you mean '{}'?", c),
                         None => format!("declare it first: let {} = ...", n),
                     };
-                    self.err(GanitError::new(format!("'{}' has not been declared", n), *line).hint(hint))
+                    self.err(NunnError::new(format!("'{}' has not been declared", n), *line).hint(hint))
                 }
             },
             Expr::List(_, items) => {
@@ -1169,7 +1169,7 @@ impl Checker {
                 let tb = self.expr(b);
                 let whole = |t: &Ty| matches!(t, Ty::Int | Ty::Bool | Ty::Num | Ty::Unknown);
                 if !whole(&ta) || !whole(&tb) {
-                    return self.err(GanitError::new("ranges need whole numbers, like 1..10", *line));
+                    return self.err(NunnError::new("ranges need whole numbers, like 1..10", *line));
                 }
                 Ty::List(Box::new(Ty::Int))
             }
@@ -1248,7 +1248,7 @@ impl Checker {
             return Ty::Unknown;
         }
         match t.name() {
-            Some(n) => self.err(GanitError::new(format!("'{}' needs numbers, but got {}", op, n), line)),
+            Some(n) => self.err(NunnError::new(format!("'{}' needs numbers, but got {}", op, n), line)),
             None => Ty::Unknown,
         }
     }
@@ -1263,18 +1263,18 @@ impl Checker {
         if a.is_tensor() || b.is_tensor() {
             for v in [a, b] {
                 if let Ty::Qty(_) = v {
-                    return self.err(GanitError::new("tensors with units are not supported yet", line)
+                    return self.err(NunnError::new("tensors with units are not supported yet", line)
                         .hint("use value() to take the plain number first"));
                 }
                 if !v.is_num() && !v.is_tensor() {
                     let n = v.name().unwrap();
                     let hint = matches!(v, Ty::List(_)).then(|| "turn a list into a tensor with tensor([...])".to_string());
-                    return self.err(GanitError::new(format!("cannot use '{}' on a tensor and a {}", op, n), line)
+                    return self.err(NunnError::new(format!("cannot use '{}' on a tensor and a {}", op, n), line)
                         .maybe_hint(hint));
                 }
             }
             if ["<", "<=", ">", ">="].contains(&op) {
-                return self.err(GanitError::new(format!("tensors cannot be compared with '{}'", op), line)
+                return self.err(NunnError::new(format!("tensors cannot be compared with '{}'", op), line)
                     .hint("compare a single value, e.g. max(t) > 1, or use =="));
             }
             return self.tensor_arith(op, a, b, line);
@@ -1285,7 +1285,7 @@ impl Checker {
                 return Ty::Audio;
             }
             let (na, nb) = (a.name().unwrap_or_default(), b.name().unwrap_or_default());
-            return self.err(GanitError::new(format!("'{}' does not work on {} and {}", op, na, nb), line)
+            return self.err(NunnError::new(format!("'{}' does not work on {} and {}", op, na, nb), line)
                 .hint("audio clips join with +; use mix(a, b) to play them together"));
         }
         let mut op = op;
@@ -1320,7 +1320,7 @@ impl Checker {
             if certain && op == "+" {
                 if let (Some(n), Some(m)) = (items(a, aexpr), items(b, bexpr)) {
                     if n > 0 && m > 0 && n != m {
-                        return self.err(GanitError::new(format!("cannot add vectors of length {} and {}", n, m), line));
+                        return self.err(NunnError::new(format!("cannot add vectors of length {} and {}", n, m), line));
                     }
                 }
             }
@@ -1340,7 +1340,7 @@ impl Checker {
             return self.quantity_op(op, a, b, aexpr, bexpr, line);
         }
         if ["<", "<=", ">", ">="].contains(&op) && *a == Ty::Bool && *b != Ty::Bool {
-            return self.err(GanitError::new("comparisons cannot be chained like a < b < c", line)
+            return self.err(NunnError::new("comparisons cannot be chained like a < b < c", line)
                 .hint("write it as a < b and b < c"));
         }
         if !a.is_num() {
@@ -1350,7 +1350,7 @@ impl Checker {
             return self.need_num(b, op, line);
         }
         if (op == "/" || op == "%") && literal_number(bexpr) == Some(0.0) {
-            return self.err(GanitError::new("division by zero", line)
+            return self.err(NunnError::new("division by zero", line)
                 .hint("check the divisor is not 0 before dividing"));
         }
         let both_int = *a == Ty::Int && *b == Ty::Int;
@@ -1369,7 +1369,7 @@ impl Checker {
                 return self.need_num(v, op, line);
             }
         }
-        let unit_err = |msg: String| GanitError::new(msg, line).hint("both sides must measure the same kind of thing");
+        let unit_err = |msg: String| NunnError::new(msg, line).hint("both sides must measure the same kind of thing");
         match op {
             "+" | "-" => match (a, b) {
                 (Ty::Qty(x), Ty::Qty(y)) if x == y => Ty::Qty(*x),
@@ -1401,7 +1401,7 @@ impl Checker {
             },
             "/" => {
                 if literal_number(bexpr) == Some(0.0) {
-                    return self.err(GanitError::new("division by zero", line)
+                    return self.err(NunnError::new("division by zero", line)
                         .hint("check the divisor is not 0 before dividing"));
                 }
                 match (a, b) {
@@ -1412,10 +1412,10 @@ impl Checker {
                 }
             }
             "^" => match (a, b) {
-                (Ty::Qty(_), Ty::Qty(_)) => self.err(GanitError::new(
+                (Ty::Qty(_), Ty::Qty(_)) => self.err(NunnError::new(
                     "a power must be a plain number, not a quantity with units", line)),
                 (Ty::Qty(x), _) => match literal_number(bexpr) {
-                    Some(n) if n.fract() != 0.0 => self.err(GanitError::new(
+                    Some(n) if n.fract() != 0.0 => self.err(NunnError::new(
                         "quantities with units can only be raised to whole-number powers", line)
                         .hint("use sqrt() for square roots")),
                     Some(n) => qty(dpow(x, n as i32)),
@@ -1433,7 +1433,7 @@ impl Checker {
                 }
                 _ => Ty::Unknown,
             },
-            _ => self.err(GanitError::new(format!("'{}' does not work on quantities with units", op), line)),
+            _ => self.err(NunnError::new(format!("'{}' does not work on quantities with units", op), line)),
         }
     }
 
@@ -1443,7 +1443,7 @@ impl Checker {
         match ft {
             Ty::Builtin("push") => {
                 if args.len() != 2 {
-                    return self.err(GanitError::new("push() takes a list and a value", line).hint("e.g. push(items, 5)"));
+                    return self.err(NunnError::new("push() takes a list and a value", line).hint("e.g. push(items, 5)"));
                 }
                 if !self.check_mutable(&args[0], line, "push()") {
                     return Ty::Unknown;
@@ -1451,7 +1451,7 @@ impl Checker {
                 let lt = self.expr(&args[0]);
                 if lt.known() && !matches!(lt, Ty::List(_)) {
                     if let Some(n) = lt.name() {
-                        return self.err(GanitError::new(format!("push() needs a list, not a {}", n), line));
+                        return self.err(NunnError::new(format!("push() needs a list, not a {}", n), line));
                     }
                 }
                 let vt = self.expr(&args[1]);
@@ -1481,7 +1481,7 @@ impl Checker {
             }
             Ty::Builtin("remove") => {
                 if args.len() != 2 || !named.is_empty() {
-                    return self.err(GanitError::new("remove() takes a map and a key", line)
+                    return self.err(NunnError::new("remove() takes a map and a key", line)
                         .hint("e.g. remove(ages, \"ravi\")"));
                 }
                 if !self.check_mutable(&args[0], line, "remove()") {
@@ -1491,14 +1491,14 @@ impl Checker {
                 self.expr(&args[1]);
                 if mt.known() && !matches!(mt, Ty::Map(..)) {
                     if let Some(n) = mt.name() {
-                        return self.err(GanitError::new(format!("remove() needs a map, not a {}", n), line));
+                        return self.err(NunnError::new(format!("remove() needs a map, not a {}", n), line));
                     }
                 }
                 Ty::None
             }
             Ty::Builtin("add") => {
                 if !(2..=3).contains(&args.len()) || named.iter().any(|(k, _)| k != "vector") {
-                    return self.err(GanitError::new("add() takes a store, a value and optional details", line)
+                    return self.err(NunnError::new("add() takes a store, a value and optional details", line)
                         .hint("e.g. add(docs, \"some text\", {\"source\": \"notes.txt\"})"));
                 }
                 if !self.check_mutable(&args[0], line, "add()") {
@@ -1507,7 +1507,7 @@ impl Checker {
                 let st = self.expr(&args[0]);
                 if st.known() && st != Ty::Store {
                     if let Some(n) = st.name() {
-                        return self.err(GanitError::new(format!("add() needs a store, not a {}", n), line)
+                        return self.err(NunnError::new(format!("add() needs a store, not a {}", n), line)
                             .hint("make one with: var docs = store()"));
                     }
                 }
@@ -1535,10 +1535,10 @@ impl Checker {
                     Ty::Unknown => Ty::Unknown,
                     other => {
                         if !named.is_empty() {
-                            return self.err(GanitError::new("this does not take named values", line));
+                            return self.err(NunnError::new("this does not take named values", line));
                         }
                         match other.name() {
-                            Some(n) => self.err(GanitError::new(format!("a {} is not a function", n), line)),
+                            Some(n) => self.err(NunnError::new(format!("a {} is not a function", n), line)),
                             None => Ty::Unknown,
                         }
                     }
@@ -1550,7 +1550,7 @@ impl Checker {
     fn construct(&mut self, r: &Rc<RecInfo>, args: &[Expr], ats: &[Ty], named: &[(String, Expr)], kts: &[Ty],
                  line: usize) -> Ty {
         if args.len() > r.fields.len() {
-            return self.err(GanitError::new(
+            return self.err(NunnError::new(
                 format!("{} has {} field(s) but got {} values", r.name, r.fields.len(), args.len()), line));
         }
         let names: Vec<&str> = r.fields.iter().map(|(n, ..)| n.as_str()).collect();
@@ -1560,13 +1560,13 @@ impl Checker {
                     Some(c) => format!("did you mean '{}'?", c),
                     None => format!("fields: {}", names.join(", ")),
                 };
-                return self.err(GanitError::new(format!("{} has no field '{}'", r.name, k), line).hint(hint));
+                return self.err(NunnError::new(format!("{} has no field '{}'", r.name, k), line).hint(hint));
             }
         }
         for (i, (fname, ftype, default)) in r.fields.iter().enumerate() {
             let (t, e) = if i < args.len() {
                 if named.iter().any(|(k, _)| k == fname) {
-                    return self.err(GanitError::new(format!("'{}' is given twice", fname), line));
+                    return self.err(NunnError::new(format!("'{}' is given twice", fname), line));
                 }
                 (ats[i].clone(), Some(&args[i]))
             } else if let Some(j) = named.iter().position(|(k, _)| k == fname) {
@@ -1575,7 +1575,7 @@ impl Checker {
                 (d.clone(), None)
             } else {
                 let example: Vec<String> = names.iter().map(|n| format!("{}: ...", n)).collect();
-                return self.err(GanitError::new(format!("{} needs a value for '{}'", r.name, fname), line)
+                return self.err(NunnError::new(format!("{} needs a value for '{}'", r.name, fname), line)
                     .hint(format!("e.g. {}({})", r.name, example.join(", "))));
             };
             let who = format!("{}.{}", r.name, fname);
@@ -1668,12 +1668,12 @@ impl Checker {
         }
         if let Some(j) = used.iter().position(|u| !u) {
             let ps: Vec<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
-            return self.err(GanitError::new(
+            return self.err(NunnError::new(
                 format!("{}() has no parameter '{}' (or it was given twice)", f.name, named[j].0), line)
                 .hint(format!("parameters: {}", ps.join(", "))));
         }
         if vals.len() != f.params.len() {
-            return self.err(GanitError::new(
+            return self.err(NunnError::new(
                 format!("{}() takes {} value(s) but got {}", f.name, f.params.len(), vals.len()), line));
         }
         for ((p, typ), (t, e)) in f.params.iter().zip(vals.iter()) {
@@ -1712,7 +1712,7 @@ impl Checker {
                 return Ty::Unknown;
             }
             if let Some((k, _)) = named.iter().find(|(k, _)| !options.contains(&k.as_str())) {
-                return self.err(GanitError::new(format!("{}() has no option '{}'", name, k), line));
+                return self.err(NunnError::new(format!("{}() has no option '{}'", name, k), line));
             }
         }
         // a value given by position or by name
@@ -1723,7 +1723,7 @@ impl Checker {
             named.iter().position(|(k, _)| k == key).map(|j| (kts[j].clone(), &named[j].1))
         };
         let fail = |c: &mut Checker, msg: String, hint: Option<&str>| -> Ty {
-            c.err(GanitError::new(format!("{}(): {}", name, msg), line).maybe_hint(hint.map(String::from)))
+            c.err(NunnError::new(format!("{}(): {}", name, msg), line).maybe_hint(hint.map(String::from)))
         };
         let freq = qty(dpow(&TIME, -1));
         let is = |t: &Ty, want: &Ty| -> Option<bool> { t.known().then(|| t == want) };
@@ -1921,7 +1921,7 @@ impl Checker {
             _ => None,
         };
         if let Some((Some(msg), hint)) = need {
-            let mut e = GanitError::new(msg, line);
+            let mut e = NunnError::new(msg, line);
             if let Some(h) = hint {
                 e = e.hint(h);
             }
@@ -1951,7 +1951,7 @@ impl Checker {
             "sqrt" if a.len() == 1 => match first {
                 Ty::Qty(d) => {
                     if d.iter().any(|p| p % 2 != 0) {
-                        return self.err(GanitError::new(
+                        return self.err(NunnError::new(
                             format!("sqrt(): cannot take the square root of {}", describe(&d)), line)
                             .hint("every unit inside the root must have an even power, like m²"));
                     }
@@ -2080,7 +2080,7 @@ fn declared_shape(base: &str, args: &[String]) -> Shape {
 }
 
 /// tensors.check_shape: a value's shape against its declared type.
-fn shape_error(base: &str, args: &[String], shape: &[Option<i64>]) -> Option<GanitError> {
+fn shape_error(base: &str, args: &[String], shape: &[Option<i64>]) -> Option<NunnError> {
     if args.is_empty() {
         return None;
     }
@@ -2092,20 +2092,20 @@ fn shape_error(base: &str, args: &[String], shape: &[Option<i64>]) -> Option<Gan
     };
     let got = full(shape)?; // messages show the whole shape
     if got.len() != want_rank {
-        return Some(GanitError::new(format!("expected a {} with {} dimension(s) but got shape {}",
+        return Some(NunnError::new(format!("expected a {} with {} dimension(s) but got shape {}",
                                             base, want_rank, shape_text(&got)), 0));
     }
     let mut names: Vec<(&str, i64)> = vec![];
     for (i, (d, actual)) in dims.iter().zip(got.iter()).enumerate() {
         if !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()) {
             if d.parse::<i64>().ok() != Some(*actual) {
-                return Some(GanitError::new(format!("expected shape {} but got {}", shape_text(&dims), shape_text(&got)), 0)
+                return Some(NunnError::new(format!("expected shape {} but got {}", shape_text(&dims), shape_text(&got)), 0)
                     .hint(format!("dimension {} should be {}, not {}", i, d, actual)));
             }
         } else if d != "_" {
             match names.iter().find(|(n, _)| n == d) {
                 Some((_, first)) if first != actual => {
-                    return Some(GanitError::new(format!("'{}' must be the same size everywhere, but got {} and {} in shape {}",
+                    return Some(NunnError::new(format!("'{}' must be the same size everywhere, but got {} and {} in shape {}",
                                                         d, first, actual, shape_text(&got)), 0));
                 }
                 Some(_) => {}
