@@ -113,7 +113,10 @@ long long gn_div64(long long a, long long b, long long line, long long *rem) {
 double gn_i64_to_f64(long long v) { return (double)v; }
 long long gn_f64_to_i64(double v) { return (long long)v; }
 
-int main(void) {
+void gn_set_args(long long argc, char **argv);
+
+int main(int argc, char **argv) {
+    gn_set_args(argc, argv);
     gn_f0();
     fflush(stdout);
     return 0;

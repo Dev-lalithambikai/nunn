@@ -239,6 +239,18 @@ print(word[1], char_kind(word[1]), char_kind(word[2]), char_kind(word[5]), char_
 ण letter mark number other
 ```
 
+`code` gives a character's Unicode number and `char` turns a number back into a character.
+`args()` gives the words written after the program's name when it was started
+(`python3 interpreter/nunn.py prog.nn a b` gives `["a", "b"]`).
+
+```nunn
+print(code("A"), code("த"), char(65), char(2980))
+```
+
+```output
+65 2980 A த
+```
+
 ## 11. Searching by meaning
 
 A store keeps text, images, sound or vectors and finds the closest ones.

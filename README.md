@@ -5,7 +5,7 @@ mathematics, science and AI, and the foundation of **AIOS**, a hardware-adaptive
 operating system that runs efficiently on everything from old phones to future
 quantum machines.
 
-> Status: v0.1, bootstrap stage. "Nunn" is a working name.
+> Status: v0.1. Self-hosting since 30 Nov 2026: the Nunn compiler written in Nunn compiles itself.
 
 ## Repository layout
 
@@ -16,7 +16,8 @@ quantum machines.
 | `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
-| `selfhost/` | The self-hosting compiler, written in Nunn: so far the lexer, the parser and the complete type checker (`lexer.nn`, `parser.nn`, `checker.nn`) |
+| `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering and x86-64 code generation (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `x86.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
+| `tools/` | `bootstrap.sh`: the self-hosting check (the Nunn compiler builds itself twice; both programs must be identical) |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it
@@ -53,6 +54,9 @@ python3 tests/compare_opt.py --native            # random constant-and-branch pr
 python3 tests/compare_selfhost.py --native       # the Nunn lexer and parser written in Nunn = the Rust ones, on every program
 python3 tests/compare_chars.py                   # char_kind() and names: same Unicode rules everywhere
 python3 tests/compare_selfhost_check.py --native # the Nunn checker written in Nunn = `nunnc check`, mistake for mistake
+python3 tests/compare_selfhost_ir.py --native    # the Nunn IR lowering written in Nunn = `NUNN_NO_OPT=1 nunnc ir`
+python3 tests/compare_selfhost_asm.py --native   # the Nunn x86-64 code generator written in Nunn = `NUNN_NO_OPT=1 nunnc asm`
+sh tools/bootstrap.sh                            # self-hosting: the Nunn compiler compiles itself to an identical program
 ```
 
 New to Nunn? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every

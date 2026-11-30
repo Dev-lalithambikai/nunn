@@ -1,0 +1,42 @@
+// selfhost/nunnc.nn - the Nunn compiler written in Nunn: the driver.
+//
+//     nunnc-nn check <program.nn>          the checker's verdict: ok, or the first mistake
+//     nunnc-nn ir <program.nn>             the IR (as `NUNN_NO_OPT=1 nunnc ir` prints it)
+//     nunnc-nn asm <program.nn> [out.s]    x86-64 assembly (as `NUNN_NO_OPT=1 nunnc asm`)
+//
+// Build it with the Rust compiler (`nunnc build selfhost/nunnc.nn -o nunnc-nn`) or with
+// itself (tools/bootstrap.sh). Give paths as absolute paths: a Nunn program's files are
+// found from its own folder. Link the assembly with the runtime as tools/bootstrap.sh does.
+import checker as ck
+import lower as lw
+import x86 as xg
+
+let USAGE = "usage: nunnc-nn check|ir|asm <program.nn> [out.s]"
+
+fn folder(path: text) -> text {
+    let parts = split(path, "/")
+    if len(parts) < 2 { return "." }
+    return join(lw.first_n(parts, len(parts) - 1), "/")
+}
+
+fn main(a: list) -> text {
+    if len(a) < 2 or not has(["check", "ir", "asm"], a[0]) { return USAGE }
+    let path = a[1]
+    if not exists(path) { return "Error: cannot read " + path }
+    let verdict = ck.check_file(path)
+    if a[0] == "check" or verdict != "ok" { return verdict }
+    let src = read(path)
+    let root = folder(path)
+    let lowered = lw.lower_source(src, root)
+    if lowered != "ok" { return lowered }
+    if a[0] == "ir" { return lw.show_module() }
+    let asm = xg.generate(src, root)
+    if len(a) > 2 {
+        write(a[2], asm)
+        return ""
+    }
+    return asm
+}
+
+let result = main(args())
+if result != "" { print(result) }

@@ -322,6 +322,16 @@ pub unsafe extern "C" fn gn_v_field_type(o: V, name: *const c_char) -> *const c_
 }
 
 /// The program's folder, where file paths start.
+/// The command line of a native program: argv[1..] become args().
+#[no_mangle]
+pub unsafe extern "C" fn gn_set_args(argc: i64, argv: *const *const c_char) {
+    let mut out = vec![];
+    for i in 1..argc.max(1) {
+        out.push(text(*argv.offset(i as isize)).to_string());
+    }
+    runtime::set_args(out);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_set_root(path: *const c_char) {
     runtime::set_root(text(path));

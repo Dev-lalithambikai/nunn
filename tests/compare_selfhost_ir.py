@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""The IR lowering written in Nunn (selfhost/lower.nn) must give exactly the IR of the
+Rust compiler (`NUNN_NO_OPT=1 nunnc ir`, compiler/src/lower.rs with the optimiser off):
+the same functions, registers, blocks and instructions, printed the same way, for every
+program in the repository that the checker accepts, and the same "cannot build yet"
+mistake where the Rust compiler stops.
+
+    python3 tests/compare_selfhost_ir.py [--native] [--interpreter]
+
+Without an option the lowering runs compiled (`nunnc run`); --native builds it to
+machine code first (fastest); --interpreter runs it in interpreter/nunn.py (slow).
+SHOW=n sets how many differences are printed (3).
+"""
+import difflib, os, pathlib, random, signal, subprocess, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from native_target import BUILD, EXEC  # noqa: E402
+from compare_checker import variants as mistake_variants  # noqa: E402
+
+# changed versions of each program that the checker still accepts (a number replaced by
+# text, a declared type changed, ...): other types, restarts, values kept as val
+PER_PROGRAM = int(os.environ.get("PER_PROGRAM", "20"))
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
+
+
+def rust_ir(path):
+    env = dict(os.environ, NUNN_NO_OPT="1")
+    r = subprocess.run([NUNNC, "ir", str(path)], capture_output=True, text=True, env=env)
+    if r.returncode:
+        lines = r.stderr.splitlines()
+        return "\n".join([lines[0]] + [x for x in lines[1:] if x.startswith("  Hint: ")])
+    return r.stdout.rstrip("\n")
+
+
+def checked(path):
+    return subprocess.run([NUNNC, "check", str(path)], capture_output=True, text=True).returncode == 0
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    files = sorted(p for d in ("examples", "tests/cases", "aios", "selfhost") for p in (ROOT / d).glob("*.nn")
+                   if not p.name.startswith(".") and not p.name.startswith("tmp"))
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    driver = ROOT / "selfhost" / f".ir_driver_{os.getpid()}.nn"
+    written = []
+    try:
+        # variants sit next to their program, so its imports still work
+        for f in list(files):
+            src = f.read_text(encoding="utf-8")
+            for k, v in enumerate(mistake_variants(src, random.Random(str(f.name)))[:PER_PROGRAM]):
+                p = f.parent / f".irv{os.getpid()}_{f.stem}_{k}.nn"
+                p.write_text(v, encoding="utf-8")
+                written.append(p)
+                files.append(p)
+        files = [f for f in files if checked(f)]
+        listing = tmp / "files.txt"
+        listing.write_text("\n".join(str(p) for p in files) + "\n", encoding="utf-8")
+        driver.write_text(
+            "import lower as lw\n"
+            f"for path in lines(read(\"{listing}\")) {{\n"
+            "    if path != \"\" {\n"
+            "        print(\"#FILE \" + path)\n"
+            "        print(lw.ir_file(path))\n"
+            "    }\n"
+            "}\n", encoding="utf-8")
+        if "--interpreter" in sys.argv:
+            r = subprocess.run([sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(driver)],
+                               capture_output=True, text=True)
+        elif "--native" in sys.argv:
+            exe = tmp / "lower"
+            b = subprocess.run([NUNNC, "build", str(driver), "-o", str(exe)] + BUILD, capture_output=True, text=True)
+            if b.returncode:
+                print(b.stderr)
+                sys.exit(1)
+            r = subprocess.run(EXEC + [str(exe)], capture_output=True, text=True)
+        else:
+            r = subprocess.run([NUNNC, "run", str(driver)], capture_output=True, text=True)
+        if r.returncode:
+            print(r.stdout[-3000:], r.stderr)
+            sys.exit(1)
+        chunks = ("\n" + r.stdout).split("\n#FILE ")[1:]
+        agree = refused = 0
+        bad = []
+        for p, chunk in zip(files, chunks):
+            head, _, mine = chunk.partition("\n")
+            assert head == str(p), (head, p)
+            mine = mine.rstrip("\n")
+            want = rust_ir(p)
+            if mine == want:
+                agree += 1
+                if want.startswith("Error"):
+                    refused += 1
+            else:
+                bad.append((p.relative_to(ROOT), mine, want))
+                if os.environ.get("KEEP"):
+                    (tmp / p.name).write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+        for name, mine, want in bad[:int(os.environ.get("SHOW", "3"))]:
+            diff = list(difflib.unified_diff(want.splitlines(), mine.splitlines(), "nunnc ir", "lower.nn", lineterm="", n=2))
+            print(f"DIFFERS: {name}\n" + "\n".join(diff[:40]))
+        print(f"{len(files)} programs lowered by the IR lowering written in Nunn: {agree} identical to "
+              f"`nunnc ir` ({refused} of them refused the same way), {len(bad)} differ")
+        sys.exit(1 if bad else 0)
+    finally:
+        driver.unlink(missing_ok=True)
+        for p in written:
+            p.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()

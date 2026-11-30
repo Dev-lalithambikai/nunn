@@ -46,6 +46,11 @@ fn main() -> ExitCode {
     let mut target = Target::host();
     let mut bad = false;
     let mut show_ssa = false;
+    // nunnc run program.nn words...: the words are the program's args()
+    if args.len() > 3 && args[1] == "run" {
+        runtime::set_args(args[3..].to_vec());
+        args.truncate(3);
+    }
     let mut i = 3;
     while i < args.len() {
         if args[i] == "--ssa" && args[1] == "ir" {
@@ -71,7 +76,7 @@ fn main() -> ExitCode {
     if bad || args.len() != 3
         || !["check", "parse", "ir", "run", "build", "asm", "ast", "tokens", "sexpr"].contains(&args[1].as_str())
     {
-        eprintln!("usage: nunnc check|parse|ir|run|ast|tokens|sexpr <program.nn>\n       nunnc ir <program.nn> --ssa\n       nunnc build <program.nn> [-o out] [--target x86-64|arm64|i686|armv7|riscv64]\n       nunnc asm <program.nn> [--target x86-64|arm64|i686|armv7|riscv64]");
+        eprintln!("usage: nunnc check|parse|ir|ast|tokens|sexpr <program.nn>\n       nunnc run <program.nn> [words for args()]\n       nunnc ir <program.nn> --ssa\n       nunnc build <program.nn> [-o out] [--target x86-64|arm64|i686|armv7|riscv64]\n       nunnc asm <program.nn> [--target x86-64|arm64|i686|armv7|riscv64]");
         return ExitCode::from(2);
     }
     let src = match std::fs::read_to_string(&args[2]) {

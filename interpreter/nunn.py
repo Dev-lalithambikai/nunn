@@ -793,6 +793,22 @@ def _char_kind(t):
                           "pick one out with text[i]")
     return char_kind(t)
 
+def _code(t):
+    if len(t) != 1:
+        raise TensorError(f"this needs one character, not text of length {len(t)}",
+                          "pick one out with text[i]")
+    return ord(t)
+
+def _char(n):
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TensorError(f"this needs a whole number, not a {type_name(n)}")
+    if not (0 <= n <= 0x10FFFF) or 0xD800 <= n <= 0xDFFF:
+        raise TensorError(f"{n} is not a Unicode character", "use a number from 0 to 1114111")
+    return chr(n)
+
+# the words after the program's name on the command line: python3 nunn.py prog.nn a b
+PROGRAM_ARGS = []
+
 def _trim(v, *a):
     if isinstance(v, str) and not a: return v.strip()
     if isinstance(v, Audio): return M.trim(v, *a)
@@ -830,6 +846,8 @@ MEDIA_BUILTINS = {
     "replace": _text(lambda t, a, b: t.replace(a, b)),
     "find": _text(lambda t, sub: t.find(sub)),
     "char_kind": _text(lambda t: _char_kind(t)),
+    "code": _text(_code), "char": _char,
+    "args": lambda: list(PROGRAM_ARGS),
 }
 BUILTINS.update(MEDIA_BUILTINS)
 
@@ -1604,6 +1622,7 @@ if __name__ == "__main__":
             sys.exit(1)
         sys.exit(0)
     if len(sys.argv) > 1:
+        PROGRAM_ARGS.extend(sys.argv[2:])
         with open(sys.argv[1], encoding="utf-8") as f:
             sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is NunnError else 0)
     repl()

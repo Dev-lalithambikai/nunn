@@ -908,7 +908,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
+    "char_kind", "code", "char", "args", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add",
@@ -1059,6 +1059,13 @@ fn tensor_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
 
 /// The program's folder: file paths start here, as in the interpreter.
 static ROOT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+static PROGRAM_ARGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The words after the program's name on the command line, for args().
+pub fn set_args(args: Vec<String>) {
+    *PROGRAM_ARGS.lock().unwrap() = args;
+}
 
 pub fn set_root(path: &str) {
     *ROOT.lock().unwrap() = path.to_string();
@@ -1262,6 +1269,35 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             other => return Err(err(format!("char_kind(): this needs text, not a {}", other.type_name()), line)),
         },
+        "code" => match one()? {
+            Value::Text(t) => {
+                let mut cs = t.chars();
+                match (cs.next(), cs.next()) {
+                    (Some(c), None) => Value::Int(c as i64),
+                    _ => {
+                        return Err(err(
+                            format!("code(): this needs one character, not text of length {}", t.chars().count()),
+                            line,
+                        )
+                        .hint("pick one out with text[i]"))
+                    }
+                }
+            }
+            other => return Err(err(format!("code(): this needs text, not a {}", other.type_name()), line)),
+        },
+        "char" => match one()? {
+            Value::Int(n) => match u32::try_from(*n).ok().and_then(char::from_u32) {
+                Some(c) => Value::text(c.encode_utf8(&mut [0u8; 4])),
+                None => {
+                    return Err(err(format!("char(): {} is not a Unicode character", n), line)
+                        .hint("use a number from 0 to 1114111"))
+                }
+            },
+            other => return Err(err(format!("char(): this needs a whole number, not a {}", other.type_name()), line)),
+        },
+        "args" if args.is_empty() => {
+            Value::list(PROGRAM_ARGS.lock().unwrap().iter().map(|a| Value::text(a)).collect())
+        }
         "memory_used" if args.is_empty() => memory_used(),
         "power_mode" if args.is_empty() => power_mode(),
         "sizeof" => Value::qty(value_size(one()?) as f64, crate::types::DATA, Some(Rc::from("B")), 1.0),

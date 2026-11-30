@@ -280,6 +280,57 @@ Key decisions so far:
     Proposal (not done yet): copy-on-write for lists and maps in the compiled runtime, so
     passing and binding share and only a change copies; it would speed up every program that
     passes lists around, and the self-hosted compiler most.
+37. IR lowering in Nunn (30 Nov 2026): selfhost/lower.nn is a port of compiler/src/lower.rs
+    (variables typed i64/f64/bool/val with restarts, closures and cells, records and their
+    default functions, modules, tasks and their memory charges, built-ins with named options,
+    units) and prints the IR exactly as `nunnc ir` does with the optimiser off.
+    tests/compare_selfhost_ir.py lowers every program the checker accepts, plus changed
+    versions of each (the realistic mistakes of compare_checker.py that the checker still
+    accepts: other types, more restarts, more values kept as val): 509 programs, all
+    identical to `NUNN_NO_OPT=1 nunnc ir`, including lower.nn and checker.nn themselves.
+    Decisions: an instruction is a list [kind, destination, ...] with the destination always
+    second; Rust's `{:?}` form of a decimal constant is rebuilt from the literal's own digits
+    (the shortest digits that give the same f64, found by rounding and reading back), since
+    Nunn's text() shows 10 significant digits; the module's own `lower_program` is not named
+    `lower`, which would hide the built-in lower() inside the module.
+    Next: x86-64 code generation in Nunn (a port of compiler/src/x86.rs), held to
+    `nunnc asm` text for text, then the optimiser (opt.rs, ssa.rs), then the bootstrap.
+38. New built-ins `code(c)` and `char(n)` (30 Nov 2026): a character's Unicode number and the
+    character for a number (Python's ord and chr), in the interpreter, the checker (Rust and
+    Nunn), the compiled runtime and native code (tests/cases/text_codes.nn). Decision: they
+    were added because the code generator written in Nunn must write text as bytes into
+    assembly (`.asciz` with octal escapes) and Nunn had no way to see a character's number.
+    `char` refuses negative numbers, numbers past 1114111 and the surrogates 55296-57343.
+39. New built-in `args()` (30 Nov 2026): the words after the program's name on the command line,
+    as a list of text (`python3 interpreter/nunn.py prog.nn a b`, `nunnc run prog.nn a b`,
+    `./prog a b` all give ["a", "b"]). Native programs get them from C's main through
+    gn_set_args. Decision: needed so the compiler written in Nunn can be a real command
+    (`nunnc-nn asm prog.nn out.s`); Nunn still cannot set an exit status or find the current
+    folder, so a Nunn program's relative paths start from its own folder: give the compiler
+    absolute paths.
+40. x86-64 code generation in Nunn, and SELF-HOSTING (30 Nov 2026). selfhost/x86.nn is a port of
+    compiler/src/x86.rs (lazy values, constants as immediates, fused compare-and-branch,
+    register choice by loop depth, the data section with signatures, records, source lines
+    and modules). tests/compare_selfhost_asm.py builds every program the checker accepts, and
+    changed versions of them, with it and with `NUNN_NO_OPT=1 nunnc asm --target x86-64`: the
+    assembly is identical, line for line. selfhost/nunnc.nn is the driver (`check`, `ir`,
+    `asm`). tools/bootstrap.sh runs the bootstrap:
+      stage 1: nunnc (Rust) builds selfhost/nunnc.nn;
+      stage 2: that program compiles selfhost/nunnc.nn (the whole compiler: lexer, parser,
+               checker, lowering, code generation, about 6600 lines) to 329234 lines of
+               assembly, identical to the Rust compiler's, and it is linked;
+      stage 3: the stage 2 compiler compiles itself again: the same assembly, and the linked
+               program is identical byte for byte to stage 2.
+    Programs built by the stage 3 compiler print what the interpreter prints. Each self-
+    compile takes about 70 s on the 2-core test machine (the Rust compiler: under a
+    second); copy-on-write lists (decision 36) are the main speed-up left. Decisions: the
+    self-hosted compiler matches the Rust compiler with its optimiser off (opt.rs and ssa.rs
+    are not ported yet, so its programs are correct but not optimised); linking goes
+    through the C compiler as before, with the assembly and runtime assembled to fixed
+    object names, because the C compiler records its temporary file names in the program
+    and two links of the same assembly would otherwise differ. A decimal's bits (for
+    `movabsq`) are worked out exactly with halving and doubling, since Nunn has no way to
+    look at a number's bits.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
