@@ -368,6 +368,11 @@ Key decisions so far:
     too) can use the service, and Nunn needed only three new built-ins, `files(folder)`,
     `delete(path)` and `sleep(time)`, in the interpreter, both checkers, the runtime and
     native code (tests/cases/files_and_sleep.nn). A socket can come later for speed.
+    Later the same day: the service also runs Llama-family models (give `aios-ai` a model
+    folder instead of a .safetensors file); answers end at the first line break (the
+    tokens holding byte 10). The model is kept in a module variable and read from there,
+    because passing a value to a function copies it (value semantics) and a 135M-weight
+    model would be copied for every request.
 
 45. `from_json(text)` (1 Dec 2026): JSON to Nunn values (objects to maps in order, arrays to
     lists, whole numbers to int, or f64 past 64 bits, other numbers to f64, true/false,

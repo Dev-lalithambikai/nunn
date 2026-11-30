@@ -240,6 +240,9 @@ def main():
                           "out = []",
                           f"for x in llama.next_scores(m_{name}, llama.encode(t_{name}, {lit})) {{ push(out, text(x)) }}",
                           'print(join(out, " "))']
+            lines.append(f'llama.use("{tmp / name}")')
+            for p in PROMPTS:
+                lines.append(f"print(llama.complete_line({json.dumps(p, ensure_ascii=False)}, {N}))")
         prog = tmp / "llama_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -255,7 +258,7 @@ def main():
                 print(f"DIFFER: {k} prints something else than the interpreter")
                 bad += 1
         got = outs["interpreter"].splitlines()
-        if len(got) != 4 * len(PROMPTS) * len(models):
+        if len(got) != 5 * len(PROMPTS) * len(models):
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at = 0
@@ -272,6 +275,22 @@ def main():
                 print(f"{'ok  ' if ok else 'DIFF'} {name} {p!r}: {len(ids)} tokens, continues {cont[:6]}..., "
                       f"scores within {err:.1e}" + ("" if ok else f"  {checks} {got[at:at + 3]}"))
                 at += 4
+            # complete_line: the greedy text up to the first token holding a line break
+            stops = {i for t, i in vocab.items() if "\u010a" in t}
+            for p in PROMPTS:
+                ids, cont = encode(p, vocab, ranks), []
+                for _ in range(N):
+                    nxt = int(np.argmax(forward(cfg, w, ids + cont)))
+                    cont.append(nxt)
+                    if nxt == cfg["eos_token_id"] or nxt in stops:
+                        break
+                inv = {i: t for t, i in vocab.items()}
+                raw = bytes(bc.index(c) for i in cont if i != cfg["eos_token_id"] for c in inv[i])
+                want = raw.decode("utf-8", errors="replace").split("\n")[0]
+                ok = got[at] == want
+                bad += not ok
+                print(f"{'ok  ' if ok else 'DIFF'} {name} complete_line {p!r}: {got[at]!r}" + ("" if ok else f" numpy: {want!r}"))
+                at += 1
     print(f"{len(PROMPTS) * 2} prompts on 2 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
 

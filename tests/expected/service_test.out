@@ -1,3 +1,4 @@
+tiny model, 2 layers, 61 characters
 waiting: ["1-freeze.txt", "2-sun.txt", "3-complete.txt", "4-empty.txt"]
 answered 4
 waiting: []

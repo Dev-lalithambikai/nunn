@@ -100,18 +100,30 @@ fn rope_at(t: int, n: int, theta: f64) -> list {
     return [tensor(c, "f32"), tensor(s, "f32")]
 }
 
+// The model in use: run_on() reads it from here, so a large model is not copied for
+// each call (passing a value to a function gives the function its own copy).
+var M = []
+var T = []
+var NEWLINES = {}
+
 // Runs the model over ids and continues for up to n tokens (greedy), stopping at the
 // end-of-text token. Gives the new ids, or with n = 0 the last logits as the one item.
 fn run(m: Llama, ids: list, n: int) -> list {
-    let hd = m.head_dim
-    let group = floor(m.heads / m.kv_heads)
+    M = [m]
+    return run_on(ids, n, {})
+}
+
+// run() for the model in M, stopping also after a token in `stop` (id -> true).
+fn run_on(ids: list, n: int, stop: map) -> list {
+    let hd = M[0].head_dim
+    let group = floor(M[0].heads / M[0].kv_heads)
     let scale = 1 / sqrt(hd)
     let ctx = len(ids) + n
     let rot = rotate_half_matrix(hd)
     var keys = []
     var vals = []
     var c = 0
-    while c < m.layers * m.kv_heads {
+    while c < M[0].layers * M[0].kv_heads {
         push(keys, zeros(ctx, hd, "f32"))
         push(vals, zeros(ctx, hd, "f32"))
         c = c + 1
@@ -124,43 +136,43 @@ fn run(m: Llama, ids: list, n: int) -> list {
     if n == 0 { steps = len(ids) }
     var t = 0
     while t < steps {
-        var x = m.w["model.embed_tokens.weight"][id]
+        var x = M[0].w["model.embed_tokens.weight"][id]
         hide[t] = 0
-        let cs = rope_at(t, hd, m.theta)
+        let cs = rope_at(t, hd, M[0].theta)
         var l = 0
-        while l < m.layers {
+        while l < M[0].layers {
             let p = "model.layers." + text(l) + "."
-            let a = rms_norm(x, m.w[p + "input_layernorm.weight"], m.eps)
-            var q = reshape(m.w[p + "self_attn.q_proj.weight"] · a, [m.heads, hd])
-            var k = reshape(m.w[p + "self_attn.k_proj.weight"] · a, [m.kv_heads, hd])
-            let v = reshape(m.w[p + "self_attn.v_proj.weight"] · a, [m.kv_heads, hd])
+            let a = rms_norm(x, M[0].w[p + "input_layernorm.weight"], M[0].eps)
+            var q = reshape(M[0].w[p + "self_attn.q_proj.weight"] · a, [M[0].heads, hd])
+            var k = reshape(M[0].w[p + "self_attn.k_proj.weight"] · a, [M[0].kv_heads, hd])
+            let v = reshape(M[0].w[p + "self_attn.v_proj.weight"] · a, [M[0].kv_heads, hd])
             q = q * cs[0] + (q · rot) * cs[1]
             k = k * cs[0] + (k · rot) * cs[1]
             var h = 0
-            while h < m.kv_heads {
-                keys[l * m.kv_heads + h][t] = k[h]
-                vals[l * m.kv_heads + h][t] = v[h]
+            while h < M[0].kv_heads {
+                keys[l * M[0].kv_heads + h][t] = k[h]
+                vals[l * M[0].kv_heads + h][t] = v[h]
                 h = h + 1
             }
-            var o = zeros(m.heads, hd, "f32")
+            var o = zeros(M[0].heads, hd, "f32")
             h = 0
-            while h < m.heads {
-                let kv = l * m.kv_heads + floor(h / group)
+            while h < M[0].heads {
+                let kv = l * M[0].kv_heads + floor(h / group)
                 let att = softmax(keys[kv] · q[h] * scale + hide)
                 o[h] = att · vals[kv]
                 h = h + 1
             }
-            x = x + m.w[p + "self_attn.o_proj.weight"] · reshape(o, [m.heads * hd])
-            let b = rms_norm(x, m.w[p + "post_attention_layernorm.weight"], m.eps)
-            let gate = silu(m.w[p + "mlp.gate_proj.weight"] · b)
-            x = x + m.w[p + "mlp.down_proj.weight"] · (gate * (m.w[p + "mlp.up_proj.weight"] · b))
+            x = x + M[0].w[p + "self_attn.o_proj.weight"] · reshape(o, [M[0].heads * hd])
+            let b = rms_norm(x, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps)
+            let gate = silu(M[0].w[p + "mlp.gate_proj.weight"] · b)
+            x = x + M[0].w[p + "mlp.down_proj.weight"] · (gate * (M[0].w[p + "mlp.up_proj.weight"] · b))
             l = l + 1
         }
-        let f = rms_norm(x, m.w["model.norm.weight"], m.eps)
-        if m.tied {
-            logits = m.w["model.embed_tokens.weight"] · f
+        let f = rms_norm(x, M[0].w["model.norm.weight"], M[0].eps)
+        if M[0].tied {
+            logits = M[0].w["model.embed_tokens.weight"] · f
         } else {
-            logits = m.w["lm_head.weight"] · f
+            logits = M[0].w["lm_head.weight"] · f
         }
         t = t + 1
         if t < len(ids) {
@@ -168,7 +180,7 @@ fn run(m: Llama, ids: list, n: int) -> list {
         } else {
             id = argmax(logits)
             push(out, id)
-            if id == m.eos { break }
+            if id == M[0].eos or has(stop, id) { break }
         }
     }
     if n == 0 { return [logits] }
@@ -185,6 +197,31 @@ fn generate(m: Llama, tok: Tokenizer, prompt: text, n: int) -> text {
         if id != m.eos { push(ids, id) }     // the end-of-text token is not text
     }
     return prompt + decode(tok, ids)
+}
+
+// Makes the model and tokenizer in `folder` the ones in use (for complete_line).
+fn use(folder: text) {
+    M = [load(folder)]
+    T = [tokenizer(folder)]
+    // the tokens that hold a line break (byte 10), where a line ends
+    NEWLINES = {}
+    let nl = T[0].byte_char[10]
+    for id in keys(T[0].tokens) {
+        if has(T[0].tokens[id], nl) { NEWLINES[id] = true }
+    }
+}
+
+// What the model in use writes after `prompt`, up to n tokens and up to the end of the
+// line (the line break left out).
+fn complete_line(prompt: text, n: int) -> text {
+    var ids = []
+    for id in run_on(encode(T[0], prompt), n, NEWLINES) {
+        if id != M[0].eos { push(ids, id) }
+    }
+    let out = decode(T[0], ids)
+    let cut = find(out, "\n")
+    if cut >= 0 { return substring(out, 0, cut) }
+    return out
 }
 
 // ------------------------------------------------------------------ the tokenizer
