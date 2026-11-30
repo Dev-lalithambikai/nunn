@@ -1,0 +1,40 @@
+Nunn is a programming language for mathematics, science and AI.|What is Nunn?|A programming language for mathematics, science and AI.
+Nunn programs end in .nn and the compiler is called nunnc.|What is the Nunn compiler called?|It is called nunnc.
+The Nunn compiler is written in Nunn and compiles itself.|What is the Nunn compiler written in?|It is written in Nunn.
+In Nunn, let gives a name that never changes.|What does let do in Nunn?|It gives a name that never changes.
+Ranges in Nunn include both ends, so 1..10 includes 10.|Does 1..10 include 10?|Yes, ranges include both ends.
+Units are values in Nunn, and a mistake in units is found before the program runs.|When is a mistake in units found?|Before the program runs.
+Tensors in Nunn have shapes that are checked on every operation.|When are tensor shapes checked?|On every operation.
+A task is a function with a contract for memory, time and power.|What is a task?|A function with a contract for memory, time and power.
+AIOS is an operating system that adapts to the hardware it runs on.|What is AIOS?|An operating system that adapts to its hardware.
+AIOS runs on old phones, laptops and Raspberry Pi boards.|Where does AIOS run?|On old phones, laptops and Raspberry Pi boards.
+The AIOS planner picks the model size that fits the machine.|What does the planner pick?|The model size that fits the machine.
+On battery, AIOS chooses the eco power mode to save energy.|Which power mode does AIOS use on battery?|The eco mode.
+The AI service of AIOS loads one model and shares it with every app.|What does the AI service share?|One model, with every app.
+A vector store finds notes that are close in meaning.|What does a vector store find?|Notes that are close in meaning.
+The weights of a model are saved in a safetensors file.|Where are the weights saved?|In a safetensors file.
+Water boils at 100 degrees Celsius at sea level.|When does water boil?|At 100 degrees Celsius.
+Water freezes at 0 degrees Celsius.|When does water freeze?|At 0 degrees Celsius.
+Light travels at about 300000 km per second.|How fast does light travel?|About 300000 km per second.
+The Earth goes around the Sun once a year.|How long does the Earth take to go around the Sun?|One year.
+The Moon goes around the Earth in about 27 days.|How long does the Moon take to go around the Earth?|About 27 days.
+Force is mass times acceleration.|What is force?|Mass times acceleration.
+Energy is measured in joules.|What is energy measured in?|In joules.
+Power is measured in watts, and a watt is one joule per second.|What is a watt?|One joule per second.
+The area of a circle is pi times the radius squared.|What is the area of a circle?|Pi times the radius squared.
+The angles of a triangle add up to 180 degrees.|What do the angles of a triangle add up to?|180 degrees.
+A prime number has no divisors but one and itself.|What is a prime number?|A number with no divisors but one and itself.
+The first prime numbers are two, three, five and seven.|What are the first prime numbers?|Two, three, five and seven.
+The derivative of x squared is two times x.|What is the derivative of x squared?|Two times x.
+Rice needs standing water in the early weeks.|What does rice need early on?|Standing water.
+Drip irrigation saves water in dry seasons.|What saves water in dry seasons?|Drip irrigation.
+Plants make sugar from sunlight, water and air.|What do plants make sugar from?|Sunlight, water and air.
+The heart pumps blood through the body.|What does the heart do?|It pumps blood through the body.
+Good sleep helps memory and learning.|What helps memory and learning?|Good sleep.
+Tamil is one of the oldest living languages in the world.|How old is Tamil?|One of the oldest living languages.
+Thiruvalluvar wrote the Thirukkural, a book of wisdom in Tamil.|Who wrote the Thirukkural?|Thiruvalluvar.
+Chennai is a city on the east coast of India.|Where is Chennai?|On the east coast of India.
+The monsoon brings rain to India from June to September.|When does the monsoon bring rain?|From June to September.
+Iron rusts when it meets water and air.|When does iron rust?|When it meets water and air.
+Sound travels at about 343 metres per second in air.|How fast does sound travel in air?|About 343 metres per second.
+The Sun is a star.|What is the Sun?|A star.

@@ -11,6 +11,7 @@ mod similar;
 mod store;
 mod media;
 mod tensor;
+mod weights;
 mod wordchars;
 mod ziggurat;
 mod types;

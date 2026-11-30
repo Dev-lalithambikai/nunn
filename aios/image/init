@@ -1,0 +1,29 @@
+#!/bin/sh
+# /init of the AIOS image: the first program the kernel runs. It mounts the kernel's
+# file systems, runs the AIOS planner and starts the AI service, then answers a few
+# questions through the service to show it works. With "aios.test" on the kernel
+# command line it powers off afterwards; otherwise it leaves a shell on the console.
+/bin/busybox --install -s /bin
+export PATH=/bin:/usr/local/bin
+mkdir -p /proc /sys /dev /run /tmp
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+echo
+echo "=== AIOS: booted (Linux $(uname -r), $(grep -c ^processor /proc/cpuinfo) cores) ==="
+mkdir -p /run/aios/ai/ask /run/aios/ai/answers
+aios-plan > /run/aios/plan.txt
+cat /run/aios/plan.txt
+echo "=== AIOS: AI service ==="
+echo "When does water boil?" > /run/aios/ai/ask/1.txt
+echo "Who wrote the Thirukkural?" > /run/aios/ai/ask/2.txt
+echo "complete: AIOS runs on" > /run/aios/ai/ask/3.txt
+aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt --once
+for f in 1 2 3; do echo "answer $f: $(cat /run/aios/ai/answers/$f.txt)"; done
+echo "=== AIOS: ready ==="
+if grep -q aios.test /proc/cmdline; then
+    poweroff -f
+fi
+aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt &
+echo "The AI service is running: echo 'a question' > /run/aios/ai/ask/q.txt; cat /run/aios/ai/answers/q.txt"
+exec sh

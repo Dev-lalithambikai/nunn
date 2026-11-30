@@ -1,0 +1,3 @@
+Error on line 2: write(): tensor 'q' is quantized
+    2 | write("out/q.safetensors", {"q": q})
+  Hint: dequantize() it first

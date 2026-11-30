@@ -819,6 +819,12 @@ def _join(items, sep=" "):
         raise TensorError("join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")")
     return sep.join(items)
 
+def _sleep(t):
+    """sleep(200 ms): wait. It needs a time, so a bare number is a mistake."""
+    if not isinstance(t, Quantity) or t.dims != UNITS["s"][1]:
+        raise TensorError("this needs a time, e.g. sleep(200 ms)")
+    time.sleep(max(0.0, t.value))
+
 MEDIA_BUILTINS = {
     # files
     "read": _media("read"), "write": _media("write"), "exists": _media("exists"),
@@ -848,6 +854,7 @@ MEDIA_BUILTINS = {
     "char_kind": _text(lambda t: _char_kind(t)),
     "code": _text(_code), "char": _char,
     "args": lambda: list(PROGRAM_ARGS),
+    "files": _media("files"), "delete": _media("delete"), "sleep": _sleep,
 }
 BUILTINS.update(MEDIA_BUILTINS)
 

@@ -1,0 +1,19 @@
+// The AI service answers requests left in its folder, and removes them.
+import llm
+import rag
+import service
+let folder = "out/ai"
+service.prepare(folder)
+let m = llm.load("tiny.safetensors")
+let notes = rag.notes_from("notes.txt")
+write(folder + "/ask/1-freeze.txt", "When does water freeze?")
+write(folder + "/ask/2-sun.txt", "What is the Sun?")
+write(folder + "/ask/3-complete.txt", "complete: Nunn programs end in")
+write(folder + "/ask/4-empty.txt", "")
+print("waiting:", files(folder + "/ask"))
+print("answered", service.serve_once(m, notes, folder))
+print("waiting:", files(folder + "/ask"))
+for name in files(folder + "/answers") {
+    print(name, "->", trim(read(folder + "/answers/" + name)))
+    delete(folder + "/answers/" + name)
+}

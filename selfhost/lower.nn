@@ -21,7 +21,7 @@ import parser as ps
 let BUILTINS = ["print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float",
     "type", "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "code", "char", "args", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize",
+    "char_kind", "code", "char", "args", "files", "delete", "sleep", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize",
     "transpose", "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip",
     "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors",
     "search", "embed", "get", "add"]

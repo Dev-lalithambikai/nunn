@@ -1,0 +1,4 @@
+reading
+Error on line 2: read(): tensor 'w' in data/bad_fields.safetensors has no dtype, shape or data_offsets
+    2 | let m = read("data/bad_fields.safetensors")
+  Hint: a .safetensors file starts with its header's length and a JSON header

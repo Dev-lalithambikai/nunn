@@ -1,0 +1,3 @@
+write("out/gone.txt", "x")
+delete("out/gone.txt")
+delete("out/gone.txt")

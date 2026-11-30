@@ -211,6 +211,23 @@ print(q, dequantize(q))
 [64, -32, 127] (i8, scale 0.007874015748) [0.503937006, -0.251968503, 1]
 ```
 
+Model weights are saved and loaded in the safetensors format, which most open AI models
+use: a map from names to tensors.
+
+```nunn
+let model = {"w": tensor([[1, 2], [3, 4]], "f32"), "b": tensor([0.5, -0.5], "f32")}
+write("model.safetensors", model)
+let m = read("model.safetensors")
+print(keys(m), m["w"] · m["b"])
+```
+
+```output
+["w", "b"] [-0.5, -0.5]
+```
+
+`aios/ai/llm.nn` is a whole language model written this way: it loads a transformer's
+weights with `read` and writes text with `·`, `softmax` and `relu`.
+
 ## 10. Text, images and sound
 
 ```nunn

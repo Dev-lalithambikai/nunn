@@ -7,11 +7,13 @@
 #    under qemu-arm, compared with the interpreter.
 #  - riscv64: RISC-V programs (compiler/src/riscv64.rs), built with --target riscv64 and
 #    run under qemu-riscv64, compared with the interpreter.
+#  - image: the bootable AIOS image (tools/make_image.sh) booted in qemu: the planner and
+#    the AI service (written in Nunn) must run and answer the test questions.
 name: native
 on:
   push:
     branches: [main, 'wip/**']
-    paths: ['compiler/**', 'interpreter/**', 'tests/**', 'aios/**', 'examples/**', '.github/workflows/**']
+    paths: ['compiler/**', 'interpreter/**', 'tests/**', 'aios/**', 'examples/**', 'tools/**', '.github/workflows/**']
   workflow_dispatch:
 jobs:
   test:
@@ -35,6 +37,7 @@ jobs:
       - run: python3 tests/compare_opt.py --native
       - run: python3 tests/compare_selfhost.py --native && python3 tests/compare_selfhost.py
       - run: python3 tests/compare_chars.py
+      - run: python3 tests/compare_llm.py --native
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
     runs-on: ubuntu-latest
@@ -88,3 +91,13 @@ jobs:
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_closures.py --native
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_opt.py --native
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_selfhost.py --native
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86
+      - run: sudo chmod a+r /boot/vmlinuz-*
+      - run: sh tools/make_image.sh
+      - run: timeout 900 qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
+      - run: grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log

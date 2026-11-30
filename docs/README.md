@@ -332,6 +332,43 @@ Key decisions so far:
     `movabsq`) are worked out exactly with halving and doubling, since Nunn has no way to
     look at a number's bits.
 
+41. Model weights (1 Dec 2026): `read("model.safetensors")` gives a map from each tensor's
+    name to the tensor, in the file's order, and `write("model.safetensors", map)` saves one
+    (interpreter/weights.py, compiler/src/weights.rs, with their own small JSON reader: no
+    outside packages). Decisions: safetensors rather than GGUF or a format of our own,
+    because it is the simplest widely used format (a length, a JSON header, raw values) and
+    most open models are published in it; read() picks it by the file name, like images
+    and audio, so no new name was needed. BF16 loads as f32 (exactly: the top half of an
+    f32), I16, U8 and U16 as i32; Nunn writes F64, F32, F16, I64, I32 and I8, with a header
+    without spaces padded to 8 bytes, so every implementation writes the same bytes. A
+    quantized tensor must be dequantized before saving (its scale has no place in the
+    format). A single value (shape []) reads as a plain number. Tested on every number type
+    and broken files (tests/cases/weights.nn, error_weights_*.nn, fixtures made by
+    tests/make_weights_fixtures.py).
+42. A language model written in Nunn (1 Dec 2026): aios/ai/llm.nn loads a decoder-only
+    transformer (the shape of GPT and Llama: embeddings, RMSNorm, causal multi-head
+    attention with a KV cache, a ReLU MLP, residuals) from a .safetensors file and
+    generates text greedily, using only Nunn's tensors (`·`, softmax, relu, reshape, rows).
+    aios/ai/train_tiny.py trains a tiny one (2 layers, 4 heads, 64 wide, ~100k weights,
+    BF16, characters as tokens) on aios/ai/notes.txt in numpy with hand-written gradients
+    (checked against finite differences with --check). tests/compare_llm.py runs the model
+    in the interpreter, `nunnc run` and natively (identical text) and against an
+    independent numpy version of the same transformer (same text; scores within 1e-4).
+    Decisions: greedy generation, so the output is the same everywhere; characters as
+    tokens for now (a BPE tokenizer is the next step for real models); future positions
+    are hidden with -1e9 before the softmax so the cache can be one fixed matrix per head.
+43. Retrieval (RAG) (1 Dec 2026): aios/ai/rag.nn puts notes in a vector store, finds the
+    closest note to a question with search(), and asks the model to answer from it in the
+    form "Note: ... / Question: ... / Answer:". The tiny model was trained on that form.
+44. The AIOS AI service (1 Dec 2026): aios/ai/service.nn and aios/ai/aios-ai.nn load the
+    model and the notes once and answer requests from every app through two folders:
+    an app writes ask/<name>.txt (a question, or "complete: text") and reads
+    answers/<name>.txt; aios/aios-ai.service runs it at boot with /run/aios/ai.
+    Decision: files rather than a socket, so any program in any language (a shell script
+    too) can use the service, and Nunn needed only three new built-ins, `files(folder)`,
+    `delete(path)` and `sleep(time)`, in the interpreter, both checkers, the runtime and
+    native code (tests/cases/files_and_sleep.nn). A socket can come later for speed.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

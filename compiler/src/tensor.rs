@@ -240,6 +240,14 @@ impl Tensor {
     pub fn from_floats(dtype: DType, shape: Vec<usize>, vals: Vec<f64>) -> Tensor {
         Tensor::new(dtype, shape, vals.into_iter().map(Num::F).collect())
     }
+    /// A tensor of the given whole-number type made from values.
+    pub fn from_ints(dtype: DType, shape: Vec<usize>, vals: Vec<i64>) -> Tensor {
+        Tensor::new(dtype, shape, vals.into_iter().map(Num::I).collect())
+    }
+    /// The stored values as whole numbers (a whole-number tensor's own values).
+    pub fn ints(&self) -> Vec<i64> {
+        (0..self.size()).map(|i| match self.get(i) { Num::I(v) => v, Num::F(f) => f as i64 }).collect()
+    }
     /// A copy that shares nothing (value semantics on binding).
     pub fn copy(&self) -> Tensor {
         let mut t = Tensor::new(self.dtype, self.shape.clone(), self.nums());

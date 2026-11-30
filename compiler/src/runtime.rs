@@ -908,7 +908,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "code", "char", "args", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
+    "char_kind", "code", "char", "args", "files", "delete", "sleep", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add",
@@ -1194,6 +1194,44 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             _ => return Err(bad()),
         },
         "exists" => Value::Bool(file_path(name, one()?, line)?.exists()),
+        "files" => {
+            let p = one()?;
+            let path = file_path(name, p, line)?;
+            if !path.is_dir() {
+                return Err(err(format!("files(): folder not found: {}", show(p)), line)
+                    .hint("paths start from the program's folder"));
+            }
+            let mut names: Vec<String> = std::fs::read_dir(&path)
+                .map_err(|e| err(format!("files() could not use those values ({})", e), line))?
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().is_file())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            Value::list(names.iter().map(|n| Value::text(n)).collect())
+        }
+        "delete" => {
+            let p = one()?;
+            let path = file_path(name, p, line)?;
+            if path.is_dir() {
+                return Err(err(format!("delete(): {} is a folder", show(p)), line)
+                    .hint("delete() removes files, not folders"));
+            }
+            if !path.exists() {
+                return Err(err(format!("delete(): file not found: {}", show(p)), line)
+                    .hint("paths start from the program's folder"));
+            }
+            std::fs::remove_file(&path)
+                .map_err(|e| err(format!("delete() could not use those values ({})", e), line))?;
+            Value::None
+        }
+        "sleep" => match one()? {
+            Value::Qty(q) if q.dims == crate::types::TIME => {
+                std::thread::sleep(std::time::Duration::from_secs_f64(q.value.max(0.0)));
+                Value::None
+            }
+            _ => return Err(err("sleep(): this needs a time, e.g. sleep(200 ms)", line)),
+        },
         "write" => {
             let [p, v] = args else { return Err(bad()) };
             let path = file_path(name, p, line)?;
@@ -1202,6 +1240,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             let fail = |e: crate::media::MErr| terr((format!("write(): {}", e.0), e.1), line);
+            if ext == "safetensors" {
+                crate::weights::write(&path, v).map_err(fail)?;
+                return Ok(Value::None);
+            }
             match crate::media::write_media(&path, &ext, v) {
                 Some(r) => r.map_err(fail)?,
                 None => match v {
@@ -1221,6 +1263,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                     .hint("paths start from the program's folder"));
             }
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if ext == "safetensors" {
+                let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
+                return crate::weights::read(&path, &shown).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
+            }
             if let Some(r) = crate::media::read_media(&path, &ext) {
                 return r.map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
             }

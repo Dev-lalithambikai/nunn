@@ -1931,7 +1931,7 @@ impl Checker {
         }
         let all_num = !a.is_empty() && a.iter().all(|t| t.is_num());
         match name {
-            "print" | "seed" => Ty::None,
+            "print" | "seed" | "delete" | "sleep" => Ty::None,
             "len" | "find" | "code" => Ty::Int,
             "text" | "type" | "unit" | "join" | "lower" | "upper" | "replace" | "power_mode" | "char_kind" | "char" => Ty::Text,
             "has" | "exists" => Ty::Bool,
@@ -1981,7 +1981,7 @@ impl Checker {
                 Ty::Audio => Ty::Audio,
                 _ => Ty::Unknown,
             },
-            "words" | "tokens" | "lines" | "split" | "args" => Ty::List(Box::new(Ty::Text)),
+            "words" | "tokens" | "lines" | "split" | "args" | "files" => Ty::List(Box::new(Ty::Text)),
             "store" | "vectors" => Ty::Store,
             "search" => Ty::List(Box::new(Ty::Map(Box::new(Ty::Text), Box::new(Ty::Unknown)))),
             _ => Ty::Unknown,

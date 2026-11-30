@@ -1,0 +1,3 @@
+Error on line 1: read(): tensor 'flags' in data/bad_type.safetensors has number type BOOL, which Nunn cannot load
+    1 | let m = read("data/bad_type.safetensors")
+  Hint: Nunn loads F64, F32, F16, BF16, I64, I32, I16, I8, U16 and U8

@@ -1,0 +1,3 @@
+Error on line 1: read(): this is not a safetensors file
+    1 | let m = read("data/not_weights.safetensors")
+  Hint: a .safetensors file starts with its header's length and a JSON header

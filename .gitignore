@@ -7,3 +7,5 @@ examples/out/
 compiler/target/
 tmp*.nn
 tests/cases/out/
+aios/ai/out/
+aios/image/out/

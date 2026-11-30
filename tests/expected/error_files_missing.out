@@ -1,0 +1,3 @@
+Error on line 1: files(): folder not found: no/such/folder
+    1 | print(files("no/such/folder"))
+  Hint: paths start from the program's folder

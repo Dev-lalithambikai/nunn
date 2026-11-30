@@ -1,0 +1,14 @@
+// files(folder), delete(path) and sleep(time): what a service needs to watch a folder.
+write("out/inbox/b.txt", "second")
+write("out/inbox/a.txt", "first")
+write("out/inbox/sub/c.txt", "inside a folder, not listed")
+print(files("out/inbox"))
+for name in files("out/inbox") {
+    print(name, read("out/inbox/" + name))
+    delete("out/inbox/" + name)
+}
+print(files("out/inbox"), exists("out/inbox/a.txt"))
+delete("out/inbox/sub/c.txt")
+sleep(20 ms)
+sleep(0 s)
+print("done")

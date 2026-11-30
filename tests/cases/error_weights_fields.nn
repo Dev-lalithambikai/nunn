@@ -1,0 +1,2 @@
+print("reading")
+let m = read("data/bad_fields.safetensors")

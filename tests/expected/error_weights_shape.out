@@ -1,0 +1,3 @@
+Error on line 1: read(): tensor 'w' in data/bad_shape.safetensors does not fit its shape [3]
+    1 | let m = read("data/bad_shape.safetensors")
+  Hint: its data_offsets must hold exactly as many values as its shape

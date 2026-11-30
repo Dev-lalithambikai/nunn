@@ -1,0 +1,44 @@
+#!/bin/sh
+# tools/make_image.sh - build a bootable AIOS image (x86-64): a Linux kernel and an
+# initramfs holding busybox, the AIOS programs written in Nunn (the planner and the AI
+# service, built as native code by nunnc), the tiny language model and its notes.
+#
+#   sh tools/make_image.sh [kernel] [out folder]     (default kernel: /boot/vmlinuz-$(uname -r))
+#   qemu-system-x86_64 -kernel out/vmlinuz -initrd out/aios.cpio.gz -append console=ttyS0 -nographic -m 512
+#
+# Add aios.test to -append to boot, answer the test questions and power off (CI does).
+# Needs: cargo, cc, a static busybox (Ubuntu: busybox-static), a kernel image.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+KERNEL=${1:-/boot/vmlinuz-$(uname -r)}
+OUT=${2:-$ROOT/aios/image/out}
+BUSYBOX=$(command -v busybox || true)
+[ -n "$BUSYBOX" ] || { echo "make_image.sh: needs busybox (a static one: apt install busybox-static)"; exit 1; }
+(cd "$ROOT/compiler" && cargo build --release -q)
+NUNNC="$ROOT/compiler/target/release/nunnc"
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
+FS="$OUT/fs"
+rm -rf "$FS"
+mkdir -p "$FS/bin" "$FS/usr/local/bin" "$FS/usr/share/aios/ai" "$FS/etc"
+cp "$BUSYBOX" "$FS/bin/busybox"
+"$NUNNC" build "$ROOT/aios/aios.nn" -o "$FS/usr/local/bin/aios-plan"
+"$NUNNC" build "$ROOT/aios/ai/aios-ai.nn" -o "$FS/usr/local/bin/aios-ai"
+cp "$ROOT/aios/ai/tiny.safetensors" "$ROOT/aios/ai/notes.txt" "$FS/usr/share/aios/ai/"
+cp "$ROOT/aios/image/init" "$FS/init"
+chmod 755 "$FS/init"
+# the shared libraries the Nunn programs need (the C library, libm, the loader)
+for prog in "$FS/usr/local/bin/"*; do
+    ldd "$prog" | grep -o '/[^ ]*' | while read -r lib; do
+        mkdir -p "$FS$(dirname "$lib")"
+        cp -L "$lib" "$FS$lib"
+    done
+done
+echo "aios" > "$FS/etc/hostname"
+python3 "$ROOT/tools/mkinitramfs.py" "$FS" "$OUT/aios.cpio.gz"
+if [ -r "$KERNEL" ]; then
+    cp "$KERNEL" "$OUT/vmlinuz"
+else
+    echo "make_image.sh: cannot read the kernel $KERNEL (try sudo, or give a kernel path); the initramfs is ready"
+fi
+echo "AIOS image in $OUT: vmlinuz and aios.cpio.gz"

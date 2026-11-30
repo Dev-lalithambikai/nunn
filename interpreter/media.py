@@ -11,6 +11,7 @@ import os, re, struct, unicodedata, wave, zlib
 import numpy as np
 
 from tensors import Tensor
+import weights as W
 from units import Quantity, UNITS
 
 ROOT = "."          # the program's folder: relative paths start here
@@ -306,12 +307,33 @@ def read(p):
         return read_wav(path)
     if ext in (".png", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
         return read_image(path, ext)
+    if ext == ".safetensors":
+        try:
+            return W.read(path, p)
+        except W.WeightsError as e:
+            raise MediaError(e.msg, e.hint)
     with open(path, encoding="utf-8") as f:
         return f.read()
 
 def exists(p):
     """exists("notes.txt"): is there a file or folder at this path?"""
     return os.path.exists(_path(p))
+
+def files(p):
+    """files("inbox"): the names of the files in a folder, in order (folders left out)."""
+    path = _path(p)
+    if not os.path.isdir(path):
+        raise MediaError(f"folder not found: {p}", "paths start from the program's folder")
+    return sorted(n for n in os.listdir(path) if os.path.isfile(os.path.join(path, n)))
+
+def delete(p):
+    """delete("inbox/1.txt"): remove a file."""
+    path = _path(p)
+    if os.path.isdir(path):
+        raise MediaError(f"{p} is a folder", "delete() removes files, not folders")
+    if not os.path.exists(path):
+        raise MediaError(f"file not found: {p}", "paths start from the program's folder")
+    os.remove(path)
 
 def write(p, value):
     path = _path(p)
@@ -326,6 +348,11 @@ def write(p, value):
         if ext != ".wav":
             raise MediaError("audio is written as WAV", 'use a name ending in .wav')
         write_wav(value, path)
+    elif ext == ".safetensors":
+        try:
+            W.write(path, value)
+        except W.WeightsError as e:
+            raise MediaError(e.msg, e.hint)
     elif isinstance(value, str):
         with open(path, "w", encoding="utf-8") as f:
             f.write(value)

@@ -1,0 +1,3 @@
+Error on line 1: write(): a .safetensors file holds a map of tensors
+    1 | write("out/x.safetensors", {"a": tensor([1]), "b": [1, 2]})
+  Hint: e.g. write("model.safetensors", {"w": w, "b": b})

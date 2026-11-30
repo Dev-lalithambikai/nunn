@@ -1,0 +1,44 @@
+// aios/ai/service.nn - the AIOS AI service: one model, loaded once, shared by every app.
+//
+// Apps talk to it through two folders (by default under /run/aios/ai):
+//
+//     ask/<name>.txt       an app writes its request here, under a name of its choosing
+//     answers/<name>.txt   the service writes the answer here and removes the request
+//
+// A request is a question, answered from the notes (rag.nn: the closest note is found
+// by meaning and the model answers from it), or "complete: <text>", which the model
+// continues for one line. Any program in any language can use the service: it only
+// writes and reads files. Requests are answered in name order.
+import llm
+import rag
+
+// Answers every request waiting in folder/ask; gives how many there were.
+fn serve_once(m, notes, folder: text) -> int {
+    var count = 0
+    for name in files(folder + "/ask") {
+        let request = trim(read(folder + "/ask/" + name))
+        var answer = ""
+        if find(request, "complete:") == 0 {
+            let prompt = trim(replace(request, "complete:", ""))
+            answer = prompt + llm.complete(m, prompt, 120, "\n")
+        } else if request == "" {
+            answer = "(empty request)"
+        } else {
+            answer = rag.ask(m, notes, request)["answer"]
+        }
+        write(folder + "/answers/" + name, answer + "\n")
+        delete(folder + "/ask/" + name)
+        count = count + 1
+    }
+    return count
+}
+
+// Makes the folders if they are missing (writing a file makes its folder).
+fn prepare(folder: text) {
+    for sub in ["ask", "answers"] {
+        if not exists(folder + "/" + sub) {
+            write(folder + "/" + sub + "/.ready", "")
+            delete(folder + "/" + sub + "/.ready")
+        }
+    }
+}

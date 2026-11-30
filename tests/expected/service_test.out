@@ -1,0 +1,7 @@
+waiting: ["1-freeze.txt", "2-sun.txt", "3-complete.txt", "4-empty.txt"]
+answered 4
+waiting: []
+1-freeze.txt -> At 0 degrees Celsius.
+2-sun.txt -> A star.
+3-complete.txt -> Nunn programs end in .nn and the compiler is called nunnc.
+4-empty.txt -> (empty request)

@@ -158,8 +158,11 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    the declared number type `t`. `a · b` on tensors is matrix multiplication with the
    inner sizes checked; `+ - * / ^` work element by element.
 10. **Text, images and audio** are values. `read(path)` picks the type from the file
-    name (.txt and similar give text, .png/.jpg an image, .wav audio); `write(path, v)`
-    saves text, PNG or WAV. `exists(path)` says whether a file or folder is there.
+    name (.txt and similar give text, .png/.jpg an image, .wav audio, .safetensors a
+    map of tensors: model weights); `write(path, v)` saves text, PNG, WAV or a map of
+    tensors as .safetensors. `exists(path)` says whether a file or folder is there,
+    `files(folder)` lists a folder's files in order, `delete(path)` removes a file and
+    `sleep(time)` waits (`sleep(50 ms)`; a bare number is a mistake).
     Paths start from the program's folder. Images and audio
     never change in place: `gray`, `resize`, `crop`, `flip`, `trim`, `volume`, `mix`
     return new values, and `a + b` joins two audio clips. Times and frequencies take
