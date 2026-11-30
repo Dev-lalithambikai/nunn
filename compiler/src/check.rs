@@ -69,7 +69,9 @@ pub struct Checker {
     root: PathBuf,
     /// Functions being checked for a call right now, and results already worked out.
     instances: Vec<Rc<FnInfo>>,
-    instance_cache: HashMap<(usize, String), (Ty, bool)>,
+    /// Keyed by the function's address; the entry keeps the function alive so that
+    /// address is never reused by another function while the cache lives.
+    instance_cache: HashMap<(usize, String), (Ty, bool, Rc<FnInfo>)>,
     modules: HashMap<PathBuf, Rc<ModInfo>>,
     loading: Vec<PathBuf>,
 }
@@ -1609,7 +1611,7 @@ impl Checker {
             return declared.unwrap_or(Ty::Unknown); // recursion: the result depends on the run
         }
         let key = (Rc::as_ptr(f) as usize, format!("{:?}", vals));
-        if let Some((t, reported)) = self.instance_cache.get(&key) {
+        if let Some((t, reported, _)) = self.instance_cache.get(&key) {
             if *reported || self.silent > 0 {
                 return t.clone();
             }
@@ -1648,7 +1650,7 @@ impl Checker {
         } else if !result.known() {
             result = Ty::Unknown;
         }
-        self.instance_cache.insert(key, (result.clone(), self.silent == 0));
+        self.instance_cache.insert(key, (result.clone(), self.silent == 0, f.clone()));
         result
     }
 

@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""The Nunn checker written in Nunn (selfhost/checker.nn) must report what the Rust
-checker (`nunnc check`) reports, on every program in the repository and on variants
-with name mistakes (a misspelt name, a let that is changed, a name declared twice, a
-name used before it exists, push() onto a let, ...).
+"""The Nunn checker written in Nunn (selfhost/checker.nn) must report exactly what the
+Rust checker (`nunnc check`) reports: the same first mistake, line, message and hint, or
+"ok" for both. It runs on every program in the repository, on variants with name and
+type mistakes (a misspelt name, a let that is changed, a name declared twice, push()
+onto a let, a wrong declared type, ...), and on the realistic mistakes of
+tests/compare_checker.py (wrong units, a number replaced by text, a declared type
+changed, let instead of var, a misspelt name, an operator changed).
 
     python3 tests/compare_selfhost_check.py [--native] [--interpreter]
 
-So far the Nunn checker knows names and scopes and the types of plain values (not
-units, tensors, records or what functions return). So:
-  - when it reports a mistake, the Rust checker must report exactly the same one, or an
-    earlier mistake (on the same line or before) that the Nunn checker does not find;
-  - when the Rust checker reports a name mistake, the Nunn checker must report it too;
-  - when the Rust checker accepts a program, so must the Nunn checker.
-The summary also says how many of the Rust checker's mistakes the Nunn one finds.
+Without an option the checker runs compiled (`nunnc run`); --native builds it to machine
+code first (fastest); --interpreter runs it in interpreter/nunn.py (slow). Parse errors
+only need the same first line. PER_PROGRAM=n sets how many realistic mistakes each
+program gets (15), SHOW=n how many differences are printed (5).
 """
-import os, pathlib, re, signal, subprocess, sys, tempfile
+import os, pathlib, random, re, signal, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_target import BUILD, EXEC  # noqa: E402
+from compare_checker import variants as mistake_variants  # noqa: E402
+
+# realistic mistakes of every kind per program (wrong units, a number replaced by text,
+# a declared type changed, let instead of var, a misspelt name, an operator changed)
+PER_PROGRAM = int(os.environ.get("PER_PROGRAM", "15"))
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
@@ -111,6 +116,9 @@ def main():
         sources.append((f, str(rel), src))
         for label, v in variants(src):
             sources.append((f, f"{rel} ({label})", v))
+        rng = random.Random(str(rel))
+        for k, v in enumerate(mistake_variants(src, rng)[:PER_PROGRAM]):
+            sources.append((f, f"{rel} (mistake {k})", v))
     # variants sit next to their program, so its imports still work
     paths = []
     tag = f".chk{os.getpid()}_"
@@ -128,7 +136,7 @@ def main():
             f"for path in lines(read(\"{listing}\")) {{\n"
             "    if path != \"\" {\n"
             "        print(\"#FILE \" + path)\n"
-            "        print(ck.check_program(read(path)))\n"
+            "        print(ck.check_file(path))\n"
             "    }\n"
             "}\n", encoding="utf-8")
         if "--interpreter" in sys.argv:
@@ -147,7 +155,7 @@ def main():
             print(r.stdout[-2000:], r.stderr)
             sys.exit(1)
         chunks = ("\n" + r.stdout).split("\n#FILE ")[1:]
-        agree = masked = rust_found = nunn_found = 0
+        agree = rust_found = nunn_found = 0
         bad = []
         for (_, name, _), p, chunk in zip(sources, paths, chunks):
             head, _, mine = chunk.partition("\n")
@@ -167,21 +175,11 @@ def main():
                     continue
                 bad.append((name, mine, want))
                 continue
-            theirs = message(want)
-            # the Rust checker found a mistake first that the Nunn checker does not look for
-            # (yet): fine, as long as it is no name mistake and comes no later than the Nunn one
-            if want != "ok" and not NAME_KINDS.search(theirs or "") and (
-                    mine == "ok" or (line_of(mine) or 0) >= (line_of(want) or 0)):
-                masked += 1
-                if mine != "ok" and os.environ.get("SHOW_MASKED"):
-                    print(f"MASKED: {name}\n  Nunn: {mine!r}\n  Rust:  {want!r}")
-                continue
             bad.append((name, mine, want))
-        for name, mine, want in bad[:5]:
+        for name, mine, want in bad[:int(os.environ.get("SHOW", "5"))]:
             print(f"DIFFERS: {name}\n  Nunn checker: {mine!r}\n  Rust checker:  {want!r}")
         print(f"{len(sources)} programs checked by the Nunn checker written in Nunn: {agree} agree with "
-              f"`nunnc check`, {masked} have a mistake the Nunn checker does not look for yet, "
-              f"{len(bad)} differ; it finds {nunn_found} of the Rust checker's {rust_found} mistakes")
+              f"`nunnc check`, {len(bad)} differ; it finds {nunn_found} of the Rust checker's {rust_found} mistakes")
         sys.exit(1 if bad else 0)
     finally:
         driver.unlink(missing_ok=True)

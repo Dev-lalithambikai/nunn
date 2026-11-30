@@ -51,23 +51,29 @@ fn name_char(c: text) -> bool {
     return k == "letter" or k == "number" or k == "mark"
 }
 
-fn starts_with(src: text, i: int, s: text) -> bool {
+// SRC holds the characters being lexed, as a list: indexing text outside ASCII counts
+// from the start every time, and a list passed to a function would be copied.
+var SRC = []
+
+fn starts_with(i: int, s: text) -> bool {
     var k = 0
     while k < len(s) {
-        if i + k >= len(src) or src[i + k] != s[k] { return false }
+        if i + k >= len(SRC) or SRC[i + k] != s[k] { return false }
         k = k + 1
     }
     return true
 }
 
-fn lex(src: text) -> list {
+fn lex(source: text) -> list {
+    SRC = []
+    for ch in source { push(SRC, ch) }
     var toks = []
     var i = 0
     var line = 1
     var nl = true
-    let n = len(src)
+    let n = len(SRC)
     while i < n {
-        let c = src[i]
+        let c = SRC[i]
         if c == "\n" {
             line = line + 1
             nl = true
@@ -78,22 +84,22 @@ fn lex(src: text) -> list {
             i = i + 1
             continue
         }
-        if starts_with(src, i, "//") {
-            while i < n and src[i] != "\n" { i = i + 1 }
+        if starts_with(i, "//") {
+            while i < n and SRC[i] != "\n" { i = i + 1 }
             continue
         }
         if has(DIGITS, c) {
             var j = i
             var digits = ""
-            while j < n and (has(DIGITS, src[j]) or src[j] == "_") {
-                if src[j] != "_" { digits = digits + src[j] }
+            while j < n and (has(DIGITS, SRC[j]) or SRC[j] == "_") {
+                if SRC[j] != "_" { digits = digits + SRC[j] }
                 j = j + 1
             }
-            if j + 1 < n and src[j] == "." and has(DIGITS, src[j + 1]) {
+            if j + 1 < n and SRC[j] == "." and has(DIGITS, SRC[j + 1]) {
                 digits = digits + "."
                 j = j + 1
-                while j < n and has(DIGITS, src[j]) {
-                    digits = digits + src[j]
+                while j < n and has(DIGITS, SRC[j]) {
+                    digits = digits + SRC[j]
                     j = j + 1
                 }
                 push(toks, Token("Float", digits, line, nl))
@@ -114,9 +120,9 @@ fn lex(src: text) -> list {
         if c == "\"" {
             var j = i + 1
             var buf = ""
-            while j < n and src[j] != "\"" {
-                if src[j] == "\\" and j + 1 < n {
-                    let e = src[j + 1]
+            while j < n and SRC[j] != "\"" {
+                if SRC[j] == "\\" and j + 1 < n {
+                    let e = SRC[j + 1]
                     if e == "n" {
                         buf = buf + "\n"
                     } else if e == "t" {
@@ -128,11 +134,11 @@ fn lex(src: text) -> list {
                     }
                     j = j + 2
                 } else {
-                    if src[j] == "\n" {
+                    if SRC[j] == "\n" {
                         push(toks, Token("Error", "text is missing its closing quote", line, nl))
                         return toks
                     }
-                    buf = buf + src[j]
+                    buf = buf + SRC[j]
                     j = j + 1
                 }
             }
@@ -148,8 +154,8 @@ fn lex(src: text) -> list {
         if name_start(c) {
             var j = i + 1
             var word = c
-            while j < n and name_char(src[j]) {
-                word = word + src[j]
+            while j < n and name_char(SRC[j]) {
+                word = word + SRC[j]
                 j = j + 1
             }
             var kind = "Id"
@@ -161,7 +167,7 @@ fn lex(src: text) -> list {
         }
         var found = ""
         for s in SYMBOLS {
-            if found == "" and starts_with(src, i, s) { found = s }
+            if found == "" and starts_with(i, s) { found = s }
         }
         if found == "" {
             push(toks, Token("Error", "I don't recognise the character '" + c + "'", line, nl))

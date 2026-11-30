@@ -41,8 +41,8 @@ Error on line 1: 'i' has not been declared
 Error on line 1: 'y' has not been declared
   Hint: declare it first: let y = ...
 --
-Error on line 2: 'geo' is already declared here
-  Hint: use geo = ... to change it (declare it with var)
+Error on line 1: cannot find module 'lib.geometry'
+  Hint: looked for lib/geometry.nn next to the main program
 --
 Error on line 1: 'print' was declared with let, so it cannot change
   Hint: declare it with var print = ... if it should change
@@ -92,10 +92,79 @@ Error on line 2: a int is not a function
 --
 Error on line 2: push() needs a list, not a int
 --
-ok
+Error on line 2: a condition must be true or false, not int
+  Hint: compare it, e.g. x > 0 or x == 0
 --
 Error on line 1: a memory limit must be a data size
   Hint: e.g. memory <= 512 KB
 --
 Error on line 2: 'b' should be int but got f64
+--
+Error on line 1: cannot use '+' on mass and length
+  Hint: both sides must measure the same kind of thing
+--
+Error on line 2: cannot convert force to energy
+--
+Error on line 1: cannot use '+' on mass and a plain number
+  Hint: both sides must measure the same kind of thing
+--
+ok
+--
+Error on line 1: 'a' should be a plain int but this is a mass
+  Hint: declare it as let a: Mass = ...
+--
+Error on line 1: sqrt(): cannot take the square root of length
+  Hint: every unit inside the root must have an even power, like m²
+--
+Error on line 2: cannot compare time and mass
+  Hint: both sides must measure the same kind of thing
+--
+Error on line 1: '+' needs numbers, but got none
+--
+Error on line 2: cannot use '+' on length and time
+  Hint: both sides must measure the same kind of thing
+--
+Error on line 2: f() takes 1 value(s) but got 2
+--
+Error on line 2: f() has no parameter 'y' (or it was given twice)
+  Hint: parameters: x
+--
+Error on line 2: 'x' in f() should be int but got text
+--
+Error on line 3: P has no field 'y'
+  Hint: fields: x
+--
+Error on line 2: 'P.x' should be a length but this is time
+  Hint: check the units on the right-hand side
+--
+Error on line 2: P needs a value for 'x'
+  Hint: e.g. P(x: ..., y: ...)
+--
+Error on line 3: cannot multiply shapes [2, 3] · [4, 2]: inner sizes 3 and 4 differ
+  Hint: the last size on the left must equal the first size on the right
+--
+Error on line 1: tensor(): rows of a tensor must all be the same length
+  Hint: e.g. tensor([[1, 2], [3, 4]])
+--
+Error on line 1: 'v': expected shape [3] but got [2]
+  Hint: dimension 0 should be 3, not 2
+--
+Error on line 2: cannot use '+' on shapes [2, 3] and [3, 2]
+  Hint: shapes must match, or one side must be a single number or a row that repeats
+--
+Error on line 2: reshape(): cannot reshape [6] (6 values) to [4, 2] (8 values)
+--
+Error on line 1: store(): a store's dim must be a whole number from 1 to 8192
+--
+Error on line 1: tone(): the pitch must be a frequency, e.g. 440 Hz
+--
+Error on line 1: upper(): this needs text, not a int
+--
+ok
+--
+Error on line 1: cannot find module 'nothing.here'
+  Hint: looked for nothing/here.nn next to the main program
+--
+Error on line 2: an image has no field 'depth'
+  Hint: fields: width, height, channels, mode
 --

@@ -16,7 +16,7 @@ quantum machines.
 | `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
-| `selfhost/` | The self-hosting compiler, written in Nunn: so far the lexer, the parser and the checker for names and plain-value types (`lexer.nn`, `parser.nn`, `checker.nn`) |
+| `selfhost/` | The self-hosting compiler, written in Nunn: so far the lexer, the parser and the complete type checker (`lexer.nn`, `parser.nn`, `checker.nn`) |
 | `tests/` | Test suite: example programs and expected output |
 
 ## Try it
@@ -52,7 +52,7 @@ compiler/target/release/nunnc ir examples/hello.nn --ssa   # the IR in SSA form
 python3 tests/compare_opt.py --native            # random constant-and-branch programs: optimised = not = interpreted
 python3 tests/compare_selfhost.py --native       # the Nunn lexer and parser written in Nunn = the Rust ones, on every program
 python3 tests/compare_chars.py                   # char_kind() and names: same Unicode rules everywhere
-python3 tests/compare_selfhost_check.py --native # the Nunn checker written in Nunn = `nunnc check` on name and type mistakes
+python3 tests/compare_selfhost_check.py --native # the Nunn checker written in Nunn = `nunnc check`, mistake for mistake
 ```
 
 New to Nunn? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every

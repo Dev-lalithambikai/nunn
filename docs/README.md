@@ -252,6 +252,34 @@ Key decisions so far:
     look for; 11 kinds of type-mistake variants were added. Result: 2088 programs and variants,
     0 differ; it finds 1328 of the Rust checker's 1904 mistakes. Next part: units (quantities,
     conversions, unit kinds), then what built-ins and functions return.
+36. The checker in Nunn is complete (30 Nov 2026): selfhost/checker.nn is now a full port of
+    compiler/src/check.rs (about 2500 lines of Nunn): units and quantities, conversions, unit
+    kinds, records (fields, defaults, construction), modules (imports, private names, circular
+    imports, mistakes inside a module reported with its file name), tensors and their shapes
+    (broadcasting, ·, .T, reshape, positions), images, audio and stores, every built-in's
+    argument checks and result types, flow-sensitive variable types (if/else joins, loops
+    re-checked until their types settle), and function bodies re-checked for each call with
+    the argument types. Decisions: a type is a plain list (["qty", dims], ["tensor", shape],
+    ["rec", n], ...) and record, function and module types point into tables by number,
+    where the Rust checker shares them with Rc; `ck.check_file(path)` checks a program in a
+    file, with imports starting from its folder. tests/compare_selfhost_check.py now demands
+    identical output (first mistake, line, message and hint, or "ok") and also uses the
+    realistic mistakes of tests/compare_checker.py (wrong units, text for numbers, changed
+    declared types, let for var, misspelt names, changed operators): 3084 programs and
+    variants, 0 differ, and it finds all 2476 of the Rust checker's mistakes.
+    Found on the way: the Rust checker remembered a function's checked result by the
+    function's memory address, and a function made later could reuse that address, so a
+    mistake inside a nested function called with new argument types could be missed
+    (`outer(100)` calling `inner(none)` in tests/cases/closures.nn). The cache now keeps the
+    function alive, so addresses are never reused; the interpreter does fail there.
+    Speed: the native Nunn checker checks its own 2500 lines in about 3.5 s, where the Rust
+    one takes milliseconds. The cause is value semantics as compiled today: a list passed to
+    a function or bound to a name is copied in full (copying dominates the profile). The
+    self-hosted lexer now keeps the characters in one module-level list instead of indexing
+    non-ASCII text (which counts from the start each time); that alone saved 40%.
+    Proposal (not done yet): copy-on-write for lists and maps in the compiled runtime, so
+    passing and binding share and only a change copies; it would speed up every program that
+    passes lists around, and the self-hosted compiler most.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
