@@ -525,6 +525,16 @@ Key decisions so far:
     builds the AIOS image on an ARM64 runner (tools/make_image.sh now builds for the
     machine it runs on; tools/unpack_kernel.py turns a gzip or EFI zboot kernel into the
     plain Image qemu boots) and boots it in qemu-system-aarch64 on the virt board.
+57. Gates defined in OpenQASM programs (1 Dec 2026): quantum.nn reads `gate name(a, b) x, y
+    { ... }` definitions, also in terms of other defined gates, and expands each use
+    into built-in gates with the parameters worked out; parameter expressions now take
+    parameter names and OpenQASM 2.0's functions sin, cos, tan, exp, ln and sqrt.
+    tests/compare_quantum.py makes random definitions (nested, with expressions such as
+    cos(alpha)*beta) and checks the states against numpy applying the same expansion.
+    Decision: a defined gate is expanded when it is read, so the simulator, to_qasm()
+    and counts() only ever see built-in gates (to_qasm writes the expansion); keeping
+    definitions in the written QASM can come later. Not yet: if-statements, opaque gates,
+    OpenQASM 3, noise.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

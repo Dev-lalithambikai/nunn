@@ -19,3 +19,10 @@ for src in ["OPENQASM 3.0; qreg q[1];", "OPENQASM 2.0; qreg q[1]; foo q[0];", "O
             "OPENQASM 2.0; qreg q[1]; rx(pi/) q[0];", "qreg q[1]; h q[0];", "OPENQASM 2.0; qreg q[1]; h q[3];"] {
     print(q.from_qasm(src).error)
 }
+// gates the program defines, in terms of each other, with parameters
+let defined = q.from_qasm("OPENQASM 2.0; qreg q[2]; creg c[2]; gate bell a, b { h a; cx a, b; } gate turn(t) a { rz(t/2) a; ry(sin(t)) a; } gate pair(t) a, b { bell a, b; turn(2*t) b; } pair(pi/4) q[0], q[1]; measure q -> c;")
+print(defined.error == "", len(defined.gates), q.probabilities(defined))
+for src in ["OPENQASM 2.0; qreg q[1]; gate g a { h b; } g q[0];", "OPENQASM 2.0; qreg q[1]; gate g(t) a { rx(t) a; } g q[0];",
+            "OPENQASM 2.0; qreg q[1]; gate g a { rx(theta) a; } g q[0];", "OPENQASM 2.0; qreg q[1]; gate h a { x a; }"] {
+    print(q.from_qasm(src).error)
+}

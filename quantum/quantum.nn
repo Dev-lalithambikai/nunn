@@ -18,8 +18,10 @@
 // highest classical bit first, as Qiskit does ("01" means bit 0 read 1).
 //
 // Gates: id x y z h s sdg t tdg sx sxdg rx ry rz p u1 u2 u3 u, cx cy cz ch swap crx cry
-// crz cp cu1 cu3, ccx cswap, and measure, reset and barrier. Custom gate definitions
-// and if-statements are not read yet.
+// crz cp cu1 cu3, ccx cswap, and measure, reset and barrier. Gates defined in the program
+// (`gate name(a, b) x, y { ... }`) are read and expanded into those, with their
+// parameters worked out (pi, + - * / ^, sin cos tan exp ln sqrt); if-statements and
+// opaque gates are not read yet.
 
 record Circuit {
     qubits: int
@@ -483,7 +485,8 @@ fn from_qasm(src: text) -> Circuit {
         let at = find(line, "//")
         if at >= 0 { push(clean, cut(line, 0, at)) } else { push(clean, line) }
     }
-    let statements = split(join(clean, " "), ";")
+    let statements = statements_of(join(clean, " "))
+    GATES = {}
     var qregs = {}       // name -> [first qubit, size]
     var cregs = {}
     var nq = 0
@@ -512,7 +515,10 @@ fn from_qasm(src: text) -> Circuit {
         } else if find(s, "OPENQASM") == 0 {
             seen_version = true
             if trim(cut(s, 8, len(s))) != "2.0" { return bad("only OpenQASM 2.0 is read, not '" + s + "'") }
-        } else if find(s, "gate ") == 0 or find(s, "if") == 0 or find(s, "opaque ") == 0 {
+        } else if find(s, "gate ") == 0 {
+            let e = define_gate(s)
+            if e != "" { return bad(e) }
+        } else if find(s, "if") == 0 or find(s, "opaque ") == 0 {
             return bad("'" + first_word(s) + "' statements are not read yet")
         } else if find(s, "measure ") == 0 {
             let parts = split(cut(s, 8, len(s)), "->")
@@ -634,6 +640,25 @@ fn gate_statement(s: text, qregs: map) {
         }
         push(groups, qs)
     }
+    if has(GATES, name) {
+        // a gate the program defined: expanded for each set of qubits
+        let g = GATES[name]
+        if len(params) != len(g[0]) { return name + " takes " + text(len(g[0])) + " parameter(s), not " + text(len(params)) }
+        if len(groups) != len(g[1]) { return name + " acts on " + text(len(g[1])) + " qubit(s), not " + text(len(groups)) }
+        var out = []
+        var k = 0
+        while k < width {
+            var qs = []
+            for grp in groups {
+                if len(grp) == 1 { push(qs, grp[0]) } else { push(qs, grp[k]) }
+            }
+            let gates = expand(name, params, qs, 0)
+            if type(gates) == "text" { return gates }
+            for one in gates { push(out, one) }
+            k = k + 1
+        }
+        return out
+    }
     if name == "barrier" {
         var all = []
         for g in groups {
@@ -650,6 +675,123 @@ fn gate_statement(s: text, qregs: map) {
         }
         push(out, [name, qs, params, texts])
         k = k + 1
+    }
+    return out
+}
+
+// ------------------------------------------------------------ gates defined in the program
+
+var GATES = {}       // name -> [parameter names, qubit names, body statements]
+
+// The program's statements: split at ";", except inside a gate definition's { }.
+fn statements_of(src: text) -> list {
+    var out = []
+    var cur = ""
+    var i = 0
+    let n = len(src)
+    while i < n {
+        let ch = src[i]
+        if ch == ";" {
+            push(out, cur)
+            cur = ""
+        } else if ch == "{" and find(trim(cur), "gate ") == 0 {
+            var j = i + 1
+            while j < n and src[j] != "}" { j = j + 1 }
+            push(out, cur + cut(src, i, j + 1))
+            cur = ""
+            i = j
+        } else {
+            cur = cur + ch
+        }
+        i = i + 1
+    }
+    push(out, cur)
+    return out
+}
+
+// Reads "gate name(a, b) x, y { body }" into GATES; gives the mistake, or "".
+fn define_gate(s: text) -> text {
+    let open = find(s, "{")
+    if open < 0 or s[len(s) - 1] != "}" { return "a gate definition needs its body in { }: '" + s + "'" }
+    let head = trim(cut(s, 5, open))
+    let name = first_word(head)
+    var rest = trim(cut(head, len(name), len(head)))
+    var params = []
+    if len(rest) > 0 and rest[0] == "(" {
+        let close = closing(rest)
+        if close < 0 { return "missing ')' in 'gate " + head + "'" }
+        let inside = trim(cut(rest, 1, close))
+        if inside != "" {
+            for p in split(inside, ",") { push(params, trim(p)) }
+        }
+        rest = trim(cut(rest, close + 1, len(rest)))
+    }
+    var qargs = []
+    for a in split(rest, ",") { push(qargs, trim(a)) }
+    if name == "" or has(qargs, "") or has(params, "") { return "cannot read the gate definition 'gate " + head + "'" }
+    if has(ONE_QUBIT, name) or has(TWO_QUBIT, name) or has(THREE_QUBIT, name) or has(GATES, name) {
+        return "the gate '" + name + "' is defined twice"
+    }
+    var body = []
+    for st in split(cut(s, open + 1, len(s) - 1), ";") {
+        if trim(st) != "" { push(body, trim(st)) }
+    }
+    GATES[name] = [params, qargs, body]
+    return ""
+}
+
+// The built-in gates a defined gate stands for, given its parameters' values and its
+// qubits: [[name, qubits, params, param texts]], or the mistake as text.
+fn expand(name: text, values: list, qubits: list, depth: int) {
+    if depth > 30 { return "the gate '" + name + "' is defined in terms of itself" }
+    let g = GATES[name]
+    var env = {}
+    var k = 0
+    while k < len(g[0]) {
+        env[g[0][k]] = values[k]
+        k = k + 1
+    }
+    var at = {}
+    k = 0
+    while k < len(g[1]) {
+        at[g[1][k]] = qubits[k]
+        k = k + 1
+    }
+    var out = []
+    for st in g[2] {
+        var bname = first_word(st)
+        var rest = trim(cut(st, len(bname), len(st)))
+        var ps = []
+        var ts = []
+        if len(rest) > 0 and rest[0] == "(" {
+            let close = closing(rest)
+            if close < 0 { return "missing ')' in '" + st + "' (in gate " + name + ")" }
+            for ptext in top_level_parts(cut(rest, 1, close)) {
+                let v = expression_in(trim(ptext), env)
+                if len(v) == 0 { return "cannot read the parameter '" + trim(ptext) + "' (in gate " + name + ")" }
+                push(ps, v[0])
+                push(ts, num_text(v[0]))
+            }
+            rest = trim(cut(rest, close + 1, len(rest)))
+        }
+        if bname == "U" { bname = "u3" }
+        if bname == "CX" { bname = "cx" }
+        if bname == "measure" or bname == "reset" { return "a gate definition cannot " + bname + " (in gate " + name + ")" }
+        var qs = []
+        for a in split(rest, ",") {
+            if not has(at, trim(a)) { return "unknown qubit '" + trim(a) + "' in gate " + name }
+            push(qs, at[trim(a)])
+        }
+        if has(GATES, bname) {
+            let inner = GATES[bname]
+            if len(ps) != len(inner[0]) { return bname + " takes " + text(len(inner[0])) + " parameter(s), not " + text(len(ps)) }
+            if len(qs) != len(inner[1]) { return bname + " acts on " + text(len(inner[1])) + " qubit(s), not " + text(len(qs)) }
+            let sub = expand(bname, ps, qs, depth + 1)
+            if type(sub) == "text" { return sub }
+            for one in sub { push(out, one) }
+        } else {
+            push(out, [bname, qs, ps, ts])
+        }
     }
     return out
 }
@@ -693,10 +835,17 @@ fn top_level_parts(s: text) -> list {
 var EX = ""
 var EX_AT = 0
 var EX_OK = true
+var EX_ENV = {}      // the parameters of the gate being expanded, by name
 
 // The value of an expression such as "pi/2", "-3*pi/4" or "0.25e1": [value], or [] when
 // it cannot be read.
 fn expression(s: text) -> list {
+    return expression_in(s, {})
+}
+
+// The same, where names of parameters stand for their values (`theta/2`).
+fn expression_in(s: text, env: map) -> list {
+    EX_ENV = env
     EX = s
     EX_AT = 0
     EX_OK = true
@@ -777,9 +926,36 @@ fn ex_atom() -> f64 {
         EX_AT = EX_AT + 1
         return v
     }
-    if c == "p" and cut(EX, EX_AT, EX_AT + 2) == "pi" {
-        EX_AT = EX_AT + 2
-        return π
+    if c != "" and (char_kind(c) == "letter" or c == "_") {
+        // pi, a function of one value, or a parameter's name
+        let start = EX_AT
+        while EX_AT < len(EX) and (char_kind(EX[EX_AT]) == "letter" or char_kind(EX[EX_AT]) == "number" or EX[EX_AT] == "_") {
+            EX_AT = EX_AT + 1
+        }
+        let word = cut(EX, start, EX_AT)
+        if word == "pi" { return π }
+        if has(["sin", "cos", "tan", "exp", "ln", "sqrt"], word) {
+            if ex_peek() != "(" {
+                EX_OK = false
+                return 0.0
+            }
+            EX_AT = EX_AT + 1
+            let v = ex_sum()
+            if ex_peek() != ")" or (word == "ln" and v <= 0) or (word == "sqrt" and v < 0) {
+                EX_OK = false
+                return 0.0
+            }
+            EX_AT = EX_AT + 1
+            if word == "sin" { return sin(v) }
+            if word == "cos" { return cos(v) }
+            if word == "tan" { return tan(v) }
+            if word == "exp" { return exp(v) }
+            if word == "ln" { return log(v) }
+            return sqrt(v)
+        }
+        if has(EX_ENV, word) { return EX_ENV[word] }
+        EX_OK = false
+        return 0.0
     }
     // a number: digits, a point, digits, an exponent
     let start = EX_AT

@@ -2,7 +2,9 @@
 """The quantum simulator written in Nunn (quantum/quantum.nn) against numpy.
 
 Random OpenQASM 2.0 circuits (1 to 5 qubits, every gate the simulator knows, parameters
-written as expressions such as -3*pi/4) are read by from_qasm() and simulated; each
+written as expressions such as -3*pi/4, and gates the program defines, in terms of
+each other too, with parameters such as sin(alpha)/2) are read by from_qasm() and
+simulated; each
 amplitude must be numpy's (the circuit's unitary built with Kronecker products, Qiskit's
 qubit order) to 1e-9. to_qasm() must read back to the same circuit, and the interpreter,
 `nunnc run` and (with --native) a native build must print exactly the same, counts of
@@ -82,19 +84,83 @@ PARAM_TEXTS = ["pi/2", "-pi/4", "3*pi/4", "0.25", "-1.5", "2*pi/7", "pi", "(1+pi
 def param_value(t):
     return eval(t.replace("pi", "math.pi").replace("^", "**"), {"math": math})
 
+FORMALS = ["alpha", "beta", "gamma"]
+QARGS = ["qa", "qb", "qc"]
+FUNCS = {"sin": math.sin, "cos": math.cos, "tan": math.tan, "exp": math.exp, "ln": math.log, "sqrt": math.sqrt,
+         "pi": math.pi}
+
+def body_param(rng, formals):
+    if not formals or rng.random() < 0.3:
+        return rng.choice(PARAM_TEXTS + ["sin(pi/5)", "sqrt(2)", "ln(3)/2", "exp(-1)"])
+    a, b = rng.choice(formals), rng.choice(formals)
+    return rng.choice([a, f"-{a}", f"{a}/2", f"{a}+{b}", f"2*{a}-pi/4", f"sin({a})", f"cos({a})*{b}",
+                       f"({a}-{b})^2", f"-{a}/3+0.5"])
+
+def eval_param(t, env):
+    return eval(t.replace("^", "**"), {"__builtins__": {}}, {**FUNCS, **env})
+
+def random_gate(rng, k, defs):
+    """gate g<k>(params) qargs { body }: its text and (params, qubit count, body)."""
+    nq = rng.randint(1, 3)
+    formals = FORMALS[:rng.randint(0, 2)]
+    body = []
+    for _ in range(rng.randint(1, 5)):
+        usable = [d for d, (fp, fq, _) in defs.items() if fq <= nq]
+        choices = ONE + (TWO if nq >= 2 else []) + (THREE if nq >= 3 else []) + usable * 3
+        name = rng.choice(choices)
+        if name in defs:
+            npar, nqs = len(defs[name][0]), defs[name][1]
+        else:
+            npar, nqs = NPARAM.get(name, 0), 1 if name in ONE else 2 if name in TWO else 3
+        body.append((name, rng.sample(range(nq), nqs), [body_param(rng, formals) for _ in range(npar)]))
+    lines = []
+    for name, qs, ps in body:
+        head = name + (f"({', '.join(ps)})" if ps else "")
+        lines.append(f"{head} {', '.join(QARGS[x] for x in qs)};")
+    head = f"g{k}" + (f"({', '.join(formals)})" if formals else "")
+    text = f"gate {head} {', '.join(QARGS[:nq])} {{ " + " ".join(lines) + " }"
+    return text, (formals, nq, body)
+
+def expand(defs, name, values, qubits):
+    """The built-in gates a defined gate stands for, as numpy will apply them."""
+    formals, _, body = defs[name]
+    env = dict(zip(formals, values))
+    out = []
+    for bname, qs, ps in body:
+        vals = [eval_param(p, env) for p in ps]
+        actual = [qubits[x] for x in qs]
+        if bname in defs:
+            out += expand(defs, bname, vals, actual)
+        else:
+            out.append((bname, actual, vals))
+    return out
+
 def random_circuit(rng):
     n = rng.randint(1, 5)
     lines = ["OPENQASM 2.0;", 'include "qelib1.inc";', f"qreg q[{n}];", f"creg c[{n}];"]
+    defs = {}
+    if rng.random() < 0.5:
+        for k in range(rng.randint(1, 3)):
+            text, d = random_gate(rng, k, defs)
+            if d[1] <= n:
+                defs[f"g{k}"] = d
+                lines.append(text)
     ops = []
     for _ in range(rng.randint(1, 25)):
-        choices = ONE + (TWO if n >= 2 else []) + (THREE if n >= 3 else [])
+        choices = ONE + (TWO if n >= 2 else []) + (THREE if n >= 3 else []) + list(defs) * 4
         name = rng.choice(choices)
-        k = 1 if name in ONE else 2 if name in TWO else 3
+        if name in defs:
+            k, npar = defs[name][1], len(defs[name][0])
+        else:
+            k, npar = (1 if name in ONE else 2 if name in TWO else 3), NPARAM.get(name, 0)
         qs = rng.sample(range(n), k)
-        ps = [rng.choice(PARAM_TEXTS) for _ in range(NPARAM.get(name, 0))]
+        ps = [rng.choice(PARAM_TEXTS) for _ in range(npar)]
         head = name + (f"({','.join(ps)})" if ps else "")
         lines.append(f"{head} {','.join(f'q[{x}]' for x in qs)};")
-        ops.append((name, qs, [param_value(p) for p in ps]))
+        if name in defs:
+            ops += expand(defs, name, [param_value(p) for p in ps], qs)
+        else:
+            ops.append((name, qs, [param_value(p) for p in ps]))
     if rng.random() < 0.3 and n >= 1:   # a whole-register gate
         lines.append("h q;")
         ops += [("h", [x], []) for x in range(n)]

@@ -19,3 +19,8 @@ cx uses qubit 0 twice
 cannot read the parameter 'pi/'
 an OpenQASM program starts with: OPENQASM 2.0;
 unknown qubit 'q[3]' in 'h q[3]'
+true 6 [0.3850755765, 0.1149244235, 0.1149244235, 0.3850755765]
+unknown qubit 'b' in gate g
+g takes 1 parameter(s), not 0
+cannot read the parameter 'theta' (in gate g)
+the gate 'h' is defined twice
