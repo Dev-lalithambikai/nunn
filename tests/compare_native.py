@@ -35,7 +35,7 @@ def native(path, exe):
     return r.stdout + r.stderr, None
 
 def main():
-    files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("aios/ai/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
+    files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("aios/ai/*_test.nn")) + sorted(ROOT.glob("quantum/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
     files = [p for p in files if not p.name.startswith(".")]  # skip other scripts' temporary variants
     rng = random.Random(5)
     total = same = skipped = before = differ = slow = 0

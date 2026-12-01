@@ -1,0 +1,21 @@
+[0.5, 0, 0, 0.5]
+{"00": 500, "11": 500}
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[2];
+creg c[2];
+h q[0];
+cx q[0],q[1];
+measure q[0] -> c[0];
+measure q[1] -> c[1];
+
+true 3 9
+{"000": 265, "111": 235}
+true
+{"00": 103, "11": 97}
+only OpenQASM 2.0 is read, not 'OPENQASM 3.0'
+unknown gate 'foo'
+cx uses qubit 0 twice
+cannot read the parameter 'pi/'
+an OpenQASM program starts with: OPENQASM 2.0;
+unknown qubit 'q[3]' in 'h q[3]'

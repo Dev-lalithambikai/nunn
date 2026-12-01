@@ -428,6 +428,23 @@ Key decisions so far:
     the two candidates and the even one on a tie (checked against Python's repr on 1500
     random decimals).
 
+50. A quantum simulator and OpenQASM (1 Dec 2026): quantum/quantum.nn is the first quantum
+    backend, a state-vector simulator written in Nunn (decision 6: a quantum computer is a
+    co-processor that runs circuits). Circuits are built in Nunn (`gate`, `measure`) or
+    read from OpenQASM 2.0 (`from_qasm`: registers, every qelib1 gate up to ccx and cswap,
+    parameters as expressions such as -3*pi/4, whole-register gates, measure, reset,
+    barrier) and written back (`to_qasm`). `state`, `probabilities` and `counts(c, shots,
+    seed)` run them; measurements in the middle of a circuit collapse the state shot by
+    shot. tests/compare_quantum.py checks random circuits against numpy's Kronecker-product
+    unitaries (to 2e-16) and the interpreter, `nunnc run` and native code against each
+    other. Decisions: amplitudes are two lists of decimals (Nunn has no complex numbers
+    yet); Qiskit's order (qubit 0 is the lowest bit; outcomes are written highest bit
+    first); a small Park-Miller generator gives the same shots in every way of running
+    Nunn. Not yet: custom gate definitions, if-statements, OpenQASM 3, noise.
+    Found on the way: a native program stopped with a Rust panic when pushing onto a
+    record field declared as a plain `list` (tests/cases/push_field_list.nn); fixed in
+    compiler/src/capi.rs to match the IR machine.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

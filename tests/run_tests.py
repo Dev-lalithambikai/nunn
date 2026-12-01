@@ -14,7 +14,7 @@ def run(prog):
 def main():
     update = "--update" in sys.argv
     progs = (sorted((ROOT / "examples").glob("*.nn")) + sorted((ROOT / "tests" / "cases").glob("*.nn"))
-             + sorted((ROOT / "aios").glob("*_test.nn")) + sorted((ROOT / "aios" / "ai").glob("*_test.nn")) + sorted((ROOT / "selfhost").glob("*_test.nn")))
+             + sorted((ROOT / "aios").glob("*_test.nn")) + sorted((ROOT / "aios" / "ai").glob("*_test.nn")) + sorted((ROOT / "quantum").glob("*_test.nn")) + sorted((ROOT / "selfhost").glob("*_test.nn")))
     failed = 0
     for prog in progs:
         out, exp = run(prog), EXPECTED / (prog.stem + ".out")

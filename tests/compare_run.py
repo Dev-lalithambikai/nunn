@@ -27,7 +27,7 @@ def main():
     if not NUNNC.exists():
         sys.exit("build the compiler first: cd compiler && cargo build --release")
     quick = "--quick" in sys.argv
-    files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("aios/ai/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
+    files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("aios/ai/*_test.nn")) + sorted(ROOT.glob("quantum/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
     files = [p for p in files if not p.name.startswith(".")]  # skip other scripts' temporary variants
     rng = random.Random(11)
     total = same = before = elsewhere = skipped = differ = 0

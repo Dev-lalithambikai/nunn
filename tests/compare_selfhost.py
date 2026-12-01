@@ -79,7 +79,7 @@ def same(a, b):
 
 
 def main():
-    files = sorted(p for d in ("examples", "tests/cases", "aios", "aios/ai", "selfhost") for p in (ROOT / d).glob("*.nn"))
+    files = sorted(p for d in ("examples", "tests/cases", "aios", "aios/ai", "quantum", "selfhost") for p in (ROOT / d).glob("*.nn"))
     tmp = pathlib.Path(tempfile.mkdtemp())
     sources = []
     for f in files:

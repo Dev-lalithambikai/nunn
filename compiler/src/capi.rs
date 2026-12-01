@@ -205,9 +205,12 @@ pub unsafe extern "C" fn gn_v_push(l: V, v: V, typ: *const c_char, place: *const
         fail(NunnError::new(format!("push() needs a list, not a {}", list.type_name()), line));
     };
     if !typ.is_null() {
+        // only a list with its item type (list<int>) checks the item, as in vm.rs
         if let ("list", args) = crate::types::split_type(text(typ)) {
-            let who = format!("the item pushed onto {}", text(place));
-            ok(runtime::check_type(&value, &args[0], "", line, Some(who)));
+            if let [item] = args.as_slice() {
+                let who = format!("the item pushed onto {}", text(place));
+                ok(runtime::check_type(&value, item, "", line, Some(who)));
+            }
         }
     }
     items.borrow_mut().push(value);

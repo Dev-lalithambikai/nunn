@@ -107,7 +107,7 @@ def variants(src):
 def main():
     # a killed run still removes the variants it wrote next to the programs
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
-    files = sorted(p for d in ("examples", "tests/cases", "aios", "aios/ai", "selfhost") for p in (ROOT / d).glob("*.nn")
+    files = sorted(p for d in ("examples", "tests/cases", "aios", "aios/ai", "quantum", "selfhost") for p in (ROOT / d).glob("*.nn")
                    if not p.name.startswith("."))
     sources = []
     for f in files:
