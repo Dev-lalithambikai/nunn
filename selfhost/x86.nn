@@ -534,7 +534,14 @@ fn ty_code(t: text) -> int {
 
 // globals, function signatures, record types, the source lines (for error messages) and
 // the strings
-fn data_section(referenced: list, src: text) {
+fn data_section(referenced: list, src: text) { data_section_for(referenced, src, ".quad", false) }
+
+// The same for any machine: `ptr` is the directive for an address (.quad on 64-bit
+// machines, .long on 32-bit ones); `eabi` pads a 64-bit field that follows an address to
+// 8 bytes, as 32-bit ARM (EABI) wants.
+fn data_section_for(referenced: list, src: text, ptr: text, eabi: bool) {
+    var pad = ""
+    if eabi { pad = "\n    .p2align 3" }
     raw("\n    .data\n    .p2align 3\n")
     var i = 0
     for g in M_GLOBALS {
@@ -564,14 +571,14 @@ fn data_section(referenced: list, src: text) {
         }
         let n = text(k)
         raw("    .p2align 3\ngn_ptypes" + n + ": .quad " + list_or_zero(types) + "\n")
-        raw("gn_pnames" + n + ": .quad " + list_or_zero(names) + "\n")
-        raw("gn_pdecls" + n + ": .quad " + list_or_zero(decls) + "\n")
-        raw("    .p2align 3\ngn_sig" + n + ": .quad " + nm + "\n    .quad " + text(len(f[2])) + "\n    .quad gn_ptypes" +
-            n + ", gn_b" + n + ", gn_pnames" + n + ", gn_pdecls" + n + "\n    .quad " + text(f[4]) + "\n")
+        raw("gn_pnames" + n + ": " + ptr + " " + list_or_zero(names) + "\n")
+        raw("gn_pdecls" + n + ": " + ptr + " " + list_or_zero(decls) + "\n")
+        raw("    .p2align 3\ngn_sig" + n + ": " + ptr + " " + nm + pad + "\n    .quad " + text(len(f[2])) + "\n    " + ptr +
+            " gn_ptypes" + n + ", gn_b" + n + ", gn_pnames" + n + ", gn_pdecls" + n + pad + "\n    .quad " + text(f[4]) + "\n")
     }
     var names = []
     for f in M_FUNCS { push(names, string_label(f[0])) }
-    raw("gn_fn_names: .quad " + join(names, ", ") + "\n")
+    raw("gn_fn_names: " + ptr + " " + join(names, ", ") + "\n")
     var tasks = []
     for f in M_FUNCS {
         if f[5] {
@@ -585,9 +592,9 @@ fn data_section(referenced: list, src: text) {
     i = 0
     for f in M_FUNCS {
         if has(referenced, i) {
-            raw("    .quad gn_sig" + text(i) + "\n")
+            raw("    " + ptr + " gn_sig" + text(i) + "\n")
         } else {
-            raw("    .quad 0\n")
+            raw("    " + ptr + " 0\n")
         }
         i = i + 1
     }
@@ -601,8 +608,8 @@ fn data_section(referenced: list, src: text) {
         for fd in rec[1] {
             push(rt, string_label(fd[1]))
         }
-        raw("gn_recnames" + text(i) + ": .quad " + list_or_zero(rn) + "\n")
-        raw("gn_rectypes" + text(i) + ": .quad " + list_or_zero(rt) + "\n")
+        raw("gn_recnames" + text(i) + ": " + ptr + " " + list_or_zero(rn) + "\n")
+        raw("gn_rectypes" + text(i) + ": " + ptr + " " + list_or_zero(rt) + "\n")
         i = i + 1
     }
     let ls = src_lines(src)
@@ -614,7 +621,7 @@ fn data_section(referenced: list, src: text) {
     raw("    .p2align 3\n    .globl gn_src_lines\ngn_src_lines:\n")
     i = 0
     while i < len(ls) {
-        raw("    .quad gn_line" + text(i) + "\n")
+        raw("    " + ptr + " gn_line" + text(i) + "\n")
         i = i + 1
     }
     raw("    .p2align 3\n    .globl gn_src_count\ngn_src_count: .quad " + text(len(ls)) + "\n")
@@ -631,11 +638,11 @@ fn data_section(referenced: list, src: text) {
             raw("    .p2align 3\ngn_m" + text(i) + "_lines:\n")
             j = 0
             while j < len(ml) {
-                raw("    .quad gn_m" + text(i) + "_line" + text(j) + "\n")
+                raw("    " + ptr + " gn_m" + text(i) + "_line" + text(j) + "\n")
                 j = j + 1
             }
             let nm = string_label(f[1][0])
-            raw("    .p2align 3\ngn_file" + text(i) + ": .quad " + nm + ", gn_m" + text(i) + "_lines\n    .quad " +
+            raw("    .p2align 3\ngn_file" + text(i) + ": " + ptr + " " + nm + ", gn_m" + text(i) + "_lines\n    .quad " +
                 text(len(ml)) + "\n")
         }
         i = i + 1

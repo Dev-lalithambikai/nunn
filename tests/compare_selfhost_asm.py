@@ -5,7 +5,7 @@ x86-64`, compiler/src/x86.rs with the optimiser off), line for line, for every p
 the repository that the checker accepts and for changed versions of them, and the same
 mistake where the Rust compiler stops.
 
-    python3 tests/compare_selfhost_asm.py [--native] [--interpreter] [--opt] [--target arm64|riscv64]
+    python3 tests/compare_selfhost_asm.py [--native] [--interpreter] [--opt] [--target arm64|riscv64|i686|armv7]
 
 With --opt the optimiser is on in both: selfhost/opt.nn against `nunnc asm` without
 NUNN_NO_OPT (compiler/src/opt.rs and ssa.rs).
@@ -28,7 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OPT = "--opt" in sys.argv
 # --target arm64 / riscv64: selfhost/arm64.nn or riscv64.nn against `nunnc asm --target ...`
 TARGET = sys.argv[sys.argv.index("--target") + 1] if "--target" in sys.argv else "x86-64"
-GEN = {"x86-64": "x86", "arm64": "arm64", "riscv64": "riscv64"}[TARGET]
+GEN = {"x86-64": "x86", "arm64": "arm64", "riscv64": "riscv64", "i686": "i386", "armv7": "armv7"}[TARGET]
 NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
 
 

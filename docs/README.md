@@ -535,6 +535,17 @@ Key decisions so far:
     and counts() only ever see built-in gates (to_qasm writes the expansion); keeping
     definitions in the written QASM can come later. Not yet: if-statements, opaque gates,
     OpenQASM 3, noise.
+58. 32-bit targets in Nunn (1 Dec 2026): selfhost/i386.nn ports compiler/src/i386.rs (i686,
+    cdecl: 64-bit whole numbers in two words, SSE2 decimals, results on the x87 stack)
+    and selfhost/armv7.nn ports compiler/src/armv7.rs (ARMv7-A armhf: AAPCS-VFP argument
+    places, movw/movt constants, VFP decimals). x86.nn's data section now takes the
+    address directive (.quad or .long) and the EABI padding, as the Rust one does.
+    `compare_selfhost_asm.py --target i686` and `--target armv7` hold them to `nunnc asm`,
+    nunnc.nn takes both targets, and tools/bootstrap.sh checks the self-built compiler's
+    assembly of itself for every target. The compiler written in Nunn now covers every
+    machine the Rust compiler does. Decision: argument lists mix numbers and texts
+    (["imm64", 5], ["str", "x"]), so the code generators convert with int()/text()
+    where only one kind can arrive, which is all the checker needs to see.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

@@ -4,8 +4,9 @@
 //     nunnc-nn ir <program.nn>             the optimised IR (as `nunnc ir` prints it)
 //     nunnc-nn asm <program.nn> [out.s]    x86-64 assembly (as `nunnc asm` makes it)
 //     add --no-opt to leave out the optimiser (as NUNN_NO_OPT=1 does for nunnc), and
-//     --target arm64 or --target riscv64 for ARM64 (selfhost/arm64.nn) or RISC-V
-//     (selfhost/riscv64.nn) assembly instead of x86-64
+//     --target arm64, riscv64, i686 or armv7 for ARM64 (selfhost/arm64.nn), RISC-V
+//     (riscv64.nn), 32-bit x86 (i386.nn) or 32-bit ARM (armv7.nn) assembly instead of
+//     x86-64: every target the Rust compiler has
 //
 // Build it with the Rust compiler (`nunnc build selfhost/nunnc.nn -o nunnc-nn`) or with
 // itself (tools/bootstrap.sh). Give paths as absolute paths: a Nunn program's files are
@@ -15,8 +16,10 @@ import lower as lw
 import x86 as xg
 import arm64 as ag
 import riscv64 as rg
+import i386 as ig
+import armv7 as a7
 
-let USAGE = "usage: nunnc-nn check|ir|asm <program.nn> [out.s] [--no-opt] [--target x86-64|arm64|riscv64]"
+let USAGE = "usage: nunnc-nn check|ir|asm <program.nn> [out.s] [--no-opt] [--target x86-64|arm64|riscv64|i686|armv7]"
 
 fn folder(path: text) -> text {
     let parts = split(path, "/")
@@ -41,8 +44,8 @@ fn main(words: list) -> text {
         }
         i = i + 1
     }
-    if not has(["x86-64", "arm64", "riscv64"], target) {
-        return "nunnc-nn: unknown target '" + target + "' (x86-64, arm64 or riscv64)"
+    if not has(["x86-64", "arm64", "riscv64", "i686", "armv7"], target) {
+        return "nunnc-nn: unknown target '" + target + "' (x86-64, arm64, riscv64, i686 or armv7)"
     }
     if len(a) < 2 or not has(["check", "ir", "asm"], a[0]) { return USAGE }
     let path = a[1]
@@ -60,6 +63,10 @@ fn main(words: list) -> text {
         asm = ag.generate(src, root)
     } else if target == "riscv64" {
         asm = rg.generate(src, root)
+    } else if target == "i686" {
+        asm = ig.generate(src, root)
+    } else if target == "armv7" {
+        asm = a7.generate(src, root)
     } else {
         asm = xg.generate(src, root)
     }

@@ -1,0 +1,1179 @@
+// selfhost/armv7.nn - 32-bit ARM code generation (ARMv7-A, Linux "armhf": AAPCS with
+// VFP arguments: Raspberry Pi 2, older Android phones and ARM boards), written in Nunn:
+// a port of compiler/src/armv7.rs.
+//
+// The plan of i386.nn, made to fit 32-bit ARM: every IR register has an 8-byte stack
+// slot below the frame pointer (fp = r11); whole numbers are 64-bit (low word first), so
+// `+` and `-` use adds/adcs and subs/sbcs with the overflow flag, and `*`, `%` and
+// whole-number `/` call helpers in runtime/nunn_rt.c; decimals use VFP; calls follow
+// AAPCS-VFP (4-byte values in r0-r3, 8-byte whole numbers in an even pair, decimals in
+// d0-d7, the rest on the stack); constants and addresses are built with movw/movt.
+// The analyses and the data section are x86.nn's, shared.
+// tests/compare_selfhost_asm.py --target armv7 holds it to `nunnc asm --target armv7`.
+import lower as lw
+import x86 as xg
+
+let BIG = "this whole number is too big for 64 bits"
+let BIG_HINT = "compiled programs use 64-bit whole numbers; use a decimal (1.0) for larger values"
+let TWO32 = 4294967296
+
+var FUSED = {}
+var F_REGS = []
+var LAZY = {}
+var F_NAME = ""
+var C_SAVED_LINE = 0
+var C_RETVAL = 0
+var C_SAVED_FILE = 0
+var C_TMP = 0
+var C_TMP2 = 0
+var C_SCRATCH = 0
+var C_DIMS = 0
+
+fn emit(s: text) { xg.emit(s) }
+fn here(label: text) { xg.here(label) }
+fn unsupported(what: text) { xg.x_unsupported(what) }
+
+fn lo(r: int) -> int { return 0 - (r + 1) * 8 }
+
+// the low and high 32-bit words of a 64-bit number, as unsigned numbers
+fn low_word(v: int) -> int { return v % TWO32 }
+fn high_word(v: int) -> int { return xg.idiv(v, TWO32) % TWO32 }
+
+// the condition that holds when a whole-number comparison `op` does (after compare64)
+fn swap_or(op: text) -> text {
+    if op == "==" { return "eq" }
+    if op == "!=" { return "ne" }
+    if op == "<" or op == ">" { return "lt" }
+    return "ge"
+}
+
+// reg = a 32-bit constant (0 to 2^32 - 1)
+fn imm(reg: text, v: int) {
+    emit("movw " + reg + ", #" + text(v % 65536))
+    if xg.idiv(v, 65536) != 0 { emit("movt " + reg + ", #" + text(xg.idiv(v, 65536))) }
+}
+
+// reg = the address of a symbol
+fn lab(reg: text, label: text) {
+    emit("movw " + reg + ", #:lower16:" + label)
+    emit("movt " + reg + ", #:upper16:" + label)
+}
+
+// the memory operand for a frame offset (ldr/str reach 4095 bytes; past that, ip holds
+// the address)
+fn addr(off: int) -> text {
+    if off >= -4095 and off <= 4095 { return "[fp, #" + text(off) + "]" }
+    return far(off)
+}
+
+// the memory operand for vldr/vstr (they reach 1020 bytes)
+fn vaddr(off: int) -> text {
+    if off >= -1020 and off <= 1020 { return "[fp, #" + text(off) + "]" }
+    return far(off)
+}
+
+fn far(off: int) -> text {
+    if off < 0 {
+        imm("ip", 0 - off)
+        emit("sub ip, fp, ip")
+    } else {
+        imm("ip", off)
+        emit("add ip, fp, ip")
+    }
+    return "[ip]"
+}
+
+fn ld(reg: text, off: int) {
+    let a = addr(off)
+    emit("ldr " + reg + ", " + a)
+}
+
+fn st(reg: text, off: int) {
+    let a = addr(off)
+    emit("str " + reg + ", " + a)
+}
+
+fn vld(d: text, off: int) {
+    let a = vaddr(off)
+    emit("vldr " + d + ", " + a)
+}
+
+fn vst(d: text, off: int) {
+    let a = vaddr(off)
+    emit("vstr " + d + ", " + a)
+}
+
+fn copy64(from: int, to: int) {
+    for k in [0, 4] {
+        ld("lr", from + k)
+        st("lr", to + k)
+    }
+}
+
+fn set64(to: int, v: int) {
+    imm("lr", low_word(v))
+    st("lr", to)
+    imm("lr", high_word(v))
+    st("lr", to + 4)
+}
+
+fn load64(off: int, a: text, b: text) {
+    ld(a, off)
+    ld(b, off + 4)
+}
+
+// stores r0:r1 into an 8-byte slot
+fn store_r0_r1(to: int) {
+    st("r0", to)
+    st("r1", to + 4)
+}
+
+// An argument: ["imm", v] (4 bytes), ["imm64", v], ["immf", x], ["str", text],
+// ["lab", symbol], ["p", val register], ["w", i64 or bool register], ["f", f64
+// register], ["fr32", offset], ["fr64", offset], ["frf", offset], ["addr", offset] or
+// ["r0"] (first only). (int(), float() and text() below only tell the checker which kind
+// each branch has: the lists mix numbers and texts.)
+fn kind_of(a: list) -> text {
+    let k = a[0]
+    if k == "imm64" or k == "w" or k == "fr64" { return "int64" }
+    if k == "immf" or k == "f" or k == "frf" { return "float" }
+    return "word"
+}
+
+// the AAPCS-VFP places of a list of argument kinds: ["core", n], ["pair", n],
+// ["vfp", n] or ["stack", offset]
+fn classify(kinds: list) -> list {
+    var ncrn = 0
+    var nvfp = 0
+    var nsaa = 0
+    var out = []
+    for k in kinds {
+        if k == "word" {
+            if ncrn < 4 {
+                push(out, ["core", ncrn])
+                ncrn = ncrn + 1
+            } else {
+                push(out, ["stack", nsaa])
+                nsaa = nsaa + 4
+            }
+        } else if k == "int64" {
+            if ncrn % 2 == 1 { ncrn = ncrn + 1 }
+            if ncrn <= 2 {
+                push(out, ["pair", ncrn])
+                ncrn = ncrn + 2
+            } else {
+                ncrn = 4
+                nsaa = xg.idiv(nsaa + 7, 8) * 8
+                push(out, ["stack", nsaa])
+                nsaa = nsaa + 8
+            }
+        } else {
+            if nvfp < 8 {
+                push(out, ["vfp", nvfp])
+                nvfp = nvfp + 1
+            } else {
+                nsaa = xg.idiv(nsaa + 7, 8) * 8
+                push(out, ["stack", nsaa])
+                nsaa = nsaa + 8
+            }
+        }
+    }
+    return out
+}
+
+fn ty_kind(t: text) -> text {
+    if t == "val" { return "word" }
+    if t == "f64" { return "float" }
+    return "int64"
+}
+
+// loads word `part` (0 low, 1 high) of an argument into reg
+fn word(a: list, part: int, reg: text) {
+    let k = a[0]
+    if k == "imm" {
+        imm(reg, int(a[1]) % TWO32)
+    } else if k == "imm64" or k == "immf" {
+        var v = 0
+        if k == "imm64" { v = int(a[1]) } else { v = bits(float(a[1])) }
+        if part == 0 { imm(reg, low_word(v)) } else { imm(reg, high_word(v)) }
+    } else if k == "str" {
+        lab(reg, xg.string_label(text(a[1])))
+    } else if k == "lab" {
+        lab(reg, text(a[1]))
+    } else if k == "p" {
+        ld(reg, lo(int(a[1])))
+    } else if k == "w" or k == "f" {
+        ld(reg, lo(int(a[1])) + 4 * part)
+    } else if k == "fr32" {
+        ld(reg, int(a[1]))
+    } else if k == "fr64" or k == "frf" {
+        ld(reg, int(a[1]) + 4 * part)
+    } else if k == "addr" {
+        imm(reg, 0 - int(a[1]))
+        emit("sub " + reg + ", fp, " + reg)
+    } else if reg != "r0" {
+        emit("mov " + reg + ", r0")
+    }
+}
+
+// puts the arguments where AAPCS-VFP wants them and calls `func`
+fn call(func: text, args: list) {
+    var kinds = []
+    for a in args { push(kinds, kind_of(a)) }
+    let locs = classify(kinds)
+    // the stack first, then VFP registers (through lr and ip), then r0-r3
+    var i = 0
+    while i < len(args) {
+        let a = args[i]
+        let l = locs[i]
+        if l[0] == "stack" {
+            var parts = 2
+            if kind_of(a) == "word" { parts = 1 }
+            var p = 0
+            while p < parts {
+                word(a, p, "lr")
+                emit("str lr, [sp, #" + text(l[1] + 4 * p) + "]")
+                p = p + 1
+            }
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < len(args) {
+        let a = args[i]
+        let l = locs[i]
+        if l[0] == "vfp" {
+            let dn = "d" + text(l[1])
+            if a[0] == "f" {
+                vld(dn, lo(int(a[1])))
+            } else if a[0] == "frf" {
+                vld(dn, int(a[1]))
+            } else {
+                word(a, 0, "lr")
+                word(a, 1, "ip")
+                emit("vmov " + dn + ", lr, ip")
+            }
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < len(args) {
+        let a = args[i]
+        let l = locs[i]
+        if l[0] == "core" {
+            word(a, 0, "r" + text(l[1]))
+        } else if l[0] == "pair" {
+            word(a, 0, "r" + text(l[1]))
+            word(a, 1, "r" + text(l[1] + 1))
+        }
+        i = i + 1
+    }
+    emit("bl " + func)
+}
+
+fn fail(line: int, msg: text, hint: text) {
+    call("gn_fail", [["imm64", line], ["str", msg], ["str", hint]])
+}
+
+// branches over a failure when condition `ok_cc` holds
+fn guard(ok_cc: text, line: int, msg: text, hint: text) {
+    let ok = xg.next_label()
+    emit("b" + ok_cc + " " + ok)
+    fail(line, msg, hint)
+    here(ok)
+}
+
+// ------------------------------------------------------------ the whole program
+
+fn generate(src: text, root: text) -> text {
+    xg.begin(root)
+    xg.raw("    .syntax unified\n    .arch armv7-a\n    .fpu vfpv3-d16\n    .arm\n")
+    // the same build attributes as gcc's armhf code, so the linker accepts the mix
+    for tv in [[20, 1], [21, 1], [23, 3], [24, 1], [25, 1], [26, 2], [28, 1], [30, 2], [34, 1], [18, 4]] {
+        xg.raw("    .eabi_attribute " + text(tv[0]) + ", " + text(tv[1]) + "\n")
+    }
+    xg.raw("    .text\n")
+    var i = 0
+    for f in xg.M_FUNCS {
+        function(i, f)
+        if xg.X_ERR != "" { return "Error: " + xg.X_ERR + "\n  Hint: run the program with: nunnc run" }
+        i = i + 1
+    }
+    var refs = {}
+    for f in xg.M_FUNCS {
+        for blk in f[8] {
+            for inst in blk[0] {
+                if inst[0] == "fnref" or inst[0] == "closure" { refs[inst[2]] = true }
+            }
+        }
+    }
+    var referenced = []
+    i = 0
+    while i < len(xg.M_FUNCS) {
+        if has(refs, i) { push(referenced, i) }
+        i = i + 1
+    }
+    for k in referenced { boxed_entry(k, xg.M_FUNCS[k]) }
+    xg.data_section_for(referenced, src, ".long", true)
+    xg.raw("    .section .note.GNU-stack,\"\",%progbits\n")
+    return xg.written()
+}
+
+fn function(id: int, f: list) {
+    xg.use_function(f)
+    F_NAME = f[0]
+    F_REGS = f[7]
+    let params = f[2]
+    let blocks = f[8]
+    let live = xg.reachable(blocks)
+    LAZY = xg.lazy_regs(params, blocks, live)
+    var scratch = 1
+    var b = 0
+    for block in blocks {
+        if live[b] {
+            for inst in block[0] {
+                let k = inst[0]
+                var xs = []
+                if k == "mklist" { xs = inst[2] }
+                if k == "mkrec" or k == "callb" or k == "call" or k == "callv" or k == "closure" { xs = inst[3] }
+                if len(xs) > scratch { scratch = len(xs) }
+            }
+        }
+        b = b + 1
+    }
+    let n = len(F_REGS)
+    C_SAVED_LINE = 0 - (n + 1) * 8
+    C_RETVAL = 0 - (n + 2) * 8
+    C_SAVED_FILE = 0 - (n + 3) * 8
+    C_TMP = 0 - (n + 4) * 8
+    C_TMP2 = 0 - (n + 5) * 8
+    C_SCRATCH = 0 - (n + 5) * 8 - scratch * 8
+    C_DIMS = C_SCRATCH - 64
+    let locals = 0 - C_DIMS
+    let outgoing = max(32, 8 * scratch + 16)
+    let frame = xg.idiv(locals + outgoing + 7, 8) * 8
+    FUSED = xg.fusable(blocks, live)
+    let name = "gn_f" + text(id)
+    xg.raw("\n    .globl " + name + "\n    .type " + name + ", %function\n    .p2align 2\n" + name + ":  @ " + f[0] + "\n")
+    emit("push {fp, lr}")
+    emit("mov fp, sp")
+    imm("ip", frame)
+    emit("sub sp, sp, ip")
+    // val slots start empty (lr and ip only: r0-r3 and d0-d7 still hold arguments)
+    emit("mov lr, #0")
+    var r = 0
+    while r < n {
+        if F_REGS[r] == "val" { st("lr", lo(r)) }
+        r = r + 1
+    }
+    // parameters, from registers and the caller's stack (which starts at fp + 8)
+    var kinds = []
+    for p in params { push(kinds, ty_kind(F_REGS[p])) }
+    let locs = classify(kinds)
+    var j = 0
+    for p in params {
+        let to = lo(p)
+        let l = locs[j]
+        if l[0] == "core" {
+            st("r" + text(l[1]), to)
+        } else if l[0] == "pair" {
+            st("r" + text(l[1]), to)
+            st("r" + text(l[1] + 1), to + 4)
+        } else if l[0] == "vfp" {
+            vst("d" + text(l[1]), to)
+        } else {
+            var parts = 2
+            if F_REGS[p] == "val" { parts = 1 }
+            var q = 0
+            while q < parts {
+                ld("lr", 8 + l[1] + 4 * q)
+                st("lr", to + 4 * q)
+                q = q + 1
+            }
+        }
+        j = j + 1
+    }
+    lab("ip", "gn_call_line")
+    emit("ldr r0, [ip]")
+    emit("ldr r1, [ip, #4]")
+    st("r0", C_SAVED_LINE)
+    st("r1", C_SAVED_LINE + 4)
+    lab("ip", "gn_depth")
+    emit("ldr r0, [ip]")
+    emit("ldr r1, [ip, #4]")
+    emit("adds r0, r0, #1")
+    emit("adc r1, r1, #0")
+    emit("str r0, [ip]")
+    emit("str r1, [ip, #4]")
+    emit("cmp r0, #900")
+    guard("le", 0, "a function called itself too many times", "check that the recursion has a stopping case")
+    if id == 0 {
+        call("gn_v_set_root", [["str", xg.ROOT]])
+        call("gn_set_fn_names", [["imm64", len(xg.M_FUNCS)], ["lab", "gn_fn_names"], ["lab", "gn_fn_tasks"]])
+        var ri = 0
+        for rec in xg.M_RECORDS {
+            call("gn_v_record_type", [["str", rec[0]], ["imm64", len(rec[1])], ["lab", "gn_recnames" + text(ri)],
+                                      ["lab", "gn_rectypes" + text(ri)]])
+            ri = ri + 1
+        }
+    }
+    var fused_cc = {}
+    b = 0
+    for block in blocks {
+        if live[b] {
+            xg.raw(".L" + text(id) + "_" + text(b) + ":\n")
+            for inst in block[0] {
+                let cc = gen_inst(inst)
+                if xg.X_ERR != "" { return }
+                if cc != "" {
+                    let w = xg.writes(inst)
+                    if len(w) > 0 { fused_cc[w[0]] = cc }
+                }
+            }
+            let t = block[1]
+            if t[0] == "jmp" {
+                emit("b .L" + text(id) + "_" + text(t[1]))
+            } else if t[0] == "br" {
+                let c = t[1]
+                var last = []
+                if len(block[0]) > 0 { last = block[0][len(block[0]) - 1] }
+                if has(fused_cc, c) and len(last) > 0 and last[0] == "cmpi" and last[1] == c {
+                    emit("b" + fused_cc[c] + " .L" + text(id) + "_" + text(t[2]))
+                } else {
+                    ld("lr", lo(c))
+                    emit("cmp lr, #0")
+                    emit("bne .L" + text(id) + "_" + text(t[2]))
+                }
+                emit("b .L" + text(id) + "_" + text(t[3]))
+            } else {
+                let rv = t[1]
+                if rv >= 0 and id != 0 {
+                    copy64(lo(rv), C_RETVAL)
+                    if F_REGS[rv] == "val" {
+                        emit("mov lr, #0")
+                        st("lr", lo(rv))
+                    }
+                } else if f[6] == "val" and id != 0 {
+                    call("gn_v_none", [])
+                    st("r0", C_RETVAL)
+                } else {
+                    set64(C_RETVAL, 0)
+                }
+                emit("b .Lret" + text(id))
+            }
+        }
+        b = b + 1
+    }
+    here(".Lret" + text(id))
+    r = 0
+    while r < n {
+        if F_REGS[r] == "val" and not has(LAZY, r) { call("gn_v_drop", [["p", r]]) }
+        r = r + 1
+    }
+    lab("ip", "gn_depth")
+    emit("ldr r0, [ip]")
+    emit("ldr r1, [ip, #4]")
+    emit("subs r0, r0, #1")
+    emit("sbc r1, r1, #0")
+    emit("str r0, [ip]")
+    emit("str r1, [ip, #4]")
+    if f[6] == "f64" and id != 0 {
+        vld("d0", C_RETVAL)
+    } else {
+        load64(C_RETVAL, "r0", "r1")
+    }
+    FUSED = {}
+    emit("mov sp, fp")
+    emit("pop {fp, pc}")
+}
+
+// a new value (in r0) into a val register, dropping the old one
+fn set_val(d: int) {
+    ld("r1", lo(d))
+    st("r0", lo(d))
+    emit("mov r0, r1")
+    emit("bl gn_v_drop")
+}
+
+fn call_set(d: int, func: text, args: list) {
+    call(func, args)
+    set_val(d)
+}
+
+// the given val registers into the scratch array
+fn scratch_array(rs: list) {
+    var i = 0
+    for r in rs {
+        if F_REGS[r] != "val" or has(LAZY, r) {
+            unsupported("this call in " + F_NAME + "()")
+            return
+        }
+        ld("lr", lo(r))
+        st("lr", C_SCRATCH + 4 * i)
+        i = i + 1
+    }
+}
+
+// a container's declared type as an argument (calls first if it needs the runtime)
+fn container_type(c) -> list {
+    if c != none and c[0] != "_" { return ["str", c[0]] }
+    if c != none and len(c[1]) > 0 {
+        call("gn_v_field_type", [["p", c[1][0]], ["str", c[1][1]]])
+        st("r0", C_TMP)
+        return ["fr32", C_TMP]
+    }
+    return ["imm", 0]
+}
+
+fn place_of(c) -> text {
+    if c == none { return "" }
+    return c[2]
+}
+
+fn check(s: int, c: list, line: int) {
+    var who = ["imm", 0]
+    if c[2] != none { who = ["str", c[2]] }
+    call("gn_v_check", [["p", s], ["str", c[0]], ["str", c[1]], who, ["imm64", line]])
+}
+
+// compares two 8-byte whole numbers; gives the condition that holds when `op` does
+fn compare64(op: text, a: int, b: int) -> text {
+    if op == "==" or op == "!=" {
+        load64(lo(a), "r0", "r1")
+        load64(lo(b), "r2", "r3")
+        emit("cmp r1, r3")
+        emit("cmpeq r0, r2")
+    } else {
+        // x - y sets N and V for the whole 64-bit subtraction (lt / ge)
+        var x = b
+        var y = a
+        if op == "<" or op == ">=" {
+            x = a
+            y = b
+        }
+        load64(lo(x), "r0", "r1")
+        load64(lo(y), "r2", "r3")
+        emit("subs r0, r0, r2")
+        emit("sbcs r1, r1, r3")
+    }
+    return swap_or(op)
+}
+
+// stores condition `cc` as 0 or 1 into an 8-byte slot
+fn set_flag(cc: text, d: int) {
+    emit("mov r0, #0")
+    emit("mov" + cc + " r0, #1")
+    emit("mov r1, #0")
+    store_r0_r1(lo(d))
+}
+
+// a register as an 8-byte argument: ["f", r] for a decimal, ["w", r] otherwise
+fn wide(r: int) -> list {
+    if F_REGS[r] == "f64" { return ["f", r] }
+    return ["w", r]
+}
+
+// one instruction; gives the condition of a comparison whose flags the next branch
+// uses, or ""
+fn gen_inst(i: list) -> text {
+    let k = i[0]
+    let w = xg.writes(i)
+    if len(w) > 0 and has(LAZY, w[0]) {
+        if k == "callb" { math(i[1], i[2], i[3], i[4]) }
+        return ""
+    }
+    if k == "consti" {
+        set64(lo(i[1]), i[2])
+    } else if k == "constf" {
+        set64(lo(i[1]), bits(i[2]))
+    } else if k == "constb" {
+        var v = 0
+        if i[2] { v = 1 }
+        set64(lo(i[1]), v)
+    } else if k == "constv" {
+        let v = i[2]
+        if v[0] == "text" {
+            call_set(i[1], "gn_v_text", [["str", v[1]]])
+        } else if v[0] == "none" {
+            call_set(i[1], "gn_v_none", [])
+        } else if v[0] == "int" {
+            call_set(i[1], "gn_v_int", [["imm64", v[1]]])
+        } else if v[0] == "builtin" {
+            call_set(i[1], "gn_v_builtin", [["str", v[1]]])
+        } else if v[0] == "qty" {
+            var j = 0
+            for p in v[2] {
+                set64(C_DIMS + 8 * j, p)
+                j = j + 1
+            }
+            call_set(i[1], "gn_v_qty", [["immf", v[1]], ["addr", C_DIMS], ["str", v[3]], ["immf", v[4]]])
+        } else {
+            unsupported("the constant " + lw.value_text(v))
+        }
+    } else if k == "copy" {
+        if F_REGS[i[2]] == "val" {
+            call_set(i[1], "gn_v_clone", [["p", i[2]]])
+        } else {
+            copy64(lo(i[2]), lo(i[1]))
+        }
+    } else if k == "own" {
+        call_set(i[1], "gn_v_own", [["p", i[2]]])
+    } else if k == "box" {
+        let t = F_REGS[i[2]]
+        if t == "i64" {
+            call_set(i[1], "gn_v_int", [["w", i[2]]])
+        } else if t == "bool" {
+            call_set(i[1], "gn_v_bool", [["w", i[2]]])
+        } else if t == "f64" {
+            call_set(i[1], "gn_v_float", [["f", i[2]]])
+        } else {
+            call_set(i[1], "gn_v_clone", [["p", i[2]]])
+        }
+    } else if k == "unbox" {
+        let d = i[1]
+        let s = i[2]
+        if has(LAZY, s) {
+            unbox_lazy(d, s, LAZY[s], i[3], i[4])
+            return ""
+        }
+        if len(i[3]) > 0 { check(s, i[3], i[4]) }
+        if F_REGS[d] == "f64" {
+            call("gn_v_to_f64", [["p", s]])
+            vst("d0", lo(d))
+        } else {
+            call("gn_v_to_i64", [["p", s]])
+            store_r0_r1(lo(d))
+        }
+    } else if k == "itof" {
+        call("gn_i64_to_f64", [["w", i[2]]])
+        vst("d0", lo(i[1]))
+    } else if k == "bini" {
+        let op = i[2]
+        let a = i[3]
+        let b = i[4]
+        if op == "+" or op == "-" {
+            var x = "subs"
+            var y = "sbcs"
+            if op == "+" {
+                x = "adds"
+                y = "adcs"
+            }
+            load64(lo(a), "r0", "r1")
+            load64(lo(b), "r2", "r3")
+            emit(x + " r0, r0, r2")
+            emit(y + " r1, r1, r3")
+            guard("vc", i[5], BIG, BIG_HINT)
+            store_r0_r1(lo(i[1]))
+        } else if op == "*" or op == "%" {
+            var func = "gn_mod64"
+            if op == "*" { func = "gn_mul64" }
+            call(func, [["w", a], ["w", b], ["imm64", i[5]]])
+            store_r0_r1(lo(i[1]))
+        } else {
+            unsupported("the whole-number operator " + op)
+        }
+    } else if k == "binf" {
+        let op = i[2]
+        let d = i[1]
+        let a = i[3]
+        let b = i[4]
+        if op == "+" or op == "-" or op == "*" or op == "/" {
+            if op == "/" { zero_check(lo(b), i[5]) }
+            var ins = "vdiv.f64"
+            if op == "+" { ins = "vadd.f64" }
+            if op == "-" { ins = "vsub.f64" }
+            if op == "*" { ins = "vmul.f64" }
+            vld("d0", lo(a))
+            vld("d1", lo(b))
+            emit(ins + " d0, d0, d1")
+            vst("d0", lo(d))
+        } else if op == "%" or op == "^" {
+            if op == "%" { zero_check(lo(b), i[5]) }
+            var func = "pow"
+            if op == "%" { func = "gn_fmod" }
+            call(func, [["f", a], ["f", b]])
+            vst("d0", lo(d))
+        } else {
+            unsupported("the decimal operator " + op)
+        }
+    } else if k == "cmpi" or k == "cmpb" {
+        let cc = compare64(i[2], i[3], i[4])
+        if has(FUSED, i[1]) { return cc }      // the branch after it uses the flags
+        set_flag(cc, i[1])
+    } else if k == "cmpf" {
+        vld("d0", lo(i[3]))
+        vld("d1", lo(i[4]))
+        emit("vcmp.f64 d0, d1")
+        emit("vmrs APSR_nzcv, fpscr")
+        // each is false when either side is nan, except !=
+        let cc = {"<": "mi", "<=": "ls", ">": "gt", ">=": "ge", "==": "eq", "!=": "ne"}[i[2]]
+        set_flag(cc, i[1])
+    } else if k == "not" {
+        ld("r0", lo(i[2]))
+        emit("eor r0, r0, #1")
+        emit("mov r1, #0")
+        store_r0_r1(lo(i[1]))
+    } else if k == "negi" {
+        load64(lo(i[2]), "r2", "r3")
+        emit("mov r0, #0")
+        emit("mov r1, #0")
+        emit("subs r0, r0, r2")
+        emit("sbcs r1, r1, r3")
+        guard("vc", i[3], BIG, BIG_HINT)
+        store_r0_r1(lo(i[1]))
+    } else if k == "negf" {
+        load64(lo(i[2]), "r0", "r1")
+        emit("eor r1, r1, #0x80000000")
+        store_r0_r1(lo(i[1]))
+    } else if k == "binv" {
+        call_set(i[1], "gn_v_binop", [["str", i[2]], ["p", i[3]], ["p", i[4]], ["imm64", i[5]]])
+    } else if k == "negv" {
+        call_set(i[1], "gn_v_neg", [["p", i[2]], ["imm64", i[3]]])
+    } else if k == "truthy" {
+        call("gn_v_truthy", [["p", i[2]], ["imm64", i[3]]])
+        store_r0_r1(lo(i[1]))
+    } else if k == "mklist" {
+        scratch_array(i[2])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_list", [["imm64", len(i[2])], ["addr", C_SCRATCH]])
+    } else if k == "range" {
+        call_set(i[1], "gn_v_range", [["p", i[2]], ["p", i[3]], ["imm64", i[4]]])
+    } else if k == "items" {
+        call_set(i[1], "gn_v_items", [["p", i[2]], ["imm64", i[3]]])
+    } else if k == "len" {
+        call("gn_v_len", [["p", i[2]]])
+        store_r0_r1(lo(i[1]))
+    } else if k == "index" {
+        call_set(i[1], "gn_v_index", [["p", i[2]], ["p", i[3]], ["imm64", i[4]]])
+    } else if k == "setindex" {
+        let t = container_type(i[4])
+        call("gn_v_setindex", [["p", i[1]], ["p", i[2]], ["p", i[3]], t, ["str", place_of(i[4])], ["imm64", i[5]]])
+    } else if k == "push" {
+        let t = container_type(i[3])
+        call("gn_v_push", [["p", i[1]], ["p", i[2]], t, ["str", place_of(i[3])], ["imm64", i[4]]])
+    } else if k == "checktype" {
+        check(i[1], i[2], i[3])
+    } else if k == "checkconv" {
+        check(i[2], i[3], i[4])
+        call_set(i[1], "gn_v_conv", [["p", i[2]], ["str", i[3][0]]])
+    } else if k == "newmap" {
+        call_set(i[1], "gn_v_map", [])
+    } else if k == "checkkey" {
+        call("gn_v_checkkey", [["p", i[1]], ["imm64", i[2]]])
+    } else if k == "remove" {
+        call("gn_v_remove", [["p", i[1]], ["p", i[2]], ["imm64", i[3]]])
+    } else if k == "mkrec" {
+        scratch_array(i[3])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_record", [["imm64", i[2]], ["addr", C_SCRATCH]])
+    } else if k == "getfield" {
+        call_set(i[1], "gn_v_field", [["p", i[2]], ["str", i[3]], ["imm64", i[4]]])
+    } else if k == "setfield" {
+        call("gn_v_setfield", [["p", i[1]], ["str", i[2]], ["p", i[3]], ["imm64", i[4]]])
+    } else if k == "convert" {
+        var j = 0
+        for p in i[3] {
+            set64(C_DIMS + 8 * j, p)
+            j = j + 1
+        }
+        call_set(i[1], "gn_v_convert", [["p", i[2]], ["addr", C_DIMS], ["str", i[4]], ["immf", i[5]], ["imm64", i[6]]])
+    } else if k == "callb" {
+        if i[2] == "print" {
+            print_args(i[3])
+            return ""
+        }
+        scratch_array(i[3])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_builtin_call", [["str", i[2]], ["imm64", len(i[3])], ["addr", C_SCRATCH], ["imm64", i[4]]])
+    } else if k == "call" {
+        gen_call(i)
+    } else if k == "gget" {
+        let g = i[2]
+        let gl = xg.M_GLOBALS[g]
+        lab("ip", "gn_ginit" + text(g))
+        emit("ldr lr, [ip]")
+        emit("cmp lr, #0")
+        guard("ne", i[3], "'" + gl[0] + "' has not been declared", "declare it first: let " + gl[0] + " = ...")
+        lab("ip", "gn_g" + text(g))
+        if gl[1] == "val" {
+            emit("ldr r0, [ip]")
+            call_set(i[1], "gn_v_clone", [["r0"]])
+        } else {
+            emit("ldr r0, [ip]")
+            emit("ldr r1, [ip, #4]")
+            store_r0_r1(lo(i[1]))
+        }
+    } else if k == "gset" {
+        let g = i[1]
+        if xg.M_GLOBALS[g][1] == "val" {
+            call("gn_v_clone", [["p", i[2]]])
+            lab("ip", "gn_g" + text(g))
+            emit("ldr r1, [ip]")
+            emit("str r0, [ip]")
+            emit("mov r0, r1")
+            emit("bl gn_v_drop")
+        } else {
+            load64(lo(i[2]), "r0", "r1")
+            lab("ip", "gn_g" + text(g))
+            emit("str r0, [ip]")
+            emit("str r1, [ip, #4]")
+        }
+        lab("ip", "gn_ginit" + text(g))
+        emit("mov lr, #1")
+        emit("str lr, [ip]")
+    } else if k == "import" {
+        let done = xg.next_label()
+        let init = text(i[1])
+        lab("ip", "gn_imported" + init)
+        emit("ldr lr, [ip]")
+        emit("cmp lr, #0")
+        emit("bne " + done)
+        emit("mov lr, #1")
+        emit("str lr, [ip]")
+        lab("r2", "gn_cur_file")
+        emit("ldr r0, [r2]")
+        st("r0", C_SAVED_FILE)
+        lab("r0", "gn_file" + init)
+        emit("str r0, [r2]")
+        emit("bl gn_f" + init)
+        ld("r0", C_SAVED_FILE)
+        lab("r2", "gn_cur_file")
+        emit("str r0, [r2]")
+        here(done)
+    } else if k == "loopguard" {
+        let g = i[1]
+        load64(lo(g), "r0", "r1")
+        emit("adds r0, r0, #1")
+        emit("adc r1, r1, #0")
+        store_r0_r1(lo(g))
+        let stop = xg.next_label()
+        let ok = xg.next_label()
+        emit("cmp r1, #0")
+        emit("bne " + stop)
+        imm("lr", 10000000)
+        emit("cmp r0, lr")
+        emit("bls " + ok)
+        here(stop)
+        fail(i[2], "this loop ran 10 million times and was stopped", "check that the loop condition eventually becomes false")
+        here(ok)
+    } else if k == "newcell" {
+        call_set(i[1], "gn_v_cell", [["p", i[2]]])
+    } else if k == "cellget" {
+        call_set(i[1], "gn_v_cell_get", [["p", i[2]]])
+    } else if k == "cellset" {
+        call("gn_v_cell_set", [["p", i[1]], ["p", i[2]]])
+    } else if k == "closure" {
+        scratch_array(i[3])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_closure", [["imm64", i[2]], ["imm64", len(i[3])], ["addr", C_SCRATCH]])
+    } else if k == "fnref" {
+        call_set(i[1], "gn_v_fn", [["imm64", i[2]]])
+    } else if k == "callv" {
+        if has(LAZY, i[2]) {
+            unsupported("this call in " + F_NAME + "()")
+            return ""
+        }
+        scratch_array(i[3])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_callval", [["p", i[2]], ["imm64", len(i[3])], ["addr", C_SCRATCH], ["imm64", i[4]]])
+    } else if k == "charge" {
+        gen_charge(i)
+    } else if k == "newkey" {
+        call("gn_v_newkey", [["p", i[2]], ["p", i[3]]])
+        store_r0_r1(lo(i[1]))
+    } else if k == "taskenter" {
+        var b = ["imm", 0]
+        var bl = ["imm64", 0]
+        if len(i[2]) > 0 {
+            b = ["p", i[2][0]]
+            bl = ["imm64", i[2][1]]
+        }
+        var l = ["imm", 0]
+        var ll = ["imm64", 0]
+        if len(i[3]) > 0 {
+            l = ["p", i[3][0]]
+            ll = ["imm64", i[3][1]]
+        }
+        var p = ["imm", 0]
+        if i[4] != "" { p = ["str", i[4]] }
+        call("gn_task_enter", [["str", i[1]], b, bl, l, ll, p])
+    } else if k == "taskleave" {
+        call("gn_task_leave", [["fr64", C_SAVED_LINE]])
+    } else if k == "noresult" {
+        call("gn_fail", [["fr64", C_SAVED_LINE], ["str", i[1] + "() should give back " + i[2] + " but ended without a result"],
+                         ["str", "end every path through " + i[1] + "() with return ..."]])
+    }
+    return ""
+}
+
+fn gen_call(i: list) {
+    let args = i[3]
+    // val arguments are handed over as copies the callee owns
+    var j = 0
+    for a in args {
+        if F_REGS[a] == "val" {
+            call("gn_v_clone", [["p", a]])
+            st("r0", C_SCRATCH + 4 * j)
+        }
+        j = j + 1
+    }
+    lab("ip", "gn_call_line")
+    imm("lr", i[4])
+    emit("str lr, [ip]")
+    emit("mov lr, #0")
+    emit("str lr, [ip, #4]")
+    var list = []
+    j = 0
+    for a in args {
+        if F_REGS[a] == "val" { push(list, ["fr32", C_SCRATCH + 4 * j]) } else { push(list, wide(a)) }
+        j = j + 1
+    }
+    call("gn_f" + text(i[2]), list)
+    let ret = xg.M_FUNCS[i[2]][6]
+    if ret == "f64" {
+        vst("d0", lo(i[1]))
+    } else if ret == "val" {
+        set_val(i[1])
+    } else {
+        store_r0_r1(lo(i[1]))
+    }
+}
+
+fn gen_charge(i: list) {
+    let c = i[1]
+    let skip = xg.next_label()
+    if i[2] >= 0 {
+        ld("lr", lo(i[2]))
+        emit("cmp lr, #0")
+        emit("beq " + skip)
+    }
+    if c[0] == "span" {
+        call("gn_charge_span", [["w", c[1]], ["w", c[2]], ["imm64", i[3]]])
+    } else {
+        var kind = 0
+        var n = 0
+        if c[0] == "fixed" { n = c[1] }
+        if c[0] == "owned" { kind = 1 }
+        if c[0] == "list" { kind = 2 }
+        if c[0] == "result" { kind = 3 }
+        if c[0] == "made" { kind = 4 }
+        var v = ["imm", 0]
+        if c[0] != "fixed" { v = ["p", c[1]] }
+        call("gn_charge", [["imm64", kind], v, ["imm64", n], ["imm64", i[3]]])
+    }
+    here(skip)
+}
+
+// gn_b<id>(args, line): calls function `id` with boxed arguments and gives back a boxed
+// result (functions used as values). r4 keeps the argument array.
+fn boxed_entry(id: int, f: list) {
+    let regs = f[7]
+    let params = f[2]
+    let n = len(params)
+    let locals = 16 + 8 * n
+    let outgoing = max(32, 8 * n + 16)
+    let frame = xg.idiv(locals + outgoing + 7, 8) * 8
+    let nm = "gn_b" + text(id)
+    xg.raw("\n    .type " + nm + ", %function\n    .p2align 2\n" + nm + ":  @ " + f[0] + " as a value\n")
+    emit("push {r4, r5, fp, lr}")
+    emit("mov fp, sp")
+    imm("ip", frame)
+    emit("sub sp, sp, ip")
+    emit("mov r4, r0")
+    st("r2", -8)
+    st("r3", -4)
+    var i = 0
+    for p in params {
+        let local = 0 - (16 + 8 * i)
+        emit("ldr r0, [r4, #" + text(i * 4) + "]")
+        if regs[p] == "val" {
+            emit("bl gn_v_clone")
+            st("r0", local)
+        } else if regs[p] == "f64" {
+            emit("bl gn_v_to_f64")
+            vst("d0", local)
+        } else {
+            emit("bl gn_v_to_i64")
+            store_r0_r1(local)
+        }
+        i = i + 1
+    }
+    ld("r0", -8)
+    ld("r1", -4)
+    lab("ip", "gn_call_line")
+    emit("str r0, [ip]")
+    emit("str r1, [ip, #4]")
+    var list = []
+    i = 0
+    for p in params {
+        let local = 0 - (16 + 8 * i)
+        if regs[p] == "val" {
+            push(list, ["fr32", local])
+        } else if regs[p] == "f64" {
+            push(list, ["frf", local])
+        } else {
+            push(list, ["fr64", local])
+        }
+        i = i + 1
+    }
+    call("gn_f" + text(id), list)
+    let ret = f[6]
+    if ret == "i64" { emit("bl gn_v_int") }
+    if ret == "bool" { emit("bl gn_v_bool") }
+    if ret == "f64" { emit("bl gn_v_float") }
+    emit("mov sp, fp")
+    emit("pop {r4, r5, fp, pc}")
+}
+
+fn unbox_lazy(d: int, s: int, o: list, c: list, line: int) {
+    if o[0] == "native" and len(c) == 0 {
+        copy64(lo(s), lo(d))
+    } else if o[0] == "boxed" and len(c) == 0 {
+        copy64(lo(o[1]), lo(d))
+    } else if o[0] == "intdiv" and len(c) > 0 {
+        int_divide(o[1], o[2], o[3])
+        if lw.split_type(c[0])[0] == "int" {
+            var who = "'" + c[1] + "'"
+            if c[2] != none { who = c[2] }
+            remainder_flags()
+            guard("eq", line, who + " should be int but got f64", "")
+            store_r0_r1(lo(d))
+        } else {
+            quotient_f64(o[1], o[2])
+            vst("d0", lo(d))
+        }
+    } else {
+        unsupported(F_NAME + "() (a value only known while running)")
+    }
+}
+
+// Z set when the remainder of the last int_divide is 0 (keeps r0:r1)
+fn remainder_flags() {
+    load64(C_TMP, "r2", "r3")
+    emit("orrs r2, r2, r3")
+}
+
+// d0 = a / b, each whole number first rounded to a decimal
+fn quotient_f64(a: int, b: int) {
+    call("gn_i64_to_f64", [["w", a]])
+    vst("d0", C_TMP2)
+    call("gn_i64_to_f64", [["w", b]])
+    emit("vmov.f64 d1, d0")
+    vld("d0", C_TMP2)
+    emit("vdiv.f64 d0, d0, d1")
+}
+
+fn print_args(args: list) {
+    var i = 0
+    for a in args {
+        if i > 0 { call("gn_print_space", []) }
+        if has(LAZY, a) {
+            let o = LAZY[a]
+            if o[0] == "text" {
+                call("gn_print_text", [["str", o[1]]])
+            } else if o[0] == "none" {
+                call("gn_print_none", [])
+            } else if o[0] == "boxed" and o[2] == "i64" {
+                call("gn_print_i64", [["w", o[1]]])
+            } else if o[0] == "boxed" and o[2] == "bool" {
+                call("gn_print_bool", [["w", o[1]]])
+            } else if o[0] == "boxed" and o[2] == "f64" {
+                call("gn_print_f64", [["f", o[1]]])
+            } else if o[0] == "intdiv" {
+                let exact = xg.next_label()
+                let done = xg.next_label()
+                int_divide(o[1], o[2], o[3])
+                remainder_flags()
+                emit("beq " + exact)
+                quotient_f64(o[1], o[2])
+                emit("bl gn_print_f64")
+                emit("b " + done)
+                here(exact)
+                emit("bl gn_print_i64")
+                here(done)
+            } else {
+                unsupported("printing this value in " + F_NAME + "()")
+                return
+            }
+        } else {
+            call("gn_v_print", [["p", a]])
+        }
+        i = i + 1
+    }
+    call("gn_print_end", [])
+}
+
+// a one-number maths built-in on a machine number, kept in the lazy register's slot
+fn math(d: int, name: text, args: list, line: int) {
+    let o = LAZY[args[0]]
+    if o[0] != "boxed" {
+        unsupported(name + "() with this value")
+        return
+    }
+    let src = o[1]
+    let t = o[2]
+    if (name == "floor" or name == "ceil") and t == "i64" {
+        copy64(lo(src), lo(d))
+        return
+    }
+    if t == "i64" {
+        call("gn_i64_to_f64", [["w", src]])
+    } else {
+        vld("d0", lo(src))
+    }
+    if name == "sqrt" {
+        emit("vcmp.f64 d0, #0")
+        emit("vmrs APSR_nzcv, fpscr")
+        guard("ge", line, "sqrt() could not use those values (math domain error)", "")
+        emit("vsqrt.f64 d0, d0")
+        vst("d0", lo(d))
+    } else if has(["log", "sin", "cos", "tan", "exp"], name) {
+        if name == "log" {
+            emit("vcmp.f64 d0, #0")
+            emit("vmrs APSR_nzcv, fpscr")
+            guard("gt", line, "log() could not use those values (math domain error)", "")
+        }
+        emit("bl " + name)
+        vst("d0", lo(d))
+    } else if name == "floor" or name == "ceil" {
+        // the result is a whole decimal, so turning it into a whole number is exact
+        emit("bl " + name)
+        emit("bl gn_f64_to_i64")
+        store_r0_r1(lo(d))
+    } else {
+        unsupported("the built-in " + name + "()")
+    }
+}
+
+// r0:r1 = a / b, the remainder in the tmp slot (gn_div64 in nunn_rt.c)
+fn int_divide(a: int, b: int, line: int) {
+    call("gn_div64", [["w", a], ["w", b], ["imm64", line], ["addr", C_TMP]])
+}
+
+fn zero_check(divisor: int, line: int) {
+    vld("d1", divisor)
+    emit("vcmp.f64 d1, #0")
+    emit("vmrs APSR_nzcv, fpscr")
+    guard("ne", line, "division by zero", "check the divisor is not 0 before dividing")
+}
+
+// ------------------------------------------------------------ entry points
+
+fn asm_path(path: text) -> text {
+    let parts = split(path, "/")
+    let root = join(lw.first_n(parts, len(parts) - 1), "/")
+    let src = read(path)
+    let result = lw.lower_source(src, root)
+    if result != "ok" { return result }
+    return generate(src, root)
+}
+
+fn asm_path_opt(path: text) -> text {
+    let parts = split(path, "/")
+    let root = join(lw.first_n(parts, len(parts) - 1), "/")
+    let src = read(path)
+    let result = lw.lower_source(src, root)
+    if result != "ok" { return result }
+    lw.optimise_module()
+    return generate(src, root)
+}
