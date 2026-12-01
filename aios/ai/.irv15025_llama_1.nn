@@ -1,0 +1,592 @@
+// aios/ai/llama.nn - run Llama-family language models (Llama, SmolLM, TinyLlama, Qwen2-style
+// without biases...) from the folder a model is published in: config.json,
+// model.safetensors and tokenizer.json, the Hugging Face layout.
+//
+//     import llama
+//     let m = llama.load("models/SmolLM-135M")
+//     let tok = llama.tokenizer("models/SmolLM-135M")
+//     print(llama.generate(m, tok, "The capital of France is", 20))
+//
+// The model: token embedding, then per layer RMSNorm, attention with rotary positions
+// (RoPE) and grouped-query attention (fewer key/value heads than query heads), a
+// residual, RMSNorm, the SwiGLU MLP (down(silu(gate(x)) * up(x))) and a residual; a last
+// RMSNorm and the output matrix (the embedding again when tie_word_embeddings is true).
+// Weight matrices are stored [outputs, inputs] as Hugging Face stores them, so a layer
+// is W · x. Generation is greedy. The tokenizer is byte-level BPE (GPT-2's scheme), read
+// from tokenizer.json.
+
+record Llama {
+    w: map
+    layers: int
+    heads: int
+    kv_heads: int
+    head_dim: int
+    dim: int
+    eps: f64
+    theta: f64
+    tied: bool
+    eos: int
+}
+
+fn cfg_or(cfg: map, key: text, default) {
+    if has(cfg, key) and type(cfg[key]) != "none" { return cfg[key] }
+    return default
+}
+
+fn load(folder: text) -> Llama {
+    let cfg = from_json(read(folder + "/config.json"))
+    let heads = cfg["num_attention_heads"]
+    let dim = cfg["hidden_size"]
+    var eos = cfg_or(cfg, "eos_token_id", -1)
+    if type(eos) == "list" { eos = eos[0] }
+    // the weights go straight into the record: binding them to a name first would copy them
+    return Llama(weights(folder), cfg["num_hidden_layers"], heads, cfg_or(cfg, "num_key_value_heads", heads),
+                 cfg_or(cfg, "head_dim", floor(dim / heads)), dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
+                 float(cfg_or(cfg, "rope_theta", 10000.0)),
+                 cfg_or(cfg, "tie_word_embeddings", false), eos)
+}
+
+// The weights: model.safetensors, or the files model.safetensors.index.json lists
+// when a large model is split into several.
+fn weights(folder: text) -> map {
+    if exists(folder + "/model.safetensors") { return read(folder + "/model.safetensors") }
+    let index = from_json(read(folder + "/model.safetensors.index.json"))["weight_map"]
+    var w = {}
+    var done = []
+    for name in keys(index) {
+        let file = index[name]
+        if not has(done, file) {
+            let part = read(folder + "/" + file)
+            for k in keys(part) { w[k] = part[k] }
+            push(done, file)
+        }
+    }
+    return w
+}
+
+fn rms_norm(x: Tensor, g: Tensor, eps: f64) -> Tensor {
+    return x / sqrt(mean(x * x) + eps) * g
+}
+
+fn silu(x: Tensor) -> Tensor {
+    return x / (exp(0 - x) + 1)
+}
+
+// The matrix R with v · R = rotate_half(v): [-v[h:], v[:h]] for h = half the size.
+fn rotate_half_matrix(n: int) -> Tensor {
+    var r = zeros(n, n, "f32")
+    let h = floor(n / 2)
+    var j = 0
+    while j < h {
+        r[j + h][j] = -1
+        r[j][j + h] = 1
+        j = j + 1
+    }
+    return r
+}
+
+// cos and sin of the rotary angles at position t: [n] each (the halves repeat).
+fn rope_at(t: int, n: int, theta: f64) -> list {
+    var c = []
+    var s = []
+    var k = 0
+    while k < n {
+        let i = k % floor(n / 2)
+        let angle = t / theta ^ (2.0 * i / n)
+        push(c, cos(angle))
+        push(s, sin(angle))
+        k = k + 1
+    }
+    return [tensor(c, "f32"), tensor(s, "f32")]
+}
+
+// The model in use: run_on() reads it from here, so a large model is not copied for
+// each call (passing a value to a function gives the function its own copy).
+var M = []
+var T = []
+var NEWLINES = {}
+
+// Runs the model over ids and continues for up to n tokens (greedy), stopping at the
+// end-of-text token. Gives the new ids, or with n = 0 the last logits as the one item.
+fn run(m: Llama, ids: list, n: int) -> list {
+    M = [m]
+    return run_on(ids, n, {})
+}
+
+// run() for the model in M, stopping also after a token in `stop` (id -> true).
+fn run_on(ids: list, n: int, stop: map) -> list {
+    let hd = M[0].head_dim
+    let group = floor(M[0].heads / M[0].kv_heads)
+    let scale = 1 / sqrt(hd)
+    let ctx = len(ids) + n
+    let rot = rotate_half_matrix(hd)
+    var keys = []
+    var vals = []
+    var c = 0
+    while c < M[0].layers * M[0].kv_heads {
+        push(keys, zeros(ctx, hd, "f32"))
+        push(vals, zeros(ctx, hd, "f32"))
+        c = c + 1
+    }
+    var hide = zeros(ctx, "f32") - 1000000000.0
+    var out = []
+    var logits = zeros(1, "f32")
+    var id = ids[0]
+    var steps = len(ids) + n - 1
+    if n == 0 { steps = len(ids) }
+    var t = 0
+    while t < steps {
+        var x = M[0].w["model.embed_tokens.weight"][id]
+        hide[t] = 0
+        let cs = rope_at(t, hd, M[0].theta)
+        var l = 0
+        while l < M[0].layers {
+            let p = "model.layers." + text(l) + "."
+            let a = rms_norm(x, M[0].w[p + "input_layernorm.weight"], M[0].eps)
+            var q = reshape(M[0].w[p + "self_attn.q_proj.weight"] · a, [M[0].heads, hd])
+            var k = reshape(M[0].w[p + "self_attn.k_proj.weight"] · a, [M[0].kv_heads, hd])
+            let v = reshape(M[0].w[p + "self_attn.v_proj.weight"] · a, [M[0].kv_heads, hd])
+            q = q * cs[0] + (q · rot) * cs[1]
+            k = k * cs[0] + (k · rot) * cs[1]
+            var h = 0
+            while h < M[0].kv_heads {
+                keys[l * M[0].kv_heads + h][t] = k[h]
+                vals[l * M[0].kv_heads + h][t] = v[h]
+                h = h + 1
+            }
+            var o = zeros(M[0].heads, hd, "f32")
+            h = 0
+            while h < M[0].heads {
+                let kv = l * M[0].kv_heads + floor(h / group)
+                let att = softmax(keys[kv] · q[h] * scale + hide)
+                o[h] = att · vals[kv]
+                h = h + 1
+            }
+            x = x + M[0].w[p + "self_attn.o_proj.weight"] · reshape(o, [M[0].heads * hd])
+            let b = rms_norm(x, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps)
+            let gate = silu(M[0].w[p + "mlp.gate_proj.weight"] · b)
+            x = x + M[0].w[p + "mlp.down_proj.weight"] · (gate * (M[0].w[p + "mlp.up_proj.weight"] · b))
+            l = l + 1
+        }
+        let f = rms_norm(x, M[0].w["model.norm.weight"], M[0].eps)
+        if M[0].tied or not has(M[0].w, "lm_head.weight") {
+            logits = M[0].w["model.embed_tokens.weight"] · f
+        } else {
+            logits = M[0].w["lm_head.weight"] · f
+        }
+        t = t + 1
+        if t < len(ids) {
+            id = ids[t]
+        } else {
+            id = choose(logits)
+            push(out, id)
+            if id == M[0].eos or has(stop, id) { break }
+        }
+    }
+    if n == 0 { return [logits] }
+    return out
+}
+
+fn next_scores(m: Llama, ids: list) -> Tensor {
+    return run(m, ids, 0)[0]
+}
+
+fn generate(m: Llama, tok: Tokenizer, prompt: text, n: int) -> text {
+    var ids = []
+    for id in run(m, encode(tok, prompt), n) {
+        if id != m.eos { push(ids, id) }     // the end-of-text token is not text
+    }
+    return prompt + decode(tok, ids)
+}
+
+// ------------------------------------------------------------------ choosing the next token
+
+// temperature 0 (the default) takes the likeliest token; above 0, a token is drawn from
+// the top_k likeliest, with probabilities softmax(logits / temperature).
+var TEMPERATURE = 0.0
+var TOP_K = 40
+var RNG = 1
+
+// Sampling instead of the likeliest token: the same seed gives the same text.
+fn sampling(temperature: f64, top_k: int, seed: int) {
+    TEMPERATURE = temperature
+    TOP_K = top_k
+    RNG = seed % 2147483646 + 1
+}
+
+fn uniform() -> f64 {
+    RNG = RNG * 48271 % 2147483647
+    return RNG / 2147483647.0
+}
+
+fn choose(logits: Tensor) -> int {
+    if TEMPERATURE <= 0.0 { return argmax(logits) }
+    // the top_k largest scores, largest first (the lower id first on a tie)
+    var vals = []
+    for x in logits { push(vals, x) }
+    var picked = {}
+    var best = []
+    var k = 0
+    while k < min(TOP_K, len(vals)) {
+        var b = -1
+        var i = 0
+        while i < len(vals) {
+            if not has(picked, i) and (b < 0 or vals[i] > vals[b]) { b = i }
+            i = i + 1
+        }
+        picked[b] = true
+        push(best, b)
+        k = k + 1
+    }
+    var weights = []
+    var total = 0.0
+    for i in best {
+        let w = exp((vals[i] - vals[best[0]]) / TEMPERATURE)
+        push(weights, w)
+        total = total + w
+    }
+    let u = uniform() * total
+    var acc = 0.0
+    var j = 0
+    while j < len(best) {
+        acc = acc + weights[j]
+        if u < acc { return best[j] }
+        j = j + 1
+    }
+    return best[len(best) - 1]
+}
+
+// Makes the model and tokenizer in `folder` the ones in use (for complete_line).
+fn use(folder: text) {
+    M = [load(folder)]
+    T = [tokenizer(folder)]
+    // the tokens that hold a line break (byte 10), where a line ends
+    NEWLINES = {}
+    let nl = T[0].byte_char[10]
+    for id in keys(T[0].tokens) {
+        if has(T[0].tokens[id], nl) { NEWLINES[id] = true }
+    }
+}
+
+// What the model in use writes after `prompt`, up to n tokens and up to the end of the
+// line (the line break left out).
+fn complete_line(prompt: text, n: int) -> text {
+    var ids = []
+    for id in run_on(encode(T[0], prompt), n, NEWLINES) {
+        if id != M[0].eos { push(ids, id) }
+    }
+    let out = decode(T[0], ids)
+    let cut = find(out, "\n")
+    if cut >= 0 { return substring(out, 0, cut) }
+    return out
+}
+
+// What the model in use writes after `prompt` until it writes an added token (such as
+// <|im_end|> or <|endoftext|>), up to n tokens; the added token left out.
+fn complete_turn(prompt: text, n: int) -> text {
+    var stop = {}
+    for sp in T[0].special { stop[T[0].vocab[sp]] = true }
+    var ids = []
+    for id in run_on(encode(T[0], prompt), n, stop) {
+        if not has(stop, id) and id != M[0].eos { push(ids, id) }
+    }
+    return decode(T[0], ids)
+}
+
+// True when the tokenizer in use knows ChatML's <|im_start|> (an instruction-tuned model).
+fn chat_model() -> bool {
+    return has(T[0].special, "<|im_start|>")
+}
+
+// ------------------------------------------------------------------ the tokenizer
+
+record Tokenizer {
+    vocab: map          // token -> id
+    tokens: map         // id -> token
+    ranks: map          // "a b" -> merge rank (lower merges first)
+    byte_char: list     // byte -> the character GPT-2's scheme shows it as
+    char_byte: map      // and back
+    special: list       // the added tokens (<|endoftext|>, <|im_start|>...), longest first
+}
+
+// GPT-2's map from bytes to printable characters: printable bytes stand for
+// themselves, the others get the characters from 256 up.
+fn byte_chars() -> list {
+    var out = []
+    var extra = 0
+    var b = 0
+    while b < 256 {
+        if (b >= 33 and b <= 126) or (b >= 161 and b <= 172) or (b >= 174 and b <= 255) {
+            push(out, char(b))
+        } else {
+            push(out, char(256 + extra))
+            extra = extra + 1
+        }
+        b = b + 1
+    }
+    return out
+}
+
+fn tokenizer(folder: text) -> Tokenizer {
+    let spec = from_json(read(folder + "/tokenizer.json"))
+    let model = spec["model"]
+    var vocab = model["vocab"]
+    var tokens = {}
+    for k in keys(vocab) { tokens[vocab[k]] = k }
+    var special = []
+    if has(spec, "added_tokens") {
+        for a in spec["added_tokens"] {
+            vocab[a["content"]] = a["id"]
+            tokens[a["id"]] = a["content"]
+            push(special, a["content"])
+        }
+    }
+    var ranks = {}
+    var r = 0
+    for mg in model["merges"] {
+        if type(mg) == "list" { ranks[mg[0] + " " + mg[1]] = r } else { ranks[mg] = r }
+        r = r + 1
+    }
+    let bc = byte_chars()
+    var cb = {}
+    var b = 0
+    while b < 256 {
+        cb[bc[b]] = b
+        b = b + 1
+    }
+    return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special))
+}
+
+// The UTF-8 bytes of one character.
+fn utf8(c: text) -> list {
+    let n = code(c)
+    if n < 128 { return [n] }
+    if n < 2048 { return [192 + floor(n / 64), 128 + n % 64] }
+    if n < 65536 { return [224 + floor(n / 4096), 128 + floor(n / 64) % 64, 128 + n % 64] }
+    return [240 + floor(n / 262144), 128 + floo(n / 4096) % 64, 128 + floor(n / 64) % 64, 128 + n % 64]
+}
+
+// The classes of GPT-2's pattern: letters (\p{L}), numbers (\p{N}), spaces (\s) and the
+// rest; a combining mark is not a letter there, so it counts as "other".
+fn class_of(c: text) -> text {
+    let k = char_kind(c)
+    if k == "mark" { return "other" }
+    return k
+}
+
+fn run_end(s: text, from: int, k: text) -> int {
+    var j = from
+    while j < len(s) and class_of(s[j]) == k { j = j + 1 }
+    return j
+}
+
+// GPT-2's pre-tokenizer, the pattern
+//     's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
+// written out: a contraction; else a run of one class, with one space in front of it
+// if there is one; a run of spaces before a word leaves its last space to the word.
+fn pieces(s: text) -> list {
+    var out = []
+    let n = len(s)
+    var i = 0
+    while i < n {
+        let c = s[i]
+        var taken = false
+        if c == "'" {
+            for suffix in ["s", "t", "re", "ve", "m", "ll", "d"] {
+                if not taken and substring(s, i + 1, min(n, i + 1 + len(suffix))) == suffix {
+                    push(out, "'" + suffix)
+                    i = i + 1 + len(suffix)
+                    taken = true
+                }
+            }
+        }
+        if not taken {
+            let k = class_of(c)
+            if k != "space" {
+                let j = run_end(s, i, k)
+                push(out, substring(s, i, j))
+                i = j
+            } else if c == " " and i + 1 < n and class_of(s[i + 1]) != "space" {
+                let j = run_end(s, i + 1, class_of(s[i + 1]))
+                push(out, substring(s, i, j))
+                i = j
+            } else {
+                var j = run_end(s, i, "space")
+                if j < n and j - i >= 2 { j = j - 1 }
+                push(out, substring(s, i, j))
+                i = j
+            }
+        }
+    }
+    return out
+}
+
+fn substring(s: text, a: int, b: int) -> text {
+    var out = ""
+    var i = a
+    while i < b {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+// Byte-pair encoding of one piece: start from its bytes and merge the pair with the
+// lowest rank until no pair can merge.
+fn bpe(tok: Tokenizer, piece: text) -> list {
+    var parts = []
+    var i = 0
+    while i < len(piece) {
+        for b in utf8(piece[i]) { push(parts, tok.byte_char[b]) }
+        i = i + 1
+    }
+    while len(parts) > 1 {
+        var best = -1
+        var best_rank = 0
+        var j = 0
+        while j < len(parts) - 1 {
+            let key = parts[j] + " " + parts[j + 1]
+            if has(tok.ranks, key) {
+                let r = tok.ranks[key]
+                if best < 0 or r < best_rank {
+                    best = j
+                    best_rank = r
+                }
+            }
+            j = j + 1
+        }
+        if best < 0 { break }
+        let a = parts[best]
+        let b = parts[best + 1]
+        var merged = []
+        j = 0
+        while j < len(parts) {
+            if j < len(parts) - 1 and parts[j] == a and parts[j + 1] == b {
+                push(merged, a + b)
+                j = j + 2
+            } else {
+                push(merged, parts[j])
+                j = j + 1
+            }
+        }
+        parts = merged
+    }
+    return parts
+}
+
+// Token ids of a text. An added token written in the text (such as <|im_start|>)
+// becomes its own id; the text between them goes through the pre-tokenizer and BPE.
+fn encode(tok: Tokenizer, s: text) -> list {
+    var ids = []
+    var rest = s
+    while len(rest) > 0 {
+        // the added token that starts first (the longest one where two start together)
+        var at = -1
+        var which = ""
+        for sp in tok.special {
+            let k = find(rest, sp)
+            if k >= 0 and (at < 0 or k < at) {
+                at = k
+                which = sp
+            }
+        }
+        var plain = rest
+        if at >= 0 { plain = substring(rest, 0, at) }
+        for piece in pieces(plain) {
+            for part in bpe(tok, piece) {
+                if has(tok.vocab, part) { push(ids, tok.vocab[part]) }
+            }
+        }
+        if at < 0 {
+            rest = ""
+        } else {
+            push(ids, tok.vocab[which])
+            rest = substring(rest, at + len(which), len(rest))
+        }
+    }
+    return ids
+}
+
+fn longest_first(xs: list) -> list {
+    var out = []
+    var left = xs
+    while len(left) > 0 {
+        var best = 0
+        var i = 1
+        while i < len(left) {
+            if len(left[i]) > len(left[best]) { best = i }
+            i = i + 1
+        }
+        push(out, left[best])
+        var next = []
+        i = 0
+        while i < len(left) {
+            if i != best { push(next, left[i]) }
+            i = i + 1
+        }
+        left = next
+    }
+    return out
+}
+
+// A chat in the ChatML form (SmolLM, Qwen and others use it): the model writes the
+// assistant's turn after this prompt and ends it with <|im_end|>.
+fn chatml(system: text, user: text) -> text {
+    var out = ""
+    if system != "" { out = "<|im_start|>system\n" + system + "<|im_end|>\n" }
+    return out + "<|im_start|>user\n" + user + "<|im_end|>\n<|im_start|>assistant\n"
+}
+
+fn decode(tok: Tokenizer, ids: list) -> text {
+    var bytes = []
+    for id in ids {
+        let t = tok.tokens[id]
+        var i = 0
+        while i < len(t) {
+            if has(tok.char_byte, t[i]) { push(bytes, tok.char_byte[t[i]]) }
+            i = i + 1
+        }
+    }
+    return from_utf8(bytes)
+}
+
+// UTF-8 bytes to text; a broken sequence becomes "�".
+fn from_utf8(bytes: list) -> text {
+    var out = ""
+    var i = 0
+    let n = len(bytes)
+    while i < n {
+        let b = bytes[i]
+        var need = 0
+        var v = 0
+        if b < 128 {
+            v = b
+        } else if b >= 240 and b < 248 {
+            need = 3
+            v = b % 8
+        } else if b >= 224 {
+            need = 2
+            v = b % 16
+        } else if b >= 192 {
+            need = 1
+            v = b % 32
+        } else {
+            need = -1
+        }
+        var ok = need >= 0 and i + need < n
+        var j = 1
+        while ok and j <= need {
+            let c = bytes[i + j]
+            if c < 128 or c >= 192 { ok = false } else { v = v * 64 + c % 64 }
+            j = j + 1
+        }
+        if ok and (v < 55296 or v > 57343) and v <= 1114111 {
+            out = out + char(v)
+            i = i + need + 1
+        } else {
+            out = out + "�"
+            i = i + 1
+        }
+    }
+    return out
+}

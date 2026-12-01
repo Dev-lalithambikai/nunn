@@ -1,0 +1,45 @@
+// physics.nn - units and dimensions in Nunn
+// Every quantity carries its unit. The language converts between units
+// automatically and refuses to mix things that don't belong together.
+
+// --- force = mass × acceleration
+let mass = 70 kg
+let g = 9.8 m/s²
+let weight: Force = mass * g
+print("Weight:", weight)                       // 686 N
+
+// --- mixing units of the same kind just works
+let trip = 5 km + 300 m
+print("Trip:", trip)                           // 5.3 km
+print("In metres:", trip to m)
+
+// --- speed, and converting it
+let speed = trip / 15 min
+print("Speed:", speed to km/h)
+
+// --- energy and power
+let height = 10 m
+let energy: Energy = mass * g * height
+print("Energy to climb 10 m:", energy)
+print("As kilowatt-hours:", energy to kWh)
+let power = energy / 20 s
+print("Power over 20 s:", power)
+
+// --- units cancel: metres divided by metres is a plain number
+let ratio = 3 km / 500 m
+print("Ratio:", ratio)
+
+// --- pendulum period: T = 2π √(L / g)
+fn period(length: Length) -> Time {
+    return 2 * π * √(length / g)
+}
+print("Pendulum, 1 m:", round(value(period(1 J)), 3), "s")
+
+// --- data sizes: how AI models and memory are measured
+let model = 8 * 4.85 / 8 * 1 GB        // 8 billion weights at ~4.85 bits each
+let ram = 6 GB
+print("Model size:", model)
+if model < ram {
+    print("Fits in", ram, "with", ram - model, "to spare")
+}
+print("6 GB in GiB:", round(value(ram to GiB), 2), "GiB")

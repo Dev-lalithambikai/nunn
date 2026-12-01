@@ -1,0 +1,2 @@
+print("reading")
+let m = rea("data/bad_fields.safetensors")

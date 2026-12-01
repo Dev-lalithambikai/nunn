@@ -1,0 +1,1 @@
+let i = image(tensor([[0.5, true]]))

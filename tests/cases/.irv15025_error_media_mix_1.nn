@@ -1,0 +1,3 @@
+let a = tone(440 Hz, 1 s)
+let i = image(zeros([1], 2))
+print(a + i)

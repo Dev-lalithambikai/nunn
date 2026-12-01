@@ -1,0 +1,3 @@
+record Bag { items: list<text> }
+var bag = Bag(["pen"])
+pus(bag.items, 3)

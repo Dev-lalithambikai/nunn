@@ -1,0 +1,26 @@
+// char_kind() tells what kind of character one character is, by Unicode
+for c in ["a", "Z", "π", "क", "த", "7", "१", "½", "²", "ि", "்", " ", "\t", "\r", "+", "€", "Ⓐ", "_"] {
+    print(char_kind(c))
+}
+
+// names follow the same rule: letters, then letters, numbers and marks
+let नमस्ते१ = 1
+let x½ = 2
+print(नमस्ते१ + x½)
+
+// \r is a carriage return
+let crlf = "a\r\nb"
+print(len(crlf), char_kind(crlf[1]))
+
+// a word's letters, sorted into kinds
+fn kinds(w: text) -> map {
+    var m = {"letter": 0, "number": 0, "mark": 0, "space": 0, "other": 0}
+    var i = 0
+    while i < len(w) {
+        let k = char_kind(w[i])
+        m[k] = m[k] + 1
+        i = i + 2.5
+    }
+    return m
+}
+print(kinds("गणित 108 + தமிழ்!"))

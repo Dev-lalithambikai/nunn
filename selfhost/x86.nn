@@ -334,7 +334,7 @@ fn pow8(n: int) -> int {
 // Register allocation, simplest useful form: the whole-number and true/false IR registers
 // used most (inside loops counting more) get a callee-saved machine register for the whole
 // function; the rest stay in stack slots.
-fn allocate(params: list, blocks: list, live: list, skip: map) -> map {
+fn allocate(params: list, blocks: list, live: list, skip: map, saved: list) -> map {
     // loop depth of each block, from the jumps that go back
     var depth = []
     for blk in blocks { push(depth, 0) }
@@ -411,7 +411,7 @@ fn allocate(params: list, blocks: list, live: list, skip: map) -> map {
     var out = {}
     var i = 0
     for r in ranked {
-        if i < len(SAVED) { out[r] = SAVED[i] }
+        if i < len(saved) { out[r] = saved[i] }
         i = i + 1
     }
     return out
@@ -665,15 +665,7 @@ fn imported(k: int) -> bool {
 // "Error: ..." when part of it cannot be built. `src` is the program's text and `root` its
 // folder (absolute), where its files are.
 fn generate(src: text, root: text) -> text {
-    OUT = []
-    STRINGS = []
-    STRING_AT = {}
-    LABEL = 0
-    X_ERR = ""
-    ROOT = root
-    M_FUNCS = lw.FUNCS
-    M_GLOBALS = lw.GLOBALS
-    M_RECORDS = lw.RECORDS
+    begin(root)
     raw("    .text\n")
     var i = 0
     for f in M_FUNCS {
@@ -702,6 +694,32 @@ fn generate(src: text, root: text) -> text {
     }
     data_section(referenced, src)
     raw("    .section .note.GNU-stack,\"\",@progbits\n")
+    return join(OUT, "")
+}
+
+// Starts a new program: the module lowered by lower.nn, nothing written yet. (Other code
+// generators, such as arm64.nn, share this state and the analyses below.)
+fn begin(root: text) {
+    OUT = []
+    STRINGS = []
+    STRING_AT = {}
+    LABEL = 0
+    X_ERR = ""
+    ROOT = root
+    M_FUNCS = lw.FUNCS
+    M_GLOBALS = lw.GLOBALS
+    M_RECORDS = lw.RECORDS
+}
+
+// The function whose registers the analyses look at (lazy_regs, allocate).
+fn use_function(f: list) {
+    F_NAME = f[0]
+    F_REGS = f[7]
+    LAZY = {}
+}
+
+// The assembly written so far.
+fn written() -> text {
     return join(OUT, "")
 }
 
@@ -741,7 +759,7 @@ fn function(id: int, f: list) {
     var skip = {}
     for r in keys(consts) { skip[r] = true }
     for r in keys(fused) { skip[r] = true }
-    var regs = allocate(params, blocks, live, skip)
+    var regs = allocate(params, blocks, live, skip, SAVED)
     var used = []
     for r in keys(regs) { push(used, regs[r]) }
     used = lw.sort_texts(used)

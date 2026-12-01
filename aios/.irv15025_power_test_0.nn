@@ -1,0 +1,33 @@
+// aios/power_test.nn - what each power mode does on made-up machines (run by
+// tests/run_tests.py, interpreted, compiled and native).
+import power as pw
+
+fn cpus(speeds: list) -> list {
+    var out = []
+    var i = 0
+    for khz in speeds {
+        push(out, pw.Cpu(i, khz))
+        i = i + 1
+    }
+    return out
+}
+
+let phone = pw.CpuInfo(cpus([1800000, 1800000, 1800000, 1800000, 2400000, 2400000, 2400000, 3000000]),
+                       ["schedutil", "performance", "powersave"], [], "cpufreq-dt")
+let laptop = pw.CpuInfo(cpus([4700000, 4700000, 4700000, 4700000, 3600000, 3600000, 3600000, 3600000]),
+                        ["performance", "powersave"],
+                        ["default", "performance", "balance_performance", "balance_power", "power"], "intel_pstate")
+let pi = pw.CpuInfo(cpus([1500000, 1500000, 1500000, 1500000]),
+                    ["conservative", "ondemand", "userspace", "powersave", "performance", "schedutil"], [], "cpufreq-dt")
+let vm = pw.CpuInfo(cpus([0, 0]), [], [], "")
+
+for machine in [["phone", phone], ["laptop", laptop], ["raspberry pi", pi], ["virtual machine", vm]] {
+    for mode in ["eco", "balanced", "max"] {
+        let p = pw.policy(machine[none], mode)
+        print(machine[0], mode + ":", p.governor, "epp=" + p.epp, "cores", pw.cores_text(p.cores), "cap", p.max_khz)
+    }
+}
+print("")
+print(pw.script(pi, pw.policy(pi, "eco")))
+print(pw.script(vm, pw.policy(vm, "max")))
+print(pw.cores_text([0, 2, 3, 4, 7]), pw.cores_text([5]), pw.cores_text([]))

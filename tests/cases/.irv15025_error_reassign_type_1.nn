@@ -1,0 +1,2 @@
+var n: list = 1
+n = "hello"

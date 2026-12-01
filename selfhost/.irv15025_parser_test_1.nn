@@ -1,0 +1,25 @@
+// selfhost/parser_test.nn - the Nunn parser (written in Nunn) on small pieces of Nunn.
+import parser as ps
+
+let samples = [
+    "let x: list<f64> = [1, 2.50, 3]\nprint(x[0] + -x[1] * 2 ^ 3²)",
+    "fn area(r: f64) -> f64 {\n    return π * r²\n}\nprint(are(2), √16, ∑(i in 1..4) i²)",
+    "let F = 70 kg * 9.8 m/s²\nprint(F to N, 3 km/h, 2 m^3)",
+    "record Point { x: f64, y: f64 = 0.0 }\nlet p = Point(1, y: 2)\np.x = p.y",
+    "task t(n: int) -> int memory <= 2 MB latency < 10 ms power eco { return n }",
+    "var m = {\"a\": 1, \"b\": 2}\nfor k in keys(m) { if m[k] > 1 { print(k) } else if true { continue } }",
+    "import lib.geometry as geo\nwhile not done and x != none { break }",
+    "let t: Matrix<f64, 2, [3, 4]> = zeros(2, 3)",
+    "let = 5",
+    "print(1 +)",
+    "fn f(a: integer) { return a }",
+    "return 1",
+    "if x {\n    print(1)",
+    "record R { a: int, a: f64 }",
+    "task t() speed fast { }",
+    "f(x: 1, 2)",
+]
+for src in samples {
+    print(ps.show_program(src))
+    print("--")
+}

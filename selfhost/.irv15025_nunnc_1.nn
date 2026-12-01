@@ -1,0 +1,64 @@
+// selfhost/nunnc.nn - the Nunn compiler written in Nunn: the driver.
+//
+//     nunnc-nn check <program.nn>          the checker's verdict: ok, or the first mistake
+//     nunnc-nn ir <program.nn>             the optimised IR (as `nunnc ir` prints it)
+//     nunnc-nn asm <program.nn> [out.s]    x86-64 assembly (as `nunnc asm` makes it)
+//     add --no-opt to leave out the optimiser (as NUNN_NO_OPT=1 does for nunnc), and
+//     --target arm64 for ARM64 assembly (selfhost/arm64.nn) instead of x86-64
+//
+// Build it with the Rust compiler (`nunnc build selfhost/nunnc.nn -o nunnc-nn`) or with
+// itself (tools/bootstrap.sh). Give paths as absolute paths: a Nunn program's files are
+// found from its own folder. Link the assembly with the runtime as tools/bootstrap.sh does.
+import checker as ck
+import lower as lw
+import x86 as xg
+import arm64 as ag
+
+let USAGE = "usage: nunnc-nn check|ir|asm <program.nn> [out.s] [--no-opt] [--target x86-64|arm64]"
+
+fn folder(path: text) -> text {
+    let parts = split(path, "/")
+    if len(parts) < 2 { return "." }
+    return join(lw.first_n(parts, len(parts) - 1), "/")
+}
+
+fn main(words: list) -> text {
+    var a = []
+    var optimise = true
+    var target = "x86-64"
+    var i = 0
+    while i < len(words) {
+        let w = words[i]
+        if w == "--no-opt" {
+            optimise = false
+        } else if w == "--target" and i + 1 < len(words) {
+            target = words[i + 1]
+            i = i + 1
+        } else {
+            push(a, w)
+        }
+        i = i + 1
+    }
+    if target != "x86-64" and target != "arm64" { return "nunnc-nn: unknown target '" + target + "' (x86-64 or arm64)" }
+    if len(a) < 2 or not has(["check", "ir", "asm"], a[0]) { return USAGE }
+    let pat = a[1]
+    if not exists(path) { return "Error: cannot read " + path }
+    let verdict = ck.check_file(path)
+    if a[0] == "check" or verdict != "ok" { return verdict }
+    let src = read(path)
+    let root = folder(path)
+    let lowered = lw.lower_source(src, root)
+    if lowered != "ok" { return lowered }
+    if optimise { lw.optimise_module() }
+    if a[0] == "ir" { return lw.show_module() }
+    var asm = ""
+    if target == "arm64" { asm = ag.generate(src, root) } else { asm = xg.generate(src, root) }
+    if len(a) > 2 {
+        write(a[2], asm)
+        return ""
+    }
+    return asm
+}
+
+let result = main(args())
+if result != "" { print(result) }

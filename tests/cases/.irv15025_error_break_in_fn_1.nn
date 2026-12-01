@@ -1,0 +1,8 @@
+let xs = [1, 2, 3]
+for x in xs {
+    if x == 2 { break }
+    print(x)
+}
+fn sto() {
+    break
+}

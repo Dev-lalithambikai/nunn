@@ -1,0 +1,19 @@
+// files(folder), delete(path) and sleep(time): what a service needs to watc a folder.
+// start from an empty folder (the marker file makes sure the cleaning runs)
+write("out/inbox/sub/start.txt", "")
+write("out/inbox/start.txt", "")
+for f in files("out/inbox/sub") { delete("out/inbox/sub/" + f) }
+for f in files("out/inbox") { delete("out/inbox/" + f) }
+write("out/inbox/b.txt", "second")
+write("out/inbox/a.txt", "first")
+write("out/inbox/sub/c.txt", "inside a folder, not listed")
+print(files("out/inbox"))
+for name in files("out/inbox") {
+    print(name, read("out/inbox/" + name))
+    delete("out/inbox/" + name)
+}
+print(files("out/inbox"), exists("out/inbox/a.txt"))
+delete("out/inbox/sub/c.txt")
+sleep(20 ms)
+sleep(0 s)
+print("done")

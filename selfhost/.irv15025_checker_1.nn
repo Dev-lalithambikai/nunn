@@ -1,0 +1,2556 @@
+// selfhost/checker.nn - the Nunn type checker, written in Nunn.
+//
+// The third piece of the self-hosting compiler: a port of compiler/src/check.rs that
+// reports the same first mistake with the same message and hint. It finds mistakes
+// before the program runs: unit mismatches (5 kg + 3 m), values of the wrong type for a
+// declared type, names that were never declared, changing a `let`, calling a function
+// with the wrong values, unknown record fields and module names, tensor shapes that do
+// not fit, conditions that are not true/false, and more.
+//
+// The rule that keeps it trustworthy is the Rust checker's: a mistake is only reported
+// when it is certain to happen whenever that line runs. When a value's type depends on
+// the run it is Unknown, and an Unknown type never causes a report.
+// tests/compare_selfhost_check.py holds it to `nunnc check` on every program in the
+// repository and thousands of variants with mistakes: the output must be identical.
+//
+// Nunn has no sum types yet, so a type is a plain list (see "types" below), and record,
+// function and module types point into tables (RECS, FNS, MODS) by number, the way the
+// Rust checker shares them with Rc.
+import parser as ps
+
+let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min", "max", "sum", "sqrt", "value", "unit",
+    "sin", "cos", "tan", "log", "exp", "floor", "ceil", "round", "text", "int", "float", "type", "dot", "sizeof",
+    "mean", "keys", "values", "has", "norm", "tensor", "zeros", "ones", "eye", "rand", "seed", "reshape", "quantize",
+    "dequantize", "transpose", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
+    "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
+    "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "bits", "from_bits", "store", "vectors",
+    "search", "embed", "get", "memory_used", "power_mode", "push", "remove", "add"]
+
+// ------------------------------------------------------------ the checker's state
+
+// The scopes, innermost last. Nunn has no way to shorten a list, so SC keeps its
+// length and `depth` says how many scopes are open. A scope is
+// [vars, future, boundary]: vars maps a name to [type, declared with var, declared type
+// or "_"]; future holds the names the block declares anywhere (a function body may use
+// them early); boundary is true for the first scope of a function body.
+var SC = []
+var depth = 0
+
+var FNCTX = []         // the functions being checked, innermost last: [name, result type or "_", result types seen]
+var QUIET = 0          // > 0 while trying a loop body or working out a type again: no reports
+var ERR = ""
+var ERR_LINE = 0
+var HINT = ""
+var ERR_FILE = ""      // the module the mistake is in, "" for the program itself
+var FN_ASSIGNED = {}   // untyped vars changed inside some function: their type depends on calls
+var ROOT = "."         // the program's folder, where imports start
+var INSTANCES = []     // functions being checked for a call right now (their numbers)
+var CACHE = {}         // results already worked out: "fn|argument types" -> [type, reported]
+var MODULES = {}       // path -> the module's type
+var LOADING = []       // modules being checked, for circular imports
+var RECS = []          // record types: [name, fields], a field is [name, declared type, default's type or none]
+var FNS = []           // functions: [name, params, result type or "_", body, depth]; a param is [name, type or "_"]
+var MODS = []          // modules: [name, vars]
+
+fn fail(msg: text, line: int, hint: text) -> list {
+    if ERR == "" and QUIET == 0 {
+        ERR = msg
+        ERR_LINE = line
+        HINT = hint
+        ERR_FILE = ""
+        if len(LOADING) > 0 { ERR_FILE = file_name(LOADING[len(LOADING) - 1]) }
+    }
+    return UNKNOWN
+}
+
+fn file_name(path: text) -> text {
+    let parts = split(path, "/")
+    return parts[len(parts) - 1]
+}
+
+fn first_n(xs: list, n: int) -> list {
+    var out = []
+    var i = 0
+    while i < n {
+        push(out, xs[i])
+        i = i + 1
+    }
+    return out
+}
+
+
+// ------------------------------------------------------------ "did you mean"
+// A port of compiler/src/similar.rs (itself a port of Python's difflib), so the hint
+// names exactly the word the interpreter and the Rust checker name.
+
+fn chars(s: text) -> list {
+    var out = []
+    for c in s { push(out, c) }
+    return out
+}
+
+// the longest common run of a[alo..ahi] and b[blo..bhi]: [i, j, size]
+fn longest_match(a: list, b: list, alo: int, ahi: int, blo: int, bhi: int) -> list {
+    var besti = alo
+    var bestj = blo
+    var bestsize = 0
+    var j2len = []
+    for k in 0..len(b) { push(j2len, 0) }
+    var i = alo
+    while i < ahi {
+        var new = []
+        for k in 0..len(b) { push(new, 0) }
+        var j = blo
+        while j < bhi {
+            if a[i] == b[j] {
+                var k = 1
+                if j > 0 { k = j2len[j - 1] + 1 }
+                new[j] = k
+                if k > bestsize {
+                    besti = i + 1 - k
+                    bestj = j + 1 - k
+                    bestsize = k
+                }
+            }
+            j = j + 1
+        }
+        j2len = new
+        i = i + 1
+    }
+    return [besti, bestj, bestsize]
+}
+
+fn matches(a: list, b: list, alo: int, ahi: int, blo: int, bhi: int) -> int {
+    let m = longest_match(a, b, alo, ahi, blo, bhi)
+    let i = m[0]
+    let j = m[1]
+    let k = m[2]
+    if k == 0 { return 0 }
+    var total = k
+    if alo < i and blo < j { total = total + matches(a, b, alo, i, blo, j) }
+    if i + k < ahi and j + k < bhi { total = total + matches(a, b, i + k, ahi, j + k, bhi) }
+    return total
+}
+
+// SequenceMatcher(None, a, b).ratio()
+fn ratio(a: text, b: text) -> f64 {
+    let ca = chars(a)
+    let cb = chars(b)
+    let total = len(ca) + len(cb)
+    if total == 0 { return 1.0 }
+    return 2.0 * matches(ca, cb, 0, len(ca), 0, len(cb)) / total
+}
+
+// The best match at or above cutoff; ties go to the later text, as in difflib.
+fn closest(word: text, candidates: list, cutoff: f64) -> text {
+    var best = ""
+    var best_r = -1.0
+    for c in candidates {
+        let r = ratio(c, word)
+        if r >= cutoff and (r > best_r or (r == best_r and c != best and max(c, best) == c)) {
+            best = c
+            best_r = r
+        }
+    }
+    return best
+}
+
+// ------------------------------------------------------------ types
+// A type is a list, like the Rust checker's Ty:
+//   ["?"] (Unknown: depends on the run), ["int"], ["f64"], ["num"] (int or f64), ["bool"],
+//   ["text"], ["none"], ["qty", dims], ["list", item], ["map", key, value],
+//   ["tensor", shape], ["image"], ["audio"], ["store"], ["rec", n], ["rectype", n],
+//   ["fn", n], ["builtin", name], ["module", n].
+// dims are the powers of m, kg, s, A, K, mol, cd, B. A shape is none (not even the rank
+// is known) or a list of sizes, each a whole number or none.
+
+let UNKNOWN = ["?"]
+let ZERO = [0, 0, 0, 0, 0, 0, 0, 0]
+let TIME = [0, 0, 1, 0, 0, 0, 0, 0]
+let DATA = [0, 0, 0, 0, 0, 0, 0, 1]
+let DIM_NAMES = ["m", "kg", "s", "A", "K", "mol", "cd", "B"]
+let TENSOR_TYPES = ["Tensor", "Matrix", "Vector"]
+let SUPERSCRIPTS = ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹"]
+
+let UNIT_NAMES = ["m", "km", "cm", "mm", "nm", "kg", "g", "mg", "s", "ms", "min", "h", "day", "A", "K", "mol", "cd",
+    "L", "mL", "N", "J", "kJ", "Wh", "kWh", "W", "kW", "Pa", "kPa", "Hz", "kHz", "MHz", "GHz", "C", "V", "B", "KB",
+    "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB"]
+let UNIT_DIMS = [[1, 0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0, 0, 0],
+    [0, 0, 1, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0],
+    [0, 0, 1, 0, 0, 0, 0, 0], [0, 0, 0, 1, 0, 0, 0, 0], [0, 0, 0, 0, 1, 0, 0, 0], [0, 0, 0, 0, 0, 1, 0, 0],
+    [0, 0, 0, 0, 0, 0, 1, 0], [3, 0, 0, 0, 0, 0, 0, 0], [3, 0, 0, 0, 0, 0, 0, 0], [1, 1, -2, 0, 0, 0, 0, 0],
+    [2, 1, -2, 0, 0, 0, 0, 0], [2, 1, -2, 0, 0, 0, 0, 0], [2, 1, -2, 0, 0, 0, 0, 0], [2, 1, -2, 0, 0, 0, 0, 0],
+    [2, 1, -3, 0, 0, 0, 0, 0], [2, 1, -3, 0, 0, 0, 0, 0], [-1, 1, -2, 0, 0, 0, 0, 0], [-1, 1, -2, 0, 0, 0, 0, 0],
+    [0, 0, -1, 0, 0, 0, 0, 0], [0, 0, -1, 0, 0, 0, 0, 0], [0, 0, -1, 0, 0, 0, 0, 0], [0, 0, -1, 0, 0, 0, 0, 0],
+    [0, 0, 1, 1, 0, 0, 0, 0], [2, 1, -3, -1, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 1],
+    [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 1],
+    [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 1]]
+// names used in type annotations (let F: Force = ...) and their dimensions
+let KIND_NAMES = ["Length", "Mass", "Time", "Current", "Temperature", "Amount", "Speed", "Velocity",
+    "Acceleration", "Force", "Newton", "Energy", "Joule", "Power", "Watt", "Pressure", "Frequency", "Charge",
+    "Voltage", "Area", "Volume", "Data", "Dimensionless"]
+let KIND_DIMS = [[1, 0, 0, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0], [0, 0, 0, 1, 0, 0, 0, 0],
+    [0, 0, 0, 0, 1, 0, 0, 0], [0, 0, 0, 0, 0, 1, 0, 0], [1, 0, -1, 0, 0, 0, 0, 0], [1, 0, -1, 0, 0, 0, 0, 0],
+    [1, 0, -2, 0, 0, 0, 0, 0], [1, 1, -2, 0, 0, 0, 0, 0], [1, 1, -2, 0, 0, 0, 0, 0], [2, 1, -2, 0, 0, 0, 0, 0],
+    [2, 1, -2, 0, 0, 0, 0, 0], [2, 1, -3, 0, 0, 0, 0, 0], [2, 1, -3, 0, 0, 0, 0, 0], [-1, 1, -2, 0, 0, 0, 0, 0],
+    [0, 0, -1, 0, 0, 0, 0, 0], [0, 0, 1, 1, 0, 0, 0, 0], [2, 1, -3, -1, 0, 0, 0, 0], [2, 0, 0, 0, 0, 0, 0, 0],
+    [3, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 0]]
+
+fn known(t: list) -> bool { return t[0] != "?" }
+fn is_num(t: list) -> bool { return t[0] == "int" or t[0] == "f64" or t[0] == "num" }
+fn is_tensor(t: list) -> bool { return t[0] == "tensor" }
+fn is_list(t: list) -> bool { return t[0] == "list" }
+fn is_map(t: list) -> bool { return t[0] == "map" }
+
+// the interpreter's type_name(), or "" when it depends on the run
+fn ty_name(t: list) -> text {
+    let k = t[0]
+    if k == "?" or k == "num" { return "" }
+    if k == "qty" { return describe(t[1]) }
+    if k == "rec" { return RECS[t[1]][0] }
+    if k == "rectype" { return "record type" }
+    if k == "fn" { return "fn" }
+    if k == "builtin" {
+        // push, remove and add are stored as text by the interpreter
+        if t[1] == "push" or t[1] == "remove" or t[1] == "add" { return "text" }
+        return "fn"
+    }
+    return k
+}
+
+// the type a value can have after two different paths (an if and its else, two loop passes)
+fn join_ty(a: list, b: list) -> list {
+    if a == b { return a }
+    if is_num(a) and is_num(b) { return ["num"] }
+    if a[0] == "list" and b[0] == "list" { return ["list", join_ty(a[1], b[1])] }
+    if a[0] == "map" and b[0] == "map" { return ["map", join_ty(a[1], b[1]), join_ty(a[2], b[2])] }
+    if a[0] == "rec" and b[0] == "rec" and RECS[a[1]][0] == RECS[b[1]][0] { return a }
+    if a[0] == "tensor" and b[0] == "tensor" { return ["tensor", none] }
+    return UNKNOWN
+}
+
+fn contents_unknown(t: list) -> list {
+    if t[0] == "list" { return ["list", UNKNOWN] }
+    if t[0] == "map" { return ["map", UNKNOWN, UNKNOWN] }
+    return t
+}
+
+// ------------------------------------------------------------ units
+
+fn dmul(a: list, b: list) -> list {
+    var out = []
+    for i in 0..7 { push(out, a[i] + b[i]) }
+    return out
+}
+
+fn ddiv(a: list, b: list) -> list {
+    var out = []
+    for i in 0..7 { push(out, a[i] - b[i]) }
+    return out
+}
+
+fn dpow(a: list, n: int) -> list {
+    var out = []
+    for i in 0..7 { push(out, a[i] * n) }
+    return out
+}
+
+// a quantity's type, or a plain number when every unit cancelled
+fn qty(d: list) -> list {
+    if d == ZERO { return ["num"] }
+    return ["qty", d]
+}
+
+fn kind_index(name: text) -> int {
+    var i = 0
+    for k in KIND_NAMES {
+        if k == name { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn is_kind(name: text) -> bool { return kind_index(name) >= 0 }
+fn kind_dims(name: text) -> list { return KIND_DIMS[kind_index(name)] }
+
+fn unit_dims(name: text) -> list {
+    var i = 0
+    for u in UNIT_NAMES {
+        if u == name { return UNIT_DIMS[i] }
+        i = i + 1
+    }
+    return ZERO
+}
+
+// the dimensions and label of km/h or m/s²: [dims, label]; an atom is [divide, name, power]
+fn unit_expr(atoms: list) -> list {
+    var dims = ZERO
+    var label = ""
+    for a in atoms {
+        let d = dpow(unit_dims(a[1]), a[2])
+        if a[0] {
+            dims = ddiv(dims, d)
+        } else {
+            dims = dmul(dims, d)
+        }
+        var sup = "^" + text(a[2])
+        if a[2] == 1 { sup = "" }
+        if a[2] == 2 { sup = "²" }
+        if a[2] == 3 { sup = "³" }
+        if label != "" {
+            if a[0] {
+                label = label + "/"
+            } else {
+                label = label + "·"
+            }
+        }
+        label = label + a[1] + sup
+    }
+    return [dims, label]
+}
+
+// a human name for a dimension, for messages (units.describe)
+fn describe(d: list) -> text {
+    if d == ZERO { return "a plain number" }
+    var i = 0
+    for kd in KIND_DIMS {
+        if kd == d { return lower(KIND_NAMES[i]) }
+        i = i + 1
+    }
+    return base_formula(d)
+}
+
+fn superscript(n: int) -> text {
+    var out = ""
+    for c in text(abs(n)) { out = out + SUPERSCRIPTS[int(c)] }
+    return out
+}
+
+fn base_formula(d: list) -> text {
+    var top = []
+    var bottom = []
+    for i in 0..7 {
+        let p = d[i]
+        if p != 0 {
+            var part = DIM_NAMES[i]
+            if abs(p) != 1 { part = part + superscript(p) }
+            if p > 0 {
+                push(top, part)
+            } else {
+                push(bottom, part)
+            }
+        }
+    }
+    var s = "1"
+    if len(top) > 0 { s = join(top, "·") }
+    if len(bottom) == 1 { s = s + "/" + bottom[0] }
+    if len(bottom) > 1 { s = s + "/(" + join(bottom, "·") + ")" }
+    return s
+}
+
+// Python's str.capitalize()
+fn capitalize(s: text) -> text {
+    var out = ""
+    var first = true
+    for c in s {
+        if first {
+            out = upper(c)
+            first = false
+        } else {
+            out = out + lower(c)
+        }
+    }
+    return out
+}
+
+// ------------------------------------------------------------ declared types and literals
+
+// 'map<text,list<int>>' -> ["map", "text", "list<int>"]: the base, then the arguments
+fn split_type(t: text) -> list {
+    let i = find(t, "<")
+    if i < 0 { return [t] }
+    var head = ""
+    var j = 0
+    while j < i {
+        head = head + t[j]
+        j = j + 1
+    }
+    var out = [head]
+    var cur = ""
+    var level = 0
+    var k = i + 1
+    while k < len(t) - 1 {
+        let ch = t[k]
+        if ch == "<" { level = level + 1 }
+        if ch == ">" { level = level - 1 }
+        if ch == "," and level == 0 {
+            push(out, cur)
+            cur = ""
+        } else {
+            cur = cur + ch
+        }
+        k = k + 1
+    }
+    push(out, cur)
+    return out
+}
+
+// the arguments of a split type
+fn type_args(parts: list) -> list {
+    var out = []
+    var i = 1
+    while i < len(parts) {
+        push(out, parts[i])
+        i = i + 1
+    }
+    return out
+}
+
+// a type as a person writes it
+fn type_text(t: text) -> text { return replace(t, ",", ", ") }
+
+// the number a literal stands for: [value], or [] when the expression is no literal number
+fn literal_number(e: list) -> list {
+    if e[0] == "int" { return [float(replace(e[2], "_", ""))] }
+    if e[0] == "float" { return [float(e[2])] }
+    if e[0] == "un" and e[2] == "-" {
+        let v = literal_number(e[3])
+        if len(v) == 0 { return [] }
+        return [0.0 - v[0]]
+    }
+    return []
+}
+
+fn is_literal(e: list, v: f64) -> bool {
+    let n = literal_number(e)
+    return len(n) == 1 and n[0] == v
+}
+
+// how a literal map key or list position is shown in a message ("" when it is not one)
+fn literal_text(e: list) -> text {
+    if e[0] == "str" { return "\"" + replace(e[2], "\"", "\\\"") + "\"" }
+    if e[0] == "int" { return text(int(replace(e[2], "_", ""))) }
+    if e[0] == "un" and e[2] == "-" and e[3][0] == "int" { return "-" + literal_text(e[3]) }
+    return ""
+}
+
+// the first character is an upper-case letter
+fn first_upper(s: text) -> bool {
+    if s == "" { return false }
+    let c = s[0]
+    return upper(c) == c and lower(c) != c
+}
+
+fn whole_number(v: f64) -> bool { return float(int(v)) == v }
+
+// ------------------------------------------------------------ pre-passes
+
+// The names a block declares anywhere in it.
+fn declared_names(body: list) -> map {
+    var out = {}
+    for s in body {
+        let k = s[0]
+        if k == "decl" { out[s[3]] = true }
+        if k == "fn" or k == "task" or k == "record" { out[s[2]] = true }
+        if k == "import" { out[s[3]] = true }
+    }
+    return out
+}
+
+// xs, p.items, grid[i] -> the variable the place starts at, or ""
+fn root_name(e: list) -> text {
+    if e[0] == "name" { return e[2] }
+    if e[0] == "index" or e[0] == "field" { return root_name(e[2]) }
+    return ""
+}
+
+var AW = {}           // filled by assigned_walk
+
+// Names changed (assigned, pushed onto, ...) inside any function body.
+fn assigned_walk_expr(e: list, inside: bool) {
+    let k = e[0]
+    if k == "call" {
+        if inside and e[2][0] == "name" and (e[2][2] == "push" or e[2][2] == "remove" or e[2][2] == "add") {
+            if len(e[3]) > 0 {
+                let r = root_name(e[3][0])
+                if r != "" { AW[r] = true }
+            }
+        }
+        assigned_walk_expr(e[2], inside)
+        for a in e[3] { assigned_walk_expr(a, inside) }
+        for p in e[4] { assigned_walk_expr(p[1], inside) }
+    } else if k == "qty" or k == "convert" or k == "field" {
+        assigned_walk_expr(e[2], inside)
+    } else if k == "un" {
+        assigned_walk_expr(e[3], inside)
+    } else if k == "list" {
+        for x in e[2] { assigned_walk_expr(x, inside) }
+    } else if k == "map" {
+        for p in e[2] {
+            assigned_walk_expr(p[0], inside)
+            assigned_walk_expr(p[1], inside)
+        }
+    } else if k == "range" or k == "index" {
+        assigned_walk_expr(e[2], inside)
+        assigned_walk_expr(e[3], inside)
+    } else if k == "bin" or k == "sum" {
+        assigned_walk_expr(e[3], inside)
+        assigned_walk_expr(e[4], inside)
+    }
+}
+
+fn assigned_walk(body: list, inside: bool) {
+    for s in body {
+        let k = s[0]
+        if k == "decl" {
+            assigned_walk_expr(s[5], inside)
+        } else if k == "assign" {
+            if inside {
+                let r = root_name(s[2])
+                if r != "" { AW[r] = true }
+            }
+            assigned_walk_expr(s[2], inside)
+            assigned_walk_expr(s[3], inside)
+        } else if k == "fn" {
+            assigned_walk(s[5], true)
+        } else if k == "task" {
+            assigned_walk(s[6], true)
+        } else if k == "record" {
+            for f in s[3] {
+                if f[2][0] != "nil" { assigned_walk_expr(f[2], true) }
+            }
+        } else if k == "return" {
+            if s[2][0] != "nil" { assigned_walk_expr(s[2], inside) }
+        } else if k == "if" {
+            assigned_walk_expr(s[2], inside)
+            assigned_walk(s[3], inside)
+            if s[5] { assigned_walk(s[4], inside) }
+        } else if k == "while" {
+            assigned_walk_expr(s[2], inside)
+            assigned_walk(s[3], inside)
+        } else if k == "for" {
+            assigned_walk_expr(s[3], inside)
+            assigned_walk(s[4], inside)
+        } else if k == "expr" {
+            assigned_walk_expr(s[2], inside)
+        }
+    }
+}
+
+// True when every way through a block ends at a return.
+fn always_returns(body: list) -> bool {
+    if len(body) == 0 { return false }
+    let s = body[len(body) - 1]
+    if s[0] == "return" { return true }
+    if s[0] == "if" and s[5] { return always_returns(s[3]) and always_returns(s[4]) }
+    return false
+}
+
+// What the interpreter's place_text shows for a place: xs, p.items, grid[…].
+fn place_text(e: list) -> text {
+    if e[0] == "name" { return e[2] }
+    if e[0] == "field" { return place_text(e[2]) + "." + e[3] }
+    if e[0] == "index" { return place_text(e[2]) + "[…]" }
+    return "it"
+}
+
+// ------------------------------------------------------------ scopes
+
+fn push_scope(future: map, boundary: bool) {
+    if len(SC) > depth {
+        SC[depth] = [{}, future, boundary]
+    } else {
+        push(SC, [{}, future, boundary])
+    }
+    depth = depth + 1
+}
+
+fn pop_scope() {
+    depth = depth - 1
+}
+
+fn declare(name: text, t: list, mutable: bool, declared: text) {
+    SC[depth - 1][0][name] = [t, mutable, declared]
+}
+
+fn builtin_ty(name: text) -> list {
+    if name == "π" or name == "pi" or name == "τ" or name == "e" or name == "∞" { return ["f64"] }
+    return ["builtin", name]
+}
+
+// Finds a name: [found, type, mutable, declared type or "_"].
+fn lookup(name: text) -> list {
+    var crossed = false     // looking from inside a function into its closure
+    var k = depth - 1
+    while k >= 0 {
+        if has(SC[k][0], name) {
+            let v = SC[k][0][name]
+            var t = v[0]
+            if v[1] and (crossed or has(FN_ASSIGNED, name)) {
+                // its value depends on when the function is called
+                if v[2] == "_" {
+                    t = UNKNOWN
+                } else {
+                    t = place_ty(v[2])
+                }
+            }
+            return [true, t, v[1], v[2]]
+        }
+        if crossed and has(SC[k][1], name) { return [true, UNKNOWN, true, "_"] }
+        if SC[k][2] { crossed = true }
+        k = k - 1
+    }
+    if has(BUILTIN_NAMES, name) { return [true, builtin_ty(name), false, "_"] }
+    return [false, UNKNOWN, false, "_"]
+}
+
+// every name in sight, for "did you mean"
+fn all_names() -> list {
+    var out = []
+    for n in BUILTIN_NAMES { push(out, n) }
+    var inside_fn = false
+    var k = 0
+    while k < depth {
+        if SC[k][2] { inside_fn = true }
+        k = k + 1
+    }
+    k = 0
+    while k < depth {
+        for n in keys(SC[k][0]) { push(out, n) }
+        if inside_fn {
+            for n in keys(SC[k][1]) { push(out, n) }
+        }
+        k = k + 1
+    }
+    return out
+}
+
+// changes the type of the innermost variable called `name`; untyped_only leaves typed ones alone
+fn set_var_ty(name: text, t: list, untyped_only: bool) {
+    var k = depth - 1
+    while k >= 0 {
+        if has(SC[k][0], name) {
+            if not untyped_only or SC[k][0][name][2] == "_" { SC[k][0][name][0] = t }
+            return
+        }
+        k = k - 1
+    }
+}
+
+// After xs[i] = v, push(xs, v), ...: an untyped root variable may now hold other items.
+fn widen_root(target: list) {
+    let root = root_name(target)
+    if root == "" { return }
+    var k = depth - 1
+    while k >= 0 {
+        if has(SC[k][0], root) {
+            let v = SC[k][0][root]
+            if v[2] == "_" { SC[k][0][root][0] = contents_unknown(v[0]) }
+            return
+        }
+        k = k - 1
+    }
+}
+
+// the type a variable, parameter or result declared t holds: a place declared f64 holds a decimal
+fn place_ty(t: text) -> list {
+    let base = split_type(t)[0]
+    if base == "f64" or base == "f32" { return ["f64"] }
+    return decl_ty(t)
+}
+
+// a value of type v stored in a place declared t
+fn stored(t: text, v: list) -> list {
+    let base = split_type(t)[0]
+    if (base == "f64" or base == "f32") and is_num(v) { return ["f64"] }
+    return v
+}
+
+// the type a declared type promises
+fn decl_ty(t: text) -> list {
+    let parts = split_type(t)
+    let base = parts[0]
+    if base == "int" { return ["int"] }
+    if base == "f64" or base == "f32" { return ["num"] }
+    if base == "text" { return ["text"] }
+    if base == "bool" { return ["bool"] }
+    if base == "list" {
+        if len(parts) > 1 { return ["list", decl_ty(parts[1])] }
+        return ["list", UNKNOWN]
+    }
+    if base == "map" {
+        if len(parts) == 3 { return ["map", decl_ty(parts[1]), decl_ty(parts[2])] }
+        return ["map", UNKNOWN, UNKNOWN]
+    }
+    if has(TENSOR_TYPES, base) { return ["tensor", declared_shape(base, type_args(parts))] }
+    if is_kind(base) { return qty(kind_dims(base)) }
+    let found = lookup(base)
+    if found[0] and found[1][0] == "rectype" and RECS[found[1][1]][0] == base { return ["rec", found[1][1]] }
+    return UNKNOWN
+}
+
+// ------------------------------------------------------------ tensor shapes
+
+// every size, when all of them are known; none otherwise
+fn full(shape: list) {
+    for d in shape {
+        if d == none { return none }
+    }
+    return shape
+}
+
+fn shape_known(shape: list) -> bool {
+    for d in shape {
+        if d == none { return false }
+    }
+    return true
+}
+
+// [2, 3], as the interpreter shows a shape
+fn shape_text(shape: list) -> text {
+    var parts = []
+    for d in shape { push(parts, text(d)) }
+    return "[" + join(parts, ", ") + "]"
+}
+
+// the shape of tensor([[1, 2], [3, 4]]) when the rows are written out, or none
+fn literal_shape(e: list) {
+    if e[0] != "list" { return none }
+    var shape = [len(e[2])]
+    if len(e[2]) > 0 {
+        let first = e[2][0]
+        if first[0] == "list" {
+            let inner = literal_shape(first)
+            if inner == none { return none }
+            for d in inner { push(shape, d) }
+        } else if len(literal_number(first)) == 0 {
+            return none     // a name may hold a list: the depth is not known
+        }
+    }
+    return shape
+}
+
+// the dimension names of Vector<f32, 3>, Matrix<f64, n, n>, Tensor<f16, [2, 3]>
+fn declared_dims(args: list) -> list {
+    var dims = []
+    var i = 1
+    while i < len(args) {
+        push(dims, args[i])
+        i = i + 1
+    }
+    if len(dims) > 0 and dims[0] == "[" {
+        var out = []
+        for d in dims {
+            if d != "[" and d != "]" { push(out, d) }
+        }
+        return out
+    }
+    return dims
+}
+
+fn want_rank(base: text, dims: list) -> int {
+    if base == "Vector" { return 1 }
+    if base == "Matrix" { return 2 }
+    return len(dims)
+}
+
+fn all_digits(d: text) -> bool {
+    if d == "" { return false }
+    for c in d {
+        if find("0123456789", c) < 0 { return false }
+    }
+    return true
+}
+
+// a size written in a declared type, or none when it is a name like n
+fn size_of_text(d: text) {
+    var s = d
+    var neg = false
+    if len(s) > 1 and s[0] == "-" {
+        var rest = ""
+        var i = 1
+        while i < len(s) {
+            rest = rest + s[i]
+            i = i + 1
+        }
+        s = rest
+        neg = true
+    } else if len(s) > 1 and s[0] == "+" {
+        var rest = ""
+        var i = 1
+        while i < len(s) {
+            rest = rest + s[i]
+            i = i + 1
+        }
+        s = rest
+    }
+    if not all_digits(s) or len(s) > 18 { return none }
+    if neg { return 0 - int(s) }
+    return int(s)
+}
+
+fn declared_shape(base: text, args: list) {
+    if len(args) == 0 { return none }
+    let dims = declared_dims(args)
+    if len(dims) != want_rank(base, dims) { return none }
+    var out = []
+    for d in dims { push(out, size_of_text(d)) }
+    return out
+}
+
+// tensors.check_shape: [message, hint] for a value's shape against its declared type, or []
+fn shape_error(base: text, args: list, shape: list) -> list {
+    if len(args) == 0 { return [] }
+    let dims = declared_dims(args)
+    let rank = want_rank(base, dims)
+    if not shape_known(shape) { return [] }     // messages show the whole shape
+    let got = shape
+    if len(got) != rank {
+        return ["expected a " + base + " with " + text(rank) + " dimension(s) but got shape " + shape_text(got), ""]
+    }
+    var names = {}
+    var i = 0
+    while i < len(dims) and i < len(got) {
+        let d = dims[i]
+        let actual = got[i]
+        if all_digits(d) {
+            if size_of_text(d) != actual {
+                return ["expected shape " + shape_text_names(dims) + " but got " + shape_text(got),
+                        "dimension " + text(i) + " should be " + d + ", not " + text(actual)]
+            }
+        } else if d != "_" {
+            if has(names, d) {
+                if names[d] != actual {
+                    return ["'" + d + "' must be the same size everywhere, but got " + text(names[d]) + " and " +
+                            text(actual) + " in shape " + shape_text(got), ""]
+                }
+            } else {
+                names[d] = actual
+            }
+        }
+        i = i + 1
+    }
+    return []
+}
+
+fn shape_text_names(dims: list) -> text { return "[" + join(dims, ", ") + "]" }
+
+// ------------------------------------------------------------ type checks
+
+// The interpreter's check_type, before the program runs: [message, hint], or [] when
+// there is nothing certain to report. `who_in` is "" for a declared variable (then it is
+// 'name'); `e` is the value's expression ([] when there is none), to check the items of a
+// written-out list or map.
+fn type_error(val: list, e: list, typ: text, name: text, who_in: text) -> list {
+    let decl = who_in == ""
+    var who = who_in
+    if decl { who = "'" + name + "'" }
+    if not known(val) { return [] }
+    let parts = split_type(typ)
+    let base = parts[0]
+    let args = type_args(parts)
+    if has(TENSOR_TYPES, base) or is_tensor(val) {
+        if not is_tensor(val) {
+            if ty_name(val) == "" { return [] }
+            return [who + " should be a " + base + " but this is a " + ty_name(val),
+                    "make one with tensor([...]), zeros(...) or ones(...)"]
+        }
+        if not has(TENSOR_TYPES, base) {
+            return [who + " should be " + type_text(typ) + " but this is a tensor", ""]
+        }
+        if val[1] != none {
+            let r = shape_error(base, args, val[1])
+            if len(r) > 0 { return [who + ": " + r[0], r[1]] }
+        }
+        return []
+    }
+    if is_kind(base) {
+        let want = kind_dims(base)
+        var what = ""
+        if val[0] == "qty" {
+            if val[1] == want { return [] }
+            what = describe(val[1])
+        } else if is_num(val) {
+            if want == ZERO { return [] }
+            what = describe(ZERO)
+        } else {
+            if ty_name(val) == "" { return [] }
+            what = "a " + ty_name(val)
+        }
+        var hint = "check the units of the value"
+        if decl { hint = "check the units on the right-hand side" }
+        return [who + " should be a " + lower(base) + " but this is " + what, hint]
+    }
+    if first_upper(base) {
+        var got = ty_name(val)
+        if got == "" { return [] }
+        if got != base { return [who + " should be a " + base + " but this is a " + got, ""] }
+        return []
+    }
+    if val[0] == "qty" and (base == "int" or base == "f64" or base == "f32") {
+        let kind = capitalize(describe(val[1]))
+        var hint = "pass a plain number, or change the type to " + kind
+        if decl { hint = "declare it as let " + name + ": " + kind + " = ..." }
+        return [who + " should be a plain " + base + " but this is a " + describe(val[1]), hint]
+    }
+    var ok = true
+    if base == "int" {
+        if val[0] == "num" { return [] }
+        ok = val[0] == "int"
+    } else if base == "f64" or base == "f32" {
+        ok = is_num(val)
+    } else if base == "text" or base == "bool" or base == "list" or base == "map" {
+        ok = val[0] == base
+    }
+    if not ok {
+        if ty_name(val) == "" { return [] }
+        return [who + " should be " + type_text(typ) + " but got " + ty_name(val), ""]
+    }
+    // list<T> and map<K, V>: every item, when the items are written out
+    if base == "list" and len(args) > 0 and len(e) > 0 and e[0] == "list" {
+        var i = 0
+        for item in e[2] {
+            let t = quiet_ty(item)
+            let r = type_error(t, item, args[0], name + "[" + text(i) + "]", "item " + text(i) + " of " + who)
+            if len(r) > 0 or not known(t) { return r }
+            i = i + 1
+        }
+    }
+    if base == "map" and len(args) == 2 and len(e) > 0 and e[0] == "map" {
+        for p in e[2] {
+            let shown = literal_text(p[0])
+            if shown == "" { return [] }
+            let r = type_error(quiet_ty(p[0]), p[0], args[0], name, "the key " + shown + " in " + who)
+            if len(r) > 0 { return r }
+            let vt = quiet_ty(p[1])
+            let r2 = type_error(vt, p[1], args[1], name, "the value for " + shown + " in " + who)
+            if len(r2) > 0 or not known(vt) { return r2 }
+        }
+    }
+    return []
+}
+
+fn check_type(val: list, e: list, typ: text, name: text, line: int, who: text) {
+    let r = type_error(val, e, typ, name, who)
+    if len(r) > 0 { fail(r[0], line, r[1]) }
+}
+
+// The type of an expression already checked once, without reporting again.
+fn quiet_ty(e: list) -> list {
+    QUIET = QUIET + 1
+    let t = expr(e)
+    QUIET = QUIET - 1
+    return t
+}
+
+fn truthy(t: list, line: int) {
+    if known(t) and t[0] != "bool" and ty_name(t) != "" {
+        fail("a condition must be true or false, not " + ty_name(t), line, "compare it, e.g. x > 0 or x == 0")
+    }
+}
+
+// The declared type of a place that can change (xs, xs[0], p.items), or "_".
+fn declared_type(e: list) -> text {
+    if e[0] == "name" {
+        let found = lookup(e[2])
+        if not found[0] { return "_" }
+        return found[3]
+    }
+    if e[0] == "index" {
+        let d = declared_type(e[2])
+        if d == "_" { return "_" }
+        let parts = split_type(d)
+        if parts[0] == "list" and len(parts) == 2 { return parts[1] }
+        if parts[0] == "map" and len(parts) == 3 { return parts[2] }
+        return "_"
+    }
+    if e[0] == "field" {
+        let t = quiet_ty(e[2])
+        if t[0] == "rec" {
+            for f in RECS[t[1]][1] {
+                if f[0] == e[3] { return f[1] }
+            }
+        }
+        return "_"
+    }
+    return "_"
+}
+
+fn let_error(name: text, line: int) {
+    fail("'" + name + "' was declared with let, so it cannot change", line,
+         "declare it with var " + name + " = ... if it should change")
+}
+
+// check_mutable: the place must start at a variable declared with var.
+fn check_mutable(target: list, line: int, what: text) -> bool {
+    let root = root_name(target)
+    if root == "" {
+        fail(what + " needs a variable to change", line, "")
+        return false
+    }
+    let found = lookup(root)
+    if found[0] and not found[2] {
+        let_error(root, line)
+        return false
+    }
+    return true
+}
+
+// ------------------------------------------------------------ statements
+
+fn block(body: list) {
+    for s in body {
+        if ERR != "" { return }
+        stmt(s)
+    }
+}
+
+fn scoped_block(body: list) {
+    push_scope(declared_names(body), false)
+    block(body)
+    pop_scope()
+}
+
+// Joins the variable types of two runs that started from the same scopes.
+fn join_scopes(a: list, b: list) -> list {
+    var out = a
+    var i = 0
+    while i < depth {
+        let va = a[i][0]
+        let vb = b[i][0]
+        var vars = {}
+        for n in keys(vb) {
+            if has(va, n) {
+                var v = vb[n]
+                v[0] = join_ty(va[n][0], v[0])
+                vars[n] = v
+            }
+        }
+        for n in keys(va) {
+            if not has(vb, n) { vars[n] = va[n] }
+        }
+        out[i][0] = vars
+        i = i + 1
+    }
+    return out
+}
+
+fn same_types(a: list, b: list) -> bool {
+    var i = 0
+    while i < depth {
+        let x = a[i][0]
+        let y = b[i][0]
+        if len(x) != len(y) { return false }
+        for n in keys(x) {
+            if not has(y, n) { return false }
+            if y[n][0] != x[n][0] { return false }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// One pass of a loop: `s` is the while or for statement, `item` the type of a for loop's items.
+fn loop_pass(s: list, item: list) {
+    if s[0] == "while" {
+        let ct = expr(s[2])
+        truthy(ct, s[1])
+        scoped_block(s[3])
+    } else {
+        push_scope(declared_names(s[4]), false)
+        declare(s[2], item, false, "_")
+        block(s[4])
+        pop_scope()
+    }
+}
+
+// A loop: try the body until the variable types settle, then check it for real.
+fn check_loop(s: list, item: list) {
+    var start = SC
+    var settled = false
+    var tries = 0
+    while tries < 6 and not settled {
+        QUIET = QUIET + 1
+        loop_pass(s, item)
+        QUIET = QUIET - 1
+        let joined = join_scopes(start, SC)
+        SC = joined
+        if same_types(joined, start) {
+            settled = true
+        } else {
+            start = joined
+        }
+        tries = tries + 1
+    }
+    if not settled {
+        var i = 0
+        while i < depth {
+            for n in keys(SC[i][0]) {
+                let v = SC[i][0][n]
+                if v[1] and v[2] == "_" { SC[i][0][n][0] = UNKNOWN }
+            }
+            i = i + 1
+        }
+        start = SC
+    }
+    loop_pass(s, item)
+    SC = join_scopes(start, SC)
+}
+
+fn stmt(s: list) {
+    let k = s[0]
+    let line = s[1]
+    if k == "expr" {
+        expr(s[2])
+    } else if k == "decl" {
+        let name = s[3]
+        if has(SC[depth - 1][0], name) {
+            fail("'" + name + "' is already declared here", line, "use " + name + " = ... to change it (declare it with var)")
+            return
+        }
+        let mutable = s[2] == "var"
+        let decl = s[4]
+        let vt = expr(s[5])
+        var t = vt
+        if decl != "_" {
+            check_type(vt, s[5], decl, name, line, "")
+            if mutable or not known(vt) {
+                t = place_ty(decl)
+            } else {
+                t = stored(decl, vt)
+            }
+        }
+        declare(name, t, mutable, decl)
+    } else if k == "assign" {
+        assign(line, s[2], s[3])
+    } else if k == "fn" {
+        function(s[2], s[3], s[4], [], s[5])
+    } else if k == "task" {
+        function(s[2], s[3], s[4], s[5], s[6])
+    } else if k == "record" {
+        let name = s[2]
+        if has(SC[depth - 1][0], name) {
+            fail("'" + name + "' is already declared here", line, "")
+            return
+        }
+        // defaults are worked out when a record is built, like a function body
+        push_scope({}, true)
+        var fields = []
+        for f in s[3] {
+            if f[2][0] != "nil" {
+                push(fields, [f[0], f[1], expr(f[2])])
+            } else {
+                push(fields, [f[0], f[1], none])
+            }
+        }
+        pop_scope()
+        push(RECS, [name, fields])
+        declare(name, ["rectype", len(RECS) - 1], false, "_")
+    } else if k == "import" {
+        let alias = s[3]
+        if has(SC[depth - 1][0], alias) {
+            fail("'" + alias + "' is already declared here", line,
+                 "import it under another name: import " + s[2] + " as other")
+            return
+        }
+        let t = load_module(s[2], line)
+        declare(alias, t, false, "_")
+    } else if k == "return" {
+        var t = ["none"]
+        if s[2][0] != "nil" { t = expr(s[2]) }
+        let n = len(FNCTX)
+        if n > 0 {
+            push(FNCTX[n - 1][2], t)
+            let ret = FNCTX[n - 1][1]
+            if s[2][0] != "nil" and ret != "_" and t[0] != "none" {
+                let fname = FNCTX[n - 1][0]
+                check_type(t, s[2], ret, fname, line, "the result of " + fname + "()")
+            }
+        }
+    } else if k == "if" {
+        truthy(expr(s[2]), line)
+        let start = SC
+        scoped_block(s[3])
+        let after_then = SC
+        SC = start
+        if s[5] { scoped_block(s[4]) }
+        SC = join_scopes(after_then, SC)
+    } else if k == "while" {
+        check_loop(s, UNKNOWN)
+    } else if k == "for" {
+        let it = expr(s[3])
+        var item = UNKNOWN
+        let ik = it[0]
+        if ik == "list" {
+            item = it[1]
+        } else if ik == "text" {
+            item = ["text"]
+        } else if ik == "map" {
+            item = it[1]
+        } else if ik != "?" and ik != "tensor" and ty_name(it) != "" {
+            fail("cannot loop over a " + ty_name(it), line, "loop over a list, text or range like 1..10")
+        }
+        check_loop(s, item)
+    }
+}
+
+fn function(name: text, params: list, ret: text, contracts: list, body: list) {
+    push(FNS, [name, params, ret, body, depth])
+    // a function replaces any earlier value of its name, as in the interpreter
+    declare(name, ["fn", len(FNS) - 1], false, "_")
+    // contracts are worked out in the closure each time the task is called
+    push_scope({}, true)
+    for c in contracts {
+        if c[0] == "memory" {
+            let t = expr(c[2])
+            if known(t) and t != ["qty", DATA] { fail("a memory limit must be a data size", c[1], "e.g. memory <= 512 KB") }
+        } else if c[0] == "latency" {
+            let t = expr(c[2])
+            if known(t) and t != ["qty", TIME] { fail("a latency limit must be a time", c[1], "e.g. latency < 200 ms") }
+        }
+    }
+    pop_scope()
+    push_scope(declared_names(body), true)
+    for p in params {
+        var t = UNKNOWN
+        if p[1] != "_" { t = place_ty(p[1]) }
+        declare(p[0], t, false, p[1])
+    }
+    push(FNCTX, [name, ret, []])
+    block(body)
+    FNCTX = first_n(FNCTX, len(FNCTX) - 1)
+    pop_scope()
+}
+
+fn assign(line: int, target: list, value: list) {
+    let vt = expr(value)
+    let k = target[0]
+    if k == "name" {
+        let name = target[2]
+        let found = lookup(name)
+        if not found[0] {
+            fail("'" + name + "' has not been declared", line, "declare it first: var " + name + " = ...")
+            return
+        }
+        if not found[2] {
+            let_error(name, line)
+            return
+        }
+        let declared = found[3]
+        var new_ty = vt
+        if declared != "_" {
+            check_type(vt, value, declared, name, line, "")
+            new_ty = place_ty(declared)
+        }
+        // the variable now holds the new value
+        set_var_ty(name, new_ty, false)
+    } else if k == "field" {
+        if not check_mutable(target, line, "changing a field") { return }
+        let ot = expr(target[2])
+        let field = target[3]
+        if ot[0] == "module" {
+            fail("cannot change '" + field + "' inside module " + MODS[ot[1]][0], line, "")
+            return
+        }
+        field_of(ot, field, line)
+        if ot[0] == "rec" {
+            let r = RECS[ot[1]]
+            for f in r[1] {
+                if f[0] == field {
+                    check_type(vt, value, f[1], r[0] + "." + f[0], line, "")
+                    return
+                }
+            }
+        }
+    } else if k == "index" {
+        if not check_mutable(target, line, "changing an item") { return }
+        let obj = target[2]
+        let idx = target[3]
+        let lt = expr(obj)
+        let it = expr(idx)
+        if lt[0] == "tensor" {
+            tensor_position(lt[1], it, idx, line)
+            return
+        }
+        if not known(lt) {
+            widen_root(target)
+            return
+        }
+        let declared = declared_type(obj)
+        var parts = [""]
+        if declared != "_" { parts = split_type(declared) }
+        let base = parts[0]
+        let place = "'" + place_text(obj) + "'"
+        if lt[0] == "map" {
+            if check_key(it, line) {
+                if base == "map" and len(parts) == 3 {
+                    let shown = literal_text(idx)
+                    if shown != "" {
+                        let r = type_error(it, idx, parts[1], "", "the key " + shown + " in " + place)
+                        if len(r) > 0 {
+                            fail(r[0], line, r[1])
+                            return
+                        }
+                        check_type(vt, value, parts[2], "", line, "the value for " + shown + " in " + place)
+                    }
+                }
+            }
+            widen_root(target)
+            return
+        }
+        if not check_index(lt, it, line) { return }
+        if base == "list" and len(parts) == 2 and lt[0] != "text" {
+            let shown = literal_text(idx)
+            if shown != "" { check_type(vt, value, parts[1], "", line, "item " + shown + " of " + place) }
+        }
+        widen_root(target)
+    }
+}
+
+// ------------------------------------------------------------ modules
+
+fn load_module(path: text, line: int) -> list {
+    let rel = join(split(path, "."), "/") + ".nn"
+    let full = ROOT + "/" + rel
+    let key = full
+    if has(LOADING, key) {
+        var chain = []
+        for p in LOADING { push(chain, file_name(p)) }
+        push(chain, file_name(key))
+        return fail("circular import: " + join(chain, " -> "), line, "move the shared parts into a third module")
+    }
+    if has(MODULES, key) { return MODULES[key] }
+    if not exists(full) {
+        return fail("cannot find module '" + path + "'", line, "looked for " + rel + " next to the main program")
+    }
+    let src = read(full)
+    let file = file_name(key)
+    let prog = ps.parse_program(src)
+    if ps.ERR != "" {
+        if ERR == "" {
+            ERR = ps.ERR
+            ERR_LINE = ps.ERR_LINE
+            HINT = ""
+            ERR_FILE = file
+        }
+        return UNKNOWN
+    }
+    // a module runs in its own top-level scope, once, with errors always reported
+    let saved_sc = SC
+    let saved_depth = depth
+    let saved_fns = FNCTX
+    let saved_quiet = QUIET
+    let saved_assigned = FN_ASSIGNED
+    SC = []
+    depth = 0
+    FNCTX = []
+    QUIET = 0
+    AW = {}
+    assigned_walk(prog, false)
+    FN_ASSIGNED = AW
+    push(LOADING, key)
+    push_scope(declared_names(prog), false)
+    block(prog)
+    LOADING = first_n(LOADING, len(LOADING) - 1)
+    let scope = SC[0]
+    var vars = {}
+    for n in keys(scope[0]) {
+        let v = scope[0][n]
+        if v[1] {
+            if v[2] == "_" {
+                vars[n] = UNKNOWN
+            } else {
+                vars[n] = decl_ty(v[2])     // worked out in the module's own scope
+            }
+        } else {
+            vars[n] = v[0]
+        }
+    }
+    SC = saved_sc
+    depth = saved_depth
+    FNCTX = saved_fns
+    QUIET = saved_quiet
+    FN_ASSIGNED = saved_assigned
+    let parts = split(path, ".")
+    push(MODS, [parts[len(parts) - 1], vars])
+    let t = ["module", len(MODS) - 1]
+    MODULES[key] = t
+    return t
+}
+
+// ------------------------------------------------------------ expressions
+
+fn check_key(k: list, line: int) -> bool {
+    let n = k[0]
+    if n == "text" or n == "int" or n == "f64" or n == "num" or n == "?" { return true }
+    if ty_name(k) != "" { fail("a map key must be text or a number, not " + ty_name(k), line, "") }
+    return false
+}
+
+// t[i]: the position must be a whole number inside the first size.
+fn tensor_position(shape, it: list, idx: list, line: int) -> list {
+    if known(it) and it[0] != "int" and it[0] != "num" {
+        return fail("tensor positions must be whole numbers", line, "")
+    }
+    if shape == none { return UNKNOWN }
+    if len(shape) > 0 and shape[0] != none and len(idx) > 0 {
+        let lit = literal_number(idx)
+        if len(lit) == 1 {
+            let n = shape[0]
+            let i = int(lit[0])
+            if not (0 - n <= i and i < n) {
+                return fail("position " + text(i) + " is outside the tensor (its first size is " + text(n) + ")", line,
+                            "positions start at 0, so the last one is " + text(n - 1))
+            }
+        }
+    }
+    if len(shape) > 1 {
+        var rest = []
+        var k = 1
+        while k < len(shape) {
+            push(rest, shape[k])
+            k = k + 1
+        }
+        return ["tensor", rest]
+    }
+    return ["num"]
+}
+
+fn shape_of(t: list) {
+    if t[0] == "tensor" { return t[1] }
+    return []       // a single number
+}
+
+// + - * / ^ % and · where one side is a tensor and the other a number or tensor.
+fn tensor_arith(op_in: text, a: list, b: list, line: int) -> list {
+    let sa = shape_of(a)
+    let sb = shape_of(b)
+    if op_in == "·" and is_tensor(a) and is_tensor(b) {
+        if sa == none or sb == none { return UNKNOWN }
+        if len(sa) > 2 or len(sb) > 2 {
+            return fail("· works on vectors and matrices; use matmul over batches later", line, "")
+        }
+        if len(sa) == 0 or len(sb) == 0 { return UNKNOWN }
+        let x = sa[len(sa) - 1]
+        let y = sb[0]
+        if x != none and y != none and shape_known(sa) and shape_known(sb) and x != y {
+            var hint = "the last size on the left must equal the first size on the right"
+            if (len(sa) == 2 and sa[0] == y) or (len(sb) == 2 and sb[len(sb) - 1] == x) {
+                hint = "transpose one side with .T"
+            }
+            return fail("cannot multiply shapes " + shape_text(sa) + " · " + shape_text(sb) + ": inner sizes " +
+                        text(x) + " and " + text(y) + " differ", line, hint)
+        }
+        var out = []
+        var k = 0
+        while k < len(sa) - 1 {
+            push(out, sa[k])
+            k = k + 1
+        }
+        k = 1
+        while k < len(sb) {
+            push(out, sb[k])
+            k = k + 1
+        }
+        if len(out) == 0 { return ["num"] }
+        return ["tensor", out]
+    }
+    var op = op_in
+    if op == "·" { op = "*" }
+    if sa == none or sb == none { return ["tensor", none] }
+    // numpy broadcasting: line the sizes up from the right; equal, or one of them 1
+    var n = len(sa)
+    if len(sb) > n { n = len(sb) }
+    var out = []
+    var k = 0
+    while k < n {
+        var x = 1
+        if k >= n - len(sa) { x = sa[k - (n - len(sa))] }
+        var y = 1
+        if k >= n - len(sb) { y = sb[k - (n - len(sb))] }
+        if x == 1 {
+            push(out, y)
+        } else if y == 1 {
+            push(out, x)
+        } else if x != none and y != none and x == y {
+            push(out, x)
+        } else if x != none and y != none {
+            if shape_known(sa) and shape_known(sb) {
+                return fail("cannot use '" + op + "' on shapes " + shape_text(sa) + " and " + shape_text(sb), line,
+                            "shapes must match, or one side must be a single number or a row that repeats")
+            }
+            return ["tensor", none]
+        } else {
+            push(out, none)
+        }
+        k = k + 1
+    }
+    return ["tensor", out]
+}
+
+fn check_index(lt: list, it: list, line: int) -> bool {
+    if lt[0] != "list" and lt[0] != "text" {
+        if ty_name(lt) != "" { fail("cannot index into a " + ty_name(lt), line, "") }
+        return false
+    }
+    if known(it) and it[0] != "int" and it[0] != "num" {
+        fail("list positions must be whole numbers", line, "")
+        return false
+    }
+    return true
+}
+
+// a field of a value with fixed fields: names and types side by side
+fn fixed_field(names: list, types: list, name: text, what: text, all: text, line: int) -> list {
+    var i = 0
+    for n in names {
+        if n == name { return types[i] }
+        i = i + 1
+    }
+    return fail(what + " has no field '" + name + "'", line, "fields: " + all)
+}
+
+fn field_of(ot: list, name: text, line: int) -> list {
+    let k = ot[0]
+    if k == "?" { return UNKNOWN }
+    if k == "tensor" {
+        if name == "T" {
+            let sh = ot[1]
+            if sh == none { return ["tensor", none] }
+            if len(sh) == 2 { return ["tensor", [sh[1], sh[0]]] }
+            return fail(".T transposes a matrix (2 dimensions)", line, "this tensor has " + text(len(sh)) + "; use transpose()")
+        }
+        return fixed_field(["shape", "rank", "size", "dtype"], [["list", ["int"]], ["int"], ["int"], ["text"]], name,
+                           "a tensor", "shape, rank, size, dtype, T", line)
+    }
+    if k == "store" { return fixed_field(["dim", "count"], [["int"], ["int"]], name, "a store", "dim, count", line) }
+    if k == "image" {
+        return fixed_field(["width", "height", "channels", "mode"], [["int"], ["int"], ["int"], UNKNOWN], name,
+                           "an image", "width, height, channels, mode", line)
+    }
+    if k == "audio" {
+        return fixed_field(["duration", "rate", "channels", "frames"], [["qty", TIME], qty(dpow(TIME, -1)), ["int"], ["int"]],
+                           name, "audio", "duration, rate, channels, frames", line)
+    }
+    if k == "rec" {
+        let r = RECS[ot[1]]
+        var names = []
+        for f in r[1] {
+            if f[0] == name { return decl_ty(f[1]) }
+            push(names, f[0])
+        }
+        let c = closest(name, names, 0.6)
+        var hint = "fields: " + join(names, ", ")
+        if c != "" { hint = "did you mean '" + c + "'?" }
+        return fail(r[0] + " has no field '" + name + "'", line, hint)
+    }
+    if k == "module" {
+        let m = MODS[ot[1]]
+        if has(m[1], name) {
+            if find(name, "_") != 0 { return m[1][name] }
+            return fail("'" + name + "' is private to module " + m[0], line,
+                        "names starting with _ are not visible outside their file")
+        }
+        var public = []
+        for n in keys(m[1]) {
+            if find(n, "_") != 0 { push(public, n) }
+        }
+        let c = closest(name, public, 0.6)
+        var hint = ""
+        if c != "" { hint = "did you mean '" + c + "'?" }
+        return fail("module " + m[0] + " has no '" + name + "'", line, hint)
+    }
+    if ty_name(ot) != "" {
+        return fail("a " + ty_name(ot) + " has no fields", line, "only records and modules have fields")
+    }
+    return UNKNOWN
+}
+
+fn item_of(it: list) -> list {
+    if it[0] == "list" { return it[1] }
+    if it[0] == "text" { return ["text"] }
+    if it[0] == "map" { return it[1] }
+    return UNKNOWN
+}
+
+fn expr(e: list) -> list {
+    if ERR != "" { return UNKNOWN }
+    let k = e[0]
+    let line = e[1]
+    if k == "int" { return ["int"] }
+    if k == "float" { return ["f64"] }
+    if k == "str" { return ["text"] }
+    if k == "bool" { return ["bool"] }
+    if k == "none" { return ["none"] }
+    if k == "qty" {
+        let d = unit_expr(e[3])[0]
+        if d == ZERO { return UNKNOWN }
+        return ["qty", d]
+    }
+    if k == "convert" {
+        let t = expr(e[2])
+        let u = unit_expr(e[3])
+        let d = u[0]
+        if t[0] == "qty" {
+            if t[1] == d { return ["qty", d] }
+            return fail("cannot convert " + describe(t[1]) + " to " + describe(d), line, "")
+        }
+        if t[0] == "?" { return ["qty", d] }
+        if ty_name(t) != "" {
+            return fail("cannot convert a " + ty_name(t) + " to " + u[1], line, "only quantities with units can be converted")
+        }
+        return UNKNOWN
+    }
+    if k == "name" {
+        let n = e[2]
+        let found = lookup(n)
+        if found[0] { return found[1] }
+        let c = closest(n, all_names(), 0.6)
+        var hint = "declare it first: let " + n + " = ..."
+        if c != "" { hint = "did you mean '" + c + "'?" }
+        return fail("'" + n + "' has not been declared", line, hint)
+    }
+    if k == "list" {
+        var t = []
+        for x in e[2] {
+            let xt = expr(x)
+            if len(t) == 0 {
+                t = xt
+            } else {
+                t = join_ty(t, xt)
+            }
+        }
+        if len(t) == 0 { t = UNKNOWN }
+        return ["list", t]
+    }
+    if k == "map" {
+        var kt = []
+        var vt = []
+        for p in e[2] {
+            let a = expr(p[0])
+            check_key(a, line)
+            let b = expr(p[1])
+            if len(kt) == 0 {
+                kt = a
+                vt = b
+            } else {
+                kt = join_ty(kt, a)
+                vt = join_ty(vt, b)
+            }
+        }
+        if len(kt) == 0 { return ["map", UNKNOWN, UNKNOWN] }
+        return ["map", kt, vt]
+    }
+    if k == "range" {
+        let ta = expr(e[2])
+        let tb = expr(e[3])
+        if not whole(ta) or not whole(tb) { return fail("ranges need whole numbers, like 1..10", line, "") }
+        return ["list", ["int"]]
+    }
+    if k == "sum" {
+        let item = item_of(expr(e[3]))
+        push_scope({}, false)
+        declare(e[2], item, false, "_")
+        let bt = expr(e[4])
+        pop_scope()
+        if is_num(bt) or bt[0] == "qty" { return bt }
+        return UNKNOWN
+    }
+    if k == "index" {
+        let lt = expr(e[2])
+        let it = expr(e[3])
+        if lt[0] == "tensor" { return tensor_position(lt[1], it, e[3], line) }
+        if lt[0] == "?" { return UNKNOWN }
+        if lt[0] == "map" { return lt[2] }
+        if not check_index(lt, it, line) { return UNKNOWN }
+        if lt[0] == "list" { return lt[1] }
+        return ["text"]
+    }
+    if k == "field" { return field_of(expr(e[2]), e[3], line) }
+    if k == "un" {
+        let t = expr(e[3])
+        if e[2] == "not" {
+            truthy(t, line)
+            return ["bool"]
+        }
+        let tk = t[0]
+        if tk == "list" or tk == "qty" or tk == "tensor" or tk == "?" or is_num(t) { return t }
+        return need_num(t, "-", line)
+    }
+    if k == "bin" {
+        let op = e[2]
+        if op == "and" or op == "or" {
+            truthy(expr(e[3]), line)
+            truthy(expr(e[4]), line)
+            return ["bool"]
+        }
+        let ta = expr(e[3])
+        let tb = expr(e[4])
+        return binop(op, ta, tb, e[3], e[4], line)
+    }
+    if k == "call" { return call(line, e[2], e[3], e[4]) }
+    return UNKNOWN
+}
+
+fn whole(t: list) -> bool {
+    return t[0] == "int" or t[0] == "bool" or t[0] == "num" or t[0] == "?"
+}
+
+fn need_num(t: list, op: text, line: int) -> list {
+    if is_num(t) or not known(t) { return UNKNOWN }
+    if ty_name(t) != "" { return fail("'" + op + "' needs numbers, but got " + ty_name(t), line, "") }
+    return UNKNOWN
+}
+
+fn is_compare(op: text) -> bool { return op == "<" or op == "<=" or op == ">" or op == ">=" }
+
+// the first item of a written-out list, or the expression itself
+fn first_item(e: list) -> list {
+    if e[0] == "list" and len(e[2]) > 0 { return e[2][0] }
+    return e
+}
+
+// how many items an operand of list arithmetic has: -1 when it depends on the run, 0 for a single value
+fn items_count(t: list, e: list) -> int {
+    if t[0] == "list" {
+        if e[0] == "list" and len(e[2]) > 0 { return len(e[2]) }
+        return -1
+    }
+    return 0
+}
+
+fn binop(op_in: text, a: list, b: list, aexpr: list, bexpr: list, line: int) -> list {
+    if op_in == "==" or op_in == "!=" { return ["bool"] }
+    if not known(a) or not known(b) { return UNKNOWN }
+    if is_tensor(a) or is_tensor(b) {
+        for v in [a, b] {
+            if v[0] == "qty" {
+                return fail("tensors with units are not supported yet", line, "use value() to take the plain number first")
+            }
+            if not is_num(v) and not is_tensor(v) {
+                var hint = ""
+                if v[0] == "list" { hint = "turn a list into a tensor with tensor([...])" }
+                return fail("cannot use '" + op_in + "' on a tensor and a " + ty_name(v), line, hint)
+            }
+        }
+        if is_compare(op_in) {
+            return fail("tensors cannot be compared with '" + op_in + "'", line, "compare a single value, e.g. max(t) > 1, or use ==")
+        }
+        return tensor_arith(op_in, a, b, line)
+    }
+    let media_a = a[0] == "image" or a[0] == "audio"
+    let media_b = b[0] == "image" or b[0] == "audio"
+    if media_a or media_b {
+        if op_in == "+" and a[0] == "audio" and b[0] == "audio" { return ["audio"] }
+        return fail("'" + op_in + "' does not work on " + ty_name(a) + " and " + ty_name(b), line,
+                    "audio clips join with +; use mix(a, b) to play them together")
+    }
+    var op = op_in
+    if op == "·" {
+        if a[0] == "list" and b[0] == "list" { return UNKNOWN }
+        op = "*"
+    }
+    if a[0] == "list" or b[0] == "list" {
+        // element by element. An empty list never fails, so stay quiet unless the
+        // list is written out with items; then the first pair shows what happens.
+        var ea = a
+        var eb = b
+        if a[0] == "list" and b[0] == "list" {
+            ea = a[1]
+            eb = b[1]
+        } else if a[0] == "list" {
+            ea = a[1]
+        } else {
+            eb = b[1]
+        }
+        let n = items_count(a, aexpr)
+        let m = items_count(b, bexpr)
+        let certain = n >= 0 and m >= 0
+        if certain and op == "+" and n > 0 and m > 0 and n != m {
+            return fail("cannot add vectors of length " + text(n) + " and " + text(m), line, "")
+        }
+        if not certain { QUIET = QUIET + 1 }
+        let r = binop(op, ea, eb, first_item(aexpr), first_item(bexpr), line)
+        if not certain { QUIET = QUIET - 1 }
+        return ["list", r]
+    }
+    if op == "+" and (a[0] == "text" or b[0] == "text") { return ["text"] }
+    if a[0] == "qty" or b[0] == "qty" { return quantity_op(op, a, b, aexpr, bexpr, line) }
+    if is_compare(op) and a[0] == "bool" and b[0] != "bool" {
+        return fail("comparisons cannot be chained like a < b < c", line, "write it as a < b and b < c")
+    }
+    if not is_num(a) { return need_num(a, op, line) }
+    if not is_num(b) { return need_num(b, op, line) }
+    if (op == "/" or op == "%") and is_literal(bexpr, 0.0) {
+        return fail("division by zero", line, "check the divisor is not 0 before dividing")
+    }
+    if is_compare(op) { return ["bool"] }
+    let both_int = a[0] == "int" and b[0] == "int"
+    let any_float = a[0] == "f64" or b[0] == "f64"
+    if both_int and (op == "+" or op == "-" or op == "*" or op == "%") { return ["int"] }
+    if any_float and (op == "+" or op == "-" or op == "*" or op == "%" or op == "/" or op == "^") { return ["f64"] }
+    return ["num"]
+}
+
+fn unit_err(msg: text, line: int) -> list {
+    return fail(msg, line, "both sides must measure the same kind of thing")
+}
+
+fn quantity_op(op: text, a: list, b: list, aexpr: list, bexpr: list, line: int) -> list {
+    for v in [a, b] {
+        if v[0] != "qty" and not is_num(v) { return need_num(v, op, line) }
+    }
+    let qa = a[0] == "qty"
+    let qb = b[0] == "qty"
+    if op == "+" or op == "-" {
+        if qa and qb {
+            if a[1] == b[1] { return a }
+            return unit_err("cannot use '" + op + "' on " + describe(a[1]) + " and " + describe(b[1]), line)
+        }
+        if qa {
+            // a plain number: only 0 is allowed, and that is only known for literals
+            let v = literal_number(bexpr)
+            if len(v) == 1 and v[0] != 0.0 {
+                return unit_err("cannot use '" + op + "' on " + describe(a[1]) + " and a plain number", line)
+            }
+            return a
+        }
+        // 3 - 5 kg runs as (-(5 kg)) + 3, so the message says '+'
+        let v = literal_number(aexpr)
+        if len(v) == 1 and v[0] != 0.0 {
+            return unit_err("cannot use '+' on " + describe(b[1]) + " and a plain number", line)
+        }
+        return b
+    }
+    if op == "*" {
+        if qa and qb { return qty(dmul(a[1], b[1])) }
+        if qa { return a }
+        return b
+    }
+    if op == "/" {
+        if is_literal(bexpr, 0.0) {
+            return fail("division by zero", line, "check the divisor is not 0 before dividing")
+        }
+        if qa and qb { return qty(ddiv(a[1], b[1])) }
+        if qa { return a }
+        return qty(dpow(b[1], -1))
+    }
+    if op == "^" {
+        if qa and qb { return fail("a power must be a plain number, not a quantity with units", line, "") }
+        if qa {
+            let v = literal_number(bexpr)
+            if len(v) == 0 { return UNKNOWN }
+            if not whole_number(v[0]) {
+                return fail("quantities with units can only be raised to whole-number powers", line,
+                            "use sqrt() for square roots")
+            }
+            return qty(dpow(a[1], int(v[0])))
+        }
+        return UNKNOWN
+    }
+    if is_compare(op) {
+        if qa and qb {
+            if a[1] == b[1] { return ["bool"] }
+            return unit_err("cannot compare " + describe(a[1]) + " and " + describe(b[1]), line)
+        }
+        if qa { return unit_err("cannot compare " + describe(a[1]) + " and a plain number", line) }
+        return unit_err("cannot compare " + describe(b[1]) + " and a plain number", line)
+    }
+    return fail("'" + op + "' does not work on quantities with units", line, "")
+}
+
+// ------------------------------------------------------------ calls
+
+fn call(line: int, f: list, args: list, named: list) -> list {
+    let ft = expr(f)
+    if ft[0] == "builtin" and ft[1] == "push" {
+        if len(args) != 2 { return fail("push() takes a list and a value", line, "e.g. push(items, 5)") }
+        if not check_mutable(args[0], line, "push()") { return UNKNOWN }
+        let lt = expr(args[0])
+        if known(lt) and lt[0] != "list" and ty_name(lt) != "" {
+            return fail("push() needs a list, not a " + ty_name(lt), line, "")
+        }
+        let vt = expr(args[1])
+        let d = declared_type(args[0])
+        if d != "_" {
+            let parts = split_type(d)
+            if parts[0] == "list" and len(parts) == 2 {
+                check_type(vt, args[1], parts[1], "", line, "the item pushed onto '" + place_text(args[0]) + "'")
+            }
+        }
+        // an untyped list may now hold a new kind of item
+        if args[0][0] == "name" and lt[0] == "list" {
+            set_var_ty(args[0][2], ["list", join_ty(lt[1], vt)], true)
+        } else {
+            widen_root(args[0])
+        }
+        return ["none"]
+    }
+    if ft[0] == "builtin" and ft[1] == "remove" {
+        if len(args) != 2 or len(named) > 0 {
+            return fail("remove() takes a map and a key", line, "e.g. remove(ages, \"ravi\")")
+        }
+        if not check_mutable(args[0], line, "remove()") { return UNKNOWN }
+        let mt = expr(args[0])
+        expr(args[1])
+        if known(mt) and mt[0] != "map" and ty_name(mt) != "" {
+            return fail("remove() needs a map, not a " + ty_name(mt), line, "")
+        }
+        return ["none"]
+    }
+    if ft[0] == "builtin" and ft[1] == "add" {
+        var options_ok = true
+        for p in named {
+            if p[0] != "vector" { options_ok = false }
+        }
+        if len(args) < 2 or len(args) > 3 or not options_ok {
+            return fail("add() takes a store, a value and optional details", line,
+                        "e.g. add(docs, \"some text\", {\"source\": \"notes.txt\"})")
+        }
+        if not check_mutable(args[0], line, "add()") { return UNKNOWN }
+        let st = expr(args[0])
+        if known(st) and st[0] != "store" and ty_name(st) != "" {
+            return fail("add() needs a store, not a " + ty_name(st), line, "make one with: var docs = store()")
+        }
+        var k = 1
+        while k < len(args) {
+            expr(args[k])
+            k = k + 1
+        }
+        for p in named { expr(p[1]) }
+        return ["int"]
+    }
+    var ats = []
+    for a in args { push(ats, expr(a)) }
+    var kts = []
+    for p in named { push(kts, expr(p[1])) }
+    let fk = ft[0]
+    if fk == "rectype" { return construct(ft[1], args, ats, named, kts, line) }
+    if fk == "fn" {
+        var closure = -1
+        if f[0] == "name" { closure = scope_of(f[2], ft[1]) }
+        return call_fn(ft[1], closure, [args, ats], named, kts, line)
+    }
+    if fk == "builtin" { return builtin(ft[1], args, ats, named, kts, line) }
+    if fk == "?" { return UNKNOWN }
+    if len(named) > 0 { return fail("this does not take named values", line, "") }
+    if ty_name(ft) != "" { return fail("a " + ty_name(ft) + " is not a function", line, "") }
+    return UNKNOWN
+}
+
+fn named_index(named: list, key: text) -> int {
+    var j = 0
+    for p in named {
+        if p[0] == key { return j }
+        j = j + 1
+    }
+    return -1
+}
+
+fn construct(rid: int, args: list, ats: list, named: list, kts: list, line: int) -> list {
+    let r = RECS[rid]
+    let rname = r[0]
+    let fields = r[1]
+    if len(args) > len(field) {
+        return fail(rname + " has " + text(len(fields)) + " field(s) but got " + text(len(args)) + " values", line, "")
+    }
+    var names = []
+    for f in fields { push(names, f[0]) }
+    for p in named {
+        if not has(names, p[0]) {
+            let c = closest(p[0], names, 0.6)
+            var hint = "fields: " + join(names, ", ")
+            if c != "" { hint = "did you mean '" + c + "'?" }
+            return fail(rname + " has no field '" + p[0] + "'", line, hint)
+        }
+    }
+    var i = 0
+    for f in fields {
+        let fname = f[0]
+        var t = UNKNOWN
+        var e = []
+        if i < len(args) {
+            if named_index(named, fname) >= 0 { return fail("'" + fname + "' is given twice", line, "") }
+            t = ats[i]
+            e = args[i]
+        } else if named_index(named, fname) >= 0 {
+            let j = named_index(named, fname)
+            t = kts[j]
+            e = named[j][1]
+        } else if f[2] != none {
+            t = f[2]
+        } else {
+            var example = []
+            for n in names { push(example, n + ": ...") }
+            return fail(rname + " needs a value for '" + fname + "'", line,
+                        "e.g. " + rname + "(" + join(example, ", ") + ")")
+        }
+        let err = type_error(t, e, f[1], rname + "." + fname, "")
+        if len(err) > 0 { return fail(err[0], line, err[1]) }
+        i = i + 1
+    }
+    return ["rec", rid]
+}
+
+// How many scopes a function called by this name can see (its closure), when the name
+// still refers to the function defined in them; -1 otherwise.
+fn scope_of(name: text, fid: int) -> int {
+    var i = depth - 1
+    while i >= 0 {
+        if has(SC[i][0], name) {
+            let t = SC[i][0][name][0]
+            if t[0] == "fn" and t[1] == fid and i + 1 == FNS[fid][4] { return i + 1 }
+            return -1
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+// Checks a function's body again with the types of the values it is called with, as the
+// interpreter runs it: add(1, none) fails inside add(). Gives back the type of its result.
+fn instantiate(fid: int, closure: int, vals: list) -> list {
+    let f = FNS[fid]
+    var declared = []
+    if f[2] != "_" { declared = place_ty(f[2]) }
+    if len(INSTANCES) >= 6 or has(INSTANCES, fid) {
+        // recursion: the result depends on the run
+        if len(declared) > 0 { return declared }
+        return UNKNOWN
+    }
+    let key = text(fid) + "|" + text(vals)
+    if has(CACHE, key) {
+        let c = CACHE[key]
+        if c[1] or QUIET > 0 { return c[0] }
+    }
+    // the caller's scopes past the closure are put aside while the body is checked
+    var caller = []
+    var k = closure
+    while k < depth {
+        push(caller, SC[k])
+        k = k + 1
+    }
+    depth = closure
+    let saved_fns = FNCTX
+    push(INSTANCES, fid)
+    push_scope(declared_names(f[3]), true)
+    var i = 0
+    for p in f[1] {
+        if i < len(vals) {
+            let t = vals[i]
+            var pt = t
+            if p[1] != "_" {
+                if known(t) {
+                    pt = stored(p[1], t)
+                } else {
+                    pt = place_ty(p[1])
+                }
+            }
+            declare(p[0], pt, false, p[1])
+        }
+        i = i + 1
+    }
+    push(FNCTX, [f[0], f[2], []])
+    block(f[3])
+    let ctx = FNCTX[len(FNCTX) - 1]
+    FNCTX = saved_fns
+    INSTANCES = first_n(INSTANCES, len(INSTANCES) - 1)
+    pop_scope()
+    for s in caller {
+        if len(SC) > depth {
+            SC[depth] = s
+        } else {
+            push(SC, s)
+        }
+        depth = depth + 1
+    }
+    var result = declared
+    if len(result) == 0 {
+        var r = []
+        if not always_returns(f[3]) { r = ["none"] }
+        for t in ctx[2] {
+            if len(r) == 0 {
+                r = t
+            } else {
+                r = join_ty(r, t)
+            }
+        }
+        if len(r) == 0 { r = UNKNOWN }
+        result = r
+    }
+    CACHE[key] = [result, QUIET == 0]
+    return result
+}
+
+// given: [the values' expressions, their types]
+fn call_fn(fid: int, closure: int, given: list, named: list, kts: list, line: int) -> list {
+    let f = FNS[fid]
+    let args = given[0]
+    let ats = given[1]
+    let params = f[1]
+    // bind_named: named values fill the parameters after the positional ones, in order
+    var vals = []
+    var exprs = []
+    var i = 0
+    for a in args {
+        push(vals, ats[i])
+        push(exprs, a)
+        i = i + 1
+    }
+    var used = []
+    for p in named { push(used, false) }
+    var pi = len(args)
+    var going = true
+    while going and pi < len(params) {
+        let j = named_index(named, params[pi][0])
+        if j < 0 {
+            going = false
+        } else {
+            used[j] = true
+            push(vals, kts[j])
+            push(exprs, named[j][1])
+            pi = pi + 1
+        }
+    }
+    var j = 0
+    for u in used {
+        if not u {
+            var ps = []
+            for p in params { push(ps, p[0]) }
+            return fail(f[0] + "() has no parameter '" + named[j][0] + "' (or it was given twice)", line,
+                        "parameters: " + join(ps, ", "))
+        }
+        j = j + 1
+    }
+    if len(vals) != len(params) {
+        return fail(f[0] + "() takes " + text(len(params)) + " value(s) but got " + text(len(vals)), line, "")
+    }
+    i = 0
+    for p in params {
+        if p[1] != "_" {
+            let err = type_error(vals[i], exprs[i], p[1], p[0], "'" + p[0] + "' in " + f[0] + "()")
+            if len(err) > 0 { return fail(err[0], line, err[1]) }
+        }
+        i = i + 1
+    }
+    if closure >= 0 { return instantiate(fid, closure, vals) }
+    if f[2] != "_" { return place_ty(f[2]) }
+    return UNKNOWN
+}
+
+// a value given by position or by name: [type, expression], or [] when there is none
+fn arg_at(i: int, key: text, args: list, a: list, named: list, kts: list) -> list {
+    if i < len(args) { return [a[i], args[i]] }
+    let j = named_index(named, key)
+    if j >= 0 { return [kts[j], named[j][1]] }
+    return []
+}
+
+// t is known and is want: 1; known and not want: 0; unknown: -1
+fn is_ty(t: list, want: list) -> int {
+    if not known(t) { return -1 }
+    if t == want { return 1 }
+    return 0
+}
+
+fn bfail(name: text, msg: text, hint: text, line: int) -> list {
+    return fail(name + "(): " + msg, line, hint)
+}
+
+let TENSOR_DTYPES = ["f64", "f32", "f16", "i64", "i32", "i8", "int"]
+
+// What a built-in gives back, and the argument mistakes that are certain.
+fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -> list {
+    // the options each built-in takes by name (its Python parameter names)
+    var options = []
+    var takes_options = true
+    if name == "search" {
+        options = ["st", "q", "top", "where", "mode", "vector"]
+    } else if name == "store" {
+        options = ["dim"]
+    } else if name == "vectors" {
+        options = ["folder", "words", "piece", "dim"]
+    } else if name == "tensor" {
+        options = ["v", "dtype"]
+    } else if name == "embed" {
+        options = ["v", "dim"]
+    } else if name == "round" {
+        options = ["x", "n"]
+    } else {
+        takes_options = false
+    }
+    if len(named) > 0 {
+        if not takes_options { return UNKNOWN }
+        // search() checks its store before it looks at the options
+        if name == "search" and (len(a) == 0 or a[0] != ["store"]) { return UNKNOWN }
+        for p in named {
+            if not has(options, p[0]) { return fail(name + "() has no option '" + p[0] + "'", line, "") }
+        }
+    }
+    let freq = qty(dpow(TIME, -1))
+    let n_args = len(args)
+    if name == "tone" and n_args >= 2 and n_args <= 3 and len(named) == 0 {
+        let p = is_ty(a[0], freq)
+        if p == 0 { return bfail(name, "the pitch must be a frequency, e.g. 440 Hz", "", line) }
+        if p < 0 { return ["audio"] }
+        if is_ty(a[1], ["qty", TIME]) == 0 {
+            return bfail(name, "the duration must be a time, e.g. 2 s or 500 ms", "", line)
+        }
+        return ["audio"]
+    }
+    if name == "silence" and n_args == 1 and len(named) == 0 {
+        if is_ty(a[0], ["qty", TIME]) == 0 {
+            return bfail(name, "the duration must be a time, e.g. 2 s or 500 ms", "", line)
+        }
+        return ["audio"]
+    }
+    if name == "trim" and n_args == 3 and len(named) == 0 and a[0] == ["audio"] {
+        let p1 = is_ty(a[1], ["qty", TIME])
+        if p1 == 0 { return bfail(name, "the start must be a time, e.g. 2 s or 500 ms", "", line) }
+        if p1 < 0 { return ["audio"] }
+        let p2 = is_ty(a[2], ["qty", TIME])
+        if p2 == 0 { return bfail(name, "the end must be a time, e.g. 2 s or 500 ms", "", line) }
+        return ["audio"]
+    }
+    if name == "tensor" and n_args + len(named) >= 1 and n_args + len(named) <= 2 {
+        let v = arg_at(0, "v", args, a, named, kts)
+        if len(v) == 0 { return ["tensor", none] }
+        let t = v[0]
+        let e = v[1]
+        if known(t) and t[0] != "list" and t[0] != "tensor" {
+            return bfail(name, "tensor() needs a list of numbers, e.g. tensor([[1, 2], [3, 4]])", "", line)
+        }
+        let literal = e[0] == "list"
+        if literal {
+            let msg = tensor_items(e)
+            if msg != "" and msg != "?" {
+                var hint = ""
+                if find(msg, "rows") == 0 { hint = "e.g. tensor([[1, 2], [3, 4]])" }
+                return bfail(name, msg, hint, line)
+            }
+        }
+        if t[0] == "tensor" { return t }
+        if literal { return ["tensor", literal_shape(e)] }
+        return ["tensor", none]
+    }
+    if (name == "zeros" or name == "ones" or name == "eye" or name == "rand") and len(named) == 0 {
+        var sizes = args
+        var types = a
+        if n_args > 0 and a[n_args - 1] == ["text"] {
+            let last = args[n_args - 1]
+            if last[0] != "str" { return ["tensor", none] }
+            if not has(TENSOR_DTYPES, last[2]) {
+                return bfail(name, "unknown number type '" + last[2] + "'", "use f64, f32, f16, i64, i32 or i8", line)
+            }
+            sizes = first_n(args, n_args - 1)
+            types = first_n(a, n_args - 1)
+        }
+        // per size: 1 certainly wrong, 0 certainly fine, -1 depends on the run
+        var all_certain = true
+        var any_bad = false
+        var i = 0
+        for t in types {
+            var c = 1
+            if t[0] == "int" {
+                c = 0
+                let v = literal_number(sizes[i])
+                if len(v) == 1 and v[0] < 0.0 { c = 1 }
+            } else if t[0] == "?" or t[0] == "num" or t[0] == "list" {
+                c = -1
+            }
+            if c < 0 { all_certain = false }
+            if c == 1 { any_bad = true }
+            i = i + 1
+        }
+        let single_list = len(sizes) == 1 and (types[0][0] == "list" or types[0][0] == "?")
+        if not single_list and (len(sizes) == 0 or any_bad) and all_certain {
+            return bfail(name, name + "() needs sizes as whole numbers, e.g. " + name + "(3, 4)", "", line)
+        }
+        // the shape, when the sizes are written as numbers
+        var items = sizes
+        if len(sizes) == 1 and sizes[0][0] == "list" { items = sizes[0][2] }
+        var lits = []
+        var all_lit = true
+        for x in items {
+            let v = literal_number(x)
+            if len(v) == 0 {
+                all_lit = false
+            } else {
+                push(lits, int(v[0]))
+            }
+        }
+        if name == "eye" {
+            if all_lit and len(lits) == 1 { return ["tensor", [lits[0], lits[0]]] }
+            return ["tensor", none]
+        }
+        if all_lit and len(lits) > 0 { return ["tensor", lits] }
+        return ["tensor", none]
+    }
+    if name == "transpose" and n_args == 1 and len(named) == 0 {
+        if a[0][0] == "tensor" and a[0][1] != none {
+            var out = []
+            var i = len(a[0][1]) - 1
+            while i >= 0 {
+                push(out, a[0][1][i])
+                i = i - 1
+            }
+            return ["tensor", out]
+        }
+        return ["tensor", none]
+    }
+    if name == "reshape" and n_args == 2 and len(named) == 0 and is_tensor(a[0]) {
+        var sizes = []
+        var all_lit = args[1][0] == "list"
+        if all_lit {
+            for x in args[1][2] {
+                let v = literal_number(x)
+                if len(v) == 1 and whole_number(v[0]) {
+                    push(sizes, int(v[0]))
+                } else {
+                    all_lit = false
+                }
+            }
+        }
+        if known(a[1]) and a[1][0] != "list" {
+            return bfail(name, "reshape() needs a list of sizes, e.g. reshape(t, [2, 3])", "", line)
+        }
+        if not all_lit { return ["tensor", none] }
+        let old = a[0][1]
+        if old != none and shape_known(old) {
+            var have = 1
+            for d in old { have = have * d }
+            var want = 1
+            for d in sizes { want = want * d }
+            if have != want {
+                return bfail(name, "cannot reshape " + shape_text(old) + " (" + text(have) + " values) to " +
+                             shape_text(sizes) + " (" + text(want) + " values)", "", line)
+            }
+        }
+        return ["tensor", sizes]
+    }
+    if name == "quantize" and n_args == 2 and len(named) == 0 and is_tensor(a[0]) {
+        let b = literal_number(args[1])
+        if len(b) == 1 and b[0] != 8.0 and b[0] != 4.0 { return bfail(name, "quantize() supports 8 or 4 bits", "", line) }
+        return a[0]
+    }
+    if name == "dequantize" and n_args == 1 and is_tensor(a[0]) { return a[0] }
+    if name == "store" and n_args + len(named) <= 1 {
+        let v = arg_at(0, "dim", args, a, named, kts)
+        if len(v) > 0 {
+            let t = v[0]
+            var bad = true
+            if t[0] == "int" {
+                let d = literal_number(v[1])
+                bad = len(d) == 1 and (d[0] < 1.0 or d[0] > 8192.0)
+            } else if t[0] == "?" or t[0] == "num" {
+                bad = false
+            }
+            if bad { return bfail(name, "a store's dim must be a whole number from 1 to 8192", "", line) }
+        }
+        return ["store"]
+    }
+    if name == "search" and len(a) > 0 and a[0] == ["store"] and len(arg_at(1, "q", args, a, named, kts)) > 0 and n_args <= 6 {
+        let top = arg_at(2, "top", args, a, named, kts)
+        if len(top) > 0 {
+            let t = top[0]
+            var bad = true
+            if t[0] == "int" {
+                let d = literal_number(top[1])
+                bad = len(d) == 1 and d[0] < 1.0
+            } else if t[0] == "?" or t[0] == "num" {
+                return UNKNOWN
+            }
+            if bad { return bfail(name, "top: must be a whole number of results, 1 or more", "", line) }
+        }
+        let mode = arg_at(4, "mode", args, a, named, kts)
+        if len(mode) > 0 {
+            let e = mode[1]
+            if e[0] != "str" { return UNKNOWN }
+            if not has(["hybrid", "meaning", "keyword"], e[2]) {
+                return bfail(name, "unknown search mode '" + e[2] + "'", "use hybrid, meaning or keyword", line)
+            }
+        }
+        let wh = arg_at(3, "where", args, a, named, kts)
+        if len(wh) > 0 {
+            let t = wh[0]
+            if known(t) and t[0] != "map" and t[0] != "none" {
+                return bfail(name, "where: must be a map, e.g. where: {\"type\": \"image\"}", "", line)
+            }
+        }
+    }
+    if len(named) > 0 {
+        if name == "search" { return ["list", ["map", ["text"], UNKNOWN]] }
+        if name == "store" or name == "vectors" { return ["store"] }
+        if name == "tensor" or name == "embed" { return ["tensor", none] }
+        return UNKNOWN
+    }
+    var first = UNKNOWN
+    if len(a) > 0 { first = a[0] }
+    // what the first value must be, for built-ins that only take one kind
+    var want = ""
+    var what = ""
+    var hint = ""
+    if has(["gray", "resize", "crop", "flip", "pixels"], name) {
+        want = "image"
+        what = "an image"
+    } else if has(["volume", "mix", "loudness", "samples"], name) {
+        want = "audio"
+        what = "audio"
+    } else if has(["words", "tokens", "lines", "split", "lower", "upper", "replace", "find", "char_kind", "code", "from_json"], name) {
+        want = "text"
+        what = "text"
+    } else if name == "search" or name == "get" {
+        want = "store"
+        what = "a store"
+        hint = "make one with store() or vectors(\"folder/\")"
+    }
+    if want != "" and len(a) > 0 and known(first) and first != [want] and ty_name(first) != "" {
+        return fail(name + "(): this needs " + what + ", not a " + ty_name(first), line, hint)
+    }
+    var all_num = len(a) > 0
+    for t in a {
+        if not is_num(t) { all_num = false }
+    }
+    let fk = first[0]
+    if name == "print" or name == "seed" or name == "delete" or name == "sleep" { return ["none"] }
+    if name == "len" or name == "find" or name == "code" { return ["int"] }
+    if has(["text", "type", "unit", "join", "lower", "upper", "replace", "power_mode", "char_kind", "char"], name) { return ["text"] }
+    if name == "has" or name == "exists" { return ["bool"] }
+    if name == "int" or name == "bits" { return ["int"] }
+    if name == "float" or name == "from_bits" { return ["f64"] }
+    if name == "sizeof" or name == "memory_used" { return ["qty", DATA] }
+    if (name == "floor" or name == "ceil") and all_num { return ["int"] }
+    if name == "round" and len(a) == 1 and all_num { return ["int"] }
+    if (name == "sin" or name == "cos" or name == "tan") and all_num { return ["f64"] }
+    if (name == "exp" or name == "log") and fk == "tensor" { return first }
+    if name == "norm" and fk == "tensor" { return UNKNOWN }
+    if (name == "exp" or name == "log") and all_num { return ["f64"] }
+    if name == "abs" and len(a) == 1 and (is_num(first) or fk == "qty" or fk == "tensor") { return first }
+    if name == "value" and len(a) == 1 {
+        if fk == "qty" { return ["num"] }
+        if is_num(first) { return first }
+        return UNKNOWN
+    }
+    if name == "sqrt" and len(a) == 1 {
+        if fk == "qty" {
+            var half = []
+            for p in first[1] {
+                if p % 2 != 0 {
+                    return fail("sqrt(): cannot take the square root of " + describe(first[1]), line,
+                                "every unit inside the root must have an even power, like m²")
+                }
+                push(half, p / 2)
+            }
+            return qty(half)
+        }
+        if fk == "tensor" { return first }
+        if is_num(first) { return ["f64"] }
+        return UNKNOWN
+    }
+    if name == "keys" {
+        if fk == "map" { return ["list", first[1]] }
+        return ["list", UNKNOWN]
+    }
+    if name == "values" {
+        if fk == "map" { return ["list", first[2]] }
+        return ["list", UNKNOWN]
+    }
+    if has(["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose", "embed"], name) {
+        return ["tensor", none]
+    }
+    if (name == "relu" or name == "softmax") and fk == "tensor" { return first }
+    if has(["image", "gray", "resize", "crop", "flip"], name) { return ["image"] }
+    if has(["tone", "silence", "volume", "mix"], name) { return ["audio"] }
+    if name == "trim" {
+        if fk == "text" and len(a) == 1 { return ["text"] }
+        if fk == "audio" { return ["audio"] }
+        return UNKNOWN
+    }
+    if has(["words", "tokens", "lines", "split", "args", "files"], name) { return ["list", ["text"]] }
+    if name == "store" or name == "vectors" { return ["store"] }
+    if name == "search" { return ["list", ["map", ["text"], UNKNOWN]] }
+    return UNKNOWN
+}
+
+// tensor([...]) checks its rows before running: a message for a certain mistake, "" when
+// the literal is fine, "?" when it depends on the run.
+fn tensor_items(e: list) -> text {
+    if e[0] == "list" {
+        var lens = {}
+        for it in e[2] {
+            if it[0] == "list" {
+                lens[text(len(it[2]))] = true
+            } else {
+                let t = quiet_ty(it)
+                if t[0] == "list" or t[0] == "?" { return "?" }
+                lens["-1"] = true
+            }
+        }
+        if len(lens) > 1 { return "rows of a tensor must all be the same length" }
+        for it in e[2] {
+            let m = tensor_items(it)
+            if m != "" { return m }
+        }
+        return ""
+    }
+    let t = quiet_ty(e)
+    if is_num(t) { return "" }
+    if t[0] == "?" or t[0] == "list" { return "?" }
+    return "a tensor can only hold numbers"
+}
+
+// ------------------------------------------------------------ the whole program
+
+fn reset(root: text) {
+    SC = []
+    depth = 0
+    FNCTX = []
+    QUIET = 0
+    ERR = ""
+    ERR_LINE = 0
+    HINT = ""
+    ERR_FILE = ""
+    ROOT = root
+    INSTANCES = []
+    CACHE = {}
+    MODULES = {}
+    LOADING = []
+    RECS = []
+    FNS = []
+    MODS = []
+}
+
+// "ok", or the first mistake as `nunnc check` shows it (without the source line):
+//     Error on line 2: 'totl' has not been declared
+//       Hint: did you mean 'total'?
+// `root` is the program's folder, where imports start.
+fn check_source(src: text, root: text) -> text {
+    let prog = ps.parse_program(src)
+    if ps.ERR != "" { return "Error on line " + text(ps.ERR_LINE) + ": " + ps.ERR }
+    reset(root)
+    AW = {}
+    assigned_walk(prog, false)
+    FN_ASSIGNED = AW
+    push_scope(declared_names(prog), false)
+    block(prog)
+    pop_scope()
+    if ERR == "" { return "ok" }
+    var place = ""
+    if ERR_FILE != "" { place = " in " + ERR_FILE }
+    var out = "Error" + place + " on line " + text(ERR_LINE) + ": " + ERR
+    if ERR_LINE == 0 { out = "Error" + place + ": " + ERR }
+    if HINT != "" { out = out + "\n  Hint: " + HINT }
+    return out
+}
+
+fn check_program(src: text) -> text { return check_source(src, ".") }
+
+// checks the program in a file; its imports start from the file's folder
+fn check_file(path: text) -> text {
+    let parts = split(path, "/")
+    var root = "."
+    if len(parts) > 1 { root = join(first_n(parts, len(parts) - 1), "/") }
+    if root == "" { root = "/" }
+    return check_source(read(path), root)
+}

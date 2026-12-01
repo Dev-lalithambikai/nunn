@@ -1,0 +1,2 @@
+print("star")
+return 5

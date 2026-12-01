@@ -1,0 +1,84 @@
+// aios/ai/service.nn - the AIOS AI service: one model, loaded once, shared by every app.
+//
+// Apps talk to it through two folders (by default under /run/aios/ai):
+//
+//     ask/<name>.txt       an app writes its request here, under a name of its choosing
+//     answers/<name>.txt   the service writes the answer here and removes the request
+//
+// A request is a question, answered from the notes (the closest note is found by
+// meaning and the model answers from it, rag.nn), or "complete: <text>", which the
+// model continues for one line. Any program in any language can use the service: it
+// only writes and reads files. Requests are answered in name order.
+//
+// The model is either the tiny built-in one (llm.nn, a .safetensors file) or a
+// Llama-family model from its folder (llama.nn: config.json, weights, tokenizer.json).
+// The service keeps it here, in the module, so it is never copied per request.
+import llm
+import llama
+import rag
+
+var KIND = ""        // "tiny" or "llama"
+var TINY = []        // the tiny model, when KIND is "tiny"
+var NOTES = []       // the store of notes
+
+// Loads the model: a folder with config.json is a Llama-family model, anything else a
+// tiny model file. Gives a line saying what was loaded.
+fn use_model(path: text) -> text {
+    if exists(path + "/config.json") {
+        llama.use(path)
+        KIND = "llama"
+        return "Llama-family model, " + text(llama.M[0].layers) + " layers, " + text(len(llama.T[0].tokens)) + " tokens"
+    }
+    TINY = [llm.load(path)]
+    KIND = "tiny"
+    return "tiny model, " + text(TINY[0].layers) + " layers, " + text(len(TINY[0].vocab)) + " characters"
+}
+
+fn use_notes(path: text) {
+    NOTES = [rag.notes_from(path)]
+}
+
+// What the model writes after `prompt`, up to the end of the line.
+fn complete(prompt: text) -> text {
+    if KIND == "llama" { return llama.complete_line(prompt, 64) }
+    return llm.complete(TINY[0], prompt, 120, "\n")
+}
+
+fn answer(request: text) -> text {
+    if find(request, "complete:") == 0 {
+        let prompt = trim(replace(request, "complete:", ""))
+        return prompt + complete(prompt)
+    }
+    if request == "" { return "(empty request)" }
+    if len(NOTES) == 0 { return trim(complete("Question: " + request + "\nAnswer:")) }
+    let hits = search(NOTES[0], request, top: 1)
+    if len(hits) == 0 { return trim(complete("Question: " + request + "\nAnswer:")) }
+    let note = hits[0]["value"]
+    if KIND == "llama" and llama.chat_model() {
+        // an instruction-tuned model: ask in its chat form, with the note as background
+        return trim(llama.complete_turn(llama.chatml("Answer briefly, using this note: " + note, request), 200))
+    }
+    return trim(complete(rag.prompt_for(note, request)))
+}
+
+// Answers every request waiting in folder/ask; gives how many there were.
+fn serve_once(folder: text) -> int {
+    var count = 0
+    for name in files(folder + "/ask") {
+        let request = trim(read(folder + "/ask/" + name))
+        write(folder + "/answers/" + name, answer(request) + "\n")
+        delete(folder + "/ask/" + name)
+        count = count + 1
+    }
+    return count
+}
+
+// Makes the folders if they are missing (writing a file makes its folder).
+fn prepare(folder: text) {
+    for sub in ["ask", "answers"] {
+        if not exists(folder + "/" + sub) {
+            write(folde + "/" + sub + "/.ready", "")
+            delete(folder + "/" + sub + "/.ready")
+        }
+    }
+}

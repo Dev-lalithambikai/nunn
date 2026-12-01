@@ -1,0 +1,39 @@
+// media.nn - text, images and audio as built-in values
+
+// ---------- text
+let notes = read("data/notes.txt")
+print("lines:", len(lines(notes)), "| words:", len(words(notes)))
+print("first tokens:", tokens(lines(notes)[0]))
+print("pieces of 8 words:", len(chunks(notes, 8)))
+print("upper:", upper("namaste"), "| find 'phones':", find(notes, "phones") > 0)
+print(join(["Nunn", "AIOS"], " + "))
+
+// ---------- images: make one fro a tensor, save it, read it back
+let h = 48
+let w = 64
+var px = zeros(h, w, 3)
+for y in 0..h - 1 {
+    for x in 0..w - 1 {
+        px[y][x] = tensor([x / (w - 1), y / (h - 1), 0.5])   // a colour gradient
+    }
+}
+let picture = image(px)
+print(picture, "|", picture.width, "×", picture.height)
+write("out/gradient.png", picture)
+let back = read("out/gradient.png")
+print("read back the same?", back == picture)
+let thumb = resize(gray(picture), 16, 12)
+print("thumbnail:", thumb, "| size", sizeof(thumb))
+print("top-left corner:", crop(picture, 0, 0, 2, 2))
+
+// ---------- audio: tones with real units
+let beep = tone(440 Hz, 500 ms)
+let gap = silence(250 ms)
+let melody = beep + gap + tone(660 Hz, 500 ms)       // + joins clips
+print(melody, "| duration", melody.duration, "| rate", melody.rate)
+write("out/melody.wav", melody)
+let heard = read("out/melody.wav")
+print("read back:", heard.duration, "| same?", heard == melody)
+print("loudness tone:", round(loudness(beep), 3), "| silence:", loudness(gap))
+print("one-second pieces:", len(chunks(melody, 1 s)))
+print("first part:", trim(melody, 0 s, 500 ms))

@@ -5,7 +5,7 @@ x86-64`, compiler/src/x86.rs with the optimiser off), line for line, for every p
 the repository that the checker accepts and for changed versions of them, and the same
 mistake where the Rust compiler stops.
 
-    python3 tests/compare_selfhost_asm.py [--native] [--interpreter] [--opt]
+    python3 tests/compare_selfhost_asm.py [--native] [--interpreter] [--opt] [--target arm64]
 
 With --opt the optimiser is on in both: selfhost/opt.nn against `nunnc asm` without
 NUNN_NO_OPT (compiler/src/opt.rs and ssa.rs).
@@ -26,12 +26,15 @@ PER_PROGRAM = int(os.environ.get("PER_PROGRAM", "20"))
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # --opt: with the optimiser on, written in Nunn (selfhost/opt.nn) and in Rust (opt.rs, ssa.rs)
 OPT = "--opt" in sys.argv
+# --target arm64: selfhost/arm64.nn against `nunnc asm --target arm64`
+TARGET = sys.argv[sys.argv.index("--target") + 1] if "--target" in sys.argv else "x86-64"
+GEN = {"x86-64": "x86", "arm64": "arm64"}[TARGET]
 NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
 
 
 def rust_ir(path):
     env = dict(os.environ) if OPT else dict(os.environ, NUNN_NO_OPT="1")
-    r = subprocess.run([NUNNC, "asm", str(path), "--target", "x86-64"], capture_output=True, text=True, env=env)
+    r = subprocess.run([NUNNC, "asm", str(path), "--target", TARGET], capture_output=True, text=True, env=env)
     if r.returncode:
         lines = r.stderr.splitlines()
         return "\n".join([lines[0]] + [x for x in lines[1:] if x.startswith("  Hint: ")])
@@ -62,7 +65,7 @@ def main():
         listing = tmp / "files.txt"
         listing.write_text("\n".join(str(p) for p in files) + "\n", encoding="utf-8")
         driver.write_text(
-            "import x86 as xg\n"
+            f"import {GEN} as xg\n"
             f"for path in lines(read(\"{listing}\")) {{\n"
             "    if path != \"\" {\n"
             "        print(\"#FILE \" + path)\n"
@@ -103,7 +106,7 @@ def main():
         for name, mine, want in bad[:int(os.environ.get("SHOW", "3"))]:
             diff = list(difflib.unified_diff(want.splitlines(), mine.splitlines(), "nunnc asm", "x86.nn", lineterm="", n=2))
             print(f"DIFFERS: {name}\n" + "\n".join(diff[:40]))
-        print(f"{len(files)} programs compiled by the x86-64 code generator written in Nunn: {agree} identical to "
+        print(f"{len(files)} programs compiled by the {TARGET} code generator written in Nunn: {agree} identical to "
               f"`nunnc asm` ({refused} of them refused the same way), {len(bad)} differ")
         sys.exit(1 if bad else 0)
     finally:

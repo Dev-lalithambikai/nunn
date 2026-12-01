@@ -1,0 +1,6 @@
+// from_json: JSON text to Nunn values
+let config = from_json("{\"hidden_size\": 576, \"rms_norm_eps\": 1e-05, \"tie\": true, \"name\": \"tiny\", \"layers\": [1, 2.5, null], \"nested\": {\"a\": {\"b\": []}}}")
+print(config)
+print(keys(config), config["hidden_size"] + 1, type(config["rms_norm_eps"]), config["layers"][1])
+print(from_json("[\"\\u0ba4\\u0bae\\u0bbf\\u0bb4\\u0bcd\", \"\\ud83d\\ude00\", \"a\\/b\\n\"]"))
+print(from_json("  -0 "), from_json("12345678901234567890"), from_json("-1.5E+3"), from_json("{\"k\": 1, \"k\": true}"))

@@ -1,0 +1,20 @@
+// the index must find the true nearest item; checked against a full scan
+seed(5)
+let n = 300
+let X = rand(n, 32)
+var s = store(dim: 32)
+var norms = []
+for i in 0..n - 1 {
+    add(s, "item", vector: X[i])
+    push(norms, norm(X[i]))
+}
+let lens = tensor(norms)
+var right = 0
+for k in 1..50 {
+    let q = rand(32)
+    let truth = argmax((X · q) / lens)
+    let got = search(s, "item", top: 1, mode: "meaning", vector: q)[0]["id"]
+    if got == truth { right = right + 1 }
+}
+print("top-1 matches full scan in", right, "of 50:", right >= 2.5)
+print(s.count, s.dim)

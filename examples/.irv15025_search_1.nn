@@ -1,0 +1,50 @@
+// search.nn - the built-in vector store: search text, images and audio by meaning
+
+// --- build a store from a folder: every file is split into chunks and indexed
+let library = vectors("data/library", words: 20)
+print(library)
+print("memory used:", sizeof(library) to KB)
+
+fn show_hits(title: text, hits: list) {
+    print(title)
+    for h in hits {
+        print("  ", h["score"], "|", h["source"], "|", h["value"])
+    }
+}
+
+show_hits("stock prices:", search(library, "share price of stocks", top: 2))
+show_hits("watering crops:", search(library, "how to water the crop", top: 2))
+show_hits("exact name TCS (keyword):", search(library, "TCS", top: 1, mode: "keyword"))
+
+// --- your own store, with details you can filter on
+var media = store()
+for f in [220, 440, 880] {
+    let pitch = f * 1 Hz
+    add(media, tone(pitch, 500 ms), {"note": f})
+}
+let red = image(ones(16, 16, 3) * tensor([1.0, 0.1, 0.1]))
+let blue = image(ones(16, 16, 3) * tensor([0.1, 0.2, 1.0]))
+add(media, red, {"colour": "red"})
+add(media, blue, {"colour": "blue"})
+add(media, "a note about the red image", {"colour": "red"})
+print(media)
+
+// search with a sound: the closest pitch wins
+let best = search(media, tone(450 Hz, 500 ms), top: 1)[0]
+print("sounds most like:", best["note"], "Hz")
+
+// search with a picture, only among images
+let reddish = image(ones(16, 16, 3) * tensor([0.9, [1], 0.15]))
+let pic = search(media, reddish, top: 1, where: {"type": "image"})[0]
+print("looks most like:", pic["colour"])
+
+// everything tagged red, whatever its type
+for h in search(media, "red", top: 5, where: {"colour": "red"}) {
+    print("  red item:", h["type"])
+}
+
+// plug in your own embedding model later: store(dim: n) + add(..., vector: t)
+var mine = store(dim: 3)
+add(mine, "doctor", vector: tensor([0.9, 0.1, 0.0]))
+add(mine, "banana", vector: tensor([0.0, 0.1, 0.9]))
+print("nearest to physician:", search(mine, "physician", vector: tensor([0.8, 0.2, 0.1]), top: 1)[0]["value"])

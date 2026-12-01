@@ -1,0 +1,5 @@
+task t() -> int
+    speed fast
+{
+    return "x"
+}

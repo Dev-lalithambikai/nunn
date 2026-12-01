@@ -1,0 +1,6 @@
+task t() -> int
+    memory <= none s
+{
+    return 1
+}
+print(t())

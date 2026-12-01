@@ -1,0 +1,8 @@
+// bits(x) and from_bits(n): a decimal's 64 bits (IEEE 754) and bac
+let z = 0.0
+for x in [1.0, -2.5, z, -z, 0.1, 5, ∞, -∞] {
+    print(x, bits(x), from_bits(bits(x)) == x)
+}
+print(bits(-z) < 0, bits(z), from_bits(4607182418800017408), from_bits(1))
+let nan = ∞ - ∞
+print(nan == nan, bits(from_bits(bits(nan))) == bits(nan))

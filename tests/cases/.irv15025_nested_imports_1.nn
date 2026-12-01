@@ -1,0 +1,7 @@
+// A module that imports another module: only the outer one is imported here.
+import lib.rings as rg
+
+let a = rg.ring(2.0, 1.0)
+print(roun(a, 4))
+let s = rg.label(3.0)
+print(s)

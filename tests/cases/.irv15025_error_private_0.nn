@@ -1,0 +1,2 @@
+import mods.priv
+print(priv._secre)

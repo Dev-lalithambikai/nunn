@@ -1,0 +1,3 @@
+var s = store()
+add(s, "x")
+print(searc(s, "x", limit: 3))

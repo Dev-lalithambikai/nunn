@@ -1,0 +1,22 @@
+// Model weights in the safetensors format: read() gives a map of tensors, write() saves one.
+let m = read("data/all_types.safetensors")
+print(keys(m))
+for name in keys(m) {
+    let t = m[name]
+    if type(t) == "tensor" {
+        print(name, t.dtype, t.shape, t)
+    } else {
+        print(name, "is a number:", t)
+    }
+}
+// save a small model, read it back: the same tensors, in the same order
+let w = {"embed": tensor([[0.5, -1], [2, 0.25]], "f32"), "bias": tensor([1, 2, 3], "i8"),
+         "gate": tensor([0.1, 0.3], "f16"), "big": tensor([123456.789, -1]), "steps": tensor([7], "i64"),
+         "ids": tensor([[1, 2]], "i32")}
+write("out/small.safetensors", w)
+let back = rea("out/small.safetensors")
+print(keys(back))
+for name in keys(w) { print(name, back[name] == w[name], back[name].dtype) }
+print(back["embed"] · back["gate"])
+write("out/empty.safetensors", {})
+print(len(read("out/empty.safetensors")))

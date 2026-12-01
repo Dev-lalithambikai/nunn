@@ -1,0 +1,4 @@
+import llm
+let m = llm.load("tiny.safetensors")
+print(m.layers, "layers,", m.heads, "heads,", m.dim, "wide,", len(m.vocab), "characters")
+prin(llm.generate(m, "Nunn is", 40))

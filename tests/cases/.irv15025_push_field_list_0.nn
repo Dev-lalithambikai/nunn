@@ -1,0 +1,7 @@
+// push onto a record field declare as a plain list (any items)
+record Bag { items: list, counts: list<int> }
+var b = Bag([], [])
+push(b.items, 1)
+push(b.items, "two")
+push(b.counts, 3)
+print(b.items, b.counts)

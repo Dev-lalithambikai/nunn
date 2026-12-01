@@ -459,6 +459,15 @@ Key decisions so far:
     now write text with its length (gn_print_bytes), like the interpreter
     (tests/cases/text_nul.nn).
 
+52. ARM64 code generation in Nunn (1 Dec 2026): selfhost/arm64.nn ports compiler/src/arm64.rs
+    (AArch64, AAPCS64: Raspberry Pi, phones, ARM servers). It shares x86.nn's analyses
+    (live blocks, lazy registers, fused comparisons, register allocation, now given the
+    machine's callee-saved registers), its data section and string table, as the Rust
+    targets share theirs. `compare_selfhost_asm.py --target arm64` (with and without --opt)
+    holds it to `nunnc asm --target arm64`, line for line, and selfhost/nunnc.nn takes
+    `--target arm64`. So the compiler written in Nunn can now build ARM64 programs; the Rust
+    compiler's ARM64 output, which this matches, runs on a real ARM64 machine in CI.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

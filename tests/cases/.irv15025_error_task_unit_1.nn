@@ -1,0 +1,6 @@
+task t() -> int
+    memory <= 5 KB
+{
+    return 1
+}
+print(t())
