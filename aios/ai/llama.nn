@@ -35,15 +35,15 @@ fn cfg_or(cfg: map, key: text, default) {
 
 fn load(folder: text) -> Llama {
     let cfg = from_json(read(folder + "/config.json"))
-    let w = weights(folder)
     let heads = cfg["num_attention_heads"]
     let dim = cfg["hidden_size"]
     var eos = cfg_or(cfg, "eos_token_id", -1)
     if type(eos) == "list" { eos = eos[0] }
-    return Llama(w, cfg["num_hidden_layers"], heads, cfg_or(cfg, "num_key_value_heads", heads),
+    // the weights go straight into the record: binding them to a name first would copy them
+    return Llama(weights(folder), cfg["num_hidden_layers"], heads, cfg_or(cfg, "num_key_value_heads", heads),
                  cfg_or(cfg, "head_dim", floor(dim / heads)), dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
                  float(cfg_or(cfg, "rope_theta", 10000.0)),
-                 cfg_or(cfg, "tie_word_embeddings", false) or not has(w, "lm_head.weight"), eos)
+                 cfg_or(cfg, "tie_word_embeddings", false), eos)
 }
 
 // The weights: model.safetensors, or the files model.safetensors.index.json lists
@@ -169,7 +169,7 @@ fn run_on(ids: list, n: int, stop: map) -> list {
             l = l + 1
         }
         let f = rms_norm(x, M[0].w["model.norm.weight"], M[0].eps)
-        if M[0].tied {
+        if M[0].tied or not has(M[0].w, "lm_head.weight") {
             logits = M[0].w["model.embed_tokens.weight"] · f
         } else {
             logits = M[0].w["lm_head.weight"] · f

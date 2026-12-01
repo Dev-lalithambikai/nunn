@@ -396,10 +396,16 @@ Key decisions so far:
     here (this machine cannot download them); `aios/ai/llama_run.nn <folder> "<prompt>"` is
     the way to try one. Matrix products were sped up for this: `W · x` reads the weights
     in place instead of copying them (same sums, same order).
-    Limits: tensors are kept as 64-bit numbers inside the compiled runtime, so a model
-    takes 8 bytes per weight in memory (a 135M model about 1.1 GB); keeping f32 and bf16
-    as themselves is the next step for larger models. Special tokens inside the prompt
-    text are not recognised yet.
+    Limits: special tokens inside the prompt text are not recognised yet.
+49. Tensors keep their own width in the compiled runtime (1 Dec 2026): compiler/src/tensor.rs
+    stored every value as a 64-bit number; now f64, f32 (also holding f16), i64, i32 and i8
+    each have their own storage, so a model's f32 or bf16 weights take 4 bytes each and a
+    quantized one 1 byte, as in the interpreter's numpy arrays. Weights are read straight
+    into that storage, copies copy the storage, and an f32 product reads f32 or quantized
+    i8 weights in place (the i8 values times the scale, the way dequantize() gives them,
+    without making the copy). The results are the same bit for bit (compare_tensors,
+    compare_llm, compare_llama). A 50M-weight Llama-shaped model now runs in about 380 MB
+    (from 3 GB) and three times faster.
 
 47. `bits(x)` and `from_bits(n)` (1 Dec 2026): a decimal's 64 bits (IEEE 754) as a whole
     number, and back, like Rust's to_bits and from_bits. Decision: added because the

@@ -7,7 +7,7 @@
 //! each tensor), then the raw values. BF16 loads as f32, I16, U8 and U16 as i32.
 
 use crate::runtime::Value;
-use crate::tensor::{wrap, DType, TErr, Tensor};
+use crate::tensor::{wrap, DType, Data, TErr, Tensor};
 
 const BAD: &str = "this is not a safetensors file";
 const BAD_HINT: &str = "a .safetensors file starts with its header's length and a JSON header";
@@ -275,35 +275,20 @@ pub fn read(path: &std::path::Path, name: &str) -> Result<Value, TErr> {
         }
         let bytes = &body[start as usize..end as usize];
         let at = |i: usize| &bytes[i * width..(i + 1) * width];
-        let t = if ntype.is_float() {
-            let vals: Vec<f64> = (0..count)
-                .map(|i| {
-                    let b = at(i);
-                    match dt.as_str() {
-                        "F64" => f64::from_le_bytes(b.try_into().unwrap()),
-                        "F32" => f32::from_le_bytes(b.try_into().unwrap()) as f64,
-                        "BF16" => f32::from_bits((u16::from_le_bytes(b.try_into().unwrap()) as u32) << 16) as f64,
-                        _ => f16_to_f64(u16::from_le_bytes(b.try_into().unwrap())),
-                    }
-                })
-                .collect();
-            Tensor::from_floats(ntype, dims, vals)
-        } else {
-            let vals: Vec<i64> = (0..count)
-                .map(|i| {
-                    let b = at(i);
-                    match dt.as_str() {
-                        "I64" => i64::from_le_bytes(b.try_into().unwrap()),
-                        "I32" => i32::from_le_bytes(b.try_into().unwrap()) as i64,
-                        "I16" => i16::from_le_bytes(b.try_into().unwrap()) as i64,
-                        "U16" => u16::from_le_bytes(b.try_into().unwrap()) as i64,
-                        "U8" => b[0] as i64,
-                        _ => b[0] as i8 as i64,
-                    }
-                })
-                .collect();
-            Tensor::from_ints(ntype, dims, vals)
+        let u16_at = |i: usize| u16::from_le_bytes(at(i).try_into().unwrap());
+        let data = match dt.as_str() {
+            "F64" => Data::F64((0..count).map(|i| f64::from_le_bytes(at(i).try_into().unwrap())).collect()),
+            "F32" => Data::F32((0..count).map(|i| f32::from_le_bytes(at(i).try_into().unwrap())).collect()),
+            "BF16" => Data::F32((0..count).map(|i| f32::from_bits((u16_at(i) as u32) << 16)).collect()),
+            "F16" => Data::F32((0..count).map(|i| f16_to_f64(u16_at(i)) as f32).collect()),
+            "I64" => Data::I64((0..count).map(|i| i64::from_le_bytes(at(i).try_into().unwrap())).collect()),
+            "I32" => Data::I32((0..count).map(|i| i32::from_le_bytes(at(i).try_into().unwrap())).collect()),
+            "I16" => Data::I32((0..count).map(|i| i16::from_le_bytes(at(i).try_into().unwrap()) as i32).collect()),
+            "U16" => Data::I32((0..count).map(|i| u16_at(i) as i32).collect()),
+            "U8" => Data::I32((0..count).map(|i| at(i)[0] as i32).collect()),
+            _ => Data::I8((0..count).map(|i| at(i)[0] as i8).collect()),
         };
+        let t = Tensor::from_data(ntype, dims, data);
         out.push((Value::text(&key), wrap(t)));
     }
     Ok(Value::map(out))

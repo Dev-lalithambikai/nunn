@@ -190,10 +190,15 @@ impl Num {
     }
 }
 
+/// A tensor's values, each number type in its own width: a weight takes 4 bytes as f32,
+/// 1 byte as i8 (quantized), not 8. f16 values are kept in f32 (every f16 is an f32).
 #[derive(Clone, Debug)]
 pub enum Data {
-    F(Vec<f64>),
-    I(Vec<i64>),
+    F64(Vec<f64>),
+    F32(Vec<f32>),
+    I64(Vec<i64>),
+    I32(Vec<i32>),
+    I8(Vec<i8>),
 }
 
 /// A tensor. A quantized one stores i8 values with `bits` (8 or 4) and `scale`:
@@ -217,13 +222,16 @@ pub fn shape_text(shape: &[usize]) -> String {
 
 impl Tensor {
     fn new(dtype: DType, shape: Vec<usize>, vals: Vec<Num>) -> Tensor {
-        let data = if dtype.is_float() {
-            Data::F(vals.into_iter().map(|v| round_f(dtype, v.f())).collect())
-        } else {
-            Data::I(vals.into_iter().map(|v| match v {
-                Num::I(i) => wrap_i(dtype, i),
-                Num::F(f) => float_to_int(dtype, f),
-            }).collect())
+        let int = |v: Num| match v {
+            Num::I(i) => wrap_i(dtype, i),
+            Num::F(f) => float_to_int(dtype, f),
+        };
+        let data = match dtype {
+            F64 => Data::F64(vals.into_iter().map(|v| v.f()).collect()),
+            F32 | F16 => Data::F32(vals.into_iter().map(|v| round_f(dtype, v.f()) as f32).collect()),
+            I64 => Data::I64(vals.into_iter().map(int).collect()),
+            I32 => Data::I32(vals.into_iter().map(|v| int(v) as i32).collect()),
+            I8 => Data::I8(vals.into_iter().map(|v| int(v) as i8).collect()),
         };
         Tensor { dtype, shape, store: Rc::new(RefCell::new(data)), offset: 0, bits: None, scale: None }
     }
@@ -231,10 +239,18 @@ impl Tensor {
         self.shape.iter().product()
     }
     fn get(&self, i: usize) -> Num {
+        let k = self.offset + i;
         match &*self.store.borrow() {
-            Data::F(v) => Num::F(v[self.offset + i]),
-            Data::I(v) => Num::I(v[self.offset + i]),
+            Data::F64(v) => Num::F(v[k]),
+            Data::F32(v) => Num::F(v[k] as f64),
+            Data::I64(v) => Num::I(v[k]),
+            Data::I32(v) => Num::I(v[k] as i64),
+            Data::I8(v) => Num::I(v[k] as i64),
         }
+    }
+    /// A tensor straight from its storage (the values already of dtype's width).
+    pub fn from_data(dtype: DType, shape: Vec<usize>, data: Data) -> Tensor {
+        Tensor { dtype, shape, store: Rc::new(RefCell::new(data)), offset: 0, bits: None, scale: None }
     }
     /// A tensor of the given float type made from values.
     pub fn from_floats(dtype: DType, shape: Vec<usize>, vals: Vec<f64>) -> Tensor {
@@ -250,7 +266,15 @@ impl Tensor {
     }
     /// A copy that shares nothing (value semantics on binding).
     pub fn copy(&self) -> Tensor {
-        let mut t = Tensor::new(self.dtype, self.shape.clone(), self.nums());
+        let (a, b) = (self.offset, self.offset + self.size());
+        let data = match &*self.store.borrow() {
+            Data::F64(v) => Data::F64(v[a..b].to_vec()),
+            Data::F32(v) => Data::F32(v[a..b].to_vec()),
+            Data::I64(v) => Data::I64(v[a..b].to_vec()),
+            Data::I32(v) => Data::I32(v[a..b].to_vec()),
+            Data::I8(v) => Data::I8(v[a..b].to_vec()),
+        };
+        let mut t = Tensor::from_data(self.dtype, self.shape.clone(), data);
         t.bits = self.bits;
         t.scale = self.scale;
         t
@@ -323,14 +347,59 @@ fn floats_as(t: &Tensor, dt: DType) -> Floats<'_> {
     if t.scale.is_none() && t.dtype == dt {
         let (from, to) = (t.offset, t.offset + t.size());
         if let Ok(r) = std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
-            Data::F(v) => Some(&v[from..to]),
-            Data::I(_) => None,
+            Data::F64(v) => Some(&v[from..to]),
+            _ => None,
         }) {
             return Floats::Shared(r);
         }
     }
     let r = t.real();
     Floats::Own((0..r.size()).map(|i| round_f(dt, r.get(i).f())).collect())
+}
+
+/// Where an f32 product reads its values: an f32 tensor's own storage, a quantized
+/// tensor's i8 values times its scale (as real() would give them, without the copy), or
+/// a converted copy.
+enum F32Src<'a> {
+    Shared(std::cell::Ref<'a, [f32]>),
+    Quant(std::cell::Ref<'a, [i8]>, f32),
+    Own(Vec<f32>),
+}
+
+impl F32Src<'_> {
+    #[inline(always)]
+    fn at(&self, i: usize) -> f32 {
+        match self {
+            F32Src::Shared(v) => v[i],
+            F32Src::Quant(q, s) => q[i] as f32 * *s,
+            F32Src::Own(v) => v[i],
+        }
+    }
+}
+
+fn f32_src(t: &Tensor) -> F32Src<'_> {
+    let (from, to) = (t.offset, t.offset + t.size());
+    match t.scale {
+        None if matches!(t.dtype, F32 | F16) => {
+            if let Ok(r) = std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
+                Data::F32(v) => Some(&v[from..to]),
+                _ => None,
+            }) {
+                return F32Src::Shared(r);
+            }
+        }
+        Some(s) => {
+            if let Ok(r) = std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
+                Data::I8(v) => Some(&v[from..to]),
+                _ => None,
+            }) {
+                return F32Src::Quant(r, s as f32);
+            }
+        }
+        _ => {}
+    }
+    let r = t.real();
+    F32Src::Own((0..r.size()).map(|i| r.get(i).f() as f32).collect())
 }
 
 /// numpy result -> Nunn value: 0-d arrays become plain numbers.
@@ -689,7 +758,32 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     let (n, k) = if sa.len() == 2 { (sa[0], sa[1]) } else { (1, sa[0]) };
     let m = if sb.len() == 2 { sb[1] } else { 1 };
     let mut vals = Vec::with_capacity(n * m);
-    if dt.is_float() {
+    if dt == F32 {
+        // a plain sum of products in order, in f32: no fused multiply-add, no reordering
+        let (xa, xb) = (f32_src(a), f32_src(b));
+        if let (F32Src::Shared(ra), F32Src::Shared(rb)) = (&xa, &xb) {
+            for i in 0..n {
+                let row = &ra[i * k..(i + 1) * k];
+                for j in 0..m {
+                    let mut s = 0.0f32;
+                    for p in 0..k {
+                        s = s + row[p] * rb[p * m + j];
+                    }
+                    vals.push(Num::F(s as f64));
+                }
+            }
+        } else {
+            for i in 0..n {
+                for j in 0..m {
+                    let mut s = 0.0f32;
+                    for p in 0..k {
+                        s = s + xa.at(i * k + p) * xb.at(p * m + j);
+                    }
+                    vals.push(Num::F(s as f64));
+                }
+            }
+        }
+    } else if dt.is_float() {
         // a plain sum of products in order: no fused multiply-add, no reordering
         let (xa, xb) = (floats_as(a, dt), floats_as(b, dt));
         for i in 0..n {
@@ -783,8 +877,11 @@ pub fn set_index(t: &mut Tensor, i: &Value, v: &Value) -> TRes<()> {
     let at = t.offset + i * w;
     let new = row.store.borrow();
     match (&mut *t.store.borrow_mut(), &*new) {
-        (Data::F(d), Data::F(r)) => d[at..at + w].copy_from_slice(r),
-        (Data::I(d), Data::I(r)) => d[at..at + w].copy_from_slice(r),
+        (Data::F64(d), Data::F64(r)) => d[at..at + w].copy_from_slice(r),
+        (Data::F32(d), Data::F32(r)) => d[at..at + w].copy_from_slice(r),
+        (Data::I64(d), Data::I64(r)) => d[at..at + w].copy_from_slice(r),
+        (Data::I32(d), Data::I32(r)) => d[at..at + w].copy_from_slice(r),
+        (Data::I8(d), Data::I8(r)) => d[at..at + w].copy_from_slice(r),
         _ => unreachable!(),
     }
     Ok(())
