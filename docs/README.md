@@ -551,3 +551,7 @@ Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise";
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
 the working name until this date; older commit messages still use it.
+
+Keywords (1 Dec 2026): the founder decided keywords stay **English** (`let`, `fn`, `if`...).
+There are no keyword packs in other languages. Names, text and comments may still be
+written in any script, so `let கணிதம் = 2` and `print("வணக்கம்")` work everywhere.
