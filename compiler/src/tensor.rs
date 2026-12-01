@@ -507,7 +507,7 @@ pub fn make(kind: &str, args: &[Value]) -> TRes<Tensor> {
     }
     if args.len() == 1 {
         if let Value::List(l) = &args[0] {
-            let items = l.borrow().clone();
+            let items = l.borrow().to_vec();
             args = items;
         }
     }

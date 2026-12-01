@@ -1343,7 +1343,7 @@ fn assign(line: int, target: list, value: list) {
         }
         write_slot(slot, v)
     } else if k == "index" {
-        let ot = expr(target[2])
+        let ot = place(target[2])
         if not ok() { return }
         let o = boxed(ot[0], ot[1], line)
         let it = expr(target[3])
@@ -1363,7 +1363,7 @@ fn assign(line: int, target: list, value: list) {
             unsupported("changing a module's names", line)
             return
         }
-        let ot = expr(target[2])
+        let ot = place(target[2])
         if not ok() { return }
         let o = boxed(ot[0], ot[1], line)
         let v = boxed(r, t, line)
@@ -1640,7 +1640,7 @@ fn call(line: int, f: list, args: list, named: list) -> list {
             if has(NS_FN, n) { return call_fn(line, NS_FN[n], args, named) }
             if has(NS_REC, n) { return construct(line, NS_REC[n], args, named) }
             if n == "remove" and len(args) == 2 and len(named) == 0 {
-                let mt = expr(args[0])
+                let mt = place(args[0])
                 if not ok() { return NONE_RT }
                 let m = boxed(mt[0], mt[1], line)
                 let kt = expr(args[1])
@@ -1901,7 +1901,7 @@ fn add_to_store(line: int, args: list, named: list) -> list {
         unsupported("this add()", line)
         return NONE_RT
     }
-    let st = expr(args[0])
+    let st = place(args[0])
     if not ok() { return NONE_RT }
     var regs = [boxed(st[0], st[1], line)]
     var i = 1
@@ -1923,12 +1923,37 @@ fn add_to_store(line: int, args: list, named: list) -> list {
     return konst("val", ["callb", 0, "add", regs, line])
 }
 
+// A value about to be changed in place (the list of push(), the map of remove(),
+// what `x[i] = v` or `x.f = v` changes): like expr(), but each item or field on the
+// way is reached with index_mut / field_mut, which separate it from copies that
+// share it (lists, maps and records are copied on write).
+fn place(e: list) -> list {
+    let line = e[1]
+    if e[0] == "index" {
+        let x = place(e[2])
+        if not ok() { return NONE_RT }
+        let i = expr(e[3])
+        if not ok() { return NONE_RT }
+        let vx = boxed(x[0], x[1], line)
+        let vi = boxed(i[0], i[1], line)
+        return konst("val", ["callb", 0, "index_mut", [vx, vi], line])
+    }
+    if e[0] == "field" and len(member(e[2], e[3])) == 0 {
+        let ot = place(e[2])
+        if not ok() { return NONE_RT }
+        let o = boxed(ot[0], ot[1], line)
+        let k = konst("val", ["constv", 0, ["text", e[3]]])[0]
+        return konst("val", ["callb", 0, "field_mut", [o, k], line])
+    }
+    return expr(e)
+}
+
 fn push_call(line: int, args: list) -> list {
     if len(args) != 2 {
         unsupported("this push()", line)
         return NONE_RT
     }
-    let lt = expr(args[0])
+    let lt = place(args[0])
     if not ok() { return NONE_RT }
     let l = boxed(lt[0], lt[1], line)
     let vt = expr(args[1])

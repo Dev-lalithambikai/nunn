@@ -1166,7 +1166,7 @@ impl Lowerer {
                 self.write(&slot, v);
             }
             Expr::Index(_, obj, idx) => {
-                let (o, ot) = self.expr(obj)?;
+                let (o, ot) = self.place(obj)?;
                 let o = self.boxed(o, ot, line);
                 let (i, it) = self.expr(idx)?;
                 let i = self.boxed(i, it, line);
@@ -1188,7 +1188,7 @@ impl Lowerer {
                 if self.member(obj, field).is_some() {
                     return unsupported("changing a module's names", line);
                 }
-                let (o, ot) = self.expr(obj)?;
+                let (o, ot) = self.place(obj)?;
                 let o = self.boxed(o, ot, line);
                 let v = self.boxed(r, t, line);
                 self.b.emit(Inst::SetField(o, field.clone(), v, line));
@@ -1463,7 +1463,7 @@ impl Lowerer {
                     return self.construct(line, r, args, named);
                 }
                 if n == "remove" && args.len() == 2 && named.is_empty() {
-                    let (rm, tm) = self.expr(&args[0])?;
+                    let (rm, tm) = self.place(&args[0])?;
                     let m = self.boxed(rm, tm, line);
                     let (rk, tk) = self.expr(&args[1])?;
                     let k = self.boxed(rk, tk, line);
@@ -1653,7 +1653,7 @@ impl Lowerer {
         if !(2..=3).contains(&args.len()) || named.iter().any(|(k, _)| k != "vector") || named.len() > 1 {
             return unsupported("this add()", line);
         }
-        let (rs, ts) = self.expr(&args[0])?;
+        let (rs, ts) = self.place(&args[0])?;
         let mut regs = vec![self.boxed(rs, ts, line)];
         for a in &args[1..] {
             let (r, t) = self.expr(a)?;
@@ -1673,11 +1673,33 @@ impl Lowerer {
         Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "add", regs, line)))
     }
 
+    /// A value about to be changed in place (the list of push(), the map of remove(),
+    /// what `x[i] = v` or `x.f = v` changes): like expr(), but each item or field on
+    /// the way is reached with index_mut / field_mut, which separate it from copies
+    /// that share it (lists, maps and records are copied on write).
+    fn place(&mut self, e: &Expr) -> LResult<(Reg, IrTy)> {
+        match e {
+            Expr::Index(line, x, i) => {
+                let (rx, tx) = self.place(x)?;
+                let (ri, ti) = self.expr(i)?;
+                let (vx, vi) = (self.boxed(rx, tx, *line), self.boxed(ri, ti, *line));
+                Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "index_mut", vec![vx, vi], *line)))
+            }
+            Expr::Field(line, obj, name) if self.member(obj, name).is_none() => {
+                let (o, ot) = self.place(obj)?;
+                let o = self.boxed(o, ot, *line);
+                let (k, _) = self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::text(name)));
+                Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "field_mut", vec![o, k], *line)))
+            }
+            _ => self.expr(e),
+        }
+    }
+
     fn push(&mut self, line: usize, args: &[Expr]) -> LResult<(Reg, IrTy)> {
         if args.len() != 2 {
             return unsupported("this push()", line);
         }
-        let (rl, tl) = self.expr(&args[0])?;
+        let (rl, tl) = self.place(&args[0])?;
         let l = self.boxed(rl, tl, line);
         let (rv, tv) = self.expr(&args[1])?;
         let rv = self.owned(rv, tv, &args[1], line);

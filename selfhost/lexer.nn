@@ -84,7 +84,7 @@ fn lex(source: text) -> list {
             i = i + 1
             continue
         }
-        if starts_with(i, "//") {
+        if c == "/" and starts_with(i, "//") {
             while i < n and SRC[i] != "\n" { i = i + 1 }
             continue
         }
@@ -167,7 +167,7 @@ fn lex(source: text) -> list {
         }
         var found = ""
         for s in SYMBOLS {
-            if found == "" and starts_with(i, s) { found = s }
+            if found == "" and s[0] == c and starts_with(i, s) { found = s }
         }
         if found == "" {
             push(toks, Token("Error", "I don't recognise the character '" + c + "'", line, nl))

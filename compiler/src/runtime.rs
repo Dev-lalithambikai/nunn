@@ -7,6 +7,21 @@ use crate::error::NunnError;
 use crate::types::{ddiv, describe, dmul, dpow, Dims, ZERO};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set once the program makes a vector store: from then on `owned` copies at once.
+pub static STORES_MADE: AtomicBool = AtomicBool::new(false);
+
+/// The items of a list, ready to change: copied first if another list shares them.
+pub fn list_mut(l: &RefCell<Rc<Vec<Value>>>) -> std::cell::RefMut<'_, Vec<Value>> {
+    std::cell::RefMut::map(l.borrow_mut(), Rc::make_mut)
+}
+pub fn map_mut(m: &RefCell<Rc<Vec<(Value, Value)>>>) -> std::cell::RefMut<'_, Vec<(Value, Value)>> {
+    std::cell::RefMut::map(m.borrow_mut(), Rc::make_mut)
+}
+pub fn fields_mut(r: &RecVal) -> std::cell::RefMut<'_, Vec<(Rc<str>, Value)>> {
+    std::cell::RefMut::map(r.fields.borrow_mut(), Rc::make_mut)
+}
 
 /// A number with a physical dimension, as units.Quantity: `value` is in SI base
 /// units; `label` and `scale` remember the unit it was written in (km: 1000).
@@ -27,12 +42,13 @@ pub enum Value {
     Text(Rc<str>),
     /// Lists are shared while a value is passed along, and copied when it is bound
     /// to a name (value semantics): see `owned`.
-    List(Rc<RefCell<Vec<Value>>>),
+    /// The items are shared too until one side changes them (copy on write): see `owned`.
+    List(Rc<RefCell<Rc<Vec<Value>>>>),
     Fn(usize),
     Builtin(&'static str),
     Qty(Rc<Qty>),
     /// Keys in the order they were added, like the interpreter's dict.
-    Map(Rc<RefCell<Vec<(Value, Value)>>>),
+    Map(Rc<RefCell<Rc<Vec<(Value, Value)>>>>),
     Rec(Rc<RecVal>),
     /// Tensors are shared while passed along and copied on binding, like lists.
     Tensor(Rc<RefCell<crate::tensor::Tensor>>),
@@ -52,7 +68,7 @@ pub enum Value {
 pub struct RecVal {
     pub rtype: usize,
     pub name: Rc<str>,
-    pub fields: RefCell<Vec<(Rc<str>, Value)>>,
+    pub fields: RefCell<Rc<Vec<(Rc<str>, Value)>>>,
 }
 
 pub type RtResult<T> = Result<T, NunnError>;
@@ -66,10 +82,10 @@ impl Value {
         Value::Text(Rc::from(s))
     }
     pub fn list(items: Vec<Value>) -> Value {
-        Value::List(Rc::new(RefCell::new(items)))
+        Value::List(Rc::new(RefCell::new(Rc::new(items))))
     }
     pub fn map(items: Vec<(Value, Value)>) -> Value {
-        Value::Map(Rc::new(RefCell::new(items)))
+        Value::Map(Rc::new(RefCell::new(Rc::new(items))))
     }
 
     /// The interpreter's type_name().
@@ -112,17 +128,53 @@ impl Value {
 
     /// A copy that shares nothing with the original: binding a value never aliases.
     pub fn owned(&self) -> Value {
+        if STORES_MADE.load(Ordering::Relaxed) {
+            return self.deep_copy();
+        }
+        // copy on write: a new list, map or record that shares its items until one of
+        // them is changed (`unshared`, `index_mut`); the items inside are separated
+        // the same way when they are reached for a change
         match self {
-            Value::List(l) => Value::list(l.borrow().iter().map(|v| v.owned()).collect()),
-            Value::Map(m) => Value::map(m.borrow().iter().map(|(k, v)| (k.clone(), v.owned())).collect()),
+            Value::List(l) => Value::List(Rc::new(RefCell::new(l.borrow().clone()))),
+            Value::Map(m) => Value::Map(Rc::new(RefCell::new(m.borrow().clone()))),
             Value::Rec(r) => Value::Rec(Rc::new(RecVal {
                 rtype: r.rtype,
                 name: r.name.clone(),
-                fields: RefCell::new(r.fields.borrow().iter().map(|(k, v)| (k.clone(), v.owned())).collect()),
+                fields: RefCell::new(r.fields.borrow().clone()),
+            })),
+            Value::Tensor(t) => Value::Tensor(Rc::new(RefCell::new(t.borrow().copy()))),
+            v => v.clone(),
+        }
+    }
+
+    /// A copy made at once, all the way down. Used once a vector store exists: copying a
+    /// store reseeds its graph, so the copy must be made when the value is bound, on the
+    /// side that is bound, never later on whichever side changes first.
+    pub fn deep_copy(&self) -> Value {
+        match self {
+            Value::List(l) => Value::list(l.borrow().iter().map(|v| v.deep_copy()).collect()),
+            Value::Map(m) => Value::map(m.borrow().iter().map(|(k, v)| (k.clone(), v.deep_copy())).collect()),
+            Value::Rec(r) => Value::Rec(Rc::new(RecVal {
+                rtype: r.rtype,
+                name: r.name.clone(),
+                fields: RefCell::new(Rc::new(r.fields.borrow().iter().map(|(k, v)| (k.clone(), v.deep_copy())).collect())),
             })),
             Value::Tensor(t) => Value::Tensor(Rc::new(RefCell::new(t.borrow().copy()))),
             Value::Store(st) => Value::Store(Rc::new(RefCell::new(st.borrow().copy()))),
             v => v.clone(),
+        }
+    }
+
+    /// Whether a list, map, record, tensor or store is reachable from somewhere else
+    /// too (another variable's items), so changing it in place would be seen there.
+    fn shared(&self) -> bool {
+        match self {
+            Value::List(l) => Rc::strong_count(l) > 1,
+            Value::Map(m) => Rc::strong_count(m) > 1,
+            Value::Rec(r) => Rc::strong_count(r) > 1,
+            Value::Tensor(t) => Rc::strong_count(t) > 1,
+            Value::Store(s) => Rc::strong_count(s) > 1,
+            _ => false,
         }
     }
 
@@ -353,7 +405,7 @@ pub fn field(v: &Value, name: &str, line: usize) -> RtResult<Value> {
 pub fn set_field(v: &Value, name: &str, x: Value, line: usize) -> RtResult<()> {
     field(v, name, line)?;
     if let Value::Rec(r) = v {
-        if let Some(slot) = r.fields.borrow_mut().iter_mut().find(|(k, _)| &**k == name) {
+        if let Some(slot) = fields_mut(r).iter_mut().find(|(k, _)| &**k == name) {
             slot.1 = x;
         }
     }
@@ -736,7 +788,7 @@ pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
             // ASCII text (most programs) is indexed by byte; other text by character
             if s.is_ascii() {
                 let i = check_index(s.len(), idx, line)?;
-                return Ok(Value::text(&s[i..i + 1]));
+                return Ok(char_text(s.as_bytes()[i] as char));
             }
             if let Value::Int(k) = idx {
                 if *k >= 0 {
@@ -766,7 +818,7 @@ pub fn set_index(v: &Value, idx: &Value, item: Value, line: usize) -> RtResult<(
         }
         Value::Map(m) => {
             check_key(idx, line)?;
-            let mut m = m.borrow_mut();
+            let mut m = map_mut(m);
             match m.iter_mut().find(|(k, _)| k == idx) {
                 Some(slot) => slot.1 = item,
                 None => m.push((idx.clone(), item)),
@@ -776,18 +828,93 @@ pub fn set_index(v: &Value, idx: &Value, item: Value, line: usize) -> RtResult<(
         Value::List(l) => {
             let n = l.borrow().len();
             let i = check_index(n, idx, line)?;
-            l.borrow_mut()[i] = item;
+            list_mut(l)[i] = item;
             Ok(())
         }
         other => Err(err(format!("cannot index into a {}", other.type_name()), line)),
     }
 }
 
+/// Separates a list, map, record, tensor or store held in some other value's items
+/// from the copies that share it, so it can be changed in place.
+fn unshare(v: &mut Value) {
+    if v.shared() {
+        *v = v.owned();
+    }
+}
+
+/// obj[idx], reached to change something inside it (`obj[idx][j] = v`,
+/// `push(obj[idx], v)`): obj's items are separated from any copy sharing them, and so
+/// is the item, so the change is seen through obj and nowhere else. Other values
+/// (tensors, whose rows are views) are indexed as usual.
+pub fn index_mut(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
+    let item = index(v, idx, line)?; // the same mistakes as reading it
+    match v {
+        Value::List(l) => {
+            drop(item);
+            let i = check_index(l.borrow().len(), idx, line)?;
+            let mut items = list_mut(l);
+            unshare(&mut items[i]);
+            Ok(items[i].clone())
+        }
+        Value::Map(m) => {
+            drop(item);
+            let mut entries = map_mut(m);
+            match entries.iter_mut().find(|(k, _)| k == idx) {
+                Some(slot) => {
+                    unshare(&mut slot.1);
+                    Ok(slot.1.clone())
+                }
+                None => Err(err("a key read a moment ago is missing", line)),
+            }
+        }
+        _ => Ok(item),
+    }
+}
+
+/// obj.name, reached to change something inside it: like `index_mut`.
+pub fn field_mut(v: &Value, name: &str, line: usize) -> RtResult<Value> {
+    let item = field(v, name, line)?;
+    if let Value::Rec(r) = v {
+        drop(item);
+        let mut fields = fields_mut(r);
+        if let Some(slot) = fields.iter_mut().find(|(k, _)| &**k == name) {
+            unshare(&mut slot.1);
+            return Ok(slot.1.clone());
+        }
+        return Err(err("a field read a moment ago is missing", line));
+    }
+    Ok(item)
+}
+
+thread_local! {
+    /// One shared text for each ASCII character, so indexing and looping over text
+    /// (what lexers do) need not make a new one each time.
+    static ASCII_TEXT: Vec<Rc<str>> = (0u8..128).map(|b| Rc::from((b as char).to_string().as_str())).collect();
+}
+
+/// A one-character text.
+pub fn char_text(c: char) -> Value {
+    if c.is_ascii() {
+        return Value::Text(ASCII_TEXT.with(|t| t[c as usize].clone()));
+    }
+    Value::text(c.encode_utf8(&mut [0u8; 4]))
+}
+
+/// What a for loop goes through, as a list: a list's own items are shared, not
+/// copied (copy on write keeps them as they were if the loop changes the list).
+pub fn items_value(v: &Value, line: usize) -> RtResult<Value> {
+    match v {
+        Value::List(l) => Ok(Value::List(Rc::new(RefCell::new(l.borrow().clone())))),
+        _ => Ok(Value::list(items(v, line)?)),
+    }
+}
+
 /// What a for loop goes through.
 pub fn items(v: &Value, line: usize) -> RtResult<Vec<Value>> {
     match v {
-        Value::List(l) => Ok(l.borrow().clone()),
-        Value::Text(s) => Ok(s.chars().map(|c| Value::text(&c.to_string())).collect()),
+        Value::List(l) => Ok(l.borrow().to_vec()),
+        Value::Text(s) => Ok(s.chars().map(char_text).collect()),
         Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| k.clone()).collect()),
         Value::Tensor(t) => {
             let t = t.borrow();
@@ -1091,6 +1218,11 @@ fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
 }
 
 pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -> RtResult<Value> {
+    match (name, args) {
+        ("index_mut", [obj, idx]) => return index_mut(obj, idx, line),
+        ("field_mut", [obj, Value::Text(f)]) => return field_mut(obj, f, line),
+        _ => {}
+    }
     if let Some(v) = tensor_builtin(name, args, line)? {
         return Ok(v);
     }
@@ -1138,7 +1270,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         },
         "min" | "max" => {
             let items: Vec<Value> = match args {
-                [Value::List(l)] => l.borrow().clone(),
+                [Value::List(l)] => l.borrow().to_vec(),
                 // one text: its characters, as in Python
                 [Value::Text(t)] => t.chars().map(|c| Value::text(&c.to_string())).collect(),
                 _ => args.to_vec(),

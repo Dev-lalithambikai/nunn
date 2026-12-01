@@ -64,6 +64,11 @@ echo "ok: with the optimiser off too, the assembly is nunnc's"
 "$NUNNC" asm "$SRC" --target arm64 > "$WORK/rust-arm64.s"
 cmp "$WORK/arm64.s" "$WORK/rust-arm64.s" || { echo "FAIL: the ARM64 assembly differs from nunnc --target arm64"; exit 1; }
 echo "ok: the self-built compiler's ARM64 assembly of itself is nunnc's ($(wc -l < "$WORK/arm64.s") lines)"
+# and for RISC-V
+"$WORK/stage3" asm "$SRC" "$WORK/riscv64.s" --target riscv64
+"$NUNNC" asm "$SRC" --target riscv64 > "$WORK/rust-riscv64.s"
+cmp "$WORK/riscv64.s" "$WORK/rust-riscv64.s" || { echo "FAIL: the RISC-V assembly differs from nunnc --target riscv64"; exit 1; }
+echo "ok: the self-built compiler's RISC-V assembly of itself is nunnc's ($(wc -l < "$WORK/riscv64.s") lines)"
 
 # the self-built compiler still compiles other programs correctly
 for p in examples/hello.nn examples/physics.nn; do

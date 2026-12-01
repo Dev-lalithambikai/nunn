@@ -468,6 +468,39 @@ Key decisions so far:
     `--target arm64`. So the compiler written in Nunn can now build ARM64 programs; the Rust
     compiler's ARM64 output, which this matches, runs on a real ARM64 machine in CI.
 
+53. Copy on write (1 Dec 2026): in compiled code (`nunnc run` and native programs) binding a
+    list, map or record no longer copies it. A list is a handle (what a variable holds)
+    pointing at shared items; `own` makes a new handle on the same items, and the first
+    change through either handle copies the items it changes (Rust's Rc::make_mut), one
+    level at a time. A change deep inside a value (`a[i][j] = v`, `push(a[i], v)`,
+    `p.items[0] = v`, `remove(m[k], key)`) now reaches the inner value with two new
+    internal calls in the IR, `index_mut` and `field_mut`, which separate that item from
+    the copies sharing it before it is changed; reading never copies. The interpreter is
+    unchanged: the language still has value semantics, and every program prints what it
+    printed before (tests/cases/copy_on_write.nn checks the hard cases: nested changes,
+    closures, globals, records in lists, a list put inside itself, loops changing what they
+    go through). Decisions: tensors are still copied when bound (their rows are views on
+    shared storage); once a program makes a vector store, binding copies everything at once
+    as before, because copying a store reseeds its graph and must happen on the bound side;
+    for loops share the list's items instead of copying them. The memory accounting of
+    tasks is unchanged (it follows the interpreter's model, not the real copies).
+    Also in the native runtime: boxed values are reused instead of freed and allocated
+    again, the program's static strings are read and checked once (text constants and
+    built-in names were turned into new texts on every use), and one-character ASCII texts
+    (indexing and looping over text) are shared. Effect on the self-hosted compiler: it
+    checks itself in 5.8 s instead of 12.7 s, and compiles itself in about 35 s instead of
+    76 s (2-core test machine, under load); the assembly is unchanged.
+    Found on the way: a native program stopped with a Rust panic when setting an item of a
+    record field declared as a plain `list` or `map` (tests/cases/set_field_list.nn).
+54. RISC-V code generation in Nunn (1 Dec 2026): selfhost/riscv64.nn ports
+    compiler/src/riscv64.rs (RV64GC, lp64d: compare-and-branch for fused comparisons,
+    overflow found by comparing results, branches that jump over a `j` for reach). Like
+    arm64.nn it shares x86.nn's analyses, data section and string table.
+    `compare_selfhost_asm.py --target riscv64` (with and without --opt) holds it to
+    `nunnc asm --target riscv64`, line for line; selfhost/nunnc.nn takes `--target riscv64`
+    and tools/bootstrap.sh checks the self-built compiler's RISC-V assembly of itself. The
+    compiler written in Nunn now builds for all three 64-bit targets.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

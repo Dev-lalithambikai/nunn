@@ -157,7 +157,7 @@ impl<'a> Vm<'a> {
             Range(d, a, b, line) => {
                 regs[*d] = R::V(runtime::range(&Self::val(regs, *a), &Self::val(regs, *b), *line)?)
             }
-            Items(d, s, line) => regs[*d] = R::V(Value::list(runtime::items(&Self::val(regs, *s), *line)?)),
+            Items(d, s, line) => regs[*d] = R::V(runtime::items_value(&Self::val(regs, *s), *line)?),
             Len(d, s) => {
                 regs[*d] = R::I(match Self::val(regs, *s) {
                     Value::List(l) => l.borrow().len() as i64,
@@ -206,7 +206,7 @@ impl<'a> Vm<'a> {
                         runtime::check_type(&value, t, "", *line, Some(format!("the item pushed onto {}", place)))?;
                     }
                 }
-                items.borrow_mut().push(value);
+                runtime::list_mut(items).push(value);
             }
             NewMap(d) => regs[*d] = R::V(Value::map(vec![])),
             CheckKey(k, line) => runtime::check_key(&Self::val(regs, *k), *line)?,
@@ -218,7 +218,7 @@ impl<'a> Vm<'a> {
                 let pos = entries.borrow().iter().position(|(x, _)| *x == key);
                 match pos {
                     Some(p) => {
-                        entries.borrow_mut().remove(p);
+                        runtime::map_mut(entries).remove(p);
                     }
                     None => return Err(err(format!("{} is not in the map", runtime::show_inner(&key)), *line)),
                 }
@@ -229,7 +229,7 @@ impl<'a> Vm<'a> {
                 regs[*d] = R::V(Value::Rec(Rc::new(runtime::RecVal {
                     rtype: *t,
                     name: Rc::from(rec.name.as_str()),
-                    fields: RefCell::new(fields.collect()),
+                    fields: RefCell::new(Rc::new(fields.collect())),
                 })));
             }
             GetField(d, o, name, line) => regs[*d] = R::V(runtime::field(&Self::val(regs, *o), name, *line)?),

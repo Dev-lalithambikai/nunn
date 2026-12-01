@@ -32,12 +32,16 @@ Typed (one machine instruction each): `const.i64/f64/bool`, `add/sub/mul/mod.i64
 `eq/ne/lt/le/gt/ge` on `i64`, `f64` and `bool`, `not`, `neg`, `i64.to.f64`.
 
 Moving between worlds: `box` (typed -> `val`), `unbox` (`val` -> typed, checked against
-a declared type with the interpreter's message), `own` (a copy that shares nothing:
-value semantics), `check` (a `val` against a declared type such as `list<int>`).
+a declared type with the interpreter's message), `own` (a copy that behaves as if it
+shared nothing: value semantics; lists, maps and records share their items until one side
+changes them, copy on write), `check` (a `val` against a declared type such as `list<int>`).
 
 Runtime operations on `val`: any operator (`add.val`, `dot.val`, ...), `truthy`
 (a condition must be true or false), `list`, `range`, `items` (what a for loop goes
 through), `len`, `index`, `setindex`, `push`, calls to built-ins and to function values.
+A change inside an item or field (`a[i][j] = v`, `push(p.items, v)`) reaches it with
+`call index_mut(%a, %i)` or `call field_mut(%p, "items")`, which separate it from any
+copy sharing it first.
 
 Calls: `call #n(...)` to a known function with typed arguments, `call name(...)` to a
 built-in, `call %r(...)` to a function value. `global @n` reads and writes globals

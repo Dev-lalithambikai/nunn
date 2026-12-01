@@ -18,19 +18,85 @@ extern "C" {
     fn gn_print_bytes(s: *const c_char, n: i64);
 }
 
+/// Boxes given back by gn_v_drop, reused by new(): a native program makes and drops a
+/// boxed value for almost every operation on a `val` register.
+static POOL: Single<Vec<V>> = Single(std::cell::UnsafeCell::new(Vec::new()));
+/// Texts made from the program's static strings (constants, built-in names), by address.
+static STATIC_TEXT: Single<Option<AddrMap<std::rc::Rc<str>>>> = Single(std::cell::UnsafeCell::new(None));
+
 fn new(v: Value) -> V {
-    Box::into_raw(Box::new(v))
+    match unsafe { POOL.get().pop() } {
+        Some(b) => {
+            unsafe { b.write(v) };
+            b
+        }
+        None => Box::into_raw(Box::new(v)),
+    }
+}
+
+/// The text of a string in the program's data section (never changes or moves).
+unsafe fn static_text(s: *const c_char) -> std::rc::Rc<str> {
+    if s.is_null() {
+        return std::rc::Rc::from("");
+    }
+    let cache = STATIC_TEXT.get().get_or_insert_with(AddrMap::default);
+    if let Some(t) = cache.get(&(s as usize)) {
+        return t.clone();
+    }
+    let t: std::rc::Rc<str> = std::rc::Rc::from(text(s));
+    STATIC_TEXT.get().get_or_insert_with(AddrMap::default).insert(s as usize, t.clone());
+    t
 }
 
 unsafe fn get<'a>(v: V) -> &'a Value {
     &*v
 }
 
+/// Hashes an address (the keys of the caches below) with one multiplication.
+#[derive(Default)]
+struct AddrHasher(u64);
+impl std::hash::Hasher for AddrHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+}
+type AddrMap<T> = std::collections::HashMap<usize, T, std::hash::BuildHasherDefault<AddrHasher>>;
+
+/// State of the runtime's C interface. A native program runs on one thread, so these
+/// are reached without locks (like RECORDS below).
+struct Single<T>(std::cell::UnsafeCell<T>);
+unsafe impl<T> Sync for Single<T> {}
+impl<T> Single<T> {
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn get(&self) -> &mut T {
+        &mut *self.0.get()
+    }
+}
+
+/// The C strings already read, by address: they are the program's static strings (and
+/// its command-line words), which never change, so each is measured and checked as
+/// UTF-8 once.
+static STATIC_STR: Single<Option<AddrMap<(usize, usize)>>> = Single(std::cell::UnsafeCell::new(None));
+
 unsafe fn text<'a>(s: *const c_char) -> &'a str {
     if s.is_null() {
         return "";
     }
-    CStr::from_ptr(s).to_str().unwrap_or("")
+    let cache = STATIC_STR.get().get_or_insert_with(AddrMap::default);
+    if let Some(&(p, n)) = cache.get(&(s as usize)) {
+        return std::str::from_utf8_unchecked(std::slice::from_raw_parts(p as *const u8, n));
+    }
+    let t = CStr::from_ptr(s).to_str().unwrap_or("");
+    cache.insert(s as usize, (t.as_ptr() as usize, t.len()));
+    t
 }
 
 fn fail(e: NunnError) -> ! {
@@ -71,7 +137,7 @@ pub extern "C" fn gn_v_none() -> V {
 }
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_text(s: *const c_char) -> V {
-    new(Value::text(text(s)))
+    new(Value::Text(static_text(s)))
 }
 /// A built-in function as a value (print, len, ...).
 #[no_mangle]
@@ -99,7 +165,13 @@ pub unsafe extern "C" fn gn_v_own(v: V) -> V {
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_drop(v: V) {
     if !v.is_null() {
-        drop(Box::from_raw(v));
+        std::ptr::drop_in_place(v);
+        let pool = POOL.get();
+        if pool.len() < 1 << 16 {
+            pool.push(v);
+        } else {
+            drop(Box::from_raw(v as *mut std::mem::MaybeUninit<Value>));
+        }
     }
 }
 
@@ -149,7 +221,7 @@ pub unsafe extern "C" fn gn_v_range(a: V, b: V, line: i64) -> V {
 }
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_items(v: V, line: i64) -> V {
-    new(Value::list(ok(runtime::items(get(v), line as usize))))
+    new(ok(runtime::items_value(get(v), line as usize)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_len(v: V) -> i64 {
@@ -180,14 +252,14 @@ pub unsafe extern "C" fn gn_v_setindex(o: V, i: V, v: V, typ: *const c_char, pla
         Value::List(l) => {
             let n = l.borrow().len();
             ok(runtime::check_index(n, idx, line));
-            if let Some(("list", args)) = typ.as_ref().map(|(b, a)| (*b, a)) {
+            if let Some(("list", [t])) = typ.as_ref().map(|(b, a)| (*b, a.as_slice())) {
                 let who = format!("item {} of {}", runtime::show(idx), text(place));
-                ok(runtime::check_type(&value, &args[0], "", line, Some(who)));
+                ok(runtime::check_type(&value, t, "", line, Some(who)));
             }
         }
         Value::Map(_) => {
             ok(runtime::check_key(idx, line));
-            if let Some(("map", args)) = typ.as_ref().map(|(b, a)| (*b, a)) {
+            if let Some(("map", args @ [_, _])) = typ.as_ref().map(|(b, a)| (*b, a.as_slice())) {
                 let shown = runtime::show_inner(idx);
                 ok(runtime::check_type(idx, &args[0], "", line, Some(format!("the key {} in {}", shown, text(place)))));
                 ok(runtime::check_type(&value, &args[1], "", line,
@@ -214,7 +286,7 @@ pub unsafe extern "C" fn gn_v_push(l: V, v: V, typ: *const c_char, place: *const
             }
         }
     }
-    items.borrow_mut().push(value);
+    runtime::list_mut(items).push(value);
 }
 
 #[no_mangle]
@@ -234,7 +306,7 @@ pub unsafe extern "C" fn gn_v_remove(m: V, k: V, line: i64) {
     let pos = entries.borrow().iter().position(|(x, _)| x == key);
     match pos {
         Some(p) => {
-            entries.borrow_mut().remove(p);
+            runtime::map_mut(entries).remove(p);
         }
         None => fail(NunnError::new(format!("{} is not in the map", runtime::show_inner(key)), line)),
     }
@@ -259,7 +331,8 @@ pub unsafe extern "C" fn gn_v_qty(value: f64, dims: *const i64, label: *const c_
 pub unsafe extern "C" fn gn_v_builtin_call(name: *const c_char, n: i64, args: *const V, line: i64) -> V {
     let a: Vec<Value> = (0..n as usize).map(|i| get(*args.add(i)).clone()).collect();
     let mut out = String::new();
-    let r = runtime::call_builtin(text(name), &a, line as usize, &mut out);
+    let name = static_text(name);
+    let r = runtime::call_builtin(&name, &a, line as usize, &mut out);
     emit(&out);
     new(ok(r))
 }
@@ -293,7 +366,7 @@ pub unsafe extern "C" fn gn_v_record(rtype: i64, items: *const V) -> V {
     new(Value::Rec(std::rc::Rc::new(runtime::RecVal {
         rtype: rtype as usize,
         name: std::rc::Rc::from(name.as_str()),
-        fields: std::cell::RefCell::new(fs.collect()),
+        fields: std::cell::RefCell::new(std::rc::Rc::new(fs.collect())),
     })))
 }
 #[no_mangle]

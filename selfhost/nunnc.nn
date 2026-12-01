@@ -4,7 +4,8 @@
 //     nunnc-nn ir <program.nn>             the optimised IR (as `nunnc ir` prints it)
 //     nunnc-nn asm <program.nn> [out.s]    x86-64 assembly (as `nunnc asm` makes it)
 //     add --no-opt to leave out the optimiser (as NUNN_NO_OPT=1 does for nunnc), and
-//     --target arm64 for ARM64 assembly (selfhost/arm64.nn) instead of x86-64
+//     --target arm64 or --target riscv64 for ARM64 (selfhost/arm64.nn) or RISC-V
+//     (selfhost/riscv64.nn) assembly instead of x86-64
 //
 // Build it with the Rust compiler (`nunnc build selfhost/nunnc.nn -o nunnc-nn`) or with
 // itself (tools/bootstrap.sh). Give paths as absolute paths: a Nunn program's files are
@@ -13,8 +14,9 @@ import checker as ck
 import lower as lw
 import x86 as xg
 import arm64 as ag
+import riscv64 as rg
 
-let USAGE = "usage: nunnc-nn check|ir|asm <program.nn> [out.s] [--no-opt] [--target x86-64|arm64]"
+let USAGE = "usage: nunnc-nn check|ir|asm <program.nn> [out.s] [--no-opt] [--target x86-64|arm64|riscv64]"
 
 fn folder(path: text) -> text {
     let parts = split(path, "/")
@@ -39,7 +41,9 @@ fn main(words: list) -> text {
         }
         i = i + 1
     }
-    if target != "x86-64" and target != "arm64" { return "nunnc-nn: unknown target '" + target + "' (x86-64 or arm64)" }
+    if not has(["x86-64", "arm64", "riscv64"], target) {
+        return "nunnc-nn: unknown target '" + target + "' (x86-64, arm64 or riscv64)"
+    }
     if len(a) < 2 or not has(["check", "ir", "asm"], a[0]) { return USAGE }
     let path = a[1]
     if not exists(path) { return "Error: cannot read " + path }
@@ -52,7 +56,13 @@ fn main(words: list) -> text {
     if optimise { lw.optimise_module() }
     if a[0] == "ir" { return lw.show_module() }
     var asm = ""
-    if target == "arm64" { asm = ag.generate(src, root) } else { asm = xg.generate(src, root) }
+    if target == "arm64" {
+        asm = ag.generate(src, root)
+    } else if target == "riscv64" {
+        asm = rg.generate(src, root)
+    } else {
+        asm = xg.generate(src, root)
+    }
     if len(a) > 2 {
         write(a[2], asm)
         return ""

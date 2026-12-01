@@ -19,7 +19,7 @@ quantum machines.
 | `aios/image/` | The bootable AIOS image's `/init` (`sh tools/make_image.sh` builds the image) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
-| `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering, optimiser and x86-64 and ARM64 code generation (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `opt.nn`, `x86.nn`, `arm64.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
+| `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering, optimiser and x86-64, ARM64 and RISC-V code generation (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `opt.nn`, `x86.nn`, `arm64.nn`, `riscv64.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
 | `tools/` | `bootstrap.sh`: the self-hosting check (the Nunn compiler builds itself twice; both programs must be identical); `make_image.sh` and `mkinitramfs.py`: the bootable AIOS image |
 | `tests/` | Test suite: example programs and expected output |
 
@@ -61,6 +61,7 @@ python3 tests/compare_selfhost_ir.py --native    # the Nunn IR lowering written 
 python3 tests/compare_selfhost_asm.py --native   # the Nunn x86-64 code generator written in Nunn = `NUNN_NO_OPT=1 nunnc asm`
 python3 tests/compare_selfhost_ir.py --native --opt   # ... and the optimiser written in Nunn = `nunnc ir` (also compare_selfhost_asm.py --opt)
 python3 tests/compare_selfhost_asm.py --native --target arm64   # the ARM64 code generator written in Nunn = `nunnc asm --target arm64`
+python3 tests/compare_selfhost_asm.py --native --target riscv64 # the RISC-V code generator written in Nunn = `nunnc asm --target riscv64`
 sh tools/bootstrap.sh                            # self-hosting: the Nunn compiler compiles itself to an identical program
 python3 interpreter/nunn.py aios/ai/rag_test.nn  # the tiny model answers questions from notes it finds by meaning
 python3 tests/compare_llm.py --native            # the transformer in Nunn = a numpy transformer, in every way of running

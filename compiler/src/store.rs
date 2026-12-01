@@ -559,6 +559,7 @@ fn map_set(m: &mut Vec<(Value, Value)>, k: Value, v: Value) {
 
 impl Store {
     pub fn new(dim: &Value) -> SRes<Store> {
+        crate::runtime::STORES_MADE.store(true, std::sync::atomic::Ordering::Relaxed);
         let dim = match dim {
             Value::Int(d) if (1..=8192).contains(d) => *d as usize,
             _ => return serr("a store's dim must be a whole number from 1 to 8192"),
@@ -595,7 +596,7 @@ impl Store {
     pub fn add(&mut self, value: &Value, meta: &Value, vector: &Value) -> SRes<usize> {
         let meta = match meta {
             Value::None => vec![],
-            Value::Map(m) => m.borrow().clone(),
+            Value::Map(m) => m.borrow().to_vec(),
             _ => return serr("the details for an item must be a map, e.g. {\"source\": \"notes.txt\"}"),
         };
         let x = embed(if matches!(vector, Value::None) { value } else { vector }, self.dim)?;
@@ -641,7 +642,7 @@ impl Store {
         };
         let wher: Option<Vec<(Value, Value)>> = match wher {
             Value::None => None,
-            Value::Map(m) => Some(m.borrow().clone()),
+            Value::Map(m) => Some(m.borrow().to_vec()),
             _ => return serr("where: must be a map, e.g. where: {\"type\": \"image\"}"),
         };
         if self.values.is_empty() {
@@ -825,7 +826,7 @@ pub fn from_folder(root: &std::path::Path, folder: &Value, words: &Value, piece:
             };
             match &v {
                 Value::Audio(_) => match media::chunks(&v, &piece)? {
-                    Value::List(l) => l.borrow().clone(),
+                    Value::List(l) => l.borrow().to_vec(),
                     _ => vec![],
                 },
                 _ => vec![v],
