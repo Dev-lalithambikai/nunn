@@ -2,8 +2,9 @@
 import service
 let folder = "out/ai"
 service.prepare(folder)
-// start from empty folders
+// start from empty folders (the marker file makes sure the cleaning runs)
 for sub in ["/ask/", "/answers/"] {
+    write(folder + sub + "start.txt", "")
     for f in files(folder + sub) { delete(folder + sub + f) }
 }
 print(service.use_model("tiny.safetensors"))

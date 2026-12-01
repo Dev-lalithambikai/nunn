@@ -1,3 +1,3 @@
-Error on line 4: delete(): file not found: out/del/gone.txt
-    4 | delete("out/del/gone.txt")
+Error on line 5: delete(): file not found: out/del/gone.txt
+    5 | delete("out/del/gone.txt")
   Hint: paths start from the program's folder
