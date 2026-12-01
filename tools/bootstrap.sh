@@ -59,6 +59,11 @@ echo "ok: stage2.s = stage3.s = nunnc's assembly, and stage2 = stage3 ($(sha256s
 "$WORK/stage3" asm "$SRC" "$WORK/noopt.s" --no-opt
 cmp "$WORK/noopt.s" "$WORK/rust-noopt.s" || { echo "FAIL: with --no-opt, the assembly differs from NUNN_NO_OPT=1 nunnc"; exit 1; }
 echo "ok: with the optimiser off too, the assembly is nunnc's"
+# and for ARM64: the self-built compiler writes the Rust compiler's ARM64 assembly of itself
+"$WORK/stage3" asm "$SRC" "$WORK/arm64.s" --target arm64
+"$NUNNC" asm "$SRC" --target arm64 > "$WORK/rust-arm64.s"
+cmp "$WORK/arm64.s" "$WORK/rust-arm64.s" || { echo "FAIL: the ARM64 assembly differs from nunnc --target arm64"; exit 1; }
+echo "ok: the self-built compiler's ARM64 assembly of itself is nunnc's ($(wc -l < "$WORK/arm64.s") lines)"
 
 # the self-built compiler still compiles other programs correctly
 for p in examples/hello.nn examples/physics.nn; do

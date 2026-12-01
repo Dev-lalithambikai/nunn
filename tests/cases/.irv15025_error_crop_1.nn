@@ -1,2 +1,0 @@
-let i = image(zeros(4, 4))
-print(crop(i, [1], 2, 4, 4))

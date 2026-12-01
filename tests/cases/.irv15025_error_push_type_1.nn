@@ -1,2 +1,0 @@
-var xs: list<f64> = [1.0]
-pus(xs, "two")

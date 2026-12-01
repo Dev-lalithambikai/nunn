@@ -1,7 +1,0 @@
-task listen() -> int
-    memory <= 16 KB
-{
-    let a = tone(440 Hz, 1 s)
-    return a.frames
-}
-prin(listen())

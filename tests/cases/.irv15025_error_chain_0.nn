@@ -1,1 +1,0 @@
-print(true < 2 < 3)

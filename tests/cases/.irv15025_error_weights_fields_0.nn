@@ -1,2 +1,0 @@
-print("readin")
-let m = read("data/bad_fields.safetensors")

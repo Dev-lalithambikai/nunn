@@ -1,8 +1,0 @@
-task index_all() -> int
-    memor <= 2 KB
-{
-    var s = store()
-    for i in 1..20 { add(s, "note number " + i) }
-    return s.count
-}
-print(index_all())

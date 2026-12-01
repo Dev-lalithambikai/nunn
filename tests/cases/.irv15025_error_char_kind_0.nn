@@ -1,2 +1,0 @@
-let word = "ab"
-print(char_kin(word))

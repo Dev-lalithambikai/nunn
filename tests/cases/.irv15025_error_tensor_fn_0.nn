@@ -1,3 +1,0 @@
-let t = tensor([1.0, none])
-print(t * 2)
-print(t / len)

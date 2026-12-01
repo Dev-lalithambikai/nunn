@@ -1,2 +1,0 @@
-let A = tensor([[1, 2, 3], [4, true, 6]])
-print(A · A)

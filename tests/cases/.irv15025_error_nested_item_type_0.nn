@@ -1,2 +1,0 @@
-var grid: list<list<int>> = [[1, 2]]
-grid[0]["x"] = 2.5
