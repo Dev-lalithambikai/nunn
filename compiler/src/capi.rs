@@ -15,6 +15,7 @@ pub type V = *mut Value;
 extern "C" {
     fn gn_fail(line: i64, msg: *const c_char, hint: *const c_char) -> !;
     fn gn_print_text(s: *const c_char);
+    fn gn_print_bytes(s: *const c_char, n: i64);
 }
 
 fn new(v: Value) -> V {
@@ -47,8 +48,8 @@ fn ok<T>(r: Result<T, NunnError>) -> T {
 
 fn emit(out: &str) {
     if !out.is_empty() {
-        let s = CString::new(out.replace('\0', " ")).unwrap();
-        unsafe { gn_print_text(s.as_ptr()) }
+        // as bytes with their length, so text holding a NUL character prints whole
+        unsafe { gn_print_bytes(out.as_ptr() as *const c_char, out.len() as i64) }
     }
 }
 

@@ -53,7 +53,12 @@ fn answer(request: text) -> text {
     if len(NOTES) == 0 { return trim(complete("Question: " + request + "\nAnswer:")) }
     let hits = search(NOTES[0], request, top: 1)
     if len(hits) == 0 { return trim(complete("Question: " + request + "\nAnswer:")) }
-    return trim(complete(rag.prompt_for(hits[0]["value"], request)))
+    let note = hits[0]["value"]
+    if KIND == "llama" and llama.chat_model() {
+        // an instruction-tuned model: ask in its chat form, with the note as background
+        return trim(llama.complete_turn(llama.chatml("Answer briefly, using this note: " + note, request), 200))
+    }
+    return trim(complete(rag.prompt_for(note, request)))
 }
 
 // Answers every request waiting in folder/ask; gives how many there were.

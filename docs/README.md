@@ -445,6 +445,20 @@ Key decisions so far:
     record field declared as a plain `list` (tests/cases/push_field_list.nn); fixed in
     compiler/src/capi.rs to match the IR machine.
 
+51. Chat models and sampling (1 Dec 2026): llama.nn's tokenizer now turns added tokens
+    written in the text (<|im_start|>, <|im_end|>, <|endoftext|>) into their own ids, as
+    Hugging Face tokenizers do; `chatml(system, user)` writes the ChatML prompt that SmolLM,
+    Qwen and others are tuned on, and `complete_turn` stops at the model's end-of-turn
+    token. The AI service asks an instruction-tuned model in that form, with the note as
+    background. `sampling(temperature, top_k, seed)` draws from the top_k likeliest tokens
+    instead of taking the likeliest, with the seeded generator, so the same seed gives the
+    same text in every way of running Nunn. Decision: a fixed ChatML template rather than
+    running the Jinja templates that models ship with, since Nunn has no Jinja; models
+    with other templates get their prompt written by the caller.
+    Found on the way: native programs printed a NUL character (code 0) as a space; they
+    now write text with its length (gn_print_bytes), like the interpreter
+    (tests/cases/text_nul.nn).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

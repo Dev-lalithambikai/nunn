@@ -20,7 +20,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 CORPUS = (ROOT / "aios" / "ai" / "notes.txt").read_text(encoding="utf-8").replace("|", " ")
 PROMPTS = ["The Sun is a star.", "Water boils at 100 degrees", "  two  spaces\nand lines\n\n",
-           "Nunn's compiler, nunnc; it's fast!", "தமிழ் is old", "x²+y = 3.14 ✓ don't"]
+           "Nunn's compiler, nunnc; it's fast!", "தமிழ் is old", "x²+y = 3.14 ✓ don't",
+           "<|im_start|>user\nWhen does water boil?<|im_end|>\n<|im_start|>assistant\n", "a<|endoftext|>b<|im_end|>"]
+SPECIAL = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
 N = 12
 
 # ------------------------------------------------------------------ reference tokenizer
@@ -64,11 +66,16 @@ def bpe(word, ranks):
     return parts
 
 def encode(text, vocab, ranks):
+    """Added tokens written in the text are their own ids; BPE for the rest."""
     bc = byte_chars()
     ids = []
-    for piece in pattern(text).findall(text):
-        word = "".join(bc[b] for b in piece.encode("utf-8"))
-        ids += [vocab[p] for p in bpe(word, ranks)]
+    for k, part in enumerate(re.split("(" + "|".join(re.escape(t) for t in SPECIAL) + ")", text)):
+        if k % 2 == 1:
+            ids.append(vocab[part])
+            continue
+        for piece in pattern(part).findall(part):
+            word = "".join(bc[b] for b in piece.encode("utf-8"))
+            ids += [vocab[p] for p in bpe(word, ranks)]
     return ids
 
 def train_bpe(text, merges):
@@ -212,7 +219,9 @@ def main():
         vocab.setdefault(a + b, len(vocab))
     eos = len(vocab)
     ranks = {m: i for i, m in enumerate(merges)}
-    tokenizer = {"version": "1.0", "added_tokens": [{"id": eos, "content": "<|endoftext|>", "special": True}],
+    for t in SPECIAL:
+        vocab[t] = len(vocab)
+    tokenizer = {"version": "1.0", "added_tokens": [{"id": vocab[t], "content": t, "special": True} for t in SPECIAL],
                  "pre_tokenizer": {"type": "ByteLevel"},
                  "model": {"type": "BPE", "vocab": vocab, "merges": [f"{a} {b}" for a, b in merges]}}
     bad = 0
@@ -222,7 +231,7 @@ def main():
         for name, tied in (("tied", True), ("head", False)):
             folder = tmp / name
             folder.mkdir()
-            cfg, w = make_model(rng, eos + 1, tied, eos)
+            cfg, w = make_model(rng, len(vocab), tied, eos)
             models[name] = (cfg, save_model(folder, cfg, w, 1 if tied else 2))
             tk = dict(tokenizer)
             if not tied:   # the newer merges format: pairs
@@ -243,6 +252,12 @@ def main():
             lines.append(f'llama.use("{tmp / name}")')
             for p in PROMPTS:
                 lines.append(f"print(llama.complete_line({json.dumps(p, ensure_ascii=False)}, {N}))")
+            # sampling: only checked between the ways of running Nunn (same seed, same text)
+            lines.append("llama.sampling(0.9, 8, 11)")
+            for p in PROMPTS[:2]:
+                lines.append(f"print(llama.complete_line({json.dumps(p, ensure_ascii=False)}, {N}))")
+            lines.append("llama.sampling(0.0, 40, 1)")
+            lines.append(f"print(llama.complete_turn({json.dumps(PROMPTS[6])}, {N}))")
         prog = tmp / "llama_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -255,10 +270,13 @@ def main():
         outs = {k: r.stdout + r.stderr for k, r in outs.items()}
         for k, o in outs.items():
             if o != outs["interpreter"]:
-                print(f"DIFFER: {k} prints something else than the interpreter")
+                first = next(i for i, (x, y) in enumerate(zip(o.splitlines() + [""], outs["interpreter"].splitlines() + [""]))
+                             if x != y)
+                print(f"DIFFER: {k} prints something else than the interpreter, from line {first + 1}:\n"
+                      f"  {k}: {o.splitlines()[first:first + 2]}\n  interpreter: {outs['interpreter'].splitlines()[first:first + 2]}")
                 bad += 1
         got = outs["interpreter"].splitlines()
-        if len(got) != 5 * len(PROMPTS) * len(models):
+        if len(got) != (5 * len(PROMPTS) + 3) * len(models):
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at = 0
@@ -291,6 +309,22 @@ def main():
                 bad += not ok
                 print(f"{'ok  ' if ok else 'DIFF'} {name} complete_line {p!r}: {got[at]!r}" + ("" if ok else f" numpy: {want!r}"))
                 at += 1
+            print(f"     {name} sampled: {got[at]!r} {got[at + 1]!r}")
+            at += 2
+            # complete_turn: greedy up to the first added token
+            ids, cont = encode(PROMPTS[6], vocab, ranks), []
+            special_ids = {vocab[t] for t in SPECIAL}
+            for _ in range(N):
+                nxt = int(np.argmax(forward(cfg, w, ids + cont)))
+                if nxt in special_ids:
+                    break
+                cont.append(nxt)
+            inv = {i: t for t, i in vocab.items()}
+            want = bytes(bc.index(c) for i in cont for c in inv[i]).decode("utf-8", errors="replace")
+            ok = got[at] == want
+            bad += not ok
+            print(f"{'ok  ' if ok else 'DIFF'} {name} complete_turn: {got[at]!r}" + ("" if ok else f" numpy: {want!r}"))
+            at += 1
     print(f"{len(PROMPTS) * 2} prompts on 2 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
 

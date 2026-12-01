@@ -178,7 +178,7 @@ fn run_on(ids: list, n: int, stop: map) -> list {
         if t < len(ids) {
             id = ids[t]
         } else {
-            id = argmax(logits)
+            id = choose(logits)
             push(out, id)
             if id == M[0].eos or has(stop, id) { break }
         }
@@ -197,6 +197,63 @@ fn generate(m: Llama, tok: Tokenizer, prompt: text, n: int) -> text {
         if id != m.eos { push(ids, id) }     // the end-of-text token is not text
     }
     return prompt + decode(tok, ids)
+}
+
+// ------------------------------------------------------------------ choosing the next token
+
+// temperature 0 (the default) takes the likeliest token; above 0, a token is drawn from
+// the top_k likeliest, with probabilities softmax(logits / temperature).
+var TEMPERATURE = 0.0
+var TOP_K = 40
+var RNG = 1
+
+// Sampling instead of the likeliest token: the same seed gives the same text.
+fn sampling(temperature: f64, top_k: int, seed: int) {
+    TEMPERATURE = temperature
+    TOP_K = top_k
+    RNG = seed % 2147483646 + 1
+}
+
+fn uniform() -> f64 {
+    RNG = RNG * 48271 % 2147483647
+    return RNG / 2147483647.0
+}
+
+fn choose(logits: Tensor) -> int {
+    if TEMPERATURE <= 0.0 { return argmax(logits) }
+    // the top_k largest scores, largest first (the lower id first on a tie)
+    var vals = []
+    for x in logits { push(vals, x) }
+    var picked = {}
+    var best = []
+    var k = 0
+    while k < min(TOP_K, len(vals)) {
+        var b = -1
+        var i = 0
+        while i < len(vals) {
+            if not has(picked, i) and (b < 0 or vals[i] > vals[b]) { b = i }
+            i = i + 1
+        }
+        picked[b] = true
+        push(best, b)
+        k = k + 1
+    }
+    var weights = []
+    var total = 0.0
+    for i in best {
+        let w = exp((vals[i] - vals[best[0]]) / TEMPERATURE)
+        push(weights, w)
+        total = total + w
+    }
+    let u = uniform() * total
+    var acc = 0.0
+    var j = 0
+    while j < len(best) {
+        acc = acc + weights[j]
+        if u < acc { return best[j] }
+        j = j + 1
+    }
+    return best[len(best) - 1]
 }
 
 // Makes the model and tokenizer in `folder` the ones in use (for complete_line).
@@ -224,6 +281,23 @@ fn complete_line(prompt: text, n: int) -> text {
     return out
 }
 
+// What the model in use writes after `prompt` until it writes an added token (such as
+// <|im_end|> or <|endoftext|>), up to n tokens; the added token left out.
+fn complete_turn(prompt: text, n: int) -> text {
+    var stop = {}
+    for sp in T[0].special { stop[T[0].vocab[sp]] = true }
+    var ids = []
+    for id in run_on(encode(T[0], prompt), n, stop) {
+        if not has(stop, id) and id != M[0].eos { push(ids, id) }
+    }
+    return decode(T[0], ids)
+}
+
+// True when the tokenizer in use knows ChatML's <|im_start|> (an instruction-tuned model).
+fn chat_model() -> bool {
+    return has(T[0].special, "<|im_start|>")
+}
+
 // ------------------------------------------------------------------ the tokenizer
 
 record Tokenizer {
@@ -232,6 +306,7 @@ record Tokenizer {
     ranks: map          // "a b" -> merge rank (lower merges first)
     byte_char: list     // byte -> the character GPT-2's scheme shows it as
     char_byte: map      // and back
+    special: list       // the added tokens (<|endoftext|>, <|im_start|>...), longest first
 }
 
 // GPT-2's map from bytes to printable characters: printable bytes stand for
@@ -258,10 +333,12 @@ fn tokenizer(folder: text) -> Tokenizer {
     var vocab = model["vocab"]
     var tokens = {}
     for k in keys(vocab) { tokens[vocab[k]] = k }
+    var special = []
     if has(spec, "added_tokens") {
         for a in spec["added_tokens"] {
             vocab[a["content"]] = a["id"]
             tokens[a["id"]] = a["content"]
+            push(special, a["content"])
         }
     }
     var ranks = {}
@@ -277,7 +354,7 @@ fn tokenizer(folder: text) -> Tokenizer {
         cb[bc[b]] = b
         b = b + 1
     }
-    return Tokenizer(vocab, tokens, ranks, bc, cb)
+    return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special))
 }
 
 // The UTF-8 bytes of one character.
@@ -397,14 +474,67 @@ fn bpe(tok: Tokenizer, piece: text) -> list {
     return parts
 }
 
+// Token ids of a text. An added token written in the text (such as <|im_start|>)
+// becomes its own id; the text between them goes through the pre-tokenizer and BPE.
 fn encode(tok: Tokenizer, s: text) -> list {
     var ids = []
-    for piece in pieces(s) {
-        for part in bpe(tok, piece) {
-            if has(tok.vocab, part) { push(ids, tok.vocab[part]) }
+    var rest = s
+    while len(rest) > 0 {
+        // the added token that starts first (the longest one where two start together)
+        var at = -1
+        var which = ""
+        for sp in tok.special {
+            let k = find(rest, sp)
+            if k >= 0 and (at < 0 or k < at) {
+                at = k
+                which = sp
+            }
+        }
+        var plain = rest
+        if at >= 0 { plain = substring(rest, 0, at) }
+        for piece in pieces(plain) {
+            for part in bpe(tok, piece) {
+                if has(tok.vocab, part) { push(ids, tok.vocab[part]) }
+            }
+        }
+        if at < 0 {
+            rest = ""
+        } else {
+            push(ids, tok.vocab[which])
+            rest = substring(rest, at + len(which), len(rest))
         }
     }
     return ids
+}
+
+fn longest_first(xs: list) -> list {
+    var out = []
+    var left = xs
+    while len(left) > 0 {
+        var best = 0
+        var i = 1
+        while i < len(left) {
+            if len(left[i]) > len(left[best]) { best = i }
+            i = i + 1
+        }
+        push(out, left[best])
+        var next = []
+        i = 0
+        while i < len(left) {
+            if i != best { push(next, left[i]) }
+            i = i + 1
+        }
+        left = next
+    }
+    return out
+}
+
+// A chat in the ChatML form (SmolLM, Qwen and others use it): the model writes the
+// assistant's turn after this prompt and ends it with <|im_end|>.
+fn chatml(system: text, user: text) -> text {
+    var out = ""
+    if system != "" { out = "<|im_start|>system\n" + system + "<|im_end|>\n" }
+    return out + "<|im_start|>user\n" + user + "<|im_end|>\n<|im_start|>assistant\n"
 }
 
 fn decode(tok: Tokenizer, ids: list) -> text {

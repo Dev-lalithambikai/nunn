@@ -27,6 +27,7 @@ long long gn_depth;                    /* how deep the calls are */
 void gn_print_i64(long long v) { printf("%lld", v); }
 void gn_print_bool(long long b) { fputs(b ? "true" : "false", stdout); }
 void gn_print_text(const char *s) { fputs(s, stdout); }
+void gn_print_bytes(const char *s, long long n) { fwrite(s, 1, (size_t)n, stdout); }
 void gn_print_none(void) { fputs("none", stdout); }
 void gn_print_space(void) { putchar(' '); }
 void gn_print_end(void) { putchar('\n'); }
