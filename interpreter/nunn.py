@@ -885,7 +885,7 @@ MEDIA_BUILTINS = {
     "char_kind": _text(lambda t: _char_kind(t)),
     "code": _text(_code), "char": _char,
     "args": lambda: list(PROGRAM_ARGS),
-    "files": _media("files"), "delete": _media("delete"), "sleep": _sleep, "from_json": _from_json,
+    "files": _media("files"), "folders": _media("folders"), "delete": _media("delete"), "sleep": _sleep, "from_json": _from_json,
     "bits": _bits, "from_bits": _from_bits,
 }
 BUILTINS.update(MEDIA_BUILTINS)

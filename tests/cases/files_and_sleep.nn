@@ -7,7 +7,7 @@ for f in files("out/inbox") { delete("out/inbox/" + f) }
 write("out/inbox/b.txt", "second")
 write("out/inbox/a.txt", "first")
 write("out/inbox/sub/c.txt", "inside a folder, not listed")
-print(files("out/inbox"))
+print(files("out/inbox"), folders("out/inbox"))
 for name in files("out/inbox") {
     print(name, read("out/inbox/" + name))
     delete("out/inbox/" + name)

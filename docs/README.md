@@ -500,6 +500,31 @@ Key decisions so far:
     `nunnc asm --target riscv64`, line for line; selfhost/nunnc.nn takes `--target riscv64`
     and tools/bootstrap.sh checks the self-built compiler's RISC-V assembly of itself. The
     compiler written in Nunn now builds for all three 64-bit targets.
+55. The AI service picks its model (1 Dec 2026): aios/ai/models.nn works out from a model's
+    config.json how many weights it has (embeddings, attention with grouped key/value
+    heads, the SwiGLU MLP, norms: exactly the count in the weight files, checked by
+    tests/compare_llama.py) and the memory it needs loaded (4 bytes a weight as llama.nn
+    keeps them, the cache for 2048 tokens, 10% more). `aios-ai` given a folder of model
+    folders runs the largest one that fits in this machine's memory budget by the
+    planner's rule for the power mode (`--mode`, else /etc/aios/power-mode, else
+    balanced): 40%, 25% or 12% of memory left free plus 0.5 GB; of two the same size it
+    takes the instruction-tuned one (its name says Instruct or chat). New built-in
+    `folders(folder)`: the folders in a folder, in order, as files() gives the files (the
+    interpreter, both checkers, the runtime, native code). Decision: the service chooses
+    among the models actually installed rather than the planner's fixed list of GGUF
+    models, because it runs them itself (llama.nn) and the planner's list is for
+    llama.cpp; the planner's memory rule is shared so both leave the same room.
+56. Real models and ARM64 images, checked in CI (1 Dec 2026). The development sandbox
+    cannot download models or run ARM64 machines, so two CI jobs do it on every push
+    (.github/workflows/native.yml): `real-model` downloads SmolLM-135M and
+    SmolLM2-135M-Instruct from Hugging Face; tests/check_real_model.py runs llama.nn
+    natively on the first and compares token ids, next-token scores (relative 1e-3) and
+    greedy continuations with numpy computing transformers' Llama formulas from the same
+    files (a different token is allowed only at a near tie), and `aios-ai` given the
+    folder of both answers two questions with the instruction-tuned one. `image-arm64`
+    builds the AIOS image on an ARM64 runner (tools/make_image.sh now builds for the
+    machine it runs on; tools/unpack_kernel.py turns a gzip or EFI zboot kernel into the
+    plain Image qemu boots) and boots it in qemu-system-aarch64 on the virt board.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

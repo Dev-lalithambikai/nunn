@@ -1,10 +1,13 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
-//     aios-ai [folder] [model] [notes.txt] [--once]
+//     aios-ai [folder] [model] [notes.txt] [--once] [--mode eco|balanced|max]
 //
-// The model is a .safetensors file of the tiny model (llm.nn) or the folder of a
-// Llama-family model (llama.nn). Defaults: /run/aios/ai, and the tiny model and notes
-// next to this program's source.
+// The model is a .safetensors file of the tiny model (llm.nn), the folder of a
+// Llama-family model (llama.nn), or a folder of such model folders: then the service
+// runs the largest one that fits in this machine's memory (models.nn), leaving room
+// for the system and apps by the power mode (--mode, else /etc/aios/power-mode, else
+// balanced). Defaults: /run/aios/ai, and the tiny model and notes next to this
+// program's source.
 // --once answers what is waiting and stops; otherwise it checks for requests every
 // 50 ms until it is stopped.
 //
@@ -12,18 +15,49 @@
 //     ./aios-ai /tmp/ai &
 //     echo "When does water boil?" > /tmp/ai/ask/q1.txt; sleep 1; cat /tmp/ai/answers/q1.txt
 import service
+import models
 
 var folder = "/run/aios/ai"
 var model = "tiny.safetensors"
 var notes_file = "notes.txt"
 var once = false
+var mode = "balanced"
+if exists("/etc/aios/power-mode") { mode = trim(read("/etc/aios/power-mode")) }
 var plain = []
-for a in args() {
-    if a == "--once" { once = true } else { push(plain, a) }
+let given = args()
+var i = 0
+while i < len(given) {
+    if given[i] == "--once" {
+        once = true
+    } else if given[i] == "--mode" and i + 1 < len(given) {
+        mode = given[i + 1]
+        i = i + 1
+    } else {
+        push(plain, given[i])
+    }
+    i = i + 1
+}
+if not has(["eco", "balanced", "max"], mode) {
+    print("unknown power mode '" + mode + "' (use eco, balanced or max): using balanced")
+    mode = "balanced"
 }
 if len(plain) > 0 { folder = plain[0] }
 if len(plain) > 1 { model = plain[1] }
 if len(plain) > 2 { notes_file = plain[2] }
+
+// a folder of models: the largest that fits
+let is_file = find(model, ".safetensors") >= 0 and find(model, ".safetensors") == len(model) - 12
+if exists(model) and not is_file and not exists(model + "/config.json") and len(models.installed(model)) > 0 {
+    let budget = models.budget(mode)
+    let pick = models.choose(model, budget)
+    if len(pick) == 0 {
+        print("no installed model fits in", models.gb(budget), "(" + mode + " mode): using the tiny model")
+        model = "tiny.safetensors"
+    } else {
+        print("chose", pick["name"], "(" + models.gb(pick["bytes"]) + ") for", models.gb(budget), "of memory (" + mode + " mode)")
+        model = pick["path"]
+    }
+}
 
 service.prepare(folder)
 let loaded = service.use_model(model)
@@ -36,4 +70,3 @@ while true {
     sleep(50 ms)
 }
 print("answered", answered, "requests")
-

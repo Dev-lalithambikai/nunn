@@ -1,0 +1,32 @@
+// The AI service picks the largest installed model that fits in this machine's memory.
+import models
+let root = "out/models"
+// start with no models: folders without config.json are not models (the marker file
+// makes sure the cleaning runs)
+write(root + "/start/config.json", "")
+for name in folders(root) {
+    if exists(root + "/" + name + "/config.json") { delete(root + "/" + name + "/config.json") }
+}
+// three made-up models (only config.json: size() needs nothing else) and a folder
+// that is not a model
+write(root + "/small/config.json", "{\"hidden_size\": 64, \"num_hidden_layers\": 2, \"num_attention_heads\": 4, \"intermediate_size\": 256, \"vocab_size\": 1000, \"tie_word_embeddings\": true, \"torch_dtype\": \"bfloat16\"}")
+write(root + "/smollm/config.json", "{\"hidden_size\": 576, \"num_hidden_layers\": 30, \"num_attention_heads\": 9, \"num_key_value_heads\": 3, \"intermediate_size\": 1536, \"vocab_size\": 49152, \"tie_word_embeddings\": true, \"torch_dtype\": \"bfloat16\"}")
+write(root + "/qwen/config.json", "{\"hidden_size\": 896, \"num_hidden_layers\": 24, \"num_attention_heads\": 14, \"num_key_value_heads\": 2, \"intermediate_size\": 4864, \"vocab_size\": 151936, \"tie_word_embeddings\": true, \"torch_dtype\": \"bfloat16\", \"max_position_embeddings\": 32768}")
+write(root + "/notes/readme.txt", "not a model")
+// the same model tuned to follow instructions: of two the same size, it is chosen
+write(root + "/smollm-Instruct/config.json", read(root + "/smollm/config.json"))
+for m in models.installed(root) {
+    print(m["name"], m["weights"], "weights,", models.gb(m["bytes"]), "loaded,", m["layers"], "layers")
+}
+for b in [0.0, 0.01, 0.7, 4.0] {
+    let pick = models.choose(root, b * models.GiB)
+    if len(pick) == 0 {
+        print("budget", b, "GB: nothing fits")
+    } else {
+        print("budget", b, "GB:", pick["name"])
+    }
+}
+let GiB = models.GiB
+print(models.gb(models.budget_for(16 * GiB, 12 * GiB, "eco")), models.gb(models.budget_for(16 * GiB, 12 * GiB, "balanced")),
+      models.gb(models.budget_for(16 * GiB, 12 * GiB, "max")), models.gb(models.budget_for(2 * GiB, 0.3 * GiB, "max")))
+print(len(models.installed("out/no-such-folder")))

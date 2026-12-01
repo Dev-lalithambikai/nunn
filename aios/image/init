@@ -10,7 +10,7 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
 echo
-echo "=== AIOS: booted (Linux $(uname -r), $(grep -c ^processor /proc/cpuinfo) cores) ==="
+echo "=== AIOS: booted (Linux $(uname -r) on $(uname -m), $(grep -c ^processor /proc/cpuinfo) cores) ==="
 mkdir -p /run/aios/ai/ask /run/aios/ai/answers
 aios-plan > /run/aios/plan.txt
 cat /run/aios/plan.txt

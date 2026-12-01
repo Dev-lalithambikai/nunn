@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""aios/ai/llama.nn on a real published model, against numpy.
+
+    python3 tests/check_real_model.py <model folder> [--run]
+
+The folder is a model as Hugging Face publishes it (config.json, model.safetensors or
+split files with model.safetensors.index.json, tokenizer.json), for example
+SmolLM-135M. For each prompt, a Nunn program built natively with nunnc (and with --run
+also `nunnc run`) prints the token ids, the next-token scores and the greedy
+continuation; numpy computes the same from the same files with transformers' Llama
+formulas (the reference in tests/compare_llama.py). The ids must be equal, the scores
+close (relative 1e-3 of the largest), and each token of the continuation numpy's best,
+or within 1e-3 of it (a near tie, where rounding may decide).
+
+CI downloads SmolLM-135M and runs this (.github/workflows/native.yml, job real-model);
+the sandbox the project is developed in cannot download models.
+"""
+import json, pathlib, struct, subprocess, sys, tempfile
+
+import numpy as np
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import compare_llama as ref  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
+PROMPTS = ["The capital of France is", "Water boils at", "def fibonacci(n):",
+           "Once upon a time, there was a little"]
+N = 10
+TYPES = {"F32": "<f4", "F16": "<f2", "F64": "<f8"}
+
+
+def read_safetensors(path):
+    data = path.read_bytes()
+    n = struct.unpack("<Q", data[:8])[0]
+    header = json.loads(data[8:8 + n])
+    body = memoryview(data)[8 + n:]
+    out = {}
+    for key, info in header.items():
+        if key == "__metadata__":
+            continue
+        a, b = info["data_offsets"]
+        raw = body[a:b]
+        if info["dtype"] == "BF16":
+            x = (np.frombuffer(raw, dtype="<u2").astype("<u4") << 16).view("<f4")
+        else:
+            x = np.frombuffer(raw, dtype=TYPES[info["dtype"]]).astype("<f4")
+        out[key] = x.reshape(info["shape"])
+    return out
+
+
+def load(folder):
+    cfg = json.loads((folder / "config.json").read_text())
+    cfg.setdefault("num_key_value_heads", cfg["num_attention_heads"])
+    cfg.setdefault("rope_theta", 10000.0)
+    cfg.setdefault("rms_norm_eps", 1e-6)
+    index = folder / "model.safetensors.index.json"
+    files = sorted(set(json.loads(index.read_text())["weight_map"].values())) if index.exists() else ["model.safetensors"]
+    w = {}
+    for f in files:
+        w.update(read_safetensors(folder / f))
+    if cfg.get("tie_word_embeddings", False):
+        w.pop("lm_head.weight", None)
+    return cfg, w
+
+
+def tokenizer(folder):
+    spec = json.loads((folder / "tokenizer.json").read_text(encoding="utf-8"))
+    vocab = spec["model"]["vocab"]
+    merges = [tuple(m.split(" ", 1)) if isinstance(m, str) else tuple(m) for m in spec["model"]["merges"]]
+    return vocab, {m: i for i, m in enumerate(merges)}
+
+
+def encode(text, vocab, ranks):
+    """GPT-2's byte-level BPE (no added tokens in these prompts)."""
+    bc = ref.byte_chars()
+    by_rank = {r: m for m, r in ranks.items()}
+    ids = []
+    for piece in ref.pattern(text).findall(text):
+        parts = ["".join(bc[b] for b in piece.encode("utf-8"))]
+        parts = list(parts[0])
+        while len(parts) > 1:
+            found = [(ranks[(a, b)], i) for i, (a, b) in enumerate(zip(parts, parts[1:])) if (a, b) in ranks]
+            if not found:
+                break
+            a, b = by_rank[min(found)[0]]
+            out, i = [], 0
+            while i < len(parts):
+                if i < len(parts) - 1 and parts[i] == a and parts[i + 1] == b:
+                    out.append(a + b)
+                    i += 2
+                else:
+                    out.append(parts[i])
+                    i += 1
+            parts = out
+        ids += [vocab[p] for p in parts]
+    return ids
+
+
+def decode(ids, vocab):
+    bc = ref.byte_chars()
+    inv = {i: t for t, i in vocab.items()}
+    return bytes(bc.index(c) for i in ids if i in inv for c in inv[i] if c in bc).decode("utf-8", errors="replace")
+
+
+def forward(cfg, w, ids):
+    cfg = dict(cfg)
+    cfg.setdefault("head_dim", cfg["hidden_size"] // cfg["num_attention_heads"])
+    return ref.forward(cfg, w, ids)
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    folder = pathlib.Path(sys.argv[1]).resolve()
+    cfg, w = load(folder)
+    vocab, ranks = tokenizer(folder)
+    eos = cfg.get("eos_token_id", -1)
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        (tmp / "llama.nn").write_text((ROOT / "aios" / "ai" / "llama.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        lines = ["import llama", f'let m = llama.load("{folder}")', f'let t = llama.tokenizer("{folder}")']
+        for k, p in enumerate(PROMPTS):
+            lines += [f"let ids{k} = llama.encode(t, {json.dumps(p)})", f"print(ids{k})", f"var out{k} = []",
+                      f"for x in llama.next_scores(m, ids{k}) {{ push(out{k}, text(x)) }}",
+                      f'print(join(out{k}, " "))', f"print(llama.run(m, ids{k}, {N}))"]
+        prog = tmp / "real.nn"
+        prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        exe = tmp / "real"
+        subprocess.run([str(NUNNC), "build", str(prog), "-o", str(exe)], check=True)
+        runs = {"native": [str(exe)]}
+        if "--run" in sys.argv:
+            runs["nunnc run"] = [str(NUNNC), "run", str(prog)]
+        for how, cmd in runs.items():
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+            got = r.stdout.splitlines()
+            if r.returncode or len(got) != 3 * len(PROMPTS):
+                print(f"DIFF {how}: the Nunn program failed:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
+                bad += 1
+                continue
+            for k, p in enumerate(PROMPTS):
+                ids = encode(p, vocab, ranks)
+                want = forward(cfg, w, ids)
+                scores = np.array([float(x) for x in got[3 * k + 1].split()])
+                err = float(np.abs(scores - want).max() / np.abs(want).max())
+                cont = json.loads(got[3 * k + 2])
+                # the greedy path, allowing another choice only at a near tie (then numpy
+                # follows the path Nunn took)
+                path, ties, wrong = list(ids), 0, 0
+                for nxt in cont:
+                    s = forward(cfg, w, path)
+                    best = int(np.argmax(s))
+                    if nxt != best:
+                        if s[best] - s[nxt] < 1e-3 * abs(s[best]):
+                            ties += 1
+                        else:
+                            wrong += 1
+                            break
+                    path.append(nxt)
+                    if nxt == eos:
+                        break
+                checks = [json.loads(got[3 * k]) == ids, err < 1e-3, wrong == 0]
+                ok = all(checks)
+                bad += not ok
+                print(f"{'ok  ' if ok else 'DIFF'} {how} {p!r}: {len(ids)} tokens, scores within {err:.1e}, "
+                      f"continues {decode(cont, vocab)!r}" + (f" ({ties} near ties)" if ties else "")
+                      + ("" if ok else f"  {checks}"))
+    print(f"{len(PROMPTS)} prompts on {folder.name}: {bad} differ")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

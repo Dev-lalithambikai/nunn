@@ -1035,7 +1035,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
+    "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add",
@@ -1326,17 +1326,18 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             _ => return Err(bad()),
         },
         "exists" => Value::Bool(file_path(name, one()?, line)?.exists()),
-        "files" => {
+        "files" | "folders" => {
             let p = one()?;
             let path = file_path(name, p, line)?;
             if !path.is_dir() {
-                return Err(err(format!("files(): folder not found: {}", show(p)), line)
+                return Err(err(format!("{}(): folder not found: {}", name, show(p)), line)
                     .hint("paths start from the program's folder"));
             }
+            let want_files = name == "files";
             let mut names: Vec<String> = std::fs::read_dir(&path)
-                .map_err(|e| err(format!("files() could not use those values ({})", e), line))?
+                .map_err(|e| err(format!("{}() could not use those values ({})", name, e), line))?
                 .filter_map(|e| e.ok())
-                .filter(|e| e.path().is_file())
+                .filter(|e| if want_files { e.path().is_file() } else { e.path().is_dir() })
                 .map(|e| e.file_name().to_string_lossy().to_string())
                 .collect();
             names.sort();

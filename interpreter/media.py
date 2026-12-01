@@ -326,6 +326,13 @@ def files(p):
         raise MediaError(f"folder not found: {p}", "paths start from the program's folder")
     return sorted(n for n in os.listdir(path) if os.path.isfile(os.path.join(path, n)))
 
+def folders(p):
+    """folders("models"): the names of the folders in a folder, in order (files left out)."""
+    path = _path(p)
+    if not os.path.isdir(path):
+        raise MediaError(f"folder not found: {p}", "paths start from the program's folder")
+    return sorted(n for n in os.listdir(path) if os.path.isdir(os.path.join(path, n)))
+
 def delete(p):
     """delete("inbox/1.txt"): remove a file."""
     path = _path(p)

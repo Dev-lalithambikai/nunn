@@ -1,10 +1,13 @@
 #!/bin/sh
-# tools/make_image.sh - build a bootable AIOS image (x86-64): a Linux kernel and an
-# initramfs holding busybox, the AIOS programs written in Nunn (the planner and the AI
-# service, built as native code by nunnc), the tiny language model and its notes.
+# tools/make_image.sh - build a bootable AIOS image for this machine's architecture
+# (x86-64 or ARM64): a Linux kernel and an initramfs holding busybox, the AIOS programs
+# written in Nunn (the planner and the AI service, built as native code by nunnc), the
+# tiny language model and its notes.
 #
 #   sh tools/make_image.sh [kernel] [out folder]     (default kernel: /boot/vmlinuz-$(uname -r))
-#   qemu-system-x86_64 -kernel out/vmlinuz -initrd out/aios.cpio.gz -append console=ttyS0 -nographic -m 512
+#   x86-64: qemu-system-x86_64 -kernel out/vmlinuz -initrd out/aios.cpio.gz -append console=ttyS0 -nographic -m 512
+#   ARM64:  qemu-system-aarch64 -M virt -cpu max -kernel out/vmlinuz -initrd out/aios.cpio.gz \
+#               -append console=ttyAMA0 -nographic -m 1024
 #
 # Add aios.test to -append to boot, answer the test questions and power off (CI does).
 # Needs: cargo, cc, a static busybox (Ubuntu: busybox-static), a kernel image.
@@ -36,7 +39,9 @@ for prog in "$FS/usr/local/bin/"*; do
 done
 echo "aios" > "$FS/etc/hostname"
 python3 "$ROOT/tools/mkinitramfs.py" "$FS" "$OUT/aios.cpio.gz"
-if [ -r "$KERNEL" ]; then
+if [ -r "$KERNEL" ] && [ "$(uname -m)" = aarch64 ]; then
+    python3 "$ROOT/tools/unpack_kernel.py" "$KERNEL" "$OUT/vmlinuz"   # qemu boots a plain Image
+elif [ -r "$KERNEL" ]; then
     cp "$KERNEL" "$OUT/vmlinuz"
 else
     echo "make_image.sh: cannot read the kernel $KERNEL (try sudo, or give a kernel path); the initramfs is ready"

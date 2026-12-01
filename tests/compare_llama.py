@@ -325,6 +325,22 @@ def main():
             bad += not ok
             print(f"{'ok  ' if ok else 'DIFF'} {name} complete_turn: {got[at]!r}" + ("" if ok else f" numpy: {want!r}"))
             at += 1
+        # aios/ai/models.nn: the weights counted from config.json alone, and the choice
+        (tmp / "models.nn").write_text((ROOT / "aios" / "ai" / "models.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        prog = tmp / "models_check.nn"
+        prog.write_text("import models\n"
+                        f'for m in models.installed("{tmp}") {{ print(m["name"], m["weights"]) }}\n'
+                        f'print(models.choose("{tmp}", 1000000000.0)["name"])\n', encoding="utf-8")
+        mruns = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
+                 "nunnc run": [str(NUNNC), "run", str(prog)]}
+        mouts = {k: subprocess.run(c, capture_output=True, text=True, timeout=300) for k, c in mruns.items()}
+        want = "".join(f"{name} {sum(x.size for x in w.values())}\n" for name, (cfg, w) in sorted(models.items()))
+        want += max(models, key=lambda n: sum(x.size for x in models[n][1].values())) + "\n"
+        for k, r in mouts.items():
+            ok = r.stdout + r.stderr == want
+            bad += not ok
+            print(f"{'ok  ' if ok else 'DIFF'} models.nn ({k}): weights from config.json, largest chosen"
+                  + ("" if ok else f"\n  got {r.stdout + r.stderr!r}\n  want {want!r}"))
     print(f"{len(PROMPTS) * 2} prompts on 2 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
 

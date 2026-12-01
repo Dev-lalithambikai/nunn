@@ -19,7 +19,7 @@ NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 sys.path.insert(0, str(ROOT / "tests"))
 from compare_checker import interpret_full, variants  # noqa: E402
 
-from native_target import TARGET, EXEC  # noqa: E402
+from native_target import TARGET, EXEC, SameStart  # noqa: E402
 MACHINE = TARGET or ("ARM64" if platform.machine().lower() in ("aarch64", "arm64") else "x86-64")
 
 def native(path, exe):
@@ -52,7 +52,9 @@ def main():
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:
                         fh.write(text)
+                    start = SameStart(f.parent)
                     got, err = native(probe, exe)
+                    start.again()
                     out, expected_err = interpret_full(text, probe)
                 finally:
                     probe.unlink()

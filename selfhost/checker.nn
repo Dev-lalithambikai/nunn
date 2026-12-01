@@ -23,7 +23,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
     "mean", "keys", "values", "has", "norm", "tensor", "zeros", "ones", "eye", "rand", "seed", "reshape", "quantize",
     "dequantize", "transpose", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
     "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
-    "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "delete", "sleep", "from_json", "bits", "from_bits", "store", "vectors",
+    "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "store", "vectors",
     "search", "embed", "get", "memory_used", "power_mode", "push", "remove", "add"]
 
 // ------------------------------------------------------------ the checker's state
@@ -2467,7 +2467,7 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         if fk == "audio" { return ["audio"] }
         return UNKNOWN
     }
-    if has(["words", "tokens", "lines", "split", "args", "files"], name) { return ["list", ["text"]] }
+    if has(["words", "tokens", "lines", "split", "args", "files", "folders"], name) { return ["list", ["text"]] }
     if name == "store" or name == "vectors" { return ["store"] }
     if name == "search" { return ["list", ["map", ["text"], UNKNOWN]] }
     return UNKNOWN

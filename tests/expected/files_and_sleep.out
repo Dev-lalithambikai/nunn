@@ -1,4 +1,4 @@
-["a.txt", "b.txt"]
+["a.txt", "b.txt"] ["sub"]
 a.txt first
 b.txt second
 [] false

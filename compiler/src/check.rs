@@ -1981,7 +1981,7 @@ impl Checker {
                 Ty::Audio => Ty::Audio,
                 _ => Ty::Unknown,
             },
-            "words" | "tokens" | "lines" | "split" | "args" | "files" => Ty::List(Box::new(Ty::Text)),
+            "words" | "tokens" | "lines" | "split" | "args" | "files" | "folders" => Ty::List(Box::new(Ty::Text)),
             "store" | "vectors" => Ty::Store,
             "search" => Ty::List(Box::new(Ty::Map(Box::new(Ty::Text), Box::new(Ty::Unknown)))),
             _ => Ty::Unknown,

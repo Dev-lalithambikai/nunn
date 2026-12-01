@@ -18,6 +18,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 sys.path.insert(0, str(ROOT / "tests"))
 from compare_checker import interpret_full, variants  # noqa: E402
+from native_target import SameStart  # noqa: E402
 
 def nunnc(cmd, path):
     r = subprocess.run([str(NUNNC), cmd, str(path)], capture_output=True, text=True, timeout=60)
@@ -40,7 +41,9 @@ def main():
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(text)
+                start = SameStart(f.parent)
                 code, out, err = nunnc("run", probe)
+                start.again()
                 checked = nunnc("check", probe)
                 expected = interpret_full(text, probe)
             finally:

@@ -8,6 +8,8 @@
 #   sudo cp aios/ai/tiny.safetensors aios/ai/notes.txt /usr/share/aios/ai/
 #   sudo cp aios/aios-ai.service /etc/systemd/system/
 #   sudo systemctl enable --now aios-ai.service
+# To let it pick the largest model that fits this machine, give a folder of model folders
+# (Hugging Face layout) instead of tiny.safetensors, e.g. /var/lib/aios/models.
 # Ask:
 #   echo "When does water boil?" > /run/aios/ai/ask/q1.txt; sleep 1; cat /run/aios/ai/answers/q1.txt
 [Unit]

@@ -1,0 +1,123 @@
+// aios/ai/models.nn - which installed model the AIOS AI service runs on this machine.
+//
+// Models are installed as folders in the Hugging Face layout (config.json, weights,
+// tokenizer.json), all in one folder, for example /var/lib/aios/models:
+//
+//     models/SmolLM-135M-Instruct/config.json ...
+//     models/Qwen2.5-0.5B-Instruct/config.json ...
+//
+// size(folder) works out from config.json how many weights a model has and how much
+// memory it needs once loaded by llama.nn; choose(models, budget) picks the largest
+// model that fits in a memory budget, and budget(mode) is this machine's, by the
+// planner's rule (aios/planner.nn): leave 40% (eco), 25% (balanced) or 12% (max) of the
+// memory and another 0.5 GB for the system and the other apps.
+
+let GiB = 1073741824.0
+// llama.nn keeps f32, bf16 and f16 weights as 4-byte numbers (decision 49), f64 as 8
+let BYTES = {"float64": 8, "float32": 4, "bfloat16": 4, "float16": 4}
+// the context the memory estimate leaves room for (the key/value cache)
+let CONTEXT = 2048
+
+fn cfg_or(cfg: map, key: text, default) {
+    if has(cfg, key) and type(cfg[key]) != "none" { return cfg[key] }
+    return default
+}
+
+// What config.json says about a model: a map with "weights" (how many), "bytes" (the
+// memory it needs loaded, with the cache for CONTEXT tokens and 10% for the work in
+// between) and "layers". An empty map when the folder holds no config.json.
+fn size(folder: text) -> map {
+    if not exists(folder + "/config.json") { return {} }
+    let cfg = from_json(read(folder + "/config.json"))
+    let dim = cfg["hidden_size"]
+    let layers = cfg["num_hidden_layers"]
+    let heads = cfg["num_attention_heads"]
+    let kv_heads = cfg_or(cfg, "num_key_value_heads", heads)
+    let head_dim = cfg_or(cfg, "head_dim", dim / heads)
+    let inner = cfg["intermediate_size"]
+    let vocab = cfg["vocab_size"]
+    var embeddings = vocab * dim
+    if not cfg_or(cfg, "tie_word_embeddings", false) { embeddings = embeddings * 2 }
+    // per layer: q and o (dim × heads·head_dim), k and v (dim × kv_heads·head_dim),
+    // the SwiGLU MLP (three dim × inner matrices) and two norms
+    let per_layer = 2 * dim * heads * head_dim + 2 * dim * kv_heads * head_dim + 3 * dim * inner + 2 * dim
+    let weights = embeddings + layers * per_layer + dim
+    let width = BYTES[cfg_or(cfg, "torch_dtype", "float32")]
+    let cache = 2 * layers * kv_heads * head_dim * CONTEXT * 4
+    let bytes = (weights * width + cache) * 1.1
+    return {"weights": weights, "bytes": bytes, "layers": layers}
+}
+
+// The installed models (folders with a config.json) in name order, each a map with
+// "name", "path" and what size() says.
+fn installed(models: text) -> list {
+    var out = []
+    if not exists(models) { return out }
+    for name in folders(models) {
+        let s = size(models + "/" + name)
+        if len(s) > 0 {
+            var m = s
+            m["name"] = name
+            m["path"] = models + "/" + name
+            push(out, m)
+        }
+    }
+    return out
+}
+
+// Whether a model is tuned to follow instructions (its name says so), which makes it
+// the better one for a service that answers questions.
+fn instructed(name: text) -> bool {
+    let n = lower(name)
+    return find(n, "instruct") >= 0 or find(n, "chat") >= 0
+}
+
+// The largest installed model (most weights) that fits in `budget` bytes, or an empty
+// map when none does. Of two the same size, an instruction-tuned one, then the first
+// by name.
+fn choose(models: text, budget: f64) -> map {
+    var best = {}
+    for m in installed(models) {
+        if m["bytes"] <= budget {
+            var better = len(best) == 0 or m["weights"] > best["weights"]
+            if len(best) > 0 and m["weights"] == best["weights"] and instructed(m["name"]) and not instructed(best["name"]) {
+                better = true
+            }
+            if better { best = m }
+        }
+    }
+    return best
+}
+
+// A number of kB from a /proc/meminfo line like "MemTotal:  16318412 kB", in bytes.
+fn meminfo_bytes(info: text, key: text) -> f64 {
+    for line in lines(info) {
+        let parts = split(line, ":")
+        if parts[0] == key { return int(words(parts[1])[0]) * 1024.0 }
+    }
+    return -1.0
+}
+
+// The memory the model may use: the planner's rule for `mode` (eco, balanced, max)
+// applied to total and available memory, in bytes.
+fn budget_for(total: f64, avail: f64, mode: text) -> f64 {
+    let reserve = {"eco": 0.40, "balanced": 0.25, "max": 0.12}[mode]
+    return max(0, min(avail, total * (1 - reserve)) - 0.5 * GiB)
+}
+
+// This machine's budget, from /proc/meminfo (Linux); 1.5 GB when it cannot tell.
+fn budget(mode: text) -> f64 {
+    if not exists("/proc/meminfo") { return 1.5 * GiB }
+    let info = read("/proc/meminfo")
+    let total = meminfo_bytes(info, "MemTotal")
+    var avail = meminfo_bytes(info, "MemAvailable")
+    if avail < 0 { avail = total }
+    return budget_for(total, avail, mode)
+}
+
+// 0.3 GB: bytes as gigabytes with one decimal
+fn gb(bytes: f64) -> text {
+    let tenths = round(bytes / GiB * 10)
+    let whole = floor(tenths / 10)
+    return text(whole) + "." + text(tenths - whole * 10) + " GB"
+}

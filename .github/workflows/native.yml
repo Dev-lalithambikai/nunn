@@ -9,6 +9,11 @@
 #    run under qemu-riscv64, compared with the interpreter.
 #  - image: the bootable AIOS image (tools/make_image.sh) booted in qemu: the planner and
 #    the AI service (written in Nunn) must run and answer the test questions.
+#  - image-arm64: the same image built on an ARM64 machine (ARM64 programs, the runner's
+#    ARM64 kernel) and booted in qemu-system-aarch64 (the "virt" board).
+#  - real-model: a real published model (SmolLM-135M, downloaded from Hugging Face) run
+#    by aios/ai/llama.nn natively, against numpy (tests/check_real_model.py), and the AI
+#    service answering with the instruction-tuned SmolLM2-135M-Instruct.
 name: native
 on:
   push:
@@ -104,3 +109,39 @@ jobs:
       - run: sh tools/make_image.sh
       - run: timeout 900 qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
       - run: grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log
+  image-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-arm
+      - run: sudo chmod a+r /boot/vmlinuz-* && ls -l /boot && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - run: sh tools/make_image.sh
+      - run: |
+          if [ -w /dev/kvm ]; then ACCEL="-accel kvm -cpu host"; else ACCEL="-accel tcg -cpu max"; fi
+          timeout 2000 qemu-system-aarch64 -M virt $ACCEL -smp 2 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyAMA0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
+      - run: grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log
+  real-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet numpy
+      - run: cd compiler && cargo build --release
+      - run: |
+          for m in SmolLM-135M SmolLM2-135M-Instruct; do
+            mkdir -p models/$m
+            for f in config.json model.safetensors tokenizer.json; do
+              curl -sSfL --retry 3 -o models/$m/$f https://huggingface.co/HuggingFaceTB/$m/resolve/main/$f
+            done
+          done
+          ls -l models/*
+      - run: python3 tests/check_real_model.py models/SmolLM-135M
+      - run: |
+          compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai
+          mkdir -p ai/ask
+          echo "When does water boil?" > ai/ask/1.txt
+          echo "Who wrote the Thirukkural?" > ai/ask/2.txt
+          ./aios-ai $PWD/ai $PWD/models $PWD/aios/ai/notes.txt --once --mode max | tee service.log
+          for f in 1 2; do echo "answer $f: $(cat ai/answers/$f.txt)"; done
+          grep -q "chose SmolLM2-135M-Instruct" service.log && test -s ai/answers/1.txt && test -s ai/answers/2.txt
