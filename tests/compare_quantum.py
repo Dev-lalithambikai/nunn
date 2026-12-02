@@ -15,8 +15,9 @@ parts of the classical bits) are checked by their counts: numpy works out the ex
 chance of every outcome by following both results of each measurement, and each count
 of 1000 shots must be within five standard deviations of it (outcomes numpy says never
 happen must never appear). Noisy circuits (noisy_counts: an X, Y or Z error with chance p
-on each qubit after each gate) are checked the same way against numpy's density matrix
-with the depolarizing channel after each gate.
+on each qubit after each gate, and with device_counts each measured bit read wrongly
+with chance r) are checked the same way against numpy's density matrix with the
+depolarizing channel after each gate, and the readout flips applied to its outcomes.
 
     python3 tests/compare_quantum.py [seed] [count] [--native]
 """
@@ -271,11 +272,12 @@ def random_noisy(rng):
         lines.append(f"{g}{'(' + ','.join(ps) + ')' if ps else ''} {','.join(f'q[{x}]' for x in qs)};")
         ops.append((g, qs, [param_value(t) for t in ps]))
     lines.append("measure q -> c;")
-    return n, "\n".join(lines) + "\n", ops, rng.choice([0.02, 0.1, 0.3])
+    return n, "\n".join(lines) + "\n", ops, rng.choice([0.02, 0.1, 0.3]), rng.choice([0.0, 0.05, 0.2])
 
-def noisy_chances(n, ops, noise):
+def noisy_chances(n, ops, noise, readout=0.0):
     """The outcome chances from the density matrix, with the depolarizing channel on each
-    qubit a gate acted on, after the gate."""
+    qubit a gate acted on, after the gate; then each measured bit read wrongly with chance
+    `readout`."""
     dim = 2 ** n
     rho = np.zeros((dim, dim), dtype=complex)
     rho[0, 0] = 1
@@ -288,6 +290,8 @@ def noisy_chances(n, ops, noise):
             errs = [unitary(e, [q], []) for e in "xyz"]
             rho = (1 - noise) * rho + noise / 3 * sum(E @ rho @ E.conj().T for E in errs)
     probs = np.real(np.diag(rho))
+    for b in range(n):
+        probs = np.array([(1 - readout) * probs[i] + readout * probs[i ^ (1 << b)] for i in range(dim)])
     return {format(i, f"0{n}b"): float(p) for i, p in enumerate(probs) if p > 1e-12}
 
 def lit(s):
@@ -323,8 +327,11 @@ def main():
                      f"print(q.counts(q.from_qasm(q.to_qasm(d{k})), 200, {k}) == q.counts(d{k}, 200, {k}))"]
         rng3 = random.Random(seed + 2000)
         noisy = [random_noisy(rng3) for _ in range(max(6, count // 10))]
-        for k, (n, src, _, noise) in enumerate(noisy):
-            prog += [f"print(q.noisy_counts(q.from_qasm({lit(src)}), 1000, {k}, {noise}))"]
+        for k, (n, src, _, noise, readout) in enumerate(noisy):
+            if readout == 0.0:
+                prog += [f"print(q.noisy_counts(q.from_qasm({lit(src)}), 1000, {k}, {noise}))"]
+            else:
+                prog += [f"print(q.device_counts(q.from_qasm({lit(src)}), 1000, {k}, {noise}, {readout}))"]
         p = tmp / "quantum_check.nn"
         p.write_text("\n".join(prog) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(p)],
@@ -377,10 +384,10 @@ def main():
             bad += 1
             print(f"DIFF dynamic circuit {k} (error {err!r}, round trip {roundtrip}, same counts after it {same}, "
                   f"counts far from numpy's chances: {far}):\n{src}")
-    for k, (n, src, ops, noise) in enumerate(noisy):
+    for k, (n, src, ops, noise, readout) in enumerate(noisy):
         counts = got[at]
         at += 1
-        want = noisy_chances(n, ops, noise)
+        want = noisy_chances(n, ops, noise, readout)
         have = json.loads(counts) if counts.startswith("{") else {}
         far = []
         for key in set(want) | set(have):
@@ -389,10 +396,10 @@ def main():
                 far.append((key, c, round(1000 * pr, 1)))
         if sum(have.values()) != 1000 or far:
             bad += 1
-            print(f"DIFF noisy circuit {k} (noise {noise}, counts far from numpy's chances: {far}):\n{src}")
+            print(f"DIFF noisy circuit {k} (noise {noise}, readout {readout}, counts far from numpy's chances: {far}):\n{src}")
     print(f"{len(circuits)} random circuits, {len(runs)} ways of running Nunn: amplitudes within {worst:.1e} "
           f"of numpy; {len(dynamic)} dynamic circuits (mid-circuit measurements, resets, if) and "
-          f"{len(noisy)} noisy ones with counts matching numpy's chances; {bad} differ")
+          f"{len(noisy)} noisy ones (gate and readout errors) with counts matching numpy's chances; {bad} differ")
     sys.exit(1 if bad else 0)
 
 if __name__ == "__main__":

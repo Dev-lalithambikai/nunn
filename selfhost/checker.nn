@@ -24,7 +24,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
     "dequantize", "transpose", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
     "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
     "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "store", "vectors",
-    "search", "embed", "get", "memory_used", "power_mode", "push", "remove", "add"]
+    "search", "embed", "get", "listen", "connect", "accept", "waiting", "send", "receive", "close", "memory_used", "power_mode", "push", "remove", "add"]
 
 // ------------------------------------------------------------ the checker's state
 
@@ -2441,7 +2441,10 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         if not is_num(t) { all_num = false }
     }
     let fk = first[0]
-    if name == "print" or name == "seed" or name == "delete" or name == "sleep" { return ["none"] }
+    if name == "print" or name == "seed" or name == "delete" or name == "sleep" or name == "send" or name == "close" { return ["none"] }
+    if name == "listen" or name == "connect" or name == "accept" { return ["int"] }
+    if name == "receive" { return ["text"] }
+    if name == "waiting" { return ["bool"] }
     if name == "len" or name == "find" or name == "code" { return ["int"] }
     if has(["text", "type", "unit", "join", "lower", "upper", "replace", "power_mode", "char_kind", "char"], name) { return ["text"] }
     if name == "has" or name == "exists" { return ["bool"] }

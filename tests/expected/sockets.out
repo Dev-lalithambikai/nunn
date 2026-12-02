@@ -1,0 +1,16 @@
+server 1 waiting: false
+waiting: true
+connections 2 3 4 5 waiting: false
+hello from a
+நுண் from b
+[]
+second line
+answer: HELLO
+[] (a closed)
+690 line 99
+32768
+again 6 7 true
+line waiting: false
+true one true two false
+after close: true []
+false

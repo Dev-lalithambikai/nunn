@@ -166,6 +166,13 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     `sleep(time)` waits (`sleep(50 ms)`; a bare number is a mistake), and
     `from_json(text)` reads JSON into maps, lists, numbers, text, bool and none.
     `bits(x)` gives a decimal's 64 bits as a whole number and `from_bits(n)` the decimal back.
+    Local (Unix) sockets let programs on one machine talk: `listen(path)` gives a
+    server, `connect(path)` and `accept(server)` give a connection (each a whole
+    number counting up from 1), `send(c, line)` writes one line (it may not hold a
+    newline), `receive(c)` reads one (`""` once the other side has closed),
+    `waiting(server)` says whether a connection is waiting to be accepted (and
+    `waiting(c)` whether a whole line has come, so `receive(c)` will not wait), and
+    `close(s)` closes either (a server's socket file is removed).
     Paths start from the program's folder. Images and audio
     never change in place: `gray`, `resize`, `crop`, `flip`, `trim`, `volume`, `mix`
     return new values, and `a + b` joins two audio clips. Times and frequencies take

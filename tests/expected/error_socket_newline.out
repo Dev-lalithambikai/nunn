@@ -1,0 +1,3 @@
+Error on line 4: send(): a line cannot hold a newline
+    4 | send(c, "two\nlines")
+  Hint: send each line on its own

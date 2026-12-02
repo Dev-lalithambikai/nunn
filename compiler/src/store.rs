@@ -48,7 +48,22 @@ fn tokens(t: &str) -> Vec<String> {
     let Value::List(l) = media::tokens(t) else { return vec![] };
     let toks: Vec<String> = l.borrow().iter().map(|v| show(v)).collect();
     let kept: Vec<String> = toks.iter().filter(|w| !STOP.contains(&w.as_str())).cloned().collect();
-    if kept.is_empty() { toks } else { kept }
+    let words = if kept.is_empty() { toks } else { kept };
+    words.iter().map(|w| stem(w)).collect()
+}
+
+/// A light English stem, so "boils" finds "boil": a plural or -s ending is dropped
+/// ("ies" becomes "y"); "ss", "us" and "is" endings and short words stay. Lengths are
+/// counted in characters, as in the interpreter.
+fn stem(w: &str) -> String {
+    let n = w.chars().count();
+    if n > 4 && w.ends_with("ies") {
+        return format!("{}y", &w[..w.len() - 3]);
+    }
+    if n > 3 && w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") && !w.ends_with("is") {
+        return w[..w.len() - 1].to_string();
+    }
+    w.to_string()
 }
 
 /// v[i] += x for an f32 vector and a Python float (numpy: the float becomes f32).

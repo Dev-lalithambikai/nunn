@@ -677,6 +677,8 @@ def _builtin(fn, name):
             return fn(*args, **kw)
         except NunnError:
             raise
+        except BadArgs:
+            raise NunnError(f"{name}() could not use those values", line)
         except UnitError as e:
             raise NunnError(f"{name}(): {e.msg}", line, e.hint)
         except (TensorError, MediaError) as e:
@@ -917,6 +919,167 @@ STORE_BUILTINS = {
     "get": _need_store(_get),
 }
 BUILTINS.update(STORE_BUILTINS)
+
+# ------------------------------------------------------------ sockets
+# Local (Unix) sockets, for programs on one machine that talk to each other, such as the
+# AIOS AI service and its apps. A socket is a whole number: listen() and connect() and
+# accept() give one, the others take it. Messages are lines: send() writes one line,
+# receive() reads one ("" once the other side has closed). Numbers count up from 1 in
+# each run, the same in the interpreter, the IR machine and native code.
+SOCKETS = {}          # number -> ["server", socket, [waiting connections], path] or ["conn", socket, bytes, None]
+SOCKET_ROOT = ["."]   # the program's folder: relative paths start here
+
+def _sock_path(p):
+    import os
+    if not isinstance(p, str):
+        raise TensorError("a file path must be text, e.g. \"notes.txt\"")
+    return os.path.join(SOCKET_ROOT[0], p)
+
+SOCKET_COUNT = [0]
+
+def _sock_new(kind, s, extra, path=None):
+    n = SOCKET_COUNT[0] = SOCKET_COUNT[0] + 1
+    SOCKETS[n] = [kind, s, extra, path]
+    return n
+
+def _sock_get(n, kind):
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TensorError(f"this needs a whole number, not a {type_name(n)}")
+    s = SOCKETS.get(n)
+    if s is None or (kind and s[0] != kind):
+        if kind == "server":
+            raise TensorError(f"{n} is not a server", "use the number listen() gave")
+        if kind == "conn":
+            raise TensorError(f"{n} is not an open connection", "use the number connect() or accept() gave")
+        raise TensorError(f"{n} is not open", "it may be closed already")
+    return s
+
+def _listen(p):
+    import os, socket, stat
+    path = _sock_path(p)
+    try:
+        if stat.S_ISSOCK(os.stat(path).st_mode):
+            os.remove(path)       # left over from an earlier run
+    except OSError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.bind(path)
+        s.listen(64)
+    except (OSError, ValueError):
+        s.close()
+        raise TensorError(f"could not listen at {p}", "the folder must exist and the path be shorter than 108 bytes")
+    return _sock_new("server", s, [], path)
+
+def _connect(p):
+    import socket
+    path = _sock_path(p)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path)
+    except (OSError, ValueError):
+        s.close()
+        raise TensorError(f"nothing is listening at {p}", "start the server with listen() first")
+    return _sock_new("conn", s, b"")
+
+def _accept(n):
+    s = _sock_get(n, "server")
+    if s[2]:
+        c = s[2].pop(0)
+    else:
+        s[1].setblocking(True)
+        c, _ = s[1].accept()
+    c.setblocking(True)
+    return _sock_new("conn", c, b"")
+
+def _waiting(n):
+    s = _sock_get(n, None)
+    if s[0] == "conn":
+        # a whole line (or the end) has arrived, so receive() would not wait
+        if b"\n" in s[2]: return True
+        s[1].setblocking(False)
+        try:
+            while True:
+                got = s[1].recv(65536)
+                if not got: return True
+                s[2] += got
+                if b"\n" in got: return True
+        except (BlockingIOError, InterruptedError):
+            return False
+        except OSError:
+            return True
+        finally:
+            s[1].setblocking(True)
+    if s[2]: return True
+    s[1].setblocking(False)
+    try:
+        c, _ = s[1].accept()
+    except (BlockingIOError, InterruptedError):
+        return False
+    finally:
+        s[1].setblocking(True)
+    c.setblocking(True)
+    s[2].append(c)
+    return True
+
+def _send(n, line):
+    s = _sock_get(n, "conn")
+    if not isinstance(line, str):
+        raise TensorError(f"this needs text, not a {type_name(line)}")
+    if "\n" in line:
+        raise TensorError("a line cannot hold a newline", "send each line on its own")
+    try:
+        s[1].sendall(line.encode("utf-8", "surrogatepass") + b"\n")
+    except OSError:
+        raise TensorError("the other side has closed the connection")
+
+def _receive(n):
+    s = _sock_get(n, "conn")
+    buf = s[2]
+    while b"\n" not in buf:
+        try:
+            got = s[1].recv(65536)
+        except OSError:
+            got = b""
+        if not got:
+            s[2] = b""
+            return buf.decode("utf-8", "replace")
+        buf += got
+    i = buf.index(b"\n")
+    s[2] = buf[i + 1:]
+    return buf[:i].decode("utf-8", "replace")
+
+def _close(n):
+    s = _sock_get(n, None)
+    for c in (s[2] if s[0] == "server" else []):
+        c.close()
+    s[1].close()
+    if s[0] == "server":
+        import os
+        try:
+            os.remove(s[3])     # closing a server removes its socket file
+        except OSError:
+            pass
+    del SOCKETS[n]
+
+def _sockets_reset():
+    for n in list(SOCKETS):
+        _close(n)
+    SOCKET_COUNT[0] = 0
+
+class BadArgs(Exception):
+    """Wrong arguments for a built-in: "name() could not use those values", as in the runtime."""
+
+def _args(n, fn):
+    def f(*a):
+        if len(a) != n:
+            raise BadArgs()
+        return fn(*a)
+    return f
+
+BUILTINS.update({k: _args(2 if k == "send" else 1, f) for k, f in {
+    "listen": _listen, "connect": _connect, "accept": _accept, "waiting": _waiting,
+    "send": _send, "receive": _receive, "close": _close}.items()})
 
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
@@ -1615,9 +1778,13 @@ class Interpreter:
 # ============================================================ entry points
 def run_source(src, interp=None, path=None):
     import os
+    fresh = interp is None
+    if fresh:
+        _sockets_reset()      # a new program: its sockets count from 1 again
     interp = interp or Interpreter()
     if path:
         interp.root = os.path.dirname(os.path.abspath(path))
+        SOCKET_ROOT[0] = interp.root
         if M is not None:
             M.ROOT = interp.root
     lines = src.splitlines()
@@ -1630,6 +1797,9 @@ def run_source(src, interp=None, path=None):
         print("Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case",
               file=sys.stderr)
         return NunnError
+    finally:
+        if fresh:
+            _sockets_reset()  # a program's sockets close when it ends, as a process's do
 
 def repl():
     print("Nunn v0.1  -  type code, or 'exit' to quit")

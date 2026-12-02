@@ -53,3 +53,6 @@ cannot read the condition in 'if(c==1 x q[0]'
 the condition's bits 0..1 are outside the circuit's 1 classical bits
 {"00": 84, "01": 10, "10": 17, "11": 89}
 true
+{"00": 402, "01": 102, "10": 84, "11": 412}
+true
+{"00": 641, "01": 38, "10": 145, "11": 176}

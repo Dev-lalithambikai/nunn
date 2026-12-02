@@ -1,0 +1,17 @@
+// 4-bit tensors are kept two values to a byte; every way of reading them gives the
+// values quantize() chose.
+seed(7)
+let w = quantize(rand(6, 8) - 0.5, 4, per_row: true)
+let x: Vector<f32, 8> = rand(8)
+print(w · x)
+print(dequantize(w) · x == w · x)
+print(w[3], w[5][7])
+// an odd number of values in each row: rows start in the middle of a byte
+let odd = quantize(rand(5, 3) - 0.5, 4, per_row: true)
+let y: Vector<f32, 3> = rand(3)
+print(odd · y)
+print(odd[1], odd[2][0], odd[4])
+let one = quantize(tensor([0.7, -0.35, 0.1, 0.0, -0.7]), 4)
+print(one, dequantize(one), sizeof(one), sizeof(w))
+let m = odd · tensor([[1.0, 0.5], [0.0, 1.0], [-1.0, 2.0]])
+print(m)

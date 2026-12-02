@@ -23,7 +23,8 @@
 // parameters worked out (pi, + - * / ^, sin cos tan exp ln sqrt). `if(c==3) x q[0];`
 // runs a gate, measurement or reset only when the classical register c holds that
 // number (c[0] the lowest bit), as each shot reaches it; gate_if() does the same from
-// Nunn. Opaque gates are not read yet. noisy_counts() adds depolarizing gate errors.
+// Nunn. Opaque gates are not read yet. noisy_counts() adds depolarizing gate errors, and
+// device_counts() readout errors too.
 
 record Circuit {
     qubits: int
@@ -444,6 +445,13 @@ fn counts(c: Circuit, shots: int, seed: int) -> map {
 // depolarizing channel, the usual first model of a real device's gate errors. Each shot
 // follows its own errors, so every shot is simulated on its own.
 fn noisy_counts(c: Circuit, shots: int, seed: int, noise: f64) -> map {
+    return device_counts(c, shots, seed, noise, 0.0)
+}
+
+// noisy_counts() with readout errors as well: each measurement records the wrong bit
+// with chance `readout` (the qubit itself is left as the measurement found it, so a
+// later gate or measurement sees the true result; a condition sees the recorded bit).
+fn device_counts(c: Circuit, shots: int, seed: int, noise: f64, readout: f64) -> map {
     RNG = seed % 2147483646 + 1
     var tally = {}
     let pw = powers(c.qubits)
@@ -459,7 +467,11 @@ fn noisy_counts(c: Circuit, shots: int, seed: int, noise: f64) -> map {
                 b = b + 1
             }
             for g in c.gates {
-                if g[0] == "measure" { bits[g[3][0]] = bit(k, g[1][0], pw) }
+                if g[0] == "measure" {
+                    var got = bit(k, g[1][0], pw)
+                    if readout > 0.0 and uniform() < readout { got = 1 - got }
+                    bits[g[3][0]] = got
+                }
             }
             let key = outcome_text(bits)
             if has(tally, key) { tally[key] = tally[key] + 1 } else { tally[key] = 1 }
@@ -490,7 +502,9 @@ fn noisy_counts(c: Circuit, shots: int, seed: int, noise: f64) -> map {
                 } else if g[0] == "measure" {
                     let r = collapse(st, c.qubits, g[1][0])
                     st = r[0]
-                    bits[g[3][0]] = r[1]
+                    var got = r[1]
+                    if readout > 0.0 and uniform() < readout { got = 1 - got }
+                    bits[g[3][0]] = got
                 } else if g[0] == "reset" {
                     let r = collapse(st, c.qubits, g[1][0])
                     st = r[0]

@@ -199,6 +199,86 @@ pub enum Data {
     I64(Vec<i64>),
     I32(Vec<i32>),
     I8(Vec<i8>),
+    /// 4-bit values (a tensor quantized to 4 bits), two to a byte: value k is the low
+    /// half of byte k / 2 when k is even, the high half when odd, from -8 to 7.
+    I4(Vec<u8>),
+}
+
+/// Value k of packed 4-bit storage.
+#[inline(always)]
+fn nib(v: &[u8], k: usize) -> i8 {
+    let b = v[k >> 1];
+    let n = if k & 1 == 0 { b << 4 } else { b & 0xf0 };
+    (n as i8) >> 4
+}
+
+/// 4-bit values (each from -8 to 7) packed two to a byte.
+fn pack4(vals: &[i8]) -> Vec<u8> {
+    let mut out = vec![0u8; vals.len().div_ceil(2)];
+    for (k, v) in vals.iter().enumerate() {
+        let n = (*v as u8) & 0x0f;
+        out[k >> 1] |= if k & 1 == 0 { n } else { n << 4 };
+    }
+    out
+}
+
+/// 4-bit values first..first + len of packed storage, into `buf`: whole bytes at a time.
+fn unpack4(q: &[u8], first: usize, len: usize, buf: &mut Vec<i8>) {
+    buf.clear();
+    buf.resize(len, 0);
+    let (end, mut k, mut at) = (first + len, first, 0);
+    if k & 1 == 1 && k < end {
+        buf[0] = nib(q, k);
+        k += 1;
+        at = 1;
+    }
+    let pairs = (end - k) / 2;
+    for (j, b) in q[k / 2..k / 2 + pairs].iter().enumerate() {
+        buf[at + 2 * j] = ((b << 4) as i8) >> 4;
+        buf[at + 2 * j + 1] = (*b as i8) >> 4;
+    }
+    k += 2 * pairs;
+    if k < end {
+        buf[len - 1] = nib(q, k);
+    }
+}
+
+/// A quantized tensor's stored integers, without copying them: 8-bit values as they
+/// are, or 4-bit values packed two to a byte (from nibble `offset` on).
+enum QSrc<'a> {
+    B8(std::cell::Ref<'a, [i8]>),
+    B4(std::cell::Ref<'a, [u8]>, usize),
+}
+
+impl QSrc<'_> {
+    #[inline(always)]
+    fn at(&self, i: usize) -> i8 {
+        match self {
+            QSrc::B8(q) => q[i],
+            QSrc::B4(q, o) => nib(q, o + i),
+        }
+    }
+    /// Values start..start + len as packed bytes, when they are 4-bit values that fill
+    /// whole bytes (two values each, the first in the low half).
+    #[inline(always)]
+    fn packed(&self, start: usize, len: usize) -> Option<&[u8]> {
+        match self {
+            QSrc::B4(q, o) if (o + start) % 2 == 0 && len % 2 == 0 => Some(&q[(o + start) / 2..(o + start + len) / 2]),
+            _ => None,
+        }
+    }
+    /// Values start..start + len: the 8-bit values themselves, or 4-bit values unpacked
+    /// into `buf`.
+    #[inline(always)]
+    fn row<'b>(&'b self, start: usize, len: usize, buf: &'b mut Vec<i8>) -> &'b [i8] {
+        match self {
+            QSrc::B8(q) => &q[start..start + len],
+            QSrc::B4(q, o) => {
+                unpack4(q, o + start, len, buf);
+                &buf[..]
+            }
+        }
+    }
 }
 
 /// A tensor. A quantized one stores i8 values with `bits` (8 or 4) and `scale`:
@@ -248,6 +328,7 @@ impl Tensor {
             Data::I64(v) => Num::I(v[k]),
             Data::I32(v) => Num::I(v[k] as i64),
             Data::I8(v) => Num::I(v[k] as i64),
+            Data::I4(v) => Num::I(nib(v, k) as i64),
         }
     }
     /// A tensor straight from its storage (the values already of dtype's width).
@@ -271,6 +352,7 @@ impl Tensor {
             Data::I64(v) => Data::I64(v[a..b].to_vec()),
             Data::I32(v) => Data::I32(v[a..b].to_vec()),
             Data::I8(v) => Data::I8(v[a..b].to_vec()),
+            Data::I4(v) => Data::I4(pack4(&(a..b).map(|k| nib(v, k)).collect::<Vec<_>>())),
         };
         let mut t = Tensor::from_data(self.dtype, self.shape.clone(), data);
         t.bits = self.bits;
@@ -373,9 +455,9 @@ fn floats_as(t: &Tensor, dt: DType) -> Floats<'_> {
 /// a converted copy.
 enum F32Src<'a> {
     Shared(std::cell::Ref<'a, [f32]>),
-    Quant(std::cell::Ref<'a, [i8]>, f32),
-    /// i8 values with one scale per row of `cols` values
-    QuantRows(std::cell::Ref<'a, [i8]>, Rc<Vec<f32>>, usize),
+    Quant(QSrc<'a>, f32),
+    /// stored integers with one scale per row of `cols` values
+    QuantRows(QSrc<'a>, Rc<Vec<f32>>, usize),
     Own(Vec<f32>),
 }
 
@@ -384,8 +466,8 @@ impl F32Src<'_> {
     fn at(&self, i: usize) -> f32 {
         match self {
             F32Src::Shared(v) => v[i],
-            F32Src::Quant(q, s) => q[i] as f32 * *s,
-            F32Src::QuantRows(q, r, cols) => q[i] as f32 * r[i / *cols],
+            F32Src::Quant(q, s) => q.at(i) as f32 * *s,
+            F32Src::QuantRows(q, r, cols) => q.at(i) as f32 * r[i / *cols],
             F32Src::Own(v) => v[i],
         }
     }
@@ -403,10 +485,20 @@ fn f32_src(t: &Tensor) -> F32Src<'_> {
             }
         }
         Some(s) => {
-            if let Ok(r) = std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
+            let q = if let Ok(r) = std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
                 Data::I8(v) => Some(&v[from..to]),
                 _ => None,
             }) {
+                Some(QSrc::B8(r))
+            } else if let Ok(r) = std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
+                Data::I4(v) => Some(&v[..]),
+                _ => None,
+            }) {
+                Some(QSrc::B4(r, from))
+            } else {
+                None
+            };
+            if let Some(r) = q {
                 return match &t.rows {
                     Some(rows) if !rows.is_empty() => {
                         let cols = (t.size() / rows.len()).max(1);
@@ -819,11 +911,40 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
             // values are q × its scale, as real() gives them
             if *cols == k && m == 1 {
                 // (four rows at a time, as for f32 below, measured slower here)
-                for i in 0..n {
-                    let (row, sc) = (&qa[i * k..(i + 1) * k], rows[i]);
+                let mut buf = Vec::with_capacity(k);
+                let mut i = 0;
+                // 4-bit rows that fill whole bytes: four rows' sums side by side (each
+                // still in order), which hides the time each addition waits for the last
+                while k % 2 == 0 && i + 4 <= n && qa.packed(i * k, 4 * k).is_some() {
+                    let (b0, b1) = (qa.packed(i * k, k).unwrap(), qa.packed((i + 1) * k, k).unwrap());
+                    let (b2, b3) = (qa.packed((i + 2) * k, k).unwrap(), qa.packed((i + 3) * k, k).unwrap());
+                    let sc = [rows[i], rows[i + 1], rows[i + 2], rows[i + 3]];
+                    let mut s = [0f32; 4];
+                    let x = &rb[..k];
+                    for j in 0..k / 2 {
+                        let (x0, x1) = (x[2 * j], x[2 * j + 1]);
+                        for (r, b) in [b0[j], b1[j], b2[j], b3[j]].iter().enumerate() {
+                            s[r] = s[r] + ((((b << 4) as i8) >> 4) as f32 * sc[r]) * x0;
+                            s[r] = s[r] + (((*b as i8) >> 4) as f32 * sc[r]) * x1;
+                        }
+                    }
+                    vals.extend(s.iter().map(|v| Num::F(*v as f64)));
+                    i += 4;
+                }
+                for i in i..n {
+                    let sc = rows[i];
                     let mut s = 0.0f32;
-                    for p in 0..k {
-                        s = s + (row[p] as f32 * sc) * rb[p];
+                    if let Some(bytes) = qa.packed(i * k, k) {
+                        // 4-bit values straight from their bytes, still in order
+                        for (b, x) in bytes.iter().zip(rb[..k].chunks_exact(2)) {
+                            s = s + ((((b << 4) as i8) >> 4) as f32 * sc) * x[0];
+                            s = s + (((*b as i8) >> 4) as f32 * sc) * x[1];
+                        }
+                    } else {
+                        let row = qa.row(i * k, k, &mut buf);
+                        for p in 0..k {
+                            s = s + (row[p] as f32 * sc) * rb[p];
+                        }
                     }
                     vals.push(Num::F(s as f64));
                 }
@@ -832,8 +953,9 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
                 // up its sums side by side, every sum still over p in order
                 let mut acc = vec![0f32; m];
                 let mut wrow = vec![0f32; k];
+                let mut buf = Vec::with_capacity(k);
                 for i in 0..n {
-                    let (row, sc) = (&qa[i * k..(i + 1) * k], rows[i]);
+                    let (row, sc) = (qa.row(i * k, k, &mut buf), rows[i]);
                     // the row's real values (q × its scale), once for all m columns
                     for p in 0..k {
                         wrow[p] = row[p] as f32 * sc;
@@ -1338,7 +1460,8 @@ pub fn quantize_rows_with<E>(shape: Vec<usize>, bits: u8, mut fill: impl FnMut(u
             vals.push(if q.is_nan() { 0 } else { q.clamp((-top - 1) as f32, top as f32) as i8 });
         }
     }
-    let mut q = Tensor::from_data(I8, shape, Data::I8(vals));
+    let data = if bits == 4 { Data::I4(pack4(&vals)) } else { Data::I8(vals) };
+    let mut q = Tensor::from_data(I8, shape, data);
     q.bits = Some(bits);
     q.scale = Some(1.0);
     q.rows = Some(Rc::new(scales));
@@ -1367,6 +1490,14 @@ pub fn quantize(t: &Tensor, bits: &Value) -> TRes<Value> {
         Num::I((q.clamp((-top - 1) as f64, top as f64)) as i64)
     }).collect();
     let mut q = Tensor::new(I8, t.shape.clone(), vals);
+    if bits == 4 {
+        // 4 bits are stored two to a byte
+        let packed = match &*q.store.borrow() {
+            Data::I8(v) => pack4(v),
+            _ => unreachable!(),
+        };
+        q.store = Rc::new(RefCell::new(Data::I4(packed)));
+    }
     q.bits = Some(bits);
     q.scale = Some(scale);
     Ok(wrap(q))

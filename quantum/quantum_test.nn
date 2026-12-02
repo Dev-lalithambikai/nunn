@@ -56,3 +56,13 @@ bell = q.gate(bell, "cx", [0, 1], [])
 bell = q.measure_all(bell)
 print(q.noisy_counts(bell, 200, 4, 0.1))
 print(q.noisy_counts(bell, 200, 4, 0.0) == q.counts(bell, 200, 4))
+// readout errors: perfect gates, but each bit read wrongly 10% of the time, so "01" and
+// "10" (never made by a Bell pair) come up about 9% of the time each
+print(q.device_counts(bell, 1000, 5, 0.0, 0.1))
+print(q.device_counts(bell, 200, 4, 0.1, 0.0) == q.noisy_counts(bell, 200, 4, 0.1))
+// a recorded bit decides a condition: x on qubit 1 when bit 0 reads 1 (rightly or not)
+var cond = q.circuit(2, 2)
+cond = q.measure(cond, 0, 0)
+cond = q.gate_if(cond, "x", [1], [], 0, 1, 1)
+cond = q.measure(cond, 1, 1)
+print(q.device_counts(cond, 1000, 6, 0.0, 0.2))

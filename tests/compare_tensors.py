@@ -46,7 +46,7 @@ def gen():
     lines = ["seed(%d)" % rng.randint(0, 99)]
     names = []
     for i in range(rng.randint(4, 7)):
-        shape = rng.choice([[3], [4], [2, 3], [3, 3], [2, 2], [1, 3], [3, 1], [10], [20], [2, 3, 2], [130], [3, 2]])
+        shape = rng.choice([[3], [4], [2, 3], [3, 3], [2, 2], [1, 3], [3, 1], [10], [20], [2, 3, 2], [130], [3, 2], [5, 4], [6, 3], [9, 2]])
         lines.append("let t%d = %s" % (i, mk(shape)))
         names.append(("t%d" % i, shape))
     for _ in range(rng.randint(6, 14)):

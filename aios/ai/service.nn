@@ -142,17 +142,108 @@ fn answer_all(requests: list) -> list {
 
 // Answers every request waiting in folder/ask; gives how many there were.
 fn serve_once(folder: text) -> int {
-    let names = files(folder + "/ask")
+    return serve(folder, 0)
+}
+
+// ---------------------------------------------------------------- the socket
+//
+// Apps that want an answer quickly talk to the service through a local socket,
+// folder/socket: connect, send the request as one line, and read the answer as one
+// line. A newline inside a request or an answer travels as \n and a backslash as \\
+// (pack and unpack), so any program can use it:
+//
+//     printf 'When does water boil?\n' | socat - UNIX-CONNECT:/run/aios/ai/socket
+//
+// The service answers every connection waiting together as one batch, with the
+// requests waiting in the ask folder.
+
+// One line for the socket: newlines and backslashes written as \n and \\.
+fn pack(t: text) -> text {
+    return replace(replace(t, "\\", "\\\\"), "\n", "\\n")
+}
+
+// The text a packed line stands for.
+fn unpack(line: text) -> text {
+    var out = ""
+    var i = 0
+    let n = len(line)
+    while i < n {
+        let c = line[i]
+        if c == "\\" and i + 1 < n {
+            let d = line[i + 1]
+            if d == "n" { out = out + "\n" } else { out = out + d }
+            i = i + 2
+        } else {
+            out = out + c
+            i = i + 1
+        }
+    }
+    return out
+}
+
+// Connections accepted whose request has not arrived yet: [connection, checks so far].
+// An app that connects and never sends is let go after PATIENCE checks (about 5 s when
+// the service is idle), so it cannot hold up the others.
+var PENDING = []
+var PATIENCE = 500
+
+fn set_patience(checks: int) {
+    PATIENCE = checks
+}
+
+// Starts listening at folder/socket; gives the server's number.
+fn open_socket(folder: text) -> int {
+    return listen(folder + "/socket")
+}
+
+// Answers every request waiting: the connections at the server whose request has come
+// (when server is above 0) and the files in folder/ask, all as one batch. Gives how many
+// there were.
+fn serve(folder: text, server: int) -> int {
+    var conns = []
     var requests = []
+    if server > 0 {
+        while waiting(server) { push(PENDING, [accept(server), 0]) }
+        // only connections whose whole request is in: receive() will not wait for them
+        var still = []
+        for p in PENDING {
+            if waiting(p[0]) {
+                push(conns, p[0])
+                push(requests, trim(unpack(receive(p[0]))))
+            } else if p[1] + 1 >= PATIENCE {
+                close(p[0])
+            } else {
+                push(still, [p[0], p[1] + 1])
+            }
+        }
+        PENDING = still
+    }
+    let names = files(folder + "/ask")
     for name in names { push(requests, trim(read(folder + "/ask/" + name))) }
+    if len(requests) == 0 { return 0 }
     let answers = answer_all(requests)
     var i = 0
-    while i < len(names) {
-        write(folder + "/answers/" + names[i], answers[i] + "\n")
-        delete(folder + "/ask/" + names[i])
+    while i < len(conns) {
+        send(conns[i], pack(answers[i]))
+        close(conns[i])
         i = i + 1
     }
-    return len(names)
+    var j = 0
+    while j < len(names) {
+        write(folder + "/answers/" + names[j], answers[len(conns) + j] + "\n")
+        delete(folder + "/ask/" + names[j])
+        j = j + 1
+    }
+    return len(requests)
+}
+
+// What the service at `socket` answers to `request` (the app's side).
+fn ask(socket: text, request: text) -> text {
+    let c = connect(socket)
+    send(c, pack(request))
+    let got = unpack(receive(c))
+    close(c)
+    return got
 }
 
 // Makes the folders if they are missing (writing a file makes its folder).

@@ -20,10 +20,13 @@ echo "Who wrote the Thirukkural?" > /run/aios/ai/ask/2.txt
 echo "complete: AIOS runs on" > /run/aios/ai/ask/3.txt
 aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt --once
 for f in 1 2 3; do echo "answer $f: $(cat /run/aios/ai/answers/$f.txt)"; done
+aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt > /run/aios/ai.log 2>&1 &
+i=0
+while [ ! -S /run/aios/ai/socket ] && [ $i -lt 300 ]; do usleep 100000; i=$((i+1)); done
+echo "socket answer: $(aios-ask 'When does water freeze?')"
 echo "=== AIOS: ready ==="
 if grep -q aios.test /proc/cmdline; then
     poweroff -f
 fi
-aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt &
-echo "The AI service is running: echo 'a question' > /run/aios/ai/ask/q.txt; cat /run/aios/ai/answers/q.txt"
+echo "The AI service is running: aios-ask 'a question' (or echo 'a question' > /run/aios/ai/ask/q.txt; cat /run/aios/ai/answers/q.txt)"
 exec sh

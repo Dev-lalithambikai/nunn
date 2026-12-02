@@ -1,0 +1,72 @@
+// Local sockets: a server and its clients in one program (the kernel holds each
+// connection and its lines until the other side reads them).
+write("out/sock/keep.txt", "")
+let server = listen("out/sock/s.sock")
+print("server", server, "waiting:", waiting(server))
+
+let a = connect("out/sock/s.sock")
+let b = connect("out/sock/s.sock")
+send(a, "hello from a")
+send(b, "நுண் from b")
+send(b, "")
+send(b, "second line")
+print("waiting:", waiting(server))
+
+let first = accept(server)
+let second = accept(server)
+print("connections", a, b, first, second, "waiting:", waiting(server))
+print(receive(first))
+print(receive(second))
+print("[" + receive(second) + "]")
+print(receive(second))
+
+send(first, "answer: " + upper("hello"))
+print(receive(a))
+close(a)
+print("[" + receive(first) + "]", "(a closed)")
+
+// many lines at once (a writer waits once the kernel holds about 200 unread lines)
+var i = 0
+while i < 100 {
+    send(b, "line " + text(i))
+    i = i + 1
+}
+var total = 0
+var last = ""
+i = 0
+while i < 100 {
+    last = receive(second)
+    total = total + len(last)
+    i = i + 1
+}
+print(total, last)
+var long = "ab"
+while len(long) < 30000 { long = long + long }
+send(b, long)
+print(len(receive(second)))
+close(b)
+close(second)
+close(first)
+
+// a fresh server at the same path replaces the old socket file
+close(server)
+let again = listen("out/sock/s.sock")
+let c = connect("out/sock/s.sock")
+print("again", again, c, waiting(again))
+close(c)
+close(again)
+
+// waiting() on a connection: whether a whole line (or the end) has come, so that
+// receive() would not wait
+let s2 = listen("out/sock/t.sock")
+let c2 = connect("out/sock/t.sock")
+let d2 = accept(s2)
+print("line waiting:", waiting(d2))
+send(c2, "one")
+send(c2, "two")
+print(waiting(d2), receive(d2), waiting(d2), receive(d2), waiting(d2))
+close(c2)
+print("after close:", waiting(d2), "[" + receive(d2) + "]")
+close(d2)
+close(s2)
+print(exists("out/sock/t.sock"))

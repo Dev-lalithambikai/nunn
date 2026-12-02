@@ -1,0 +1,4 @@
+write("out/sockerr/keep.txt", "")
+let s = listen("out/sockerr/s.sock")
+let c = connect("out/sockerr/s.sock")
+send(c, "two\nlines")

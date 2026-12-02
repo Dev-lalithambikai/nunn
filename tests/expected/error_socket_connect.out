@@ -1,0 +1,3 @@
+Error on line 2: connect(): nothing is listening at out/sockerr3/nobody.sock
+    2 | let c = connect("out/sockerr3/nobody.sock")
+  Hint: start the server with listen() first

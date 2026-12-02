@@ -564,8 +564,7 @@ Key decisions so far:
     tensor layout; a larger model in 8 bits is preferred to a smaller one in full width,
     because per-row 8-bit weights change a model's scores little (tests/compare_llama.py
     measures it; tests/check_real_model.py checks SmolLM-135M in 8 bits against numpy in
-    CI); 4-bit values are still stored a byte each while running (sizeof counts them
-    packed), so 4 bits saves no memory yet. Rounding is half to even in f32 with the
+    CI); 4-bit values were still stored a byte each while running (until decision 63). Rounding is half to even in f32 with the
     scale = the row's largest size / 127 (or / 7) in f64 then rounded to f32, the same in
     the interpreter, the runtime, numpy and on every machine. Also: t[i] of a quantized
     tensor now works out only that row (it used to undo the quantization of the whole
@@ -614,6 +613,62 @@ Key decisions so far:
     and gives the same counts as before. compare_quantum.py checks random noisy circuits
     against numpy's density matrix with the same channel. Not yet: readout errors, other
     noise channels, opaque gates, OpenQASM 3.
+62. Local sockets, and the AI service answers through one (2 Dec 2026): new built-ins
+    `listen(path)`, `connect(path)`, `accept(server)`, `waiting(server)`, `send(c, line)`,
+    `receive(c)` and `close(s)`, in the interpreter, both checkers, the runtime and native
+    code on every target. Decisions: a socket is a whole number (counting up from 1 in each
+    run, the same everywhere) rather than a new kind of value, so nothing else in the
+    language changes; messages are lines (send() refuses a newline; receive() gives the
+    line without it, and "" once the other side has closed), so any program can talk to
+    a Nunn server with `printf 'question\n' | socat - UNIX-CONNECT:path`; only local (Unix)
+    sockets for now, since AIOS apps and the AI service share one machine; listen()
+    replaces a socket file left by an earlier run and close() of a server removes it;
+    writing to a closed connection is a mistake the program sees (SIGPIPE is ignored in
+    native code, as in Python). waiting() lets a single-threaded server gather every
+    connection waiting before it answers. The AI service (service.nn) now listens at
+    folder/socket as well as reading folder/ask: `service.serve(folder, server)` answers
+    the connections and files waiting together as one batch; a request or answer travels
+    as one line with newlines written `\n` and backslashes `\\` (service.pack/unpack);
+    `service.ask(socket, request)` is the app's side, and aios/ai/aios-ask.nn the
+    command (`aios-ask "When does water boil?"`). A question through the socket is
+    answered at once instead of on the next 50 ms check of the folder (a round trip with
+    the tiny model takes ~40 ms in all; the service now checks every 10 ms when idle). The
+    AIOS image starts the service and asks it through the socket at boot. waiting(c) on
+    a connection says whether a whole line (or the end) has come, so the service takes
+    only the requests that are in and keeps the other connections for later; one that
+    sends nothing is let go after 500 checks (service.PATIENCE, about 5 s when idle), so
+    a slow or stuck app cannot hold up the rest. Not yet: network sockets.
+    Search, the same day: keywords and the meaning of words are now matched on a light
+    English stem (a final "s" dropped, "ies" made "y"; words ending in "ss", "us", "is" and
+    words of 3 letters or fewer kept), in the interpreter and the runtime alike, so
+    "When does water boil?" finds "Water boils at 100 degrees Celsius" (before, the
+    built-in embedder ranked it fourth and the tiny model answered nonsense; the image
+    check in CI expected the right answer, so it could not have passed). In
+    examples/search.nn "share price of stocks" now finds the note about shares more
+    strongly.
+63. 4-bit tensors take half a byte per value (2 Dec 2026): the runtime (interpreter
+    output unchanged) keeps a tensor quantized to 4 bits two values to a byte, the first
+    in the low half, as signed values from -8 to 7, so a model read with `quantize: 4`
+    (or `aios-ai --bits 4`) now takes half the memory of 8 bits, as sizeof() already
+    counted it (40 matrices of 1024 x 4096: 76 MB less at peak). A product with model
+    weights reads the 4-bit values straight from their bytes, four rows' sums side by
+    side (each sum still adds its products in order from 0, so every result is the same
+    to the last bit as before and as numpy's): a 2048 x 2048 matrix times a vector takes
+    1.8 ms instead of 2.3 ms. Rows that start in the middle of a byte (an odd number of
+    values per row) and t[i] views are unpacked as they are read.
+    tests/cases/quantize4.nn; compare_llama.py also checks both models in 4 bits against
+    numpy; compare_tensors.py makes taller matrices too.
+64. Readout errors in the quantum simulator (2 Dec 2026): `device_counts(c, shots, seed,
+    noise, readout)` is noisy_counts() on a device that also reads each measured bit
+    wrongly with chance `readout`. Decisions: the error is in the recorded bit only (the
+    qubit stays as the measurement left it, so a later gate or measurement sees the true
+    result), and a condition looks at the recorded bit, as on real hardware; the flip is
+    the same both ways (0 read as 1 as often as 1 read as 0). noisy_counts() is
+    device_counts() with readout 0, and with readout 0 no extra random numbers are drawn,
+    so every count from before stays the same. compare_quantum.py gives its noisy
+    circuits a readout error too and checks the counts against numpy's density-matrix
+    chances with the flips applied to the outcomes. Not yet: different chances for
+    0 -> 1 and 1 -> 0, other noise channels, OpenQASM 3, real hardware.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

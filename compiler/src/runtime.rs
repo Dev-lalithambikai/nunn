@@ -1038,7 +1038,7 @@ pub const BUILTINS: &[&str] = &[
     "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
-    "get", "add",
+    "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close",
 ];
 
 /// Built-ins on vector stores; None when `name` is not one of them.
@@ -1222,6 +1222,210 @@ fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
         .collect()
 }
 
+// ------------------------------------------------------------------ sockets
+//
+// Local (Unix) sockets, as in the interpreter: a socket is a whole number counting up
+// from 1 in each run; messages are lines (send() writes one, receive() reads one, ""
+// once the other side has closed).
+
+enum Sock {
+    Server(std::os::unix::net::UnixListener, Vec<std::os::unix::net::UnixStream>, std::path::PathBuf),
+    Conn(std::os::unix::net::UnixStream, Vec<u8>),
+}
+
+struct Sockets {
+    count: i64,
+    open: Vec<(i64, Sock)>,
+}
+
+static SOCKETS: std::sync::Mutex<Sockets> = std::sync::Mutex::new(Sockets { count: 0, open: Vec::new() });
+
+extern "C" {
+    fn signal(sig: i32, handler: usize) -> usize;
+}
+
+/// Writing to a closed connection is a mistake the program sees, not a signal that ends it.
+fn ignore_sigpipe() {
+    unsafe {
+        signal(13, 1); // SIGPIPE, SIG_IGN
+    }
+}
+
+fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    if !matches!(name, "listen" | "connect" | "accept" | "waiting" | "send" | "receive" | "close") {
+        return Ok(None);
+    }
+    let fail = |msg: String, hint: Option<&str>| {
+        let e = err(format!("{}(): {}", name, msg), line);
+        match hint {
+            Some(h) => e.hint(h),
+            None => e,
+        }
+    };
+    let bad = || err(format!("{}() could not use those values", name), line);
+    let want = if name == "send" { 2 } else { 1 };
+    if args.len() != want {
+        return Err(bad());
+    }
+    let mut st = SOCKETS.lock().unwrap();
+    let add = |st: &mut Sockets, s: Sock| {
+        st.count += 1;
+        let n = st.count;
+        st.open.push((n, s));
+        Value::Int(n)
+    };
+    if name == "listen" || name == "connect" {
+        let path = file_path(name, &args[0], line)?;
+        let p = show(&args[0]);
+        ignore_sigpipe();
+        if name == "listen" {
+            use std::os::unix::fs::FileTypeExt;
+            if let Ok(m) = std::fs::symlink_metadata(&path) {
+                if m.file_type().is_socket() {
+                    let _ = std::fs::remove_file(&path); // left over from an earlier run
+                }
+            }
+            return match UnixListener::bind(&path) {
+                Ok(l) => Ok(Some(add(&mut st, Sock::Server(l, Vec::new(), path.clone())))),
+                Err(_) => Err(fail(format!("could not listen at {}", p),
+                                   Some("the folder must exist and the path be shorter than 108 bytes"))),
+            };
+        }
+        return match UnixStream::connect(&path) {
+            Ok(c) => Ok(Some(add(&mut st, Sock::Conn(c, Vec::new())))),
+            Err(_) => Err(fail(format!("nothing is listening at {}", p), Some("start the server with listen() first"))),
+        };
+    }
+    let n = match &args[0] {
+        Value::Int(n) => *n,
+        other => return Err(fail(format!("this needs a whole number, not a {}", other.type_name()), None)),
+    };
+    let at = st.open.iter().position(|(k, _)| *k == n);
+    let kind_ok = |s: &Sock| match name {
+        "accept" => matches!(s, Sock::Server(..)),
+        "send" | "receive" => matches!(s, Sock::Conn(..)),
+        _ => true,
+    };
+    let at = match at {
+        Some(i) if kind_ok(&st.open[i].1) => i,
+        _ => {
+            return Err(match name {
+                "accept" => fail(format!("{} is not a server", n), Some("use the number listen() gave")),
+                "send" | "receive" => fail(format!("{} is not an open connection", n),
+                                           Some("use the number connect() or accept() gave")),
+                _ => fail(format!("{} is not open", n), Some("it may be closed already")),
+            })
+        }
+    };
+    match name {
+        "close" => {
+            if let (_, Sock::Server(_, _, path)) = st.open.remove(at) {
+                let _ = std::fs::remove_file(path); // closing a server removes its socket file
+            }
+            Ok(Some(Value::None))
+        }
+        "waiting" if matches!(st.open[at].1, Sock::Conn(..)) => {
+            // a whole line (or the end) has arrived, so receive() would not wait
+            let Sock::Conn(c, buf) = &mut st.open[at].1 else { unreachable!() };
+            if buf.contains(&b'\n') {
+                return Ok(Some(Value::Bool(true)));
+            }
+            let _ = c.set_nonblocking(true);
+            let mut chunk = vec![0u8; 65536];
+            let ready = loop {
+                match c.read(&mut chunk) {
+                    Ok(0) => break true,
+                    Ok(k) => {
+                        buf.extend_from_slice(&chunk[..k]);
+                        if chunk[..k].contains(&b'\n') {
+                            break true;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break false,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => break false,
+                    Err(_) => break true,
+                }
+            };
+            let _ = c.set_nonblocking(false);
+            Ok(Some(Value::Bool(ready)))
+        }
+        "accept" | "waiting" => {
+            let Sock::Server(l, queue, _) = &mut st.open[at].1 else { unreachable!() };
+            if name == "waiting" {
+                if !queue.is_empty() {
+                    return Ok(Some(Value::Bool(true)));
+                }
+                let _ = l.set_nonblocking(true);
+                let got = l.accept();
+                let _ = l.set_nonblocking(false);
+                return Ok(Some(Value::Bool(match got {
+                    Ok((c, _)) => {
+                        let _ = c.set_nonblocking(false);
+                        queue.push(c);
+                        true
+                    }
+                    Err(_) => false,
+                })));
+            }
+            let c = if !queue.is_empty() {
+                queue.remove(0)
+            } else {
+                loop {
+                    match l.accept() {
+                        Ok((c, _)) => break c,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(err(format!("accept() could not use those values ({})", e), line)),
+                    }
+                }
+            };
+            let _ = c.set_nonblocking(false);
+            Ok(Some(add(&mut st, Sock::Conn(c, Vec::new()))))
+        }
+        "send" => {
+            let t = match &args[1] {
+                Value::Text(t) => t.clone(),
+                other => return Err(fail(format!("this needs text, not a {}", other.type_name()), None)),
+            };
+            if t.contains('\n') {
+                return Err(fail("a line cannot hold a newline".into(), Some("send each line on its own")));
+            }
+            let Sock::Conn(c, _) = &mut st.open[at].1 else { unreachable!() };
+            let mut bytes = t.as_bytes().to_vec();
+            bytes.push(b'\n');
+            match c.write_all(&bytes) {
+                Ok(()) => Ok(Some(Value::None)),
+                Err(_) => Err(fail("the other side has closed the connection".into(), None)),
+            }
+        }
+        _ => {
+            // receive
+            let Sock::Conn(c, buf) = &mut st.open[at].1 else { unreachable!() };
+            let mut chunk = vec![0u8; 65536];
+            loop {
+                if let Some(i) = buf.iter().position(|b| *b == b'\n') {
+                    let rest = buf.split_off(i + 1);
+                    let line_bytes = std::mem::replace(buf, rest);
+                    let s = String::from_utf8_lossy(&line_bytes[..i]).to_string();
+                    return Ok(Some(Value::text(&s)));
+                }
+                let got = match c.read(&mut chunk) {
+                    Ok(k) => k,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => 0,
+                };
+                if got == 0 {
+                    let s = String::from_utf8_lossy(buf).to_string();
+                    buf.clear();
+                    return Ok(Some(Value::text(&s)));
+                }
+                buf.extend_from_slice(&chunk[..got]);
+            }
+        }
+    }
+}
+
 pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -> RtResult<Value> {
     match (name, args) {
         ("index_mut", [obj, idx]) => return index_mut(obj, idx, line),
@@ -1232,6 +1436,9 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         return Ok(v);
     }
     if let Some(v) = store_builtin(name, args, line)? {
+        return Ok(v);
+    }
+    if let Some(v) = socket_builtin(name, args, line)? {
         return Ok(v);
     }
     if let Some(r) = crate::media::builtin(name, args) {

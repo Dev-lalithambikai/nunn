@@ -6,3 +6,20 @@ waiting: []
 2-sun.txt -> A star.
 3-complete.txt -> Nunn programs end in .nn and the compiler is called nunnc.
 4-empty.txt -> (empty request)
+answered 3
+app 1 -> At 0 degrees Celsius.
+app 2 -> The AI service of AIOS loads one model and shares it with every app.
+[] (the service closed it)
+5-file.txt -> A star.
+answered 0
+two\nlines and a \\ backslash \\n
+true
+answered 1 (the quick app)
+quick -> A star.
+answered 1 (the slow app, once its request came)
+slow -> At 0 degrees Celsius.
+check 0 answered 0 pending 1
+check 1 answered 0 pending 1
+check 2 answered 0 pending 0
+check 3 answered 0 pending 0
+[] (let go)

@@ -1,0 +1,3 @@
+Error on line 1: listen(): could not listen at out/no_such_folder/s.sock
+    1 | let s = listen("out/no_such_folder/s.sock")
+  Hint: the folder must exist and the path be shorter than 108 bytes

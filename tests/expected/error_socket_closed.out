@@ -1,0 +1,3 @@
+Error on line 5: receive(): 2 is not an open connection
+    5 | print(receive(c))
+  Hint: use the number connect() or accept() gave

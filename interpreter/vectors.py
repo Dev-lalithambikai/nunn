@@ -40,10 +40,19 @@ it its this that these those how what when where which who why do does did can w
 should could has have had not no so than then there their they them we you your our i he she
 his her my me us into about over under each any all some more most very just also""".split())
 
+def _stem(w):
+    """A light English stem, so "boils" finds "boil": a plural or -s ending is dropped
+    ("ies" becomes "y"); "ss", "us" and "is" endings and short words stay."""
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        return w[:-1]
+    return w
+
 def _tokens(t):
     toks = word_tokens(t)
     kept = [w for w in toks if w not in STOP]
-    return kept or toks      # a query of only filler words still searches
+    return [_stem(w) for w in (kept or toks)]   # a query of only filler words still searches
 
 def embed_text(t, dim=DIM):
     v = np.zeros(dim, np.float32)
