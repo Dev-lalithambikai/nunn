@@ -20,13 +20,16 @@
 // Gates: id x y z h s sdg t tdg sx sxdg rx ry rz p u1 u2 u3 u, cx cy cz ch swap crx cry
 // crz cp cu1 cu3, ccx cswap, and measure, reset and barrier. Gates defined in the program
 // (`gate name(a, b) x, y { ... }`) are read and expanded into those, with their
-// parameters worked out (pi, + - * / ^, sin cos tan exp ln sqrt); if-statements and
-// opaque gates are not read yet.
+// parameters worked out (pi, + - * / ^, sin cos tan exp ln sqrt). `if(c==3) x q[0];`
+// runs a gate, measurement or reset only when the classical register c holds that
+// number (c[0] the lowest bit), as each shot reaches it; gate_if() does the same from
+// Nunn. Opaque gates are not read yet. noisy_counts() adds depolarizing gate errors.
 
 record Circuit {
     qubits: int
     clbits: int
-    gates: list         // [name, qubits, parameters, classical bits, parameter texts]
+    gates: list         // [name, qubits, parameters, classical bits, parameter texts,
+                        //  condition: [] or [first bit, bits, value, statement]]
     error: text         // "" when the circuit is good
 }
 
@@ -39,6 +42,34 @@ fn gate(c: Circuit, name: text, qs: list, params: list) -> Circuit {
     var texts = []
     for p in params { push(texts, num_text(p)) }
     return add_gate(c, name, qs, params, [], texts)
+}
+
+// The circuit with one more gate that runs only when the classical bits first ..
+// first + size - 1 (first the lowest) hold `value`: gate_if(c, "x", [1], [], 0, 2, 3).
+// name may also be "measure" (qubits [q], params [bit]) or "reset".
+fn gate_if(c: Circuit, name: text, qs: list, params: list, first: int, size: int, value: int) -> Circuit {
+    var out = c
+    if out.error != "" { return out }
+    if size < 1 or first < 0 or first + size > c.clbits {
+        out.error = "the condition's bits " + text(first) + ".." + text(first + size - 1) + " are outside the circuit's " +
+                    text(c.clbits) + " classical bits"
+        return out
+    }
+    if value < 0 {
+        out.error = "a condition compares with a whole number of 0 or more, not " + text(value)
+        return out
+    }
+    let cond = [first, size, value, len(c.gates)]
+    if name == "measure" {
+        if len(params) != 1 {
+            out.error = "a measurement takes its classical bit: gate_if(c, \"measure\", [qubit], [bit], ...)"
+            return out
+        }
+        return add_gate_if(c, "measure", qs, [], [params[0]], [], cond)
+    }
+    var texts = []
+    for p in params { push(texts, num_text(p)) }
+    return add_gate_if(c, name, qs, params, [], texts, cond)
 }
 
 fn measure(c: Circuit, qubit: int, bit: int) -> Circuit {
@@ -75,6 +106,10 @@ fn qubit_count(name: text) -> int {
 }
 
 fn add_gate(c: Circuit, name: text, qs: list, params: list, bits: list, texts: list) -> Circuit {
+    return add_gate_if(c, name, qs, params, bits, texts, [])
+}
+
+fn add_gate_if(c: Circuit, name: text, qs: list, params: list, bits: list, texts: list, cond: list) -> Circuit {
     var out = c
     if out.error != "" { return out }
     if not has(ONE_QUBIT, name) and not has(TWO_QUBIT, name) and not has(THREE_QUBIT, name)
@@ -110,7 +145,11 @@ fn add_gate(c: Circuit, name: text, qs: list, params: list, bits: list, texts: l
             return out
         }
     }
-    push(out.gates, [name, qs, params, bits, texts])
+    if len(cond) > 0 and name == "barrier" {
+        out.error = "a barrier cannot depend on a condition"
+        return out
+    }
+    push(out.gates, [name, qs, params, bits, texts, cond])
     return out
 }
 
@@ -279,13 +318,27 @@ fn step(st: list, n: int, g: list) -> list {
 }
 
 // The state of the circuit's qubits when every gate has run: [re, im]. Measurements and
-// resets are left out (use counts() for them).
+// resets are left out (use counts() for them), so the classical bits stay 0 and a gate
+// under a condition runs only when its value is 0.
 fn state(c: Circuit) -> list {
     var st = start_state(c.qubits)
     for g in c.gates {
-        if g[0] != "measure" and g[0] != "reset" { st = step(st, c.qubits, g) }
+        if g[0] != "measure" and g[0] != "reset" and (len(g[5]) == 0 or g[5][2] == 0) {
+            st = step(st, c.qubits, g)
+        }
     }
     return st
+}
+
+// The number the classical bits first .. first + size - 1 hold (first the lowest).
+fn register_value(bits: list, first: int, size: int) -> int {
+    var v = 0
+    var i = size - 1
+    while i >= 0 {
+        v = v * 2 + bits[first + i]
+        i = i - 1
+    }
+    return v
 }
 
 // The probability of each basis state, by its number.
@@ -358,7 +411,7 @@ fn collapse(st: list, n: int, k: int) -> list {
 fn measured_at_end(c: Circuit) -> bool {
     var done = {}
     for g in c.gates {
-        if g[0] == "reset" { return false }
+        if g[0] == "reset" or len(g[5]) > 0 { return false }
         if g[0] == "measure" {
             done[g[1][0]] = true
         } else if g[0] != "barrier" {
@@ -383,10 +436,18 @@ fn outcome_text(bits: list) -> text {
 // Runs the circuit `shots` times: how often each outcome of the classical bits came out
 // (outcomes in order). seed picks the random numbers: the same seed, the same counts.
 fn counts(c: Circuit, shots: int, seed: int) -> map {
+    return noisy_counts(c, shots, seed, 0.0)
+}
+
+// counts() on a noisy machine: after each gate, each qubit it acted on is hit, with
+// chance `noise`, by an X, Y or Z error (one of the three, equally likely): the
+// depolarizing channel, the usual first model of a real device's gate errors. Each shot
+// follows its own errors, so every shot is simulated on its own.
+fn noisy_counts(c: Circuit, shots: int, seed: int, noise: f64) -> map {
     RNG = seed % 2147483646 + 1
     var tally = {}
     let pw = powers(c.qubits)
-    if measured_at_end(c) {
+    if noise <= 0.0 and measured_at_end(c) {
         let probs = probabilities(c)
         var s = 0
         while s < shots {
@@ -414,8 +475,19 @@ fn counts(c: Circuit, shots: int, seed: int) -> map {
                 push(bits, 0)
                 b = b + 1
             }
+            // a condition is looked at once for its whole statement
+            var stmt = -1
+            var run = true
             for g in c.gates {
-                if g[0] == "measure" {
+                if len(g[5]) == 0 {
+                    run = true
+                } else if g[5][3] != stmt {
+                    stmt = g[5][3]
+                    run = register_value(bits, g[5][0], g[5][1]) == g[5][2]
+                }
+                if not run {
+                    // skipped: the condition did not hold
+                } else if g[0] == "measure" {
                     let r = collapse(st, c.qubits, g[1][0])
                     st = r[0]
                     bits[g[3][0]] = r[1]
@@ -425,6 +497,15 @@ fn counts(c: Circuit, shots: int, seed: int) -> map {
                     if r[1] == 1 { st = apply(st, c.qubits, matrix("x", []), g[1][0], []) }
                 } else {
                     st = step(st, c.qubits, g)
+                    if noise > 0.0 and g[0] != "barrier" {
+                        for x in g[1] {
+                            let u = uniform()
+                            if u < noise {
+                                let e = ["x", "y", "z"][min(2, floor(u / noise * 3))]
+                                st = apply(st, c.qubits, matrix(e, []), x, [])
+                            }
+                        }
+                    }
                 }
             }
             let key = outcome_text(bits)
@@ -460,21 +541,63 @@ fn pw_of(n: int) -> int {
 
 // ------------------------------------------------------------ OpenQASM 2.0
 
+// OpenQASM 2.0 text of the circuit. The classical bits are one register c, or, when
+// conditions look at parts of them, one register for each part (c0, c1, ...), since a
+// condition compares a whole register. Each gate is written as its own statement.
 fn to_qasm(c: Circuit) -> text {
     var out = ["OPENQASM 2.0;", "include \"qelib1.inc\";", "qreg q[" + text(c.qubits) + "];"]
-    if c.clbits > 0 { push(out, "creg c[" + text(c.clbits) + "];") }
+    // where the classical registers start: at 0 and at each condition's ends
+    var cuts = {}
+    for g in c.gates {
+        if len(g[5]) > 0 {
+            cuts[g[5][0]] = true
+            cuts[g[5][0] + g[5][1]] = true
+        }
+    }
+    var starts = []
+    var b = 0
+    while b < c.clbits {
+        if b == 0 or has(cuts, b) { push(starts, b) }
+        b = b + 1
+    }
+    var names = []
+    var k = 0
+    while k < len(starts) {
+        var end = c.clbits
+        if k + 1 < len(starts) { end = starts[k + 1] }
+        var name = "c"
+        if len(starts) > 1 { name = "c" + text(k) }
+        push(names, name)
+        push(out, "creg " + name + "[" + text(end - starts[k]) + "];")
+        k = k + 1
+    }
     for g in c.gates {
         var qs = []
         for x in g[1] { push(qs, "q[" + text(x) + "]") }
+        var head = ""
+        if len(g[5]) > 0 {
+            head = "if(" + names[index_of(starts, g[5][0])] + "==" + text(g[5][2]) + ") "
+        }
         if g[0] == "measure" {
-            push(out, "measure " + qs[0] + " -> c[" + text(g[3][0]) + "];")
+            var r = len(starts) - 1
+            while starts[r] > g[3][0] { r = r - 1 }
+            push(out, head + "measure " + qs[0] + " -> " + names[r] + "[" + text(g[3][0] - starts[r]) + "];")
         } else {
-            var head = g[0]
+            head = head + g[0]
             if len(g[4]) > 0 { head = head + "(" + join(g[4], ",") + ")" }
             push(out, head + " " + join(qs, ",") + ";")
         }
     }
     return join(out, "\n") + "\n"
+}
+
+fn index_of(xs: list, x: int) -> int {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == x { return i }
+        i = i + 1
+    }
+    return -1
 }
 
 // A circuit from OpenQASM 2.0 text; its error says what could not be read.
@@ -508,8 +631,29 @@ fn from_qasm(src: text) -> Circuit {
     }
     var c = circuit(nq, nc)
     var seen_version = false
+    var number = 0
     for st in statements {
-        let s = trim(st)
+        number = number + 1
+        var s = trim(st)
+        // if(c==3) <operation>: the operation runs only when register c holds 3
+        var cond = []
+        if find(s, "if") == 0 and len(s) > 2 and (s[2] == "(" or s[2] == " ") {
+            let rest = trim(cut(s, 2, len(s)))
+            let close = closing(rest)
+            if len(rest) == 0 or rest[0] != "(" or close < 0 { return bad("cannot read the condition in '" + s + "'") }
+            let parts = split(cut(rest, 1, close), "==")
+            if len(parts) != 2 or not all_digits(trim(parts[1])) {
+                return bad("a condition is written if(register==number): '" + s + "'")
+            }
+            let reg = trim(parts[0])
+            if not has(cregs, reg) { return bad("unknown classical register '" + reg + "' in '" + s + "'") }
+            cond = [cregs[reg][0], cregs[reg][1], int(trim(parts[1])), number]
+            s = trim(cut(rest, close + 1, len(rest)))
+            if s == "" or find(s, "if") == 0 or find(s, "gate ") == 0 or find(s, "barrier") == 0 or find(s, "qreg ") == 0 or
+                    find(s, "creg ") == 0 or find(s, "OPENQASM") == 0 or find(s, "include ") == 0 or find(s, "opaque ") == 0 {
+                return bad("an if-statement runs a gate, a measurement or a reset, not '" + s + "'")
+            }
+        }
         if s == "" or find(s, "qreg ") == 0 or find(s, "creg ") == 0 or find(s, "include ") == 0 {
             // nothing more to do
         } else if find(s, "OPENQASM") == 0 {
@@ -518,7 +662,7 @@ fn from_qasm(src: text) -> Circuit {
         } else if find(s, "gate ") == 0 {
             let e = define_gate(s)
             if e != "" { return bad(e) }
-        } else if find(s, "if") == 0 or find(s, "opaque ") == 0 {
+        } else if find(s, "opaque ") == 0 {
             return bad("'" + first_word(s) + "' statements are not read yet")
         } else if find(s, "measure ") == 0 {
             let parts = split(cut(s, 8, len(s)), "->")
@@ -528,13 +672,13 @@ fn from_qasm(src: text) -> Circuit {
             if len(qs) == 0 or len(qs) != len(bs) { return bad("cannot read '" + s + "'") }
             var i = 0
             while i < len(qs) {
-                c = add_gate(c, "measure", [qs[i]], [], [bs[i]], [])
+                c = add_gate_if(c, "measure", [qs[i]], [], [bs[i]], [], cond)
                 i = i + 1
             }
         } else {
             let g = gate_statement(s, qregs)
             if type(g) == "text" { return bad(g) }
-            for one in g { c = add_gate(c, one[0], one[1], one[2], [], one[3]) }
+            for one in g { c = add_gate_if(c, one[0], one[1], one[2], [], one[3], cond) }
         }
         if c.error != "" { return c }
     }

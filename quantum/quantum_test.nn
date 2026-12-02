@@ -26,3 +26,33 @@ for src in ["OPENQASM 2.0; qreg q[1]; gate g a { h b; } g q[0];", "OPENQASM 2.0;
             "OPENQASM 2.0; qreg q[1]; gate g a { rx(theta) a; } g q[0];", "OPENQASM 2.0; qreg q[1]; gate h a { x a; }"] {
     print(q.from_qasm(src).error)
 }
+// if-statements: a gate runs only when the classical register holds the number
+let fixed = q.from_qasm("OPENQASM 2.0; qreg q[2]; creg c[2]; x q[0]; measure q[0] -> c[0]; if(c==1) x q[1]; measure q[1] -> c[1];")
+print(fixed.error == "", q.counts(fixed, 100, 5))
+// teleportation: qubit 0's state (here 1) ends on qubit 2, corrected by the two measured
+// bits; whatever they read, qubit 2 reads 1
+let tele = q.from_qasm("OPENQASM 2.0; qreg q[3]; creg m0[1]; creg m1[1]; creg out[1]; x q[0]; h q[1]; cx q[1],q[2]; cx q[0],q[1]; h q[0]; measure q[0] -> m0[0]; measure q[1] -> m1[0]; if(m1==1) x q[2]; if(m0==1) z q[2]; measure q[2] -> out[0];")
+print(tele.error == "", q.counts(tele, 60, 9))
+print(q.to_qasm(tele))
+print(q.to_qasm(q.from_qasm(q.to_qasm(tele))) == q.to_qasm(tele))
+// gate_if from Nunn, and a condition looked at once for a whole statement
+var g = q.circuit(2, 2)
+g = q.gate(g, "x", [0], [])
+g = q.measure(g, 0, 0)
+g = q.gate_if(g, "x", [1], [], 0, 2, 1)
+g = q.measure_all(g)
+print(q.counts(g, 50, 2))
+let once = q.from_qasm("OPENQASM 2.0; qreg q[2]; creg c[2]; x q; if(c==0) measure q -> c;")
+print(q.counts(once, 20, 1))
+for src in ["OPENQASM 2.0; qreg q[1]; creg c[1]; if(d==1) x q[0];", "OPENQASM 2.0; qreg q[1]; creg c[1]; if(c=1) x q[0];",
+            "OPENQASM 2.0; qreg q[1]; creg c[1]; if(c==1) barrier q;", "OPENQASM 2.0; qreg q[1]; creg c[1]; if(c==1 x q[0];"] {
+    print(q.from_qasm(src).error)
+}
+print(q.gate_if(q.circuit(1, 1), "x", [0], [], 0, 2, 1).error)
+// noise: a Bell pair on a device whose gates go wrong 10% of the time per qubit
+var bell = q.circuit(2, 2)
+bell = q.gate(bell, "h", [0], [])
+bell = q.gate(bell, "cx", [0, 1], [])
+bell = q.measure_all(bell)
+print(q.noisy_counts(bell, 200, 4, 0.1))
+print(q.noisy_counts(bell, 200, 4, 0.0) == q.counts(bell, 200, 4))
