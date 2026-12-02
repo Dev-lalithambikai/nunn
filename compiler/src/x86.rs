@@ -621,9 +621,12 @@ impl<'a> Gen<'a> {
                 nf += 1;
             } else {
                 if ni >= 6 {
-                    return Err(unsupported(format!("{}() with more than 6 parameters", f.name)));
+                    // the 7th value on is on the stack, above the return address
+                    self.emit(&format!("movq {}(%rbp), %rax", 16 + 8 * (ni - 6)));
+                    self.emit(&format!("movq %rax, {}", slot(*r)));
+                } else {
+                    self.emit(&format!("movq {}, {}", INT_ARGS[ni], slot(*r)));
                 }
-                self.emit(&format!("movq {}, {}", INT_ARGS[ni], slot(*r)));
                 ni += 1;
             }
         }
@@ -1118,20 +1121,33 @@ impl<'a> Gen<'a> {
                     }
                 }
                 self.emit(&format!("movq ${}, gn_call_line(%rip)", line));
+                // whole-number and val values after the 6th go on the stack, the last
+                // pushed first, keeping the stack 16-byte aligned at the call
+                let ints: Vec<&String> = args.iter().zip(&passed).filter(|(a, _)| ty(**a) != IrTy::F64).map(|(_, p)| p).collect();
+                let on_stack = ints.len().saturating_sub(6);
+                if on_stack % 2 == 1 {
+                    self.emit("subq $8, %rsp");
+                }
+                for p in ints[6.min(ints.len())..].iter().rev() {
+                    self.emit(&format!("movq {}, %rax", p));
+                    self.emit("pushq %rax");
+                }
                 let (mut ni, mut nf) = (0, 0);
                 for (a, p) in args.iter().zip(&passed) {
                     if ty(*a) == IrTy::F64 {
                         self.emit(&format!("movsd {}, %xmm{}", p, nf));
                         nf += 1;
                     } else {
-                        if ni >= 6 {
-                            return Err(unsupported("a call with more than 6 values".into()));
+                        if ni < 6 {
+                            self.emit(&format!("movq {}, {}", p, INT_ARGS[ni]));
                         }
-                        self.emit(&format!("movq {}, {}", p, INT_ARGS[ni]));
                         ni += 1;
                     }
                 }
                 self.emit(&format!("call gn_f{}", fi));
+                if on_stack > 0 {
+                    self.emit(&format!("addq ${}, %rsp", 8 * (on_stack + on_stack % 2)));
+                }
                 match self.m.funcs[*fi].ret {
                     IrTy::F64 => self.emit(&format!("movsd %xmm0, {}", slot(*d))),
                     IrTy::Val => self.set_val(*d),

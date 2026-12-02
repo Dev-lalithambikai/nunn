@@ -40,6 +40,11 @@ record Llama {
                         // of Llama models store q and k; false: on halves (Hugging Face)
     freqs: list = []    // the rotary frequency of each pair when config.json scales them
                         // (rope_scaling: Llama 3.1/3.2, linear); empty: theta^(-2i/n)
+    family: text = ""   // "gemma" or "gemma2" for Google's Gemma models, else ""
+    act: text = "silu"  // the MLP's activation: "silu", or "gelu_tanh" (Gemma)
+    query_scale: f64 = 0.0  // what attention scores are multiplied by; 0: 1/sqrt(head_dim)
+    attn_cap: f64 = 0.0     // attention scores soft-capped to (-cap, cap) (Gemma 2); 0: none
+    final_cap: f64 = 0.0    // the same for the output scores
 }
 
 fn cfg_or(cfg: map, key: text, default) {
@@ -59,12 +64,51 @@ fn load_bits(folder: text, bits: int) -> Llama {
     let dim = cfg["hidden_size"]
     var eos = cfg_or(cfg, "eos_token_id", -1)
     if type(eos) == "list" { eos = eos[0] }
+    let family = cfg_or(cfg, "model_type", "")
+    if family == "gemma" or family == "gemma2" {
+        // Gemma: norms multiply by 1 + weight, embeddings are scaled by sqrt(dim), the MLP
+        // uses GELU (tanh form), output tied to the embeddings; Gemma 2 also soft-caps
+        // attention and output scores and scales queries by query_pre_attn_scalar
+        let hd = cfg_or(cfg, "head_dim", floor(dim / heads))
+        var qs = 1 / sqrt(hd)
+        if has(cfg, "query_pre_attn_scalar") { qs = 1 / sqrt(cfg["query_pre_attn_scalar"]) }
+        return Llama(gemma_weights(weights(folder, bits)), cfg["num_hidden_layers"], heads,
+                     cfg_or(cfg, "num_key_value_heads", heads), hd, dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
+                     float(cfg_or(cfg, "rope_theta", 10000.0)), true, eos, false, [], family, "gelu_tanh", qs,
+                     float(cfg_or(cfg, "attn_logit_softcapping", 0.0)), float(cfg_or(cfg, "final_logit_softcapping", 0.0)))
+    }
     // the weights go straight into the record: binding them to a name first would copy them
     return Llama(weights(folder, bits), cfg["num_hidden_layers"], heads, cfg_or(cfg, "num_key_value_heads", heads),
                  cfg_or(cfg, "head_dim", floor(dim / heads)), dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
                  float(cfg_or(cfg, "rope_theta", 10000.0)),
                  cfg_or(cfg, "tie_word_embeddings", false), eos, false,
                  rope_freqs(cfg, cfg_or(cfg, "head_dim", floor(dim / heads))))
+}
+
+// Gemma's norm weights are stored as offsets from 1 (it multiplies by 1 + weight): add
+// the 1 once here, so the norms are the same as every other model's.
+fn gemma_weights(w: map) -> map {
+    var out = w
+    for k in keys(w) {
+        if find(k, "norm.weight") >= 0 and find(k, "norm.weight") == len(k) - 11 { out[k] = w[k] + 1 }
+    }
+    return out
+}
+
+// tanh(x) on a tensor, from exp (a large x gives exp = inf, and so 1).
+fn tanh_t(x: Tensor) -> Tensor {
+    return 1 - 2 / (exp(x * 2) + 1)
+}
+
+// GELU in its tanh form: 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))).
+fn gelu_tanh(x: Tensor) -> Tensor {
+    return x * 0.5 * (tanh_t((x + x * x * x * 0.044715) * 0.7978845608028654) + 1)
+}
+
+// x soft-capped to (-cap, cap): cap tanh(x / cap); x itself when cap is 0.
+fn soft_cap(x: Tensor, cap: f64) -> Tensor {
+    if cap <= 0.0 { return x }
+    return tanh_t(x / cap) * cap
 }
 
 // The rotary frequencies config.json's rope_scaling asks for (one per pair of a head of
@@ -375,6 +419,7 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         } else {
             L = transpose(M[0].w["lm_head.weight"] · transpose(F))
         }
+        L = soft_cap(L, M[0].final_cap)
         var next = []
         i = 0
         while i < len(last) {
@@ -411,7 +456,8 @@ var HIDES = []
 fn forward_rows(rows: list) -> Tensor {
     let hd = M[0].head_dim
     let group = floor(M[0].heads / M[0].kv_heads)
-    let scale = 1 / sqrt(hd)
+    var scale = 1 / sqrt(hd)
+    if M[0].query_scale > 0.0 { scale = M[0].query_scale }
     let rot = rotate_matrix(hd, M[0].interleaved)
     let n = len(rows)
     var ropes = []
@@ -423,13 +469,26 @@ fn forward_rows(rows: list) -> Tensor {
         X[r] = M[0].w["model.embed_tokens.weight"][rows[r][2]]
         r = r + 1
     }
+    if M[0].family != "" { X = X * sqrt(M[0].dim) }
+    let gemma2 = M[0].family == "gemma2"
     var l = 0
     while l < M[0].layers {
         let p = "model.layers." + text(l) + "."
         let At = transpose(norm_rows(X, M[0].w[p + "input_layernorm.weight"], M[0].eps))
-        var Q = transpose(M[0].w[p + "self_attn.q_proj.weight"] · At)
-        var K = transpose(M[0].w[p + "self_attn.k_proj.weight"] · At)
-        var V = transpose(M[0].w[p + "self_attn.v_proj.weight"] · At)
+        // Phi-3 keeps q, k and v in one matrix (qkv_proj): its rows are q's, then k's,
+        // then v's, so each token's result is cut into those heads below
+        let fused = has(M[0].w, p + "self_attn.qkv_proj.weight")
+        var Q = zeros(1, 1, "f32")
+        var K = Q
+        var V = Q
+        var QKV = Q
+        if fused {
+            QKV = transpose(M[0].w[p + "self_attn.qkv_proj.weight"] · At)
+        } else {
+            Q = transpose(M[0].w[p + "self_attn.q_proj.weight"] · At)
+            K = transpose(M[0].w[p + "self_attn.k_proj.weight"] · At)
+            V = transpose(M[0].w[p + "self_attn.v_proj.weight"] · At)
+        }
         if has(M[0].w, p + "self_attn.q_proj.bias") {
             Q = Q + M[0].w[p + "self_attn.q_proj.bias"]
             K = K + M[0].w[p + "self_attn.k_proj.bias"]
@@ -444,9 +503,19 @@ fn forward_rows(rows: list) -> Tensor {
             let t = rows[r][1]
             HIDES[b][t] = 0
             let cs = ropes[r]
-            var q = reshape(Q[r], [M[0].heads, hd])
-            var k = reshape(K[r], [M[0].kv_heads, hd])
-            let v = reshape(V[r], [M[0].kv_heads, hd])
+            var q = Q
+            var k = Q
+            var v = Q
+            if fused {
+                let all = reshape(QKV[r], [M[0].heads + 2 * M[0].kv_heads, hd])
+                q = rows_of(all, 0, M[0].heads)
+                k = rows_of(all, M[0].heads, M[0].kv_heads)
+                v = rows_of(all, M[0].heads + M[0].kv_heads, M[0].kv_heads)
+            } else {
+                q = reshape(Q[r], [M[0].heads, hd])
+                k = reshape(K[r], [M[0].kv_heads, hd])
+                v = reshape(V[r], [M[0].kv_heads, hd])
+            }
             q = q * cs[0] + (q · rot) * cs[1]
             k = k * cs[0] + (k · rot) * cs[1]
             var h = 0
@@ -459,22 +528,67 @@ fn forward_rows(rows: list) -> Tensor {
             h = 0
             while h < M[0].heads {
                 let kv = l * M[0].kv_heads + floor(h / group)
-                let att = softmax(KEYS[b][kv] · q[h] * scale + HIDES[b])
+                let att = softmax(soft_cap(KEYS[b][kv] · q[h] * scale, M[0].attn_cap) + HIDES[b])
                 o[h] = att · VALS[b][kv]
                 h = h + 1
             }
             O[r] = reshape(o, [M[0].heads * hd])
             r = r + 1
         }
-        X = X + transpose(M[0].w[p + "self_attn.o_proj.weight"] · transpose(O))
-        let Bt = transpose(norm_rows(X, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps))
-        let gate = silu(M[0].w[p + "mlp.gate_proj.weight"] · Bt)
-        X = X + transpose(M[0].w[p + "mlp.down_proj.weight"] · (gate * (M[0].w[p + "mlp.up_proj.weight"] · Bt)))
+        let attn = transpose(M[0].w[p + "self_attn.o_proj.weight"] · transpose(O))
+        // Gemma 2 normalises the attention's and the MLP's results before adding them,
+        // and calls the norm before the MLP pre_feedforward_layernorm
+        var Bt = At
+        if gemma2 {
+            X = X + norm_rows(attn, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps)
+            Bt = transpose(norm_rows(X, M[0].w[p + "pre_feedforward_layernorm.weight"], M[0].eps))
+        } else {
+            X = X + attn
+            Bt = transpose(norm_rows(X, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps))
+        }
+        var mlp = X
+        if has(M[0].w, p + "mlp.gate_up_proj.weight") {
+            // Phi-3: gate and up in one matrix, gate's rows first
+            let GU = transpose(M[0].w[p + "mlp.gate_up_proj.weight"] · Bt)
+            let half = floor(len(GU[0]) / 2)
+            var G = zeros(n, half, "f32")
+            var U = zeros(n, half, "f32")
+            r = 0
+            while r < n {
+                let both = reshape(GU[r], [2, half])
+                G[r] = both[0]
+                U[r] = both[1]
+                r = r + 1
+            }
+            mlp = transpose(M[0].w[p + "mlp.down_proj.weight"] · (activate(transpose(G)) * transpose(U)))
+        } else {
+            let gate = activate(M[0].w[p + "mlp.gate_proj.weight"] · Bt)
+            mlp = transpose(M[0].w[p + "mlp.down_proj.weight"] · (gate * (M[0].w[p + "mlp.up_proj.weight"] · Bt)))
+        }
+        if gemma2 { mlp = norm_rows(mlp, M[0].w[p + "post_feedforward_layernorm.weight"], M[0].eps) }
+        X = X + mlp
         l = l + 1
     }
     return X
 }
 
+
+// The MLP's activation of the model in use.
+fn activate(x: Tensor) -> Tensor {
+    if M[0].act == "gelu_tanh" { return gelu_tanh(x) }
+    return silu(x)
+}
+
+// Rows a .. a + count - 1 of a matrix, as a matrix.
+fn rows_of(m: Tensor, a: int, count: int) -> Tensor {
+    var out = zeros(count, len(m[0]), "f32")
+    var i = 0
+    while i < count {
+        out[i] = m[a + i]
+        i = i + 1
+    }
+    return out
+}
 
 // rms_norm() of each row of X, as one row at a time would give it.
 fn norm_rows(X: Tensor, g: Tensor, eps: f64) -> Tensor {
@@ -643,6 +757,12 @@ fn chat_model() -> bool {
 // A chat prompt in the form of the model in use: Llama 3's headers when its tokenizer
 // has them, else ChatML.
 fn chat_prompt(system: text, user: text) -> text {
+    if T[0].chat == "gemma" {
+        // Gemma has no system turn: the system text opens the user's
+        var said = user
+        if system != "" { said = system + "\n\n" + user }
+        return "<start_of_turn>user\n" + said + "<end_of_turn>\n<start_of_turn>model\n"
+    }
     if T[0].chat == "zephyr" {
         var z = ""
         if system != "" { z = "<|system|>\n" + system + "</s>\n" }
@@ -744,7 +864,12 @@ fn tokenizer(folder: text) -> Tokenizer {
     var sp = ""
     var strip = false
     var prepend = "always"
-    if uses_metaspace(cfg_or(spec, "normalizer", {})) { sp = "whole" }
+    let norm = cfg_or(spec, "normalizer", {})
+    if uses_metaspace(norm) {
+        sp = "whole"
+        // Llama 2's normalizer puts "▁" first (Prepend); Gemma's only writes spaces as "▁"
+        if not has_kind(norm, "Prepend") { prepend = "never" }
+    }
     let ms = metaspace(cfg_or(spec, "pre_tokenizer", {}))
     if len(ms) > 0 {
         sp = "words"
@@ -754,10 +879,28 @@ fn tokenizer(folder: text) -> Tokenizer {
     }
     if sp != "" {
         steps = []
-        strip = true
+        // decoding drops the space the "▁" in front became: a Strip step (Llama 2), or
+        // the Metaspace decoder when "▁" was put in front; Gemma's decoder keeps it
+        let dec = cfg_or(spec, "decoder", {})
+        strip = has_kind(dec, "Strip") or (has_kind(dec, "Metaspace") and prepend != "never")
     }
     return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special), steps,
                      cfg_or(model, "ignore_merges", false), start, sp, prepend, strip, chat_form(folder, special))
+}
+
+// Whether a normalizer, pre-tokenizer or decoder (or a Sequence of them) has a step of
+// this kind.
+fn has_kind(x, kind: text) -> bool {
+    if type(x) != "map" { return false }
+    if cfg_or(x, "type", "") == kind { return true }
+    for key in ["normalizers", "pretokenizers", "decoders"] {
+        if has(x, key) {
+            for p in x[key] {
+                if has_kind(p, kind) { return true }
+            }
+        }
+    }
+    return false
 }
 
 // The Metaspace step of a pre-tokenizer (alone or in a Sequence), or an empty map.
@@ -802,6 +945,7 @@ fn chat_form(folder: text, special: list) -> text {
 
 // chat_form() from the added tokens and a chat template (text, or anything else for none).
 fn chat_from(special: list, template) -> text {
+    if has(special, "<start_of_turn>") { return "gemma" }
     if has(special, "<|im_start|>") { return "chatml" }
     if has(special, "<|start_header_id|>") { return "llama3" }
     if type(template) != "text" { return "" }
@@ -1225,42 +1369,73 @@ fn utf8_all(s: text) -> list {
     return out
 }
 
-// UTF-8 bytes to text; a broken sequence becomes "�".
+// UTF-8 bytes to text, as Python's bytes.decode("utf-8", errors="replace") and Rust's
+// from_utf8_lossy give it: a broken sequence becomes one "�" for its longest start that
+// could have been valid (a lead byte and the continuation bytes that fit it so far), a
+// byte that cannot start a character one "�" each. Overlong forms, surrogates and
+// values past U+10FFFF are broken (Unicode's table 3-7 of well-formed sequences).
 fn from_utf8(bytes: list) -> text {
     var out = ""
     var i = 0
     let n = len(bytes)
     while i < n {
         let b = bytes[i]
-        var need = 0
-        var v = 0
         if b < 128 {
-            v = b
-        } else if b >= 240 and b < 248 {
-            need = 3
-            v = b % 8
-        } else if b >= 224 {
-            need = 2
-            v = b % 16
-        } else if b >= 192 {
-            need = 1
-            v = b % 32
-        } else {
-            need = -1
-        }
-        var ok = need >= 0 and i + need < n
-        var j = 1
-        while ok and j <= need {
-            let c = bytes[i + j]
-            if c < 128 or c >= 192 { ok = false } else { v = v * 64 + c % 64 }
-            j = j + 1
-        }
-        if ok and (v < 55296 or v > 57343) and v <= 1114111 {
-            out = out + char(v)
-            i = i + need + 1
-        } else {
-            out = out + "�"
+            out = out + char(b)
             i = i + 1
+        } else {
+            // how many bytes follow, and the range the first of them must be in
+            var need = 0
+            var lo = 128
+            var hi = 191
+            var v = 0
+            if b >= 194 and b <= 223 {
+                need = 1
+                v = b % 32
+            } else if b >= 224 and b <= 239 {
+                need = 2
+                v = b % 16
+                if b == 224 { lo = 160 }
+                if b == 237 { hi = 159 }
+            } else if b >= 240 and b <= 244 {
+                need = 3
+                v = b % 8
+                if b == 240 { lo = 144 }
+                if b == 244 { hi = 143 }
+            }
+            if need == 0 {
+                out = out + "�"
+                i = i + 1
+            } else {
+                var j = 1
+                var ok = true
+                while ok and j <= need {
+                    if i + j >= n {
+                        ok = false
+                    } else {
+                        let c = bytes[i + j]
+                        var first_lo = 128
+                        var first_hi = 191
+                        if j == 1 {
+                            first_lo = lo
+                            first_hi = hi
+                        }
+                        if c < first_lo or c > first_hi {
+                            ok = false
+                        } else {
+                            v = v * 64 + c % 64
+                            j = j + 1
+                        }
+                    }
+                }
+                if ok {
+                    out = out + char(v)
+                    i = i + need + 1
+                } else {
+                    out = out + "�"
+                    i = i + j
+                }
+            }
         }
     }
     return out

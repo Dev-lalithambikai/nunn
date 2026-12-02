@@ -13,7 +13,7 @@ interpreter, `nunnc run` and (with --native) a native build must print the same.
 
     python3 tests/compare_llama.py [--native]
 """
-import json, pathlib, re, struct, subprocess, sys, tempfile, unicodedata
+import json, pathlib, random, re, struct, subprocess, sys, tempfile, unicodedata
 
 import numpy as np
 
@@ -270,15 +270,27 @@ def save_gguf(path, cfg, w, vocab, merges):
 
 def forward(cfg, w, ids):
     """The logits after the last id, the whole sequence at once, as transformers'
-    LlamaForCausalLM computes them."""
+    LlamaForCausalLM computes them (and Gemma's and Gemma 2's models, as
+    GemmaForCausalLM and Gemma2ForCausalLM do in float32)."""
     d, H, KV = cfg["hidden_size"], cfg["num_attention_heads"], cfg["num_key_value_heads"]
-    hd, T, eps = d // H, len(ids), cfg["rms_norm_eps"]
-    rms = lambda x, g: x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * g
+    hd, T, eps = cfg.get("head_dim", d // H), len(ids), cfg["rms_norm_eps"]
+    gemma = cfg.get("model_type") in ("gemma", "gemma2")
+    gemma2 = cfg.get("model_type") == "gemma2"
+    if gemma:   # norms multiply by 1 + weight
+        rms = lambda x, g: x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * (1 + g)
+    else:
+        rms = lambda x, g: x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * g
+    cap = lambda x, c: np.tanh(x / c) * c if c else x
+    act = ((lambda g: 0.5 * g * (1 + np.tanh(np.sqrt(2 / np.pi) * (g + 0.044715 * g ** 3)))) if gemma
+           else (lambda g: g / (1 + np.exp(-g))))
+    scale = cfg.get("query_pre_attn_scalar", hd) ** -0.5 if gemma else 1 / np.sqrt(hd)
     inv = rope_scaling(cfg, 1.0 / cfg["rope_theta"] ** (np.arange(0, hd, 2) / hd))
     ang = np.outer(np.arange(T), inv)
     cos, sin = np.cos(np.concatenate([ang, ang], 1)), np.sin(np.concatenate([ang, ang], 1))
     rot = lambda x: np.concatenate([-x[..., hd // 2:], x[..., :hd // 2]], -1)
     x = w["model.embed_tokens.weight"][ids]
+    if gemma:
+        x = x * np.float32(np.sqrt(d))
     for l in range(cfg["num_hidden_layers"]):
         p = f"model.layers.{l}."
         a = rms(x, w[p + "input_layernorm.weight"])
@@ -288,17 +300,22 @@ def forward(cfg, w, ids):
         v = (a @ w[p + "self_attn.v_proj.weight"].T + bias("v")).reshape(T, KV, hd).transpose(1, 0, 2)
         q, k = q * cos + rot(q) * sin, k * cos + rot(k) * sin
         k, v = np.repeat(k, H // KV, 0), np.repeat(v, H // KV, 0)
-        att = q @ k.transpose(0, 2, 1) / np.sqrt(hd) + np.triu(np.full((T, T), -np.inf), 1)
+        att = cap(q @ k.transpose(0, 2, 1) * scale, cfg.get("attn_logit_softcapping")) + np.triu(np.full((T, T), -np.inf), 1)
         att = np.exp(att - att.max(-1, keepdims=True))
         att /= att.sum(-1, keepdims=True)
         o = (att @ v).transpose(1, 0, 2).reshape(T, H * hd)
-        x = x + o @ w[p + "self_attn.o_proj.weight"].T
-        b = rms(x, w[p + "post_attention_layernorm.weight"])
+        if gemma2:
+            x = x + rms(o @ w[p + "self_attn.o_proj.weight"].T, w[p + "post_attention_layernorm.weight"])
+            b = rms(x, w[p + "pre_feedforward_layernorm.weight"])
+        else:
+            x = x + o @ w[p + "self_attn.o_proj.weight"].T
+            b = rms(x, w[p + "post_attention_layernorm.weight"])
         g = b @ w[p + "mlp.gate_proj.weight"].T
-        x = x + ((g / (1 + np.exp(-g))) * (b @ w[p + "mlp.up_proj.weight"].T)) @ w[p + "mlp.down_proj.weight"].T
+        m = (act(g) * (b @ w[p + "mlp.up_proj.weight"].T)) @ w[p + "mlp.down_proj.weight"].T
+        x = x + (rms(m, w[p + "post_feedforward_layernorm.weight"]) if gemma2 else m)
     f = rms(x[-1], w["model.norm.weight"])
     out = w["lm_head.weight"] if "lm_head.weight" in w else w["model.embed_tokens.weight"]
-    return out @ f
+    return cap(out @ f, cfg.get("final_logit_softcapping"))
 
 def rope_scaling(cfg, inv):
     """The rotary frequencies after config.json's rope_scaling, as transformers works
@@ -538,6 +555,7 @@ def main():
                   + ("" if ok else f"\n  got {r.stdout + r.stderr!r}\n  want {want!r}"))
         bad += check_variants(tmp, native, vocab, merges, ranks, eos, rng)
         bad += check_sentencepiece(tmp, native, rng)
+        bad += check_utf8(tmp)
     print(f"{len(PROMPTS) * 2} prompts on 2 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
 
@@ -569,6 +587,8 @@ def check_variants(tmp, native, vocab, merges, ranks, eos, rng):
     }
     lines = ["import llama", "var out = []"]
     qwen = None
+    phi = None
+    gemma = None
     for name, (voc, pre_tok, post, whole, steps, start, special) in variants.items():
         folder = tmp / ("tok_" + name)
         folder.mkdir()
@@ -592,10 +612,51 @@ def check_variants(tmp, native, vocab, merges, ranks, eos, rng):
                                    "original_max_position_embeddings": 64}
             qwen = (cfg, save_model(folder, cfg, w))
             lines.append(f'let m_qwen = llama.load("{folder}")')
+            # Phi-3's layout: q, k and v in one matrix (qkv_proj), gate and up in another
+            # (gate_up_proj); numpy runs the same weights unfused
+            pcfg, pw = make_model(rng, len(voc), False, eos)
+            pcfg["architectures"] = ["Phi3ForCausalLM"]
+            fused = dict(pw)
+            for l in range(pcfg["num_hidden_layers"]):
+                a = f"model.layers.{l}."
+                fused[a + "self_attn.qkv_proj.weight"] = np.concatenate(
+                    [fused.pop(a + f"self_attn.{n}_proj.weight") for n in "qkv"])
+                fused[a + "mlp.gate_up_proj.weight"] = np.concatenate(
+                    [fused.pop(a + "mlp.gate_proj.weight"), fused.pop(a + "mlp.up_proj.weight")])
+            (tmp / "phi3").mkdir()
+            save_model(tmp / "phi3", pcfg, fused)
+            phi = (pcfg, {k: (bf16(v).astype("uint32") << 16).view("<f4").reshape(v.shape) for k, v in pw.items()})
+            lines.append(f'let m_phi = llama.load("{tmp / "phi3"}")')
+            # Gemma 2's layout: norms as offsets from 1, scaled embeddings, GELU (tanh),
+            # norms after attention and MLP too, queries scaled by query_pre_attn_scalar,
+            # soft-capped attention and output scores (small caps, so they matter here)
+            gcfg, gw = make_model(rng, len(voc), True, eos)
+            gcfg.update({"architectures": ["Gemma2ForCausalLM"], "model_type": "gemma2", "head_dim": 16,
+                         "query_pre_attn_scalar": 24, "attn_logit_softcapping": 2.0, "final_logit_softcapping": 3.0,
+                         "hidden_activation": "gelu_pytorch_tanh"})
+            grng = np.random.default_rng(17)
+            for l in range(gcfg["num_hidden_layers"]):
+                a = f"model.layers.{l}."
+                gw[a + "self_attn.q_proj.weight"] = (grng.standard_normal((4 * 16, 32)) * 0.3).astype("float32")
+                gw[a + "self_attn.k_proj.weight"] = (grng.standard_normal((2 * 16, 32)) * 0.3).astype("float32")
+                gw[a + "self_attn.v_proj.weight"] = (grng.standard_normal((2 * 16, 32)) * 0.3).astype("float32")
+                gw[a + "self_attn.o_proj.weight"] = (grng.standard_normal((32, 4 * 16)) * 0.3).astype("float32")
+                for n in ("pre_feedforward_layernorm", "post_feedforward_layernorm"):
+                    gw[a + n + ".weight"] = (grng.standard_normal(32) * 0.3).astype("float32")
+                for n in ("input_layernorm", "post_attention_layernorm"):
+                    gw[a + n + ".weight"] -= 1     # offsets from 1
+            gw["model.norm.weight"] -= 1
+            (tmp / "gemma2").mkdir()
+            gemma = (gcfg, save_model(tmp / "gemma2", gcfg, gw))
+            lines.append(f'let m_gemma = llama.load("{tmp / "gemma2"}")')
             for p in prompts[:4] + NUMBER_PROMPTS[:1]:
                 lit = json.dumps(p, ensure_ascii=False)
                 lines += ["out = []", f"for x in llama.next_scores(m_qwen, llama.encode(t_qwen2, {lit})) {{ push(out, text(x)) }}",
                           'print(join(out, " "))', f"print(llama.run(m_qwen, llama.encode(t_qwen2, {lit}), 6))"]
+                lines += ["out = []", f"for x in llama.next_scores(m_phi, llama.encode(t_qwen2, {lit})) {{ push(out, text(x)) }}",
+                          'print(join(out, " "))', f"print(llama.run(m_phi, llama.encode(t_qwen2, {lit}), 6))"]
+                lines += ["out = []", f"for x in llama.next_scores(m_gemma, llama.encode(t_qwen2, {lit})) {{ push(out, text(x)) }}",
+                          'print(join(out, " "))', f"print(llama.run(m_gemma, llama.encode(t_qwen2, {lit}), 6))"]
     prog = tmp / "tok_check.nn"
     prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
     runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -610,7 +671,7 @@ def check_variants(tmp, native, vocab, merges, ranks, eos, rng):
             print(f"DIFFER: {k} prints something else than the interpreter (tokenizer variants)")
             bad += 1
     got = outs["interpreter"].splitlines()
-    if len(got) != 3 * len(prompts) + 2 * 5:
+    if len(got) != 3 * len(prompts) + 6 * 5:
         print("the tokenizer-variant program failed:\n" + outs["interpreter"][-3000:])
         return bad + 1
     at = 0
@@ -636,6 +697,59 @@ def check_variants(tmp, native, vocab, merges, ranks, eos, rng):
                 print(f"{'ok  ' if ok else 'DIFF'} Qwen2-style model (q/k/v biases, Llama 3 rope scaling) {p!r}: scores within {err:.1e}, "
                       f"continues {got[at + 1]}" + ("" if ok else f" numpy: {cont}"))
                 at += 2
+                pcfg, pw = phi
+                err = float(np.abs(np.array([float(x) for x in got[at].split()]) - forward(pcfg, pw, ids)).max())
+                cont = greedy(pcfg, pw, ids, 6)
+                ok = err < 1e-4 and got[at + 1] == str(cont)
+                bad += not ok
+                print(f"{'ok  ' if ok else 'DIFF'} Phi-3-style model (fused qkv and gate_up) {p!r}: scores within {err:.1e}, "
+                      f"continues {got[at + 1]}" + ("" if ok else f" numpy: {cont}"))
+                at += 2
+                gcfg, gw = gemma
+                want = forward(gcfg, gw, ids)
+                err = float(np.abs(np.array([float(x) for x in got[at].split()]) - want).max())
+                cont = greedy(gcfg, gw, ids, 6)
+                ok = err < 1e-4 and got[at + 1] == str(cont)
+                bad += not ok
+                print(f"{'ok  ' if ok else 'DIFF'} Gemma 2-style model (soft caps, extra norms, GELU) {p!r}: scores within "
+                      f"{err:.1e} (all within +-{np.abs(want).max():.2f} of the cap 3), continues {got[at + 1]}"
+                      + ("" if ok else f" numpy: {cont}"))
+                at += 2
+    return bad
+
+def nunn_text(s):
+    """A Nunn expression for the text s (char(n) for control characters, quotes and
+    backslashes: a literal has only the escapes \\n \\t \\r)."""
+    parts, cur = [], ""
+    for c in s:
+        if ord(c) < 32 or c in '"\\':
+            parts += [json.dumps(cur, ensure_ascii=False), f"char({ord(c)})"]
+            cur = ""
+        else:
+            cur += c
+    return " + ".join(parts + [json.dumps(cur, ensure_ascii=False)])
+
+def check_utf8(tmp):
+    """llama.from_utf8 (decoding token bytes) against Python's decode("utf-8",
+    errors="replace") on random byte strings full of broken, overlong and surrogate
+    sequences."""
+    rng = random.Random(3)
+    cases = []
+    for _ in range(1500):
+        pool = [rng.randint(0, 255) for _ in range(4)] + [0x80, 0xBF, 0xC0, 0xC2, 0xE0, 0xED, 0xEF, 0xF0, 0xF4,
+                                                          0xF5, 0xFF, 0x9F, 0xA0, 0x8F, 0x90, 0x41]
+        cases.append([rng.choice(pool) for _ in range(rng.randint(0, 8))])
+    cases += [list(t.encode("utf-8")) for t in ["héllo", "தமிழ்", "😀x", "\uffff", "\U0010ffff", "\ud7ff"]]
+    prog = tmp / "utf8_check.nn"
+    prog.write_text("import llama\n" + "".join(f"print(llama.from_utf8({c}) == {nunn_text(bytes(c).decode('utf-8', errors='replace'))})\n"
+                                                for c in cases), encoding="utf-8")
+    bad = 0
+    for how, cmd in {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py")], "nunnc run": [str(NUNNC), "run"]}.items():
+        out = subprocess.run(cmd + [str(prog)], capture_output=True, text=True, timeout=600).stdout.split("\n")
+        wrong = [cases[i] for i in range(len(cases)) if i >= len(out) or out[i] != "true"]
+        bad += bool(wrong)
+        print(f"{'ok  ' if not wrong else 'DIFF'} from_utf8 ({how}): {len(cases)} byte strings decoded as Python decodes them"
+              + ("" if not wrong else f"; differ: {wrong[:5]}"))
     return bad
 
 # ------------------------------------------------------------------ SentencePiece-style BPE
@@ -753,18 +867,25 @@ def check_sentencepiece(tmp, native, rng):
              "fuse_unk": True, "unk_token": "<unk>"}
     decoder = {"type": "Sequence", "decoders": [{"type": "Replace", "pattern": {"String": "\u2581"}, "content": " "},
                {"type": "ByteFallback"}, {"type": "Fuse"}, {"type": "Strip", "content": " ", "start": 1, "stop": 0}]}
+    gemma_decoder = {"type": "Sequence", "decoders": [{"type": "Replace", "pattern": {"String": "\u2581"}, "content": " "},
+                     {"type": "ByteFallback"}, {"type": "Fuse"}]}
     forms = {
         "sp_normalizer": ("whole", "always", {"type": "Sequence", "normalizers": [
-            {"type": "Prepend", "prepend": "\u2581"}, {"type": "Replace", "pattern": {"String": " "}, "content": "\u2581"}]}, None),
+            {"type": "Prepend", "prepend": "\u2581"}, {"type": "Replace", "pattern": {"String": " "}, "content": "\u2581"}]},
+            None, decoder),
         "sp_metaspace": ("words", "first", None, {"type": "Metaspace", "replacement": "\u2581", "prepend_scheme": "first",
-                                                  "split": True}),
+                                                  "split": True}, decoder),
+        # Gemma: spaces written "▁" but none put in front, and none dropped when decoding
+        "sp_gemma": ("whole", "never", {"type": "Replace", "pattern": {"String": " "}, "content": "\u2581"},
+                     {"type": "Split", "pattern": {"String": " "}, "behavior": "MergedWithPrevious", "invert": False},
+                     gemma_decoder),
     }
     lines = ["import llama", "var out = []"]
-    for name, (mode, prepend, norm, pre) in forms.items():
+    for name, (mode, prepend, norm, pre, dec) in forms.items():
         folder = tmp / name
         folder.mkdir()
         tk = {"version": "1.0", "added_tokens": [{"id": vocab[t], "content": t, "special": True} for t in SP_SPECIAL],
-              "normalizer": norm, "pre_tokenizer": pre, "post_processor": post, "decoder": decoder, "model": model}
+              "normalizer": norm, "pre_tokenizer": pre, "post_processor": post, "decoder": dec, "model": model}
         (folder / "tokenizer.json").write_text(json.dumps(tk, ensure_ascii=False), encoding="utf-8")
         lines.append(f'let t_{name} = llama.tokenizer("{folder}")')
         for p in prompts:
@@ -797,11 +918,11 @@ def check_sentencepiece(tmp, native, rng):
         print("the SentencePiece program failed:\n" + outs["interpreter"][-3000:])
         return bad + 1
     at = 0
-    for name, (mode, prepend, norm, pre) in forms.items():
+    for name, (mode, prepend, norm, pre, dec) in forms.items():
         wrong = 0
         for p in prompts:
             ids = encode_sp(p, vocab, ranks, mode, prepend)
-            back = decode_sp(ids, inv).replace("\n", "<NL>").replace("\r", "<CR>")
+            back = decode_sp(ids, inv, strip=dec is decoder).replace("\n", "<NL>").replace("\r", "<CR>")
             if got[at] != str(ids) or got[at + 1] != back:
                 wrong += 1
                 print(f"DIFF {name} {p!r}:\n  nunn:      {got[at]} {got[at + 1]!r}\n  reference: {ids} {decode_sp(ids, inv)!r}")

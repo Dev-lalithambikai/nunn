@@ -807,7 +807,7 @@ Key decisions so far:
     frequencies are worked out once at load (record field `freqs`, empty for none).
     Other kinds (dynamic, yarn) are left out: they only change prompts longer than the
     original context. CI checks Llama-3.2-1B-Instruct (an ungated copy) against numpy.
-70. SentencePiece-style tokenizers (2 Dec 2026): llama.nn also reads the tokenizer.json
+72. SentencePiece-style tokenizers (2 Dec 2026): llama.nn also reads the tokenizer.json
     of Llama 2, TinyLlama and Mistral models: spaces written "▁" by the normalizer
     (Prepend + Replace: each text between added tokens gets a "▁" in front and is one
     piece) or by the Metaspace pre-tokenizer (cut before each "▁"; prepend_scheme
@@ -824,6 +824,58 @@ Key decisions so far:
     complete_line(); CI checks TinyLlama-1.1B-Chat-v1.0 against numpy (without the
     8-bit pass: check_real_model.py --no-8bit). Not yet: Gemma's tokenizer
     (SentencePiece with a different normalizer), Unigram models (T5, XLM-R).
+73. Asymmetric readout errors, and calls with more than six values in x86-64 code
+    (2 Dec 2026). quantum.nn: `readout_counts(c, shots, seed, noise, p01, p10)` records a
+    true 0 as 1 with chance p01 and a true 1 as 0 with chance p10 (real devices misread a
+    1 more often: the qubit can decay while it is read); device_counts() is
+    readout_counts() with p01 = p10 and draws exactly the same random numbers, so every
+    count from before is unchanged. compare_quantum.py gives every other noisy circuit
+    with readout errors different chances and checks the counts against numpy's density
+    matrix with the per-bit flips applied. Found on the way: x86-64 native code could not
+    call a function with more than six whole-number (or val) values, so no program using
+    quantum.nn (gate_if() takes seven) could be built natively, and compare_quantum.py
+    --native failed (CI would have shown it, had the workflow file parsed). Now the
+    seventh value on goes on the stack, the last pushed first and the stack kept 16-byte
+    aligned at the call, and the function reads them above its return address; the same
+    in compiler/src/x86.rs and selfhost/x86.nn (identical assembly). ARM64 and RISC-V
+    take eight in registers, as before; tests/cases/many_args.nn.
+74. Phi-3 models, and decoding broken UTF-8 as Python does (2 Dec 2026). llama.nn runs
+    Phi-3's layout: q, k and v in one matrix (self_attn.qkv_proj, q's rows first) and gate
+    and up in another (mlp.gate_up_proj). Decision: the fused matrices are used as
+    published, and each token's result is cut into its parts, rather than splitting the
+    matrices at load; that works the same for 8- and 4-bit weights (a quantized matrix
+    cannot be cut by rows without reading it in full width first) and reads each matrix
+    once. Phi-3's tokenizer is Llama 2's (SentencePiece-style, 72). compare_llama.py
+    checks a fused model against numpy running the same weights unfused. Not yet:
+    Phi-3's "longrope" scaling (the 128k-context variants use it even on short prompts;
+    the 4k ones do not), and no Phi-3 check in CI (3.8B weights in f32 do not fit beside
+    numpy's copy on the runner).
+    from_utf8() (the text of a model's token bytes) now decodes broken sequences exactly
+    as Python's decode(errors="replace") and Rust's from_utf8_lossy do: overlong forms,
+    surrogates, values past U+10FFFF and bytes F5-FF are broken, and one "�" stands for
+    the longest start of a sequence that could have been valid. Before, a random model's
+    SentencePiece byte tokens F0 8F 8B B5 decoded to U+F2F5 instead of four "�".
+    compare_llama.py checks 1500 random byte strings against Python.
+75. Gemma and Gemma 2 models (2 Dec 2026). llama.nn reads model_type "gemma" and
+    "gemma2" from config.json: norm weights are offsets from 1 (1 is added once at load),
+    embeddings are multiplied by sqrt(hidden_size), the MLP uses GELU in its tanh form,
+    the output is the embedding matrix; Gemma 2 also normalises the attention's and the
+    MLP's results before adding them (post_attention_layernorm, pre_ and
+    post_feedforward_layernorm), scales queries by query_pre_attn_scalar^-1/2 and
+    soft-caps attention and output scores (cap tanh(x / cap)). tanh is worked out from
+    exp in Nunn rather than added as a built-in. Gemma's tokenizer is SentencePiece-style
+    without a "▁" in front and with a decoder that keeps the first space: llama.nn now
+    puts "▁" in front only when the normalizer has a Prepend step and drops the first
+    space only when the decoder says so (a Strip step, or Metaspace). Its chat form is
+    <start_of_turn>user ... <end_of_turn> <start_of_turn>model, with a system text put at
+    the start of the user's turn (Gemma has no system turn). Decisions: the embedding
+    scale is sqrt(dim) in f32, as transformers computes it for a model loaded in f32 (in
+    bf16 it rounds it to bf16); Gemma 2's sliding window (4096 tokens on every other
+    layer) is not applied, which only changes prompts longer than that. compare_llama.py
+    checks a Gemma 2-style random model (small caps, so they matter) and Gemma's
+    tokenizer form against numpy and the reference. Not yet: Gemma 3 (q/k norms, local
+    and global rotary bases), and no Gemma check in CI (the smallest, 2B, is too large
+    for the runner in f32 beside numpy's copy).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

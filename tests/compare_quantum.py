@@ -277,7 +277,9 @@ def random_noisy(rng):
 def noisy_chances(n, ops, noise, readout=0.0):
     """The outcome chances from the density matrix, with the depolarizing channel on each
     qubit a gate acted on, after the gate; then each measured bit read wrongly with chance
-    `readout`."""
+    `readout`, or, when it is a pair (p01, p10), a 0 read as 1 with chance p01 and a 1 read
+    as 0 with chance p10."""
+    p01, p10 = readout if isinstance(readout, tuple) else (readout, readout)
     dim = 2 ** n
     rho = np.zeros((dim, dim), dtype=complex)
     rho[0, 0] = 1
@@ -291,7 +293,8 @@ def noisy_chances(n, ops, noise, readout=0.0):
             rho = (1 - noise) * rho + noise / 3 * sum(E @ rho @ E.conj().T for E in errs)
     probs = np.real(np.diag(rho))
     for b in range(n):
-        probs = np.array([(1 - readout) * probs[i] + readout * probs[i ^ (1 << b)] for i in range(dim)])
+        probs = np.array([(1 - p10) * probs[i] + p01 * probs[i ^ (1 << b)] if i >> b & 1 else
+                          (1 - p01) * probs[i] + p10 * probs[i ^ (1 << b)] for i in range(dim)])
     return {format(i, f"0{n}b"): float(p) for i, p in enumerate(probs) if p > 1e-12}
 
 def to_v3(src):
@@ -345,9 +348,15 @@ def main():
                      f"print(q.counts(q.from_qasm(q.to_qasm(d{k})), 200, {k}) == q.counts(d{k}, 200, {k}))"]
         rng3 = random.Random(seed + 2000)
         noisy = [random_noisy(rng3) for _ in range(max(6, count // 10))]
+        # every other circuit with readout errors gets different chances for 0 -> 1 and
+        # 1 -> 0 (readout_counts)
+        noisy = [(n, src, ops, noise, (r / 4, r * 1.5) if r and k % 2 else r)
+                 for k, (n, src, ops, noise, r) in enumerate(noisy)]
         for k, (n, src, _, noise, readout) in enumerate(noisy):
             if readout == 0.0:
                 prog += [f"print(q.noisy_counts(q.from_qasm({lit(src)}), 1000, {k}, {noise}))"]
+            elif isinstance(readout, tuple):
+                prog += [f"print(q.readout_counts(q.from_qasm({lit(src)}), 1000, {k}, {noise}, {readout[0]}, {readout[1]}))"]
             else:
                 prog += [f"print(q.device_counts(q.from_qasm({lit(src)}), 1000, {k}, {noise}, {readout}))"]
         p = tmp / "quantum_check.nn"

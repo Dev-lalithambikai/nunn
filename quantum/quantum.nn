@@ -24,7 +24,8 @@
 // runs a gate, measurement or reset only when the classical register c holds that
 // number (c[0] the lowest bit), as each shot reaches it; gate_if() does the same from
 // Nunn. Opaque gates are not read yet. noisy_counts() adds depolarizing gate errors, and
-// device_counts() readout errors too.
+// device_counts() readout errors too (readout_counts(): different chances for 0 -> 1 and
+// 1 -> 0).
 
 record Circuit {
     qubits: int
@@ -448,10 +449,27 @@ fn noisy_counts(c: Circuit, shots: int, seed: int, noise: f64) -> map {
     return device_counts(c, shots, seed, noise, 0.0)
 }
 
+// The bit a measurement records when the true result is `got`: flipped with chance p01
+// (a 0) or p10 (a 1). No random number is drawn when that chance is 0.
+fn read_bit(got: int, p01: f64, p10: f64) -> int {
+    var p = p10
+    if got == 0 { p = p01 }
+    if p > 0.0 and uniform() < p { return 1 - got }
+    return got
+}
+
 // noisy_counts() with readout errors as well: each measurement records the wrong bit
 // with chance `readout` (the qubit itself is left as the measurement found it, so a
 // later gate or measurement sees the true result; a condition sees the recorded bit).
 fn device_counts(c: Circuit, shots: int, seed: int, noise: f64, readout: f64) -> map {
+    return readout_counts(c, shots, seed, noise, readout, readout)
+}
+
+// device_counts() with different chances for the two readout errors, as real devices
+// have them: a true 0 recorded as 1 with chance p01, a true 1 recorded as 0 with chance
+// p10 (usually larger: an excited qubit can decay while it is read). With p01 = p10 it
+// draws the same random numbers as device_counts(), so the counts are the same.
+fn readout_counts(c: Circuit, shots: int, seed: int, noise: f64, p01: f64, p10: f64) -> map {
     RNG = seed % 2147483646 + 1
     var tally = {}
     let pw = powers(c.qubits)
@@ -469,7 +487,7 @@ fn device_counts(c: Circuit, shots: int, seed: int, noise: f64, readout: f64) ->
             for g in c.gates {
                 if g[0] == "measure" {
                     var got = bit(k, g[1][0], pw)
-                    if readout > 0.0 and uniform() < readout { got = 1 - got }
+                    got = read_bit(got, p01, p10)
                     bits[g[3][0]] = got
                 }
             }
@@ -502,8 +520,7 @@ fn device_counts(c: Circuit, shots: int, seed: int, noise: f64, readout: f64) ->
                 } else if g[0] == "measure" {
                     let r = collapse(st, c.qubits, g[1][0])
                     st = r[0]
-                    var got = r[1]
-                    if readout > 0.0 and uniform() < readout { got = 1 - got }
+                    let got = read_bit(r[1], p01, p10)
                     bits[g[3][0]] = got
                 } else if g[0] == "reset" {
                     let r = collapse(st, c.qubits, g[1][0])
