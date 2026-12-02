@@ -274,7 +274,7 @@ def forward(cfg, w, ids):
     d, H, KV = cfg["hidden_size"], cfg["num_attention_heads"], cfg["num_key_value_heads"]
     hd, T, eps = d // H, len(ids), cfg["rms_norm_eps"]
     rms = lambda x, g: x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * g
-    inv = 1.0 / cfg["rope_theta"] ** (np.arange(0, hd, 2) / hd)
+    inv = rope_scaling(cfg, 1.0 / cfg["rope_theta"] ** (np.arange(0, hd, 2) / hd))
     ang = np.outer(np.arange(T), inv)
     cos, sin = np.cos(np.concatenate([ang, ang], 1)), np.sin(np.concatenate([ang, ang], 1))
     rot = lambda x: np.concatenate([-x[..., hd // 2:], x[..., :hd // 2]], -1)
@@ -299,6 +299,23 @@ def forward(cfg, w, ids):
     f = rms(x[-1], w["model.norm.weight"])
     out = w["lm_head.weight"] if "lm_head.weight" in w else w["model.embed_tokens.weight"]
     return out @ f
+
+def rope_scaling(cfg, inv):
+    """The rotary frequencies after config.json's rope_scaling, as transformers works
+    them out ("llama3": Llama 3.1/3.2; "linear")."""
+    sc = cfg.get("rope_scaling") or {}
+    kind = sc.get("rope_type", sc.get("type"))
+    if kind == "linear":
+        return inv / sc["factor"]
+    if kind != "llama3":
+        return inv
+    factor, low, high = sc["factor"], sc.get("low_freq_factor", 1.0), sc.get("high_freq_factor", 4.0)
+    old = sc.get("original_max_position_embeddings", 8192)
+    wavelen = 2 * np.pi / inv
+    out = np.where(wavelen > old / low, inv / factor, inv)
+    smooth = (old / wavelen - low) / (high - low)
+    medium = ~(wavelen < old / high) & ~(wavelen > old / low)
+    return np.where(medium, (1 - smooth) * out / factor + smooth * out, out)
 
 def quantize_rows(a, bits=8):
     """quantize(a, bits, per_row: true) and back, as Nunn does it."""
@@ -569,6 +586,10 @@ def check_variants(tmp, native, vocab, merges, ranks, eos, rng):
                 for n, size in (("q", 32), ("k", 16), ("v", 16)):
                     w[f"model.layers.{l}.self_attn.{n}_proj.bias"] = rng.standard_normal(size).astype("float32") * 0.3
             cfg["architectures"] = ["Qwen2ForCausalLM"]
+            # and Llama 3.1's rotary scaling, with an original context short enough that
+            # these prompts reach every kind of pair (kept, blended, slowed)
+            cfg["rope_scaling"] = {"rope_type": "llama3", "factor": 8.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0,
+                                   "original_max_position_embeddings": 64}
             qwen = (cfg, save_model(folder, cfg, w))
             lines.append(f'let m_qwen = llama.load("{folder}")')
             for p in prompts[:4] + NUMBER_PROMPTS[:1]:
@@ -612,7 +633,7 @@ def check_variants(tmp, native, vocab, merges, ranks, eos, rng):
                 cont = greedy(cfg, w, ids, 6)
                 ok = err < 1e-4 and got[at + 1] == str(cont)
                 bad += not ok
-                print(f"{'ok  ' if ok else 'DIFF'} Qwen2-style model (q/k/v biases) {p!r}: scores within {err:.1e}, "
+                print(f"{'ok  ' if ok else 'DIFF'} Qwen2-style model (q/k/v biases, Llama 3 rope scaling) {p!r}: scores within {err:.1e}, "
                       f"continues {got[at + 1]}" + ("" if ok else f" numpy: {cont}"))
                 at += 2
     return bad

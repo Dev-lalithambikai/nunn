@@ -15,8 +15,9 @@
 #    by aios/ai/llama.nn natively, against numpy (tests/check_real_model.py), and the AI
 #    service answering with the instruction-tuned SmolLM2-135M-Instruct, its notes found
 #    with the embedding model all-MiniLM-L6-v2 (aios/ai/bert.nn, tests/check_real_embedder.py);
-#    also Qwen2.5-0.5B-Instruct (biases, Qwen2's pre-tokenizer) and TinyLlama-1.1B-Chat
-#    (SentencePiece-style BPE) against numpy.
+#    also Qwen2.5-0.5B-Instruct (biases, Qwen2's pre-tokenizer), TinyLlama-1.1B-Chat
+#    (SentencePiece-style BPE) and Llama-3.2-1B-Instruct (Llama 3 tokenizer, rope
+#    scaling) against numpy.
 name: native
 on:
   push:
@@ -130,7 +131,7 @@ jobs:
           grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log
   real-model:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m pip install --quiet numpy
@@ -166,6 +167,16 @@ jobs:
           mkdir -p extra/$m
           for f in config.json model.safetensors tokenizer.json; do
             curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/TinyLlama/$m/resolve/main/$f
+          done
+          python3 tests/check_real_model.py extra/$m --no-8bit
+          rm -rf extra/$m
+      - run: |
+          # Llama 3.2: Llama 3's pre-tokenizer, ignore_merges, <|begin_of_text|> first and
+          # rope_scaling "llama3" (an ungated copy of meta-llama/Llama-3.2-1B-Instruct)
+          m=Llama-3.2-1B-Instruct
+          mkdir -p extra/$m
+          for f in config.json model.safetensors tokenizer.json; do
+            curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/unsloth/$m/resolve/main/$f
           done
           python3 tests/check_real_model.py extra/$m --no-8bit
           rm -rf extra/$m

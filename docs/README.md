@@ -801,8 +801,12 @@ Key decisions so far:
     from llama.cpp's name for its pre-tokenizer (tokenizer.ggml.pre: "llama-bpe" is Llama
     3's, "qwen2" Qwen2's), <|begin_of_text|> first when tokenizer.ggml.add_bos_token says
     so, and its chat form from its tokens or tokenizer.chat_template. This covers two of
-    the gaps listed under 68 (Llama 3's pattern, Qwen2.5's biases). Not yet: Llama 3.1/3.2's
-    RoPE scaling for long contexts.
+    the gaps listed under 68 (Llama 3's pattern, Qwen2.5's biases). Rotary scaling
+    from config.json's rope_scaling is followed too: "llama3" (Llama 3.1 and 3.2: slow
+    pairs divided by `factor`, fast ones kept, those between blended) and "linear"; the
+    frequencies are worked out once at load (record field `freqs`, empty for none).
+    Other kinds (dynamic, yarn) are left out: they only change prompts longer than the
+    original context. CI checks Llama-3.2-1B-Instruct (an ungated copy) against numpy.
 70. SentencePiece-style tokenizers (2 Dec 2026): llama.nn also reads the tokenizer.json
     of Llama 2, TinyLlama and Mistral models: spaces written "▁" by the normalizer
     (Prepend + Replace: each text between added tokens gets a "▁" in front and is one

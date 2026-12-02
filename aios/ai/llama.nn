@@ -38,6 +38,8 @@ record Llama {
     eos: int
     interleaved: bool   // rotary positions on pairs (2i, 2i+1), as llama.cpp's GGUF files
                         // of Llama models store q and k; false: on halves (Hugging Face)
+    freqs: list = []    // the rotary frequency of each pair when config.json scales them
+                        // (rope_scaling: Llama 3.1/3.2, linear); empty: theta^(-2i/n)
 }
 
 fn cfg_or(cfg: map, key: text, default) {
@@ -61,7 +63,45 @@ fn load_bits(folder: text, bits: int) -> Llama {
     return Llama(weights(folder, bits), cfg["num_hidden_layers"], heads, cfg_or(cfg, "num_key_value_heads", heads),
                  cfg_or(cfg, "head_dim", floor(dim / heads)), dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
                  float(cfg_or(cfg, "rope_theta", 10000.0)),
-                 cfg_or(cfg, "tie_word_embeddings", false), eos, false)
+                 cfg_or(cfg, "tie_word_embeddings", false), eos, false,
+                 rope_freqs(cfg, cfg_or(cfg, "head_dim", floor(dim / heads))))
+}
+
+// The rotary frequencies config.json's rope_scaling asks for (one per pair of a head of
+// n values), or [] when it asks for none. "llama3" (Llama 3.1 and 3.2): pairs that turn
+// slower than the original context are slowed by `factor`, fast ones kept, the ones in
+// between blended; "linear": all slowed by `factor`. Other kinds are left out (no
+// scaling), which only matters for prompts longer than the original context.
+fn rope_freqs(cfg: map, n: int) -> list {
+    let sc = cfg_or(cfg, "rope_scaling", {})
+    if type(sc) != "map" { return [] }
+    let kind = cfg_or(sc, "rope_type", cfg_or(sc, "type", ""))
+    if kind != "llama3" and kind != "linear" { return [] }
+    let theta = float(cfg_or(cfg, "rope_theta", 10000.0))
+    let factor = float(sc["factor"])
+    var out = []
+    var i = 0
+    while i < floor(n / 2) {
+        let inv = 1 / theta ^ (2.0 * i / n)
+        if kind == "linear" {
+            push(out, inv / factor)
+        } else {
+            let low = float(cfg_or(sc, "low_freq_factor", 1.0))
+            let high = float(cfg_or(sc, "high_freq_factor", 4.0))
+            let old = float(cfg_or(sc, "original_max_position_embeddings", 8192))
+            let wavelen = 2 * π / inv
+            if wavelen < old / high {
+                push(out, inv)
+            } else if wavelen > old / low {
+                push(out, inv / factor)
+            } else {
+                let smooth = (old / wavelen - low) / (high - low)
+                push(out, (1 - smooth) * inv / factor + smooth * inv)
+            }
+        }
+        i = i + 1
+    }
+    return out
 }
 
 // ------------------------------------------------------------------ GGUF files
@@ -217,13 +257,19 @@ fn rope_at(t: int, n: int, theta: f64) -> list {
 
 // rope_at(), or with interleaved pairs each angle twice in a row.
 fn rope_for(t: int, n: int, theta: f64, interleaved: bool) -> list {
+    return rope_scaled(t, n, theta, interleaved, [])
+}
+
+// rope_for() with the frequencies of rope_freqs() when there are any.
+fn rope_scaled(t: int, n: int, theta: f64, interleaved: bool, freqs: list) -> list {
     var c = []
     var s = []
     var k = 0
     while k < n {
         var i = k % floor(n / 2)
         if interleaved { i = floor(k / 2) }
-        let angle = t / theta ^ (2.0 * i / n)
+        var angle = 0.0
+        if len(freqs) > 0 { angle = t * freqs[i] } else { angle = t / theta ^ (2.0 * i / n) }
         push(c, cos(angle))
         push(s, sin(angle))
         k = k + 1
@@ -369,7 +415,7 @@ fn forward_rows(rows: list) -> Tensor {
     let rot = rotate_matrix(hd, M[0].interleaved)
     let n = len(rows)
     var ropes = []
-    for row in rows { push(ropes, rope_for(row[1], hd, M[0].theta, M[0].interleaved)) }
+    for row in rows { push(ropes, rope_scaled(row[1], hd, M[0].theta, M[0].interleaved, M[0].freqs)) }
     let first = M[0].w["model.embed_tokens.weight"][rows[0][2]]
     var X = zeros(n, len(first), first.dtype)
     var r = 0
