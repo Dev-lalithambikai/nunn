@@ -438,7 +438,7 @@ fn generate(m: Llama, tok: Tokenizer, prompt: text, n: int) -> text {
     for id in run(m, encode(tok, prompt), n) {
         if id != m.eos { push(ids, id) }     // the end-of-text token is not text
     }
-    return prompt + decode(tok, ids)
+    return prompt + continuation(tok, ids)
 }
 
 // ------------------------------------------------------------------ choosing the next token
@@ -521,9 +521,10 @@ fn use_bits(folder: text, bits: int) {
     }
     // the tokens that hold a line break (byte 10), where a line ends
     NEWLINES = {}
-    let nl = T[0].byte_char[10]
+    var nl = T[0].byte_char[10]
+    if T[0].sp != "" { nl = "\n" }
     for id in keys(T[0].tokens) {
-        if has(T[0].tokens[id], nl) { NEWLINES[id] = true }
+        if has(T[0].tokens[id], nl) or T[0].tokens[id] == "<0x0A>" { NEWLINES[id] = true }
     }
 }
 
@@ -561,7 +562,7 @@ fn complete_many(prompts: list, kinds: list, ns: list) -> list {
         for id in runs[i][0] {
             if id != M[0].eos and (kinds[i] != "turn" or not has(turn_stop, id)) { push(kept, id) }
         }
-        let made = decode(T[0], kept)
+        let made = continuation(T[0], kept)
         let cut = find(made, "\n")
         if kinds[i] != "turn" and cut >= 0 {
             push(out, substring(made, 0, cut))
@@ -576,13 +577,23 @@ fn complete_many(prompts: list, kinds: list, ns: list) -> list {
 // True when the tokenizer in use knows ChatML's <|im_start|> or Llama 3's
 // <|start_header_id|> (an instruction-tuned model).
 fn chat_model() -> bool {
-    return has(T[0].special, "<|im_start|>") or has(T[0].special, "<|start_header_id|>")
+    return T[0].chat != ""
 }
 
 // A chat prompt in the form of the model in use: Llama 3's headers when its tokenizer
 // has them, else ChatML.
 fn chat_prompt(system: text, user: text) -> text {
-    if not has(T[0].special, "<|start_header_id|>") { return chatml(system, user) }
+    if T[0].chat == "zephyr" {
+        var z = ""
+        if system != "" { z = "<|system|>\n" + system + "</s>\n" }
+        return z + "<|user|>\n" + user + "</s>\n<|assistant|>\n"
+    }
+    if T[0].chat == "inst" {
+        // (the tokenizer puts <s> first)
+        if system == "" { return "[INST] " + user + " [/INST]" }
+        return "[INST] <<SYS>>\n" + system + "\n<</SYS>>\n\n" + user + " [/INST]"
+    }
+    if T[0].chat != "llama3" { return chatml(system, user) }
     var out = ""
     if system != "" { out = "<|start_header_id|>system<|end_header_id|>\n\n" + system + "<|eot_id|>" }
     return out + "<|start_header_id|>user<|end_header_id|>\n\n" + user +
@@ -602,6 +613,14 @@ record Tokenizer {
                         // (a pattern), "digits" or "digit" (numbers apart, or each digit)
     whole: bool         // a piece in the vocabulary is one token, merges or not (Llama 3)
     start: list         // ids put before every text (Llama 3's <|begin_of_text|>)
+    sp: text            // SentencePiece-style BPE (Llama 2, TinyLlama, Mistral): "" for
+                        // byte-level BPE; "whole" (each text one piece) or "words" (cut
+                        // before each "▁"): spaces are "▁", a piece is characters, and a
+                        // character not in the vocabulary is its bytes as <0xXX> tokens
+    prepend: text       // where "▁" goes before a text: "always" (each text between added
+                        // tokens), "first" (only at the very start) or "never"
+    strip: bool         // decoding drops one space at the start (SentencePiece decoders)
+    chat: text          // the chat form: "chatml", "llama3", "zephyr", "inst" or ""
 }
 
 // GPT-2's map from bytes to printable characters: printable bytes stand for
@@ -660,8 +679,71 @@ fn tokenizer(folder: text) -> Tokenizer {
             if has(item, "SpecialToken") { push(start, vocab[item["SpecialToken"]["id"]]) }
         }
     }
+    // SentencePiece-style: a normalizer that writes spaces as "▁" (Prepend + Replace),
+    // or the Metaspace pre-tokenizer
+    var sp = ""
+    var strip = false
+    var prepend = "always"
+    if uses_metaspace(cfg_or(spec, "normalizer", {})) { sp = "whole" }
+    let ms = metaspace(cfg_or(spec, "pre_tokenizer", {}))
+    if len(ms) > 0 {
+        sp = "words"
+        if not cfg_or(ms, "split", true) { sp = "whole" }
+        prepend = cfg_or(ms, "prepend_scheme", "always")
+        if not cfg_or(ms, "add_prefix_space", true) { prepend = "never" }
+    }
+    if sp != "" {
+        steps = []
+        strip = true
+    }
     return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special), steps,
-                     cfg_or(model, "ignore_merges", false), start)
+                     cfg_or(model, "ignore_merges", false), start, sp, prepend, strip, chat_form(folder, special))
+}
+
+// The Metaspace step of a pre-tokenizer (alone or in a Sequence), or an empty map.
+fn metaspace(x) -> map {
+    if type(x) != "map" { return {} }
+    if cfg_or(x, "type", "") == "Metaspace" { return x }
+    if cfg_or(x, "type", "") == "Sequence" {
+        for p in x["pretokenizers"] {
+            let m = metaspace(p)
+            if len(m) > 0 { return m }
+        }
+    }
+    return {}
+}
+
+// Whether a normalizer or pre-tokenizer (or a Sequence of them) writes spaces as "▁".
+fn uses_metaspace(x) -> bool {
+    if type(x) != "map" { return false }
+    let kind = cfg_or(x, "type", "")
+    if kind == "Sequence" {
+        var parts = []
+        if has(x, "normalizers") { parts = x["normalizers"] }
+        if has(x, "pretokenizers") { parts = x["pretokenizers"] }
+        for p in parts {
+            if uses_metaspace(p) { return true }
+        }
+        return false
+    }
+    if kind == "Metaspace" or (kind == "Prepend" and cfg_or(x, "prepend", "") == "▁") { return true }
+    return kind == "Replace" and cfg_or(x, "content", "") == "▁"
+}
+
+// The chat form a model was tuned on: from its added tokens, else from the chat template
+// in tokenizer_config.json.
+fn chat_form(folder: text, special: list) -> text {
+    if has(special, "<|im_start|>") { return "chatml" }
+    if has(special, "<|start_header_id|>") { return "llama3" }
+    if not exists(folder + "/tokenizer_config.json") { return "" }
+    let tc = from_json(read(folder + "/tokenizer_config.json"))
+    let template = cfg_or(tc, "chat_template", "")
+    if type(template) != "text" { return "" }
+    if find(template, "<|im_start|>") >= 0 { return "chatml" }
+    if find(template, "<|start_header_id|>") >= 0 { return "llama3" }
+    if find(template, "<|assistant|>") >= 0 { return "zephyr" }
+    if find(template, "[INST]") >= 0 { return "inst" }
+    return ""
 }
 
 // The steps of a pre-tokenizer (one, or a Sequence of them): ByteLevel with its regex
@@ -866,6 +948,12 @@ fn bpe(tok: Tokenizer, piece: text) -> list {
         i = i + 1
     }
     if tok.whole and has(tok.vocab, join(parts, "")) { return [join(parts, "")] }
+    return merge(tok, parts)
+}
+
+// Merges the pair with the lowest rank until no pair can merge.
+fn merge(tok: Tokenizer, start: list) -> list {
+    var parts = start
     while len(parts) > 1 {
         var best = -1
         var best_rank = 0
@@ -919,7 +1007,12 @@ fn encode(tok: Tokenizer, s: text) -> list {
         }
         var plain = rest
         if at >= 0 { plain = substring(rest, 0, at) }
+        if tok.sp != "" {
+            let first = len(rest) == len(s)
+            for id in sp_ids(tok, plain, tok.prepend == "always" or (tok.prepend == "first" and first)) { push(ids, id) }
+        }
         var ps = [plain]
+        if tok.sp != "" { ps = [] }
         for step in tok.steps {
             var next = []
             for p in ps {
@@ -940,6 +1033,56 @@ fn encode(tok: Tokenizer, s: text) -> list {
         }
     }
     return ids
+}
+
+// SentencePiece-style ids of a text between added tokens: "▁" before it (when
+// `prefix`) and for every space, cut before each "▁" when the tokenizer says so, then BPE over characters.
+fn sp_ids(tok: Tokenizer, s: text, prefix: bool) -> list {
+    var ids = []
+    if s == "" { return ids }
+    var t = replace(s, " ", "▁")
+    if prefix { t = "▁" + t }
+    var pieces = [t]
+    if tok.sp == "words" {
+        pieces = []
+        var cur = ""
+        var i = 0
+        while i < len(t) {
+            if t[i] == "▁" and cur != "" {
+                push(pieces, cur)
+                cur = ""
+            }
+            cur = cur + t[i]
+            i = i + 1
+        }
+        if cur != "" { push(pieces, cur) }
+    }
+    for piece in pieces {
+        var parts = []
+        var i = 0
+        while i < len(piece) {
+            if has(tok.vocab, piece[i]) {
+                push(parts, piece[i])
+            } else {
+                for b in utf8(piece[i]) { push(parts, byte_token(b)) }
+            }
+            i = i + 1
+        }
+        for part in merge(tok, parts) {
+            if has(tok.vocab, part) {
+                push(ids, tok.vocab[part])
+            } else if has(tok.vocab, "<unk>") {
+                push(ids, tok.vocab["<unk>"])
+            }
+        }
+    }
+    return ids
+}
+
+// "<0x0A>": the token SentencePiece uses for a byte.
+fn byte_token(b: int) -> text {
+    let digits = "0123456789ABCDEF"
+    return "<0x" + digits[floor(b / 16)] + digits[b % 16] + ">"
 }
 
 fn longest_first(xs: list) -> list {
@@ -973,16 +1116,47 @@ fn chatml(system: text, user: text) -> text {
 }
 
 fn decode(tok: Tokenizer, ids: list) -> text {
+    let out = continuation(tok, ids)
+    if tok.strip and len(out) > 0 and out[0] == " " { return substring(out, 1, len(out)) }
+    return out
+}
+
+// decode() without dropping a space at the start: the text as it follows other text.
+fn continuation(tok: Tokenizer, ids: list) -> text {
     var bytes = []
     for id in ids {
         let t = tok.tokens[id]
-        var i = 0
-        while i < len(t) {
-            if has(tok.char_byte, t[i]) { push(bytes, tok.char_byte[t[i]]) }
-            i = i + 1
+        if tok.sp != "" {
+            if len(t) == 6 and substring(t, 0, 3) == "<0x" and t[5] == ">" {
+                push(bytes, hex_digit(t[3]) * 16 + hex_digit(t[4]))
+            } else {
+                for c in utf8_all(replace(t, "▁", " ")) { push(bytes, c) }
+            }
+        } else {
+            var i = 0
+            while i < len(t) {
+                if has(tok.char_byte, t[i]) { push(bytes, tok.char_byte[t[i]]) }
+                i = i + 1
+            }
         }
     }
     return from_utf8(bytes)
+}
+
+fn hex_digit(c: text) -> int {
+    let n = code(c)
+    if n >= 65 { return n - 55 }
+    return n - 48
+}
+
+fn utf8_all(s: text) -> list {
+    var out = []
+    var i = 0
+    while i < len(s) {
+        for b in utf8(s[i]) { push(out, b) }
+        i = i + 1
+    }
+    return out
 }
 
 // UTF-8 bytes to text; a broken sequence becomes "�".

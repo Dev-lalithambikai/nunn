@@ -797,8 +797,25 @@ Key decisions so far:
     NFC) is not applied. compare_llama.py checks the three tokenizers against Python's
     re on 15 prompts and a model with biases against numpy; CI checks
     Qwen2.5-0.5B-Instruct against numpy (check_real_model.py now follows the tokenizer's
-    steps, and has a prompt with numbers). Not yet: SentencePiece tokenizers
-    (TinyLlama, Llama 2, Gemma), Llama 3's RoPE scaling for long contexts.
+    steps, and has a prompt with numbers). Not yet: Llama 3's RoPE scaling for long
+    contexts.
+70. SentencePiece-style tokenizers (2 Dec 2026): llama.nn also reads the tokenizer.json
+    of Llama 2, TinyLlama and Mistral models: spaces written "▁" by the normalizer
+    (Prepend + Replace: each text between added tokens gets a "▁" in front and is one
+    piece) or by the Metaspace pre-tokenizer (cut before each "▁"; prepend_scheme
+    "first" puts "▁" only at the very start), BPE over characters rather than bytes,
+    a character not in the vocabulary as its UTF-8 bytes (<0x0A> ...: byte fallback),
+    <s> first from the post-processor, and decoding that drops the one space at the
+    start (continuation() keeps it, for text that follows a prompt). The chat form is
+    taken from the added tokens or, failing that, from the chat template in
+    tokenizer_config.json: ChatML, Llama 3, Zephyr (<|user|> ... </s>, TinyLlama) or
+    [INST] (Llama 2, Mistral); the service asks in that form. Decision: as Hugging Face's
+    tokenizers library does, the normalizer form puts "▁" before every text between
+    added tokens ("Hi</s>there" gives "▁there"). compare_llama.py checks both forms
+    against a reference written here (byte fallback included) and a model's
+    complete_line(); CI checks TinyLlama-1.1B-Chat-v1.0 against numpy (without the
+    8-bit pass: check_real_model.py --no-8bit). Not yet: Gemma's tokenizer
+    (SentencePiece with a different normalizer), Unigram models (T5, XLM-R).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

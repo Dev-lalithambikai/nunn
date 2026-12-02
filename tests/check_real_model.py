@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """aios/ai/llama.nn on a real published model, against numpy.
 
-    python3 tests/check_real_model.py <model folder> [--run]
+    python3 tests/check_real_model.py <model folder> [--run] [--no-8bit]
 
 The folder is a model as Hugging Face publishes it (config.json, model.safetensors or
 split files with model.safetensors.index.json, tokenizer.json), for example
@@ -11,6 +11,10 @@ continuation; numpy computes the same from the same files with transformers' Lla
 formulas (the reference in tests/compare_llama.py). The ids must be equal, the scores
 close (relative 1e-3 of the largest), and each token of the continuation numpy's best,
 or within 1e-3 of it (a near tie, where rounding may decide).
+
+--no-8bit leaves out the second pass with 8-bit weights (for larger models, to keep
+the memory needed in bounds). SentencePiece-style tokenizers (Llama 2, TinyLlama) are
+followed too.
 
 CI downloads SmolLM-135M and runs this (.github/workflows/native.yml, job real-model);
 the sandbox the project is developed in cannot download models.
@@ -97,13 +101,33 @@ def tokenizer(folder):
             if "SpecialToken" in item:
                 start.append(vocab[item["SpecialToken"]["id"]])
     how = {"steps": pre_steps(spec.get("pre_tokenizer")) or ["gpt2"], "whole": spec["model"].get("ignore_merges", False),
-           "start": start}
+           "start": start, "sp": None}
+    # SentencePiece-style (Llama 2, TinyLlama): spaces as "▁" by the normalizer or Metaspace
+    def metaspace(x):
+        if not isinstance(x, dict):
+            return None
+        if x.get("type") == "Metaspace":
+            return x
+        for p in x.get("pretokenizers", []):
+            if metaspace(p):
+                return metaspace(p)
+        return None
+    norm = json.dumps(spec.get("normalizer"))
+    if '"Prepend"' in norm or '"content": "\u2581"' in norm or "\u2581" in norm:
+        how["sp"] = ("whole", "always")
+    ms = metaspace(spec.get("pre_tokenizer"))
+    if ms:
+        how["sp"] = ("words" if ms.get("split", True) else "whole",
+                     ms.get("prepend_scheme", "always") if ms.get("add_prefix_space", True) else "never")
     return vocab, {m: i for i, m in enumerate(merges)}, how
 
 
 def encode(text, vocab, ranks, how):
     """Byte-level BPE after the tokenizer's pre-tokenizer steps (no added tokens in these
     prompts)."""
+    if how["sp"]:
+        ids = ref.encode_sp(text, vocab, ranks, *how["sp"])
+        return ids if how["start"] else ids[1:]
     bc = ref.byte_chars()
     by_rank = {r: m for m, r in ranks.items()}
     ids = list(how["start"])
@@ -132,8 +156,10 @@ def encode(text, vocab, ranks, how):
 
 
 def decode(ids, vocab):
-    bc = ref.byte_chars()
     inv = {i: t for t, i in vocab.items()}
+    if "<0x0A>" in vocab:
+        return ref.decode_sp([i for i in ids if i in inv], inv, strip=False)
+    bc = ref.byte_chars()
     return bytes(bc.index(c) for i in ids if i in inv for c in inv[i] if c in bc).decode("utf-8", errors="replace")
 
 
@@ -160,8 +186,10 @@ def main():
                       f"for x in llama.next_scores(m, ids{k}) {{ push(out{k}, text(x)) }}",
                       f'print(join(out{k}, " "))', f"print(llama.run(m, ids{k}, {N}))"]
         # the model again with 8-bit weights, one scale per row (llama.load_bits)
-        lines.append(f'let q = llama.load_bits("{folder}", 8)')
-        for k, p in enumerate(PROMPTS):
+        eight = "--no-8bit" not in sys.argv
+        if eight:
+            lines.append(f'let q = llama.load_bits("{folder}", 8)')
+        for k, p in enumerate(PROMPTS if eight else []):
             lines += [f"var q{k} = []", f"for x in llama.next_scores(q, ids{k}) {{ push(q{k}, text(x)) }}",
                       f'print(join(q{k}, " "))', f"print(llama.run(q, ids{k}, {N}))"]
         prog = tmp / "real.nn"
@@ -174,7 +202,7 @@ def main():
         for way, cmd in runs.items():
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
             got = r.stdout.splitlines()
-            if r.returncode or len(got) != 5 * len(PROMPTS):
+            if r.returncode or len(got) != (5 if eight else 3) * len(PROMPTS):
                 print(f"DIFF {way}: the Nunn program failed:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
                 bad += 1
                 continue
@@ -207,9 +235,9 @@ def main():
                       + ("" if ok else f"  {checks}"))
             # 8-bit: the same numbers as numpy with the same quantization; how the text
             # compares with the full-width model's is only reported
-            wq = {key: ref.quantize_rows(v) if v.ndim >= 2 else v for key, v in w.items()}
+            wq = {key: ref.quantize_rows(v) if v.ndim >= 2 else v for key, v in w.items()} if eight else {}
             at = 3 * len(PROMPTS)
-            for k, p in enumerate(PROMPTS):
+            for k, p in enumerate(PROMPTS if eight else []):
                 ids = encode(p, vocab, ranks, how)
                 want = forward(cfg, wq, ids)
                 scores = np.array([float(x) for x in got[at + 2 * k].split()])

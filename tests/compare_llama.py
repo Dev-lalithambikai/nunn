@@ -520,6 +520,7 @@ def main():
             print(f"{'ok  ' if ok else 'DIFF'} models.nn ({k}): weights from config.json, largest chosen"
                   + ("" if ok else f"\n  got {r.stdout + r.stderr!r}\n  want {want!r}"))
         bad += check_variants(tmp, native, vocab, merges, ranks, eos, rng)
+        bad += check_sentencepiece(tmp, native, rng)
     print(f"{len(PROMPTS) * 2} prompts on 2 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
 
@@ -614,6 +615,196 @@ def check_variants(tmp, native, vocab, merges, ranks, eos, rng):
                 print(f"{'ok  ' if ok else 'DIFF'} Qwen2-style model (q/k/v biases) {p!r}: scores within {err:.1e}, "
                       f"continues {got[at + 1]}" + ("" if ok else f" numpy: {cont}"))
                 at += 2
+    return bad
+
+# ------------------------------------------------------------------ SentencePiece-style BPE
+
+SP_SPECIAL = ["<unk>", "<s>", "</s>"]
+
+def sp_pieces(seg, mode, prefix):
+    t = seg.replace(" ", "\u2581")
+    if prefix:
+        t = "\u2581" + t
+    if mode == "whole":
+        return [t]
+    return [x for x in re.split("(?=\u2581)", t) if x]
+
+def bpe_parts(parts, ranks):
+    parts = list(parts)
+    while len(parts) > 1:
+        found = [(ranks[(a, b)], i) for i, (a, b) in enumerate(zip(parts, parts[1:])) if (a, b) in ranks]
+        if not found:
+            break
+        r, _ = min(found)
+        a, b = next(m for m, k in ranks.items() if k == r)
+        out, i = [], 0
+        while i < len(parts):
+            if i < len(parts) - 1 and parts[i] == a and parts[i + 1] == b:
+                out.append(a + b)
+                i += 2
+            else:
+                out.append(parts[i])
+                i += 1
+        parts = out
+    return parts
+
+def encode_sp(text, vocab, ranks, mode, prepend):
+    """Llama 2 / TinyLlama tokenization: added tokens apart, then per text between them
+    spaces as "▁" (and one before it: each text for "always", the very start for
+    "first"), cut before each "▁" for mode "words", BPE over characters, a character
+    not in the vocabulary as its bytes (<0xXX>); <s> first."""
+    ids = [vocab["<s>"]]
+    for k, seg in enumerate(re.split("(" + "|".join(re.escape(t) for t in SP_SPECIAL) + ")", text)):
+        if k % 2 == 1:
+            ids.append(vocab[seg])
+            continue
+        if not seg:
+            continue
+        for piece in sp_pieces(seg, mode, prepend == "always" or (prepend == "first" and k == 0)):
+            parts = []
+            for c in piece:
+                parts += [c] if c in vocab else [f"<0x{b:02X}>" for b in c.encode("utf-8")]
+            ids += [vocab[x] for x in bpe_parts(parts, ranks)]
+    return ids
+
+def decode_sp(ids, inv, strip=True):
+    raw = b""
+    for i in ids:
+        t = inv[i]
+        if re.fullmatch(r"<0x[0-9A-F]{2}>", t):
+            raw += bytes([int(t[3:5], 16)])
+        else:
+            raw += t.replace("\u2581", " ").encode("utf-8")
+    out = raw.decode("utf-8", errors="replace")
+    return out[1:] if strip and out.startswith(" ") else out
+
+def train_sp(text, merges):
+    words = {}
+    for w in sp_pieces(text.replace("\n", " "), "words", True):
+        words[tuple(w)] = words.get(tuple(w), 0) + 1
+    out = []
+    for _ in range(merges):
+        counts = {}
+        for w, n in words.items():
+            for p in zip(w, w[1:]):
+                counts[p] = counts.get(p, 0) + n
+        if not counts:
+            break
+        best = max(sorted(counts), key=lambda p: counts[p])
+        out.append(best)
+        new = {}
+        for w, n in words.items():
+            ws, i = [], 0
+            while i < len(w):
+                if i < len(w) - 1 and (w[i], w[i + 1]) == best:
+                    ws.append(w[i] + w[i + 1])
+                    i += 2
+                else:
+                    ws.append(w[i])
+                    i += 1
+            new[tuple(ws)] = new.get(tuple(ws), 0) + n
+        words = new
+    return out
+
+def check_sentencepiece(tmp, native, rng):
+    """SentencePiece-style BPE as Llama 2, TinyLlama and Mistral publish it in
+    tokenizer.json: the normalizer form (Prepend "▁" + Replace " " -> "▁", the whole text
+    one piece) and the Metaspace form (cut before each "▁", "▁" only at the very start),
+    byte fallback, <s> put first by the post-processor, a decoder that drops the first
+    space; and a model using it through use()/complete_line()."""
+    bad = 0
+    merges = train_sp(CORPUS, 250)
+    chars = sorted({c for c in CORPUS.replace("\n", " ").replace(" ", "\u2581")} - set("✓²³தமிழ்"))
+    vocab = {t: i for i, t in enumerate(SP_SPECIAL)}
+    for b in range(256):
+        vocab[f"<0x{b:02X}>"] = len(vocab)
+    for c in chars:
+        vocab.setdefault(c, len(vocab))
+    merges = [m for m in merges if all(x in vocab or len(x) > 1 for x in m)]
+    for a, b in merges:
+        vocab.setdefault(a + b, len(vocab))
+    ranks = {m: i for i, m in enumerate(merges)}
+    inv = {i: t for t, i in vocab.items()}
+    prompts = PROMPTS[:6] + NUMBER_PROMPTS + ["Hi</s>there <s> x", "  two  spaces ✓ x²"]
+    post = {"type": "TemplateProcessing", "single": [{"SpecialToken": {"id": "<s>", "type_id": 0}},
+                                                      {"Sequence": {"id": "A", "type_id": 0}}]}
+    model = {"type": "BPE", "vocab": vocab, "merges": [f"{a} {b}" for a, b in merges], "byte_fallback": True,
+             "fuse_unk": True, "unk_token": "<unk>"}
+    decoder = {"type": "Sequence", "decoders": [{"type": "Replace", "pattern": {"String": "\u2581"}, "content": " "},
+               {"type": "ByteFallback"}, {"type": "Fuse"}, {"type": "Strip", "content": " ", "start": 1, "stop": 0}]}
+    forms = {
+        "sp_normalizer": ("whole", "always", {"type": "Sequence", "normalizers": [
+            {"type": "Prepend", "prepend": "\u2581"}, {"type": "Replace", "pattern": {"String": " "}, "content": "\u2581"}]}, None),
+        "sp_metaspace": ("words", "first", None, {"type": "Metaspace", "replacement": "\u2581", "prepend_scheme": "first",
+                                                  "split": True}),
+    }
+    lines = ["import llama", "var out = []"]
+    for name, (mode, prepend, norm, pre) in forms.items():
+        folder = tmp / name
+        folder.mkdir()
+        tk = {"version": "1.0", "added_tokens": [{"id": vocab[t], "content": t, "special": True} for t in SP_SPECIAL],
+              "normalizer": norm, "pre_tokenizer": pre, "post_processor": post, "decoder": decoder, "model": model}
+        (folder / "tokenizer.json").write_text(json.dumps(tk, ensure_ascii=False), encoding="utf-8")
+        lines.append(f'let t_{name} = llama.tokenizer("{folder}")')
+        for p in prompts:
+            lit = json.dumps(p, ensure_ascii=False)
+            lines += [f"print(llama.encode(t_{name}, {lit}))", f'print(replace(replace(llama.decode(t_{name}, llama.encode(t_{name}, {lit})), "\\n", "<NL>"), "\\r", "<CR>"))']
+    # a model with the normalizer-form tokenizer, used as the service uses it
+    folder = tmp / "sp_normalizer"
+    cfg, w = make_model(rng, len(vocab), True, vocab["</s>"])
+    w = save_model(folder, cfg, w)
+    (folder / "tokenizer_config.json").write_text(json.dumps({"chat_template": "{% for m in messages %}<|user|>...<|assistant|>{% endfor %}"}))
+    lines.append(f'llama.use("{folder}")')
+    for p in PROMPTS[:4]:
+        lines.append(f"print(llama.complete_line({json.dumps(p, ensure_ascii=False)}, 10))")
+    lines.append('print(llama.chat_model(), llama.chat_prompt("Be brief.", "Hi?") == "<|system|>\\nBe brief.</s>\\n<|user|>\\nHi?</s>\\n<|assistant|>\\n")')
+    prog = tmp / "sp_check.nn"
+    prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
+            "nunnc run": [str(NUNNC), "run", str(prog)]}
+    if native:
+        subprocess.run([str(NUNNC), "build", str(prog), "-o", str(tmp / "sp_check")], check=True, capture_output=True)
+        runs["native"] = [str(tmp / "sp_check")]
+    outs = {k: subprocess.run(c, capture_output=True, text=True, timeout=900) for k, c in runs.items()}
+    outs = {k: r.stdout + r.stderr for k, r in outs.items()}
+    for k, o in outs.items():
+        if o != outs["interpreter"]:
+            print(f"DIFFER: {k} prints something else than the interpreter (SentencePiece)")
+            bad += 1
+    got = outs["interpreter"].split("\n")
+    if len(got) < 4 * len(prompts) + 5:
+        print("the SentencePiece program failed:\n" + outs["interpreter"][-3000:])
+        return bad + 1
+    at = 0
+    for name, (mode, prepend, norm, pre) in forms.items():
+        wrong = 0
+        for p in prompts:
+            ids = encode_sp(p, vocab, ranks, mode, prepend)
+            back = decode_sp(ids, inv).replace("\n", "<NL>").replace("\r", "<CR>")
+            if got[at] != str(ids) or got[at + 1] != back:
+                wrong += 1
+                print(f"DIFF {name} {p!r}:\n  nunn:      {got[at]} {got[at + 1]!r}\n  reference: {ids} {decode_sp(ids, inv)!r}")
+            at += 2
+        bad += wrong
+        print(f"{'ok  ' if not wrong else 'DIFF'} tokenizer {name}: {len(prompts)} prompts, ids and decoded text "
+              f"{'as the reference' if not wrong else 'differ'}")
+    newline = {vocab["<0x0A>"]}
+    for p in PROMPTS[:4]:
+        ids, cont = encode_sp(p, vocab, ranks, "whole", "always"), []
+        for _ in range(10):
+            nxt = int(np.argmax(forward(cfg, w, ids + cont)))
+            cont.append(nxt)
+            if nxt == vocab["</s>"] or nxt in newline:
+                break
+        kept = [i for i in cont if i != vocab["</s>"]]
+        want = decode_sp(kept, inv, strip=False).split("\n")[0]
+        ok = got[at] == want
+        bad += not ok
+        print(f"{'ok  ' if ok else 'DIFF'} SentencePiece model complete_line {p!r}: {got[at]!r}" + ("" if ok else f" numpy: {want!r}"))
+        at += 1
+    ok = got[at] == "true true"
+    bad += not ok
+    print(f"{'ok  ' if ok else 'DIFF'} chat form from tokenizer_config.json's template (Zephyr): {got[at]}")
     return bad
 
 if __name__ == "__main__":

@@ -15,7 +15,8 @@
 #    by aios/ai/llama.nn natively, against numpy (tests/check_real_model.py), and the AI
 #    service answering with the instruction-tuned SmolLM2-135M-Instruct, its notes found
 #    with the embedding model all-MiniLM-L6-v2 (aios/ai/bert.nn, tests/check_real_embedder.py);
-#    also Qwen2.5-0.5B-Instruct (biases, Qwen2's pre-tokenizer) against numpy.
+#    also Qwen2.5-0.5B-Instruct (biases, Qwen2's pre-tokenizer) and TinyLlama-1.1B-Chat
+#    (SentencePiece-style BPE) against numpy.
 name: native
 on:
   push:
@@ -158,6 +159,16 @@ jobs:
             curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/Qwen/$m/resolve/main/$f
           done
           python3 tests/check_real_model.py extra/$m
+      - run: |
+          # SentencePiece-style BPE (byte fallback, "▁" for spaces) as Llama 2 models have it;
+          # 1.1B weights, so without the 8-bit pass to keep within the runner's memory
+          m=TinyLlama-1.1B-Chat-v1.0
+          mkdir -p extra/$m
+          for f in config.json model.safetensors tokenizer.json; do
+            curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/TinyLlama/$m/resolve/main/$f
+          done
+          python3 tests/check_real_model.py extra/$m --no-8bit
+          rm -rf extra/$m
       - run: |
           compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai
           mkdir -p ai/ask
