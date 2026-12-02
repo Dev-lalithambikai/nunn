@@ -13,7 +13,9 @@
 #    ARM64 kernel) and booted in qemu-system-aarch64 (the "virt" board).
 #  - real-model: a real published model (SmolLM-135M, downloaded from Hugging Face) run
 #    by aios/ai/llama.nn natively, against numpy (tests/check_real_model.py), and the AI
-#    service answering with the instruction-tuned SmolLM2-135M-Instruct.
+#    service answering with the instruction-tuned SmolLM2-135M-Instruct, its notes found
+#    with the embedding model all-MiniLM-L6-v2 (aios/ai/bert.nn, tests/check_real_embedder.py);
+#    also Qwen2.5-0.5B-Instruct (biases, Qwen2's pre-tokenizer) against numpy.
 name: native
 on:
   push:
@@ -44,6 +46,7 @@ jobs:
       - run: python3 tests/compare_chars.py
       - run: python3 tests/compare_llm.py --native
       - run: python3 tests/compare_llama.py --native
+      - run: python3 tests/compare_bert.py --native
       - run: python3 tests/compare_json.py
       - run: python3 tests/compare_quantum.py --native
       - run: python3 tests/compare_gguf.py --native
@@ -138,8 +141,23 @@ jobs:
               curl -sSfL --retry 3 -o models/$m/$f https://huggingface.co/HuggingFaceTB/$m/resolve/main/$f
             done
           done
+          m=all-MiniLM-L6-v2
+          mkdir -p models/$m/1_Pooling
+          for f in config.json model.safetensors tokenizer.json modules.json sentence_bert_config.json 1_Pooling/config.json; do
+            curl -sSfL --retry 3 -o models/$m/$f https://huggingface.co/sentence-transformers/$m/resolve/main/$f
+          done
           ls -l models/*
       - run: python3 tests/check_real_model.py models/SmolLM-135M
+      - run: python3 tests/check_real_embedder.py models/all-MiniLM-L6-v2
+      - run: |
+          # a Qwen2-family model: query/key/value biases and Qwen2's pre-tokenizer (single
+          # digits); kept apart from models/, where the service would choose it
+          m=Qwen2.5-0.5B-Instruct
+          mkdir -p extra/$m
+          for f in config.json model.safetensors tokenizer.json; do
+            curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/Qwen/$m/resolve/main/$f
+          done
+          python3 tests/check_real_model.py extra/$m
       - run: |
           compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai
           mkdir -p ai/ask
@@ -148,6 +166,7 @@ jobs:
           ./aios-ai $PWD/ai $PWD/models $PWD/aios/ai/notes.txt --once --mode max | tee service.log
           for f in 1 2; do echo "answer $f: $(cat ai/answers/$f.txt)"; done
           grep -q "chose SmolLM2-135M-Instruct" service.log && test -s ai/answers/1.txt && test -s ai/answers/2.txt
+          grep -q "notes found by meaning with .*all-MiniLM-L6-v2 (384 numbers a note)" service.log
       - run: |
           echo "When does water boil?" > ai/ask/3.txt
           ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/aios/ai/notes.txt --once --bits 8 | tee service8.log

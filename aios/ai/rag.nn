@@ -12,17 +12,43 @@
 //     let m = llm.load("tiny.safetensors")
 //     let notes = rag.notes_from("notes.txt")
 //     print(rag.ask(m, notes, "When does water freeze?")["answer"])
+//
+// "By meaning" is the vector store's built-in embedder, unless an embedding model is in
+// use (use_embedder(folder), a BERT-family model such as all-MiniLM-L6-v2, bert.nn):
+// then each note and each question gets that model's vector, and search finds notes
+// by what the model understands of them (keywords still count too: hybrid search).
 import llm
+import bert
+
+var EMBEDDER = ""     // the folder of the embedding model in use, or ""
+
+// Notes stored from now on, and questions, get the vectors of the embedding model in
+// `folder` (bert.use). Gives a line saying what was loaded.
+fn use_embedder(folder: text) -> text {
+    bert.use(folder)
+    EMBEDDER = folder
+    return "notes found by meaning with " + folder + " (" + text(bert.dim()) + " numbers a note)"
+}
 
 // A store of notes from a text file, one note per line. A line may carry more after
 // a "|" (notes.txt keeps the questions the model was trained on there); only the
 // part before it is the note.
 fn notes_from(path: text) {
     var notes = store()
+    if EMBEDDER != "" { notes = store(dim: bert.dim()) }
     for line in lines(read(path)) {
-        if trim(line) != "" { add(notes, split(line, "|")[0]) }
+        if trim(line) != "" {
+            let note = split(line, "|")[0]
+            if EMBEDDER != "" { add(notes, note, vector: bert.vector(note)) } else { add(notes, note) }
+        }
     }
     return notes
+}
+
+// The notes closest to a question (search results: maps with "value", "score"...).
+fn find_notes(notes, question: text, top: int) -> list {
+    if EMBEDDER != "" { return search(notes, question, top: top, vector: bert.vector(question)) }
+    return search(notes, question, top: top)
 }
 
 fn prompt_for(note: text, question: text) -> text {
@@ -31,7 +57,7 @@ fn prompt_for(note: text, question: text) -> text {
 
 // The answer to a question, with the note it came from: {"note": ..., "answer": ...}.
 fn ask(m, notes, question: text) -> map {
-    let hits = search(notes, question, top: 1)
+    let hits = find_notes(notes, question, 1)
     if len(hits) == 0 { return {"note": "", "answer": "I have no notes."} }
     let note = hits[0]["value"]
     return {"note": note, "answer": trim(llm.complete(m, prompt_for(note, question), 120, "\n"))}

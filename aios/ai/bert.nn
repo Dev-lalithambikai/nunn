@@ -1,0 +1,532 @@
+// aios/ai/bert.nn - sentence embeddings from BERT-family models (all-MiniLM-L6-v2,
+// bge-small-en, e5-small and other sentence-transformers models) in the folder a model
+// is published in: config.json, model.safetensors, and tokenizer.json or vocab.txt;
+// modules.json and 1_Pooling/config.json say how the token vectors become one.
+//
+//     import bert
+//     bert.use("models/all-MiniLM-L6-v2")
+//     let v = bert.vector("Water boils at 100 degrees")     // a Tensor of 384 numbers
+//
+// The vectors go into a vector store with store(dim: n) and add(..., vector: v), so
+// search finds notes by what a real model understands of them (rag.nn does this).
+//
+// The model (BertModel, as transformers computes it): token + position + token-type
+// embeddings and a LayerNorm; per layer, attention over all the tokens (each sees every
+// other: no mask, one text at a time), the output matrix, a residual and a LayerNorm,
+// then the feed-forward layer with GELU, a residual and a LayerNorm. Every matrix has a
+// bias. The vectors of the last layer are averaged (mean pooling) or the first one
+// ([CLS]) is taken, then scaled to length 1 when the model says so (a Normalize module).
+//
+// The tokenizer is BERT's WordPiece: control characters removed, spaces made plain,
+// each Chinese/Japanese ideograph a word of its own, lower case and accents stripped
+// for uncased models, words split at punctuation, then each word into the longest
+// pieces in the vocabulary from its start ("##" before a piece inside a word), or
+// [UNK] if it cannot be. Unicode facts come from bert_unicode.nn (written by
+// tools/gen_bert_unicode.py). Limits: accents are stripped from characters below
+// U+2000 only, and decomposed text is not composed first (NFC), which only matters for
+// cased models.
+import bert_unicode as uni
+
+record Bert {
+    w: map
+    prefix: text
+    layers: int
+    heads: int
+    dim: int
+    eps: f64
+    act: text
+    max_len: int
+    pool: text
+    normalize: bool
+}
+
+record WordPiece {
+    vocab: map
+    unk: text
+    sub: text
+    max_chars: int
+    lower: bool
+    strip: bool
+    chinese: bool
+    clean: bool
+    special: list
+    classes: map
+    nfd: map
+}
+
+fn cfg_or(cfg: map, key: text, default) {
+    if has(cfg, key) and type(cfg[key]) != "none" { return cfg[key] }
+    return default
+}
+
+fn load(folder: text) -> Bert {
+    let cfg = from_json(read(folder + "/config.json"))
+    var max_len = cfg_or(cfg, "max_position_embeddings", 512)
+    if exists(folder + "/sentence_bert_config.json") {
+        let st = from_json(read(folder + "/sentence_bert_config.json"))
+        max_len = min(max_len, cfg_or(st, "max_seq_length", max_len))
+    }
+    // how the token vectors become one: mean unless 1_Pooling says [CLS]; length 1 when
+    // modules.json lists a Normalize module (and when there is no modules.json at all:
+    // vector search compares directions anyway)
+    var pool = "mean"
+    var normalize = true
+    if exists(folder + "/modules.json") {
+        normalize = false
+        for mod in from_json(read(folder + "/modules.json")) {
+            let kind = cfg_or(mod, "type", "")
+            if find(kind, "Normalize") >= 0 { normalize = true }
+            if find(kind, "Pooling") >= 0 and exists(folder + "/" + mod["path"] + "/config.json") {
+                let pc = from_json(read(folder + "/" + mod["path"] + "/config.json"))
+                if cfg_or(pc, "pooling_mode_cls_token", false) { pool = "cls" }
+            }
+        }
+    }
+    let w = read(folder + "/model.safetensors")
+    var prefix = ""
+    if has(w, "bert.embeddings.word_embeddings.weight") { prefix = "bert." }
+    return Bert(w, prefix, cfg["num_hidden_layers"], cfg["num_attention_heads"], cfg["hidden_size"],
+                float(cfg_or(cfg, "layer_norm_eps", 0.000000000001)), cfg_or(cfg, "hidden_act", "gelu"),
+                max_len, pool, normalize)
+}
+
+// ------------------------------------------------------------------ the tokenizer
+
+fn tokenizer(folder: text) -> WordPiece {
+    var vocab = {}
+    var unk = "[UNK]"
+    var sub = "##"
+    var max_chars = 100
+    var lower = true
+    var strip = -1      // -1: as lower
+    var chinese = true
+    var clean = true
+    var special = []
+    if exists(folder + "/tokenizer.json") {
+        let spec = from_json(read(folder + "/tokenizer.json"))
+        let model = spec["model"]
+        vocab = model["vocab"]
+        unk = cfg_or(model, "unk_token", unk)
+        sub = cfg_or(model, "continuing_subword_prefix", sub)
+        max_chars = cfg_or(model, "max_input_chars_per_word", max_chars)
+        var norms = []
+        if has(spec, "normalizer") and type(spec["normalizer"]) == "map" {
+            if cfg_or(spec["normalizer"], "type", "") == "Sequence" {
+                norms = spec["normalizer"]["normalizers"]
+            } else {
+                norms = [spec["normalizer"]]
+            }
+        }
+        for nz in norms {
+            if cfg_or(nz, "type", "") == "BertNormalizer" {
+                lower = cfg_or(nz, "lowercase", true)
+                chinese = cfg_or(nz, "handle_chinese_chars", true)
+                clean = cfg_or(nz, "clean_text", true)
+                if has(nz, "strip_accents") and type(nz["strip_accents"]) == "bool" {
+                    if nz["strip_accents"] { strip = 1 } else { strip = 0 }
+                }
+            }
+        }
+        if has(spec, "added_tokens") {
+            for a in spec["added_tokens"] {
+                vocab[a["content"]] = a["id"]
+                push(special, a["content"])
+            }
+        }
+    } else {
+        var id = 0
+        for line in split(read(folder + "/vocab.txt"), "\n") {
+            var t = line
+            if len(t) > 0 and t[len(t) - 1] == "\r" { t = substring(t, 0, len(t) - 1) }
+            if not (t == "" and id > 0 and has(vocab, "")) { vocab[t] = id }
+            id = id + 1
+        }
+        if exists(folder + "/tokenizer_config.json") {
+            let tc = from_json(read(folder + "/tokenizer_config.json"))
+            lower = cfg_or(tc, "do_lower_case", true)
+            chinese = cfg_or(tc, "tokenize_chinese_chars", true)
+            if has(tc, "strip_accents") and type(tc["strip_accents"]) == "bool" {
+                if tc["strip_accents"] { strip = 1 } else { strip = 0 }
+            }
+        }
+        for t in ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"] {
+            if has(vocab, t) { push(special, t) }
+        }
+    }
+    var strip_accents = lower
+    if strip == 1 { strip_accents = true }
+    if strip == 0 { strip_accents = false }
+    return WordPiece(vocab, unk, sub, max_chars, lower, strip_accents, chinese, clean, longest_first(special),
+                     classes(), nfd_map())
+}
+
+// A hex number ("1e9b") as a whole number.
+fn hex(s: text) -> int {
+    var n = 0
+    var i = 0
+    while i < len(s) {
+        let c = code(s[i])
+        if c >= 97 { n = n * 16 + c - 87 } else { n = n * 16 + c - 48 }
+        i = i + 1
+    }
+    return n
+}
+
+// Every character code in a table of ranges, mapped to `kind`.
+fn expand(into: map, table: text, kind: text) -> map {
+    var m = into
+    for r in split(table, " ") {
+        let dash = find(r, "-")
+        if dash < 0 {
+            m[hex(r)] = kind
+        } else {
+            var c = hex(substring(r, 0, dash))
+            let last = hex(substring(r, dash + 1, len(r)))
+            while c <= last {
+                m[c] = kind
+                c = c + 1
+            }
+        }
+    }
+    return m
+}
+
+// Character code -> "P" (punctuation), "C" (control: removed), "S" (space), "M" (a
+// non-spacing mark: removed with the accents).
+fn classes() -> map {
+    var m = expand({}, uni.punctuation(), "P")
+    m = expand(m, uni.control(), "C")
+    m = expand(m, uni.space(), "S")
+    return expand(m, uni.mn(), "M")
+}
+
+fn nfd_map() -> map {
+    var m = {}
+    for pair in split(uni.nfd(), " ") {
+        let colon = find(pair, ":")
+        var out = ""
+        if colon + 1 < len(pair) {
+            for h in split(substring(pair, colon + 1, len(pair)), ".") { out = out + char(hex(h)) }
+        }
+        m[hex(substring(pair, 0, colon))] = out
+    }
+    return m
+}
+
+fn kind_of(tok: WordPiece, n: int) -> text {
+    if has(tok.classes, n) { return tok.classes[n] }
+    return ""
+}
+
+fn is_punctuation(tok: WordPiece, n: int) -> bool {
+    if (n >= 33 and n <= 47) or (n >= 58 and n <= 64) or (n >= 91 and n <= 96) or (n >= 123 and n <= 126) {
+        return true
+    }
+    return kind_of(tok, n) == "P"
+}
+
+fn is_cjk(n: int) -> bool {
+    if (n >= 19968 and n <= 40959) or (n >= 13312 and n <= 19903) or (n >= 63744 and n <= 64255) { return true }
+    return (n >= 131072 and n <= 173791) or (n >= 173824 and n <= 183983) or (n >= 194560 and n <= 195103)
+}
+
+// The words of a text before WordPiece (BERT's basic tokenizer).
+fn words_of(tok: WordPiece, s: text) -> list {
+    // clean: control characters out, every kind of space a plain one; ideographs apart
+    var t = ""
+    var i = 0
+    while i < len(s) {
+        let c = s[i]
+        let n = code(c)
+        let k = kind_of(tok, n)
+        if tok.clean and (n == 0 or n == 65533 or k == "C") {
+            // removed
+        } else if k == "S" {
+            t = t + " "
+        } else if tok.chinese and is_cjk(n) {
+            t = t + " " + c + " "
+        } else {
+            t = t + c
+        }
+        i = i + 1
+    }
+    var out = []
+    for word in split(t, " ") {
+        if word != "" {
+            var w = word
+            if tok.lower { w = lower(w) }
+            if tok.strip { w = strip_accents(tok, w) }
+            // punctuation: each mark a word of its own
+            var cur = ""
+            var j = 0
+            while j < len(w) {
+                if is_punctuation(tok, code(w[j])) {
+                    if cur != "" { push(out, cur) }
+                    push(out, w[j])
+                    cur = ""
+                } else {
+                    cur = cur + w[j]
+                }
+                j = j + 1
+            }
+            if cur != "" { push(out, cur) }
+        }
+    }
+    return out
+}
+
+fn strip_accents(tok: WordPiece, w: text) -> text {
+    var out = ""
+    var i = 0
+    while i < len(w) {
+        let n = code(w[i])
+        if has(tok.nfd, n) {
+            out = out + tok.nfd[n]
+        } else if kind_of(tok, n) != "M" {
+            out = out + w[i]
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// The ids of one word: the longest piece in the vocabulary from its start, then the
+// longest "##" piece from there, and so on; [UNK] if some part has no piece.
+fn wordpiece(tok: WordPiece, word: text) -> list {
+    if len(word) > tok.max_chars { return [tok.vocab[tok.unk]] }
+    var ids = []
+    var start = 0
+    let n = len(word)
+    while start < n {
+        var end = n
+        var found = -1
+        while end > start and found < 0 {
+            var piece = substring(word, start, end)
+            if start > 0 { piece = tok.sub + piece }
+            if has(tok.vocab, piece) { found = tok.vocab[piece] } else { end = end - 1 }
+        }
+        if found < 0 { return [tok.vocab[tok.unk]] }
+        push(ids, found)
+        start = end
+    }
+    return ids
+}
+
+// The ids of a text without [CLS] and [SEP]. A special token written in the text
+// ([MASK], [SEP]...) stays one token.
+fn pieces_of(tok: WordPiece, s: text) -> list {
+    var ids = []
+    var rest = s
+    while len(rest) > 0 {
+        var at = -1
+        var which = ""
+        for sp in tok.special {
+            let k = find(rest, sp)
+            if k >= 0 and (at < 0 or k < at) {
+                at = k
+                which = sp
+            }
+        }
+        var plain = rest
+        if at >= 0 { plain = substring(rest, 0, at) }
+        for word in words_of(tok, plain) {
+            for id in wordpiece(tok, word) { push(ids, id) }
+        }
+        if at < 0 {
+            rest = ""
+        } else {
+            push(ids, tok.vocab[which])
+            rest = substring(rest, at + len(which), len(rest))
+        }
+    }
+    return ids
+}
+
+// [CLS] the text's ids [SEP], cut to `max_len` tokens in all.
+fn encode(tok: WordPiece, s: text, max_len: int) -> list {
+    let ids = pieces_of(tok, s)
+    var out = [tok.vocab["[CLS]"]]
+    var i = 0
+    while i < len(ids) and i < max_len - 2 {
+        push(out, ids[i])
+        i = i + 1
+    }
+    push(out, tok.vocab["[SEP]"])
+    return out
+}
+
+fn substring(s: text, a: int, b: int) -> text {
+    var out = ""
+    var i = a
+    while i < b {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+fn longest_first(xs: list) -> list {
+    var out = []
+    var left = xs
+    while len(left) > 0 {
+        var best = 0
+        var i = 1
+        while i < len(left) {
+            if len(left[i]) > len(left[best]) { best = i }
+            i = i + 1
+        }
+        push(out, left[best])
+        var next = []
+        i = 0
+        while i < len(left) {
+            if i != best { push(next, left[i]) }
+            i = i + 1
+        }
+        left = next
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ the model
+
+// The model in use, read from here so a large model is not copied for each call.
+var B = []
+var TOK = []
+
+fn use(folder: text) {
+    B = [load(folder)]
+    TOK = [tokenizer(folder)]
+}
+
+// The size of the vectors the model in use gives.
+fn dim() -> int {
+    return B[0].dim
+}
+
+// The vector of a text from the model in use.
+fn vector(s: text) -> Tensor {
+    return pooled(hidden(encode(TOK[0], s, B[0].max_len)))
+}
+
+// embed() for a model and tokenizer given as values.
+fn embed(m: Bert, tok: WordPiece, s: text) -> Tensor {
+    B = [m]
+    return pooled(hidden(encode(tok, s, m.max_len)))
+}
+
+fn layer_norm(x: Tensor, g: Tensor, b: Tensor, eps: f64) -> Tensor {
+    let d = x - mean(x)
+    return d / sqrt(mean(d * d) + eps) * g + b
+}
+
+fn norm_rows(X: Tensor, g: Tensor, b: Tensor, eps: f64) -> Tensor {
+    var out = zeros(len(X), len(g), "f32")
+    var t = 0
+    while t < len(X) {
+        out[t] = layer_norm(X[t], g, b, eps)
+        t = t + 1
+    }
+    return out
+}
+
+// erf(z) for z >= 0 (Abramowitz and Stegun 7.1.26: within 1.5e-7).
+fn erf_pos(z: Tensor) -> Tensor {
+    let t = 1.0 / (z * 0.3275911 + 1)
+    let poly = ((((t * 1.061405429 - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t
+    return 1 - poly * exp(0 - z * z)
+}
+
+// GELU: x·Φ(x), with Φ from erf ("gelu"), or the tanh form ("gelu_new" and the like).
+fn gelu(x: Tensor, act: text) -> Tensor {
+    if act == "gelu" or act == "gelu_python" {
+        let a = abs(x)
+        return x * 0.5 + a * 0.5 * erf_pos(a * 0.7071067811865476)
+    }
+    let u = (x + x * x * x * 0.044715) * 0.7978845608028654
+    let th = 1 - 2 / (exp(u * 2) + 1)
+    return x * 0.5 * (th + 1)
+}
+
+// (W · X^T)^T + b: a layer applied to every row of X.
+fn dense(X: Tensor, name: text) -> Tensor {
+    return transpose(B[0].w[name + ".weight"] · transpose(X)) + B[0].w[name + ".bias"]
+}
+
+// The vectors of the tokens after the last layer: [tokens, dim].
+fn hidden(ids: list) -> Tensor {
+    let p = B[0].prefix
+    let n = len(ids)
+    let hd = floor(B[0].dim / B[0].heads)
+    let scale = 1 / sqrt(hd)
+    let typ = B[0].w[p + "embeddings.token_type_embeddings.weight"][0]
+    var X = zeros(n, B[0].dim, "f32")
+    var t = 0
+    while t < n {
+        X[t] = B[0].w[p + "embeddings.word_embeddings.weight"][ids[t]] +
+               B[0].w[p + "embeddings.position_embeddings.weight"][t] + typ
+        t = t + 1
+    }
+    X = norm_rows(X, B[0].w[p + "embeddings.LayerNorm.weight"], B[0].w[p + "embeddings.LayerNorm.bias"], B[0].eps)
+    var l = 0
+    while l < B[0].layers {
+        let q = p + "encoder.layer." + text(l) + "."
+        let Q = dense(X, q + "attention.self.query")
+        let K = dense(X, q + "attention.self.key")
+        let V = dense(X, q + "attention.self.value")
+        // each head's keys and values as [tokens, head size] matrices
+        var Ks = []
+        var Vs = []
+        var h = 0
+        while h < B[0].heads {
+            push(Ks, zeros(n, hd, "f32"))
+            push(Vs, zeros(n, hd, "f32"))
+            h = h + 1
+        }
+        t = 0
+        while t < n {
+            let k = reshape(K[t], [B[0].heads, hd])
+            let v = reshape(V[t], [B[0].heads, hd])
+            h = 0
+            while h < B[0].heads {
+                Ks[h][t] = k[h]
+                Vs[h][t] = v[h]
+                h = h + 1
+            }
+            t = t + 1
+        }
+        var O = zeros(n, B[0].dim, "f32")
+        t = 0
+        while t < n {
+            let qs = reshape(Q[t], [B[0].heads, hd])
+            var o = zeros(B[0].heads, hd, "f32")
+            h = 0
+            while h < B[0].heads {
+                o[h] = softmax(Ks[h] · qs[h] * scale) · Vs[h]
+                h = h + 1
+            }
+            O[t] = reshape(o, [B[0].dim])
+            t = t + 1
+        }
+        let A = norm_rows(X + dense(O, q + "attention.output.dense"), B[0].w[q + "attention.output.LayerNorm.weight"],
+                          B[0].w[q + "attention.output.LayerNorm.bias"], B[0].eps)
+        let F = dense(gelu(dense(A, q + "intermediate.dense"), B[0].act), q + "output.dense")
+        X = norm_rows(A + F, B[0].w[q + "output.LayerNorm.weight"], B[0].w[q + "output.LayerNorm.bias"], B[0].eps)
+        l = l + 1
+    }
+    return X
+}
+
+// One vector from the token vectors, as the model's pooling says.
+fn pooled(X: Tensor) -> Tensor {
+    var v = X[0]
+    if B[0].pool == "mean" {
+        var t = 1
+        while t < len(X) {
+            v = v + X[t]
+            t = t + 1
+        }
+        v = v / len(X)
+    }
+    if B[0].normalize { v = v / max(norm(v), 0.000000000001) }
+    return v
+}

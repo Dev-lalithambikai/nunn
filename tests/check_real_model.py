@@ -25,7 +25,7 @@ import compare_llama as ref  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 PROMPTS = ["The capital of France is", "Water boils at", "def fibonacci(n):",
-           "Once upon a time, there was a little"]
+           "Once upon a time, there was a little", "In 1969, 3 astronauts flew 384400 km to the"]
 N = 10
 TYPES = {"F32": "<f4", "F16": "<f2", "F64": "<f8"}
 
@@ -64,21 +64,55 @@ def load(folder):
     return cfg, w
 
 
+def pre_steps(pre):
+    """The pre-tokenizer's steps, named as llama.nn names them."""
+    if not isinstance(pre, dict):
+        return []
+    kind = pre.get("type")
+    if kind == "Sequence":
+        return [s for p in pre["pretokenizers"] for s in pre_steps(p)]
+    if kind == "ByteLevel":
+        return ["gpt2"] if pre.get("use_regex", True) else []
+    if kind == "Digits":
+        return ["digit" if pre.get("individual_digits") else "digits"]
+    if kind == "Split" and "Regex" in pre.get("pattern", {}):
+        rx = pre["pattern"]["Regex"]
+        return ["llama3" if r"\p{N}{1,3}" in rx else "qwen2" if r"\p{N}|" in rx else "gpt2"]
+    return []
+
+
 def tokenizer(folder):
+    """vocab, merge ranks, and how the text is cut and started (a map)."""
     spec = json.loads((folder / "tokenizer.json").read_text(encoding="utf-8"))
-    vocab = spec["model"]["vocab"]
+    vocab = dict(spec["model"]["vocab"])
+    for a in spec.get("added_tokens", []):
+        vocab[a["content"]] = a["id"]
     merges = [tuple(m.split(" ", 1)) if isinstance(m, str) else tuple(m) for m in spec["model"]["merges"]]
-    return vocab, {m: i for i, m in enumerate(merges)}
+    start = []
+    post = spec.get("post_processor") or {}
+    if post.get("type") == "TemplateProcessing":
+        for item in post["single"]:
+            if "Sequence" in item:
+                break
+            if "SpecialToken" in item:
+                start.append(vocab[item["SpecialToken"]["id"]])
+    how = {"steps": pre_steps(spec.get("pre_tokenizer")) or ["gpt2"], "whole": spec["model"].get("ignore_merges", False),
+           "start": start}
+    return vocab, {m: i for i, m in enumerate(merges)}, how
 
 
-def encode(text, vocab, ranks):
-    """GPT-2's byte-level BPE (no added tokens in these prompts)."""
+def encode(text, vocab, ranks, how):
+    """Byte-level BPE after the tokenizer's pre-tokenizer steps (no added tokens in these
+    prompts)."""
     bc = ref.byte_chars()
     by_rank = {r: m for m, r in ranks.items()}
-    ids = []
-    for piece in ref.pattern(text).findall(text):
-        parts = ["".join(bc[b] for b in piece.encode("utf-8"))]
-        parts = list(parts[0])
+    ids = list(how["start"])
+    for piece in ref.pre_tokenize(text, how["steps"]):
+        word = "".join(bc[b] for b in piece.encode("utf-8"))
+        if how["whole"] and word in vocab:
+            ids.append(vocab[word])
+            continue
+        parts = list(word)
         while len(parts) > 1:
             found = [(ranks[(a, b)], i) for i, (a, b) in enumerate(zip(parts, parts[1:])) if (a, b) in ranks]
             if not found:
@@ -114,7 +148,7 @@ def main():
         sys.exit(__doc__)
     folder = pathlib.Path(sys.argv[1]).resolve()
     cfg, w = load(folder)
-    vocab, ranks = tokenizer(folder)
+    vocab, ranks, how = tokenizer(folder)
     eos = cfg.get("eos_token_id", -1)
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -137,15 +171,15 @@ def main():
         runs = {"native": [str(exe)]}
         if "--run" in sys.argv:
             runs["nunnc run"] = [str(NUNNC), "run", str(prog)]
-        for how, cmd in runs.items():
+        for way, cmd in runs.items():
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
             got = r.stdout.splitlines()
             if r.returncode or len(got) != 5 * len(PROMPTS):
-                print(f"DIFF {how}: the Nunn program failed:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
+                print(f"DIFF {way}: the Nunn program failed:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
                 bad += 1
                 continue
             for k, p in enumerate(PROMPTS):
-                ids = encode(p, vocab, ranks)
+                ids = encode(p, vocab, ranks, how)
                 want = forward(cfg, w, ids)
                 scores = np.array([float(x) for x in got[3 * k + 1].split()])
                 err = float(np.abs(scores - want).max() / np.abs(want).max())
@@ -168,7 +202,7 @@ def main():
                 checks = [json.loads(got[3 * k]) == ids, err < 1e-3, wrong == 0]
                 ok = all(checks)
                 bad += not ok
-                print(f"{'ok  ' if ok else 'DIFF'} {how} {p!r}: {len(ids)} tokens, scores within {err:.1e}, "
+                print(f"{'ok  ' if ok else 'DIFF'} {way} {p!r}: {len(ids)} tokens, scores within {err:.1e}, "
                       f"continues {decode(cont, vocab)!r}" + (f" ({ties} near ties)" if ties else "")
                       + ("" if ok else f"  {checks}"))
             # 8-bit: the same numbers as numpy with the same quantization; how the text
@@ -176,7 +210,7 @@ def main():
             wq = {key: ref.quantize_rows(v) if v.ndim >= 2 else v for key, v in w.items()}
             at = 3 * len(PROMPTS)
             for k, p in enumerate(PROMPTS):
-                ids = encode(p, vocab, ranks)
+                ids = encode(p, vocab, ranks, how)
                 want = forward(cfg, wq, ids)
                 scores = np.array([float(x) for x in got[at + 2 * k].split()])
                 err = float(np.abs(scores - want).max() / np.abs(want).max())
@@ -184,7 +218,7 @@ def main():
                 cont = json.loads(got[at + 2 * k + 1])
                 ok = err < 1e-3
                 bad += not ok
-                print(f"{'ok  ' if ok else 'DIFF'} {how} 8-bit {p!r}: scores within {err:.1e} of numpy's 8-bit model, "
+                print(f"{'ok  ' if ok else 'DIFF'} {way} 8-bit {p!r}: scores within {err:.1e} of numpy's 8-bit model, "
                       f"best token {'the same as' if int(np.argmax(scores)) == int(np.argmax(full)) else 'not'} "
                       f"the full model's, continues {decode(cont, vocab)!r}")
     print(f"{len(PROMPTS)} prompts on {folder.name}: {bad} differ")

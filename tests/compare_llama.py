@@ -46,6 +46,49 @@ def pattern(text):
     N = esc(c for c in chars if unicodedata.category(c).startswith("N"))
     return re.compile(rf"'s|'t|'re|'ve|'m|'ll|'d| ?[{L}]+| ?[{N}]+| ?[^\s{L}{N}]+|\s+(?!\S)|\s+")
 
+QWEN_RX = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+LLAMA3_RX = QWEN_RX.replace(r"|\p{N}|", r"|\p{N}{1,3}|")
+
+def pattern_v3(text, digits):
+    r"""Llama 3's (digits 3) or Qwen2's (digits 1) pre-tokenizer regex, with \p{L} and
+    \p{N} written out for the characters of `text` (Python's re has no \p{...})."""
+    chars = set(text)
+    esc = lambda cs: "".join(re.escape(c) for c in sorted(cs)) or "\\x00"
+    L = esc(c for c in chars if unicodedata.category(c).startswith("L"))
+    N = esc(c for c in chars if unicodedata.category(c).startswith("N"))
+    return re.compile(rf"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n{L}{N}]?[{L}]+|[{N}]{{1,{digits}}}"
+                      rf"| ?[^\s{L}{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+
+def pre_tokenize(text, steps):
+    """The pieces of text after the pre-tokenizer steps (as llama.nn names them)."""
+    pieces = [text]
+    for step in steps:
+        out = []
+        for p in pieces:
+            if step == "gpt2":
+                out += pattern(p).findall(p)
+            elif step in ("llama3", "qwen2"):
+                out += pattern_v3(p, 3 if step == "llama3" else 1).findall(p)
+            else:
+                N = "".join(re.escape(c) for c in sorted(set(p)) if unicodedata.category(c).startswith("N")) or "\\x00"
+                out += [x for x in re.split(f"([{N}]{'' if step == 'digit' else '+'})", p) if x]
+        pieces = out
+    return pieces
+
+def encode_steps(text, vocab, ranks, steps, whole=False, start=(), special=SPECIAL):
+    """encode() with other pre-tokenizer steps; whole: a piece in the vocabulary is one
+    token (ignore_merges); start: ids put first."""
+    bc = byte_chars()
+    ids = list(start)
+    for k, part in enumerate(re.split("(" + "|".join(re.escape(t) for t in special) + ")", text)):
+        if k % 2 == 1:
+            ids.append(vocab[part])
+            continue
+        for piece in pre_tokenize(part, steps):
+            word = "".join(bc[b] for b in piece.encode("utf-8"))
+            ids += [vocab[word]] if whole and word in vocab else [vocab[p] for p in bpe(word, ranks)]
+    return ids
+
 def bpe(word, ranks):
     parts = list(word)
     while len(parts) > 1:
@@ -239,9 +282,10 @@ def forward(cfg, w, ids):
     for l in range(cfg["num_hidden_layers"]):
         p = f"model.layers.{l}."
         a = rms(x, w[p + "input_layernorm.weight"])
-        q = (a @ w[p + "self_attn.q_proj.weight"].T).reshape(T, H, hd).transpose(1, 0, 2)
-        k = (a @ w[p + "self_attn.k_proj.weight"].T).reshape(T, KV, hd).transpose(1, 0, 2)
-        v = (a @ w[p + "self_attn.v_proj.weight"].T).reshape(T, KV, hd).transpose(1, 0, 2)
+        bias = lambda n: w.get(p + f"self_attn.{n}_proj.bias", 0)     # Qwen2 has them
+        q = (a @ w[p + "self_attn.q_proj.weight"].T + bias("q")).reshape(T, H, hd).transpose(1, 0, 2)
+        k = (a @ w[p + "self_attn.k_proj.weight"].T + bias("k")).reshape(T, KV, hd).transpose(1, 0, 2)
+        v = (a @ w[p + "self_attn.v_proj.weight"].T + bias("v")).reshape(T, KV, hd).transpose(1, 0, 2)
         q, k = q * cos + rot(q) * sin, k * cos + rot(k) * sin
         k, v = np.repeat(k, H // KV, 0), np.repeat(v, H // KV, 0)
         att = q @ k.transpose(0, 2, 1) / np.sqrt(hd) + np.triu(np.full((T, T), -np.inf), 1)
@@ -475,8 +519,102 @@ def main():
             bad += not ok
             print(f"{'ok  ' if ok else 'DIFF'} models.nn ({k}): weights from config.json, largest chosen"
                   + ("" if ok else f"\n  got {r.stdout + r.stderr!r}\n  want {want!r}"))
+        bad += check_variants(tmp, native, vocab, merges, ranks, eos, rng)
     print(f"{len(PROMPTS) * 2} prompts on 2 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
+
+NUMBER_PROMPTS = ["In 2026, 1234567 people paid $3.99 each!", "IT'S they'RE We'Ll", "line1\n\n  line2\r\n\tend  ",
+                  "(hello) [world]... ¿qué? x²³", "a xyzzy b xyzzy2", "  \n\n", "தமிழ் 42"]
+
+def check_variants(tmp, native, vocab, merges, ranks, eos, rng):
+    """Other tokenizers of the Hugging Face layout: Qwen2's pattern (with a model that
+    has query/key/value biases, as Qwen2 models do), Llama 3's pattern with
+    ignore_merges and <|begin_of_text|> put first, and GPT-2's pattern after Digits
+    (each digit apart), as SmolLM's tokenizer has it."""
+    bad = 0
+    bc = byte_chars()
+    prompts = PROMPTS + NUMBER_PROMPTS
+    pre = lambda rx: {"type": "Sequence", "pretokenizers": [
+        {"type": "Split", "pattern": {"Regex": rx}, "behavior": "Isolated", "invert": False},
+        {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": False, "use_regex": False}]}
+    whole_word = "".join(bc[b] for b in " xyzzy".encode())   # only ignore_merges makes it one token
+    v3 = dict(vocab)
+    v3.setdefault(whole_word, len(v3))
+    v3["<|begin_of_text|>"] = len(v3)
+    variants = {
+        "qwen2": (vocab, pre(QWEN_RX), {"type": "ByteLevel"}, False, ["qwen2"], [], SPECIAL),
+        "llama3": (v3, pre(LLAMA3_RX), {"type": "TemplateProcessing", "single": [
+            {"SpecialToken": {"id": "<|begin_of_text|>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}]},
+            True, ["llama3"], [v3["<|begin_of_text|>"]], SPECIAL + ["<|begin_of_text|>"]),
+        "digits": (vocab, {"type": "Sequence", "pretokenizers": [{"type": "Digits", "individual_digits": True},
+                   {"type": "ByteLevel", "add_prefix_space": False, "use_regex": True}]}, None, False, ["digit", "gpt2"], [], SPECIAL),
+    }
+    lines = ["import llama", "var out = []"]
+    qwen = None
+    for name, (voc, pre_tok, post, whole, steps, start, special) in variants.items():
+        folder = tmp / ("tok_" + name)
+        folder.mkdir()
+        tk = {"version": "1.0", "added_tokens": [{"id": voc[t], "content": t, "special": True} for t in special],
+              "pre_tokenizer": pre_tok, "post_processor": post,
+              "model": {"type": "BPE", "vocab": voc, "merges": [f"{a} {b}" for a, b in merges], "ignore_merges": whole}}
+        (folder / "tokenizer.json").write_text(json.dumps(tk, ensure_ascii=False), encoding="utf-8")
+        lines.append(f'let t_{name} = llama.tokenizer("{folder}")')
+        for p in prompts:
+            lit = json.dumps(p, ensure_ascii=False)
+            lines += [f"print(llama.encode(t_{name}, {lit}))"]
+        if name == "qwen2":
+            cfg, w = make_model(rng, len(voc), True, eos)
+            for l in range(cfg["num_hidden_layers"]):
+                for n, size in (("q", 32), ("k", 16), ("v", 16)):
+                    w[f"model.layers.{l}.self_attn.{n}_proj.bias"] = rng.standard_normal(size).astype("float32") * 0.3
+            cfg["architectures"] = ["Qwen2ForCausalLM"]
+            qwen = (cfg, save_model(folder, cfg, w))
+            lines.append(f'let m_qwen = llama.load("{folder}")')
+            for p in prompts[:4] + NUMBER_PROMPTS[:1]:
+                lit = json.dumps(p, ensure_ascii=False)
+                lines += ["out = []", f"for x in llama.next_scores(m_qwen, llama.encode(t_qwen2, {lit})) {{ push(out, text(x)) }}",
+                          'print(join(out, " "))', f"print(llama.run(m_qwen, llama.encode(t_qwen2, {lit}), 6))"]
+    prog = tmp / "tok_check.nn"
+    prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
+            "nunnc run": [str(NUNNC), "run", str(prog)]}
+    if native:
+        subprocess.run([str(NUNNC), "build", str(prog), "-o", str(tmp / "tok_check")], check=True, capture_output=True)
+        runs["native"] = [str(tmp / "tok_check")]
+    outs = {k: subprocess.run(c, capture_output=True, text=True, timeout=900) for k, c in runs.items()}
+    outs = {k: r.stdout + r.stderr for k, r in outs.items()}
+    for k, o in outs.items():
+        if o != outs["interpreter"]:
+            print(f"DIFFER: {k} prints something else than the interpreter (tokenizer variants)")
+            bad += 1
+    got = outs["interpreter"].splitlines()
+    if len(got) != 3 * len(prompts) + 2 * 5:
+        print("the tokenizer-variant program failed:\n" + outs["interpreter"][-3000:])
+        return bad + 1
+    at = 0
+    for name, (voc, pre_tok, post, whole, steps, start, special) in variants.items():
+        wrong = 0
+        for p in prompts:
+            ids = encode_steps(p, voc, ranks, steps, whole, start, special)
+            if got[at] != str(ids):
+                wrong += 1
+                print(f"DIFF {name} {p!r}:\n  nunn:      {got[at]}\n  reference: {ids}")
+            at += 1
+        bad += wrong
+        print(f"{'ok  ' if not wrong else 'DIFF'} tokenizer {name}: {len(prompts)} prompts, ids "
+              f"{'as the reference' if not wrong else 'differ'}")
+        if name == "qwen2":
+            cfg, w = qwen
+            for p in prompts[:4] + NUMBER_PROMPTS[:1]:
+                ids = encode_steps(p, voc, ranks, steps)
+                err = float(np.abs(np.array([float(x) for x in got[at].split()]) - forward(cfg, w, ids)).max())
+                cont = greedy(cfg, w, ids, 6)
+                ok = err < 1e-4 and got[at + 1] == str(cont)
+                bad += not ok
+                print(f"{'ok  ' if ok else 'DIFF'} Qwen2-style model (q/k/v biases) {p!r}: scores within {err:.1e}, "
+                      f"continues {got[at + 1]}" + ("" if ok else f" numpy: {cont}"))
+                at += 2
+    return bad
 
 if __name__ == "__main__":
     main()

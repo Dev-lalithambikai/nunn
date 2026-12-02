@@ -789,6 +789,12 @@ def _text(fn):
         return fn(t, *a)
     return f
 
+def _lines(t):
+    """lines(): split at each "\n", "\r\n" or "\r" (not at the other characters Python's
+    splitlines() takes as line ends); a break at the very end ends the last line."""
+    out = t.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return out[:-1] if out[-1] == "" else out
+
 def _char_kind(t):
     if len(t) != 1:
         raise TensorError(f"this needs one character, not text of length {len(t)}",
@@ -878,7 +884,7 @@ MEDIA_BUILTINS = {
     # text
     "words": _text(lambda t: re.findall(r"\S+", t)),
     "tokens": _text(lambda t: M.tokens(t)),
-    "lines": _text(lambda t: t.splitlines()),
+    "lines": _text(lambda t: _lines(t)),
     "split": _text(lambda t, sep: t.split(sep)),
     "join": _join,
     "lower": _text(str.lower), "upper": _text(str.upper),

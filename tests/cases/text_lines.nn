@@ -1,0 +1,8 @@
+// lines() splits at "\n", "\r\n" and "\r" only: other characters some languages count
+// as line ends (U+2028, U+0085, form feed...) stay inside a line.
+print(lines(""))
+print(lines("\n"))
+print(lines("a\n\nb\r\n"))
+print(lines("x\ry\r\nz"))
+let odd = "a" + char(8232) + "b" + char(133) + "c" + char(12) + "d" + char(28) + "e"
+print(len(lines(odd)), len(lines(odd + "\n" + odd)))

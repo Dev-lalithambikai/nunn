@@ -748,6 +748,57 @@ Key decisions so far:
     rope scaling; Qwen2.5 needs the q/k/v biases; Phi-3 its fused qkv and gate_up
     matrices; Gemma 2 its soft-capping and extra norms; and Q3_K/Q2_K blocks are not read.
     SmolLM/SmolLM2 (Llama architecture, GPT-2 BPE) are what runs today.
+69. Sentence embeddings from real models (2 Dec 2026): aios/ai/bert.nn runs BERT-family
+    encoders (all-MiniLM-L6-v2, bge-small-en, e5-small and other sentence-transformers
+    models) from their published folders: config.json, model.safetensors (with or without
+    the "bert." prefix), tokenizer.json or vocab.txt + tokenizer_config.json, and
+    modules.json / 1_Pooling/config.json / sentence_bert_config.json for the pooling (mean
+    or [CLS]), the length-1 scaling and the longest text. The tokenizer is WordPiece with
+    BERT's normalizer (control characters out, ideographs apart, lower case and accents
+    stripped for uncased models, words split at punctuation, special tokens such as
+    [MASK] kept whole). The Unicode facts it needs and the built-ins do not give
+    (punctuation, control, space and Mn classes, and what accented letters become) are
+    generated from Python's unicodedata into aios/ai/bert_unicode.nn by
+    tools/gen_bert_unicode.py. Decisions: GELU's erf is computed in Nunn
+    (Abramowitz-Stegun 7.1.26, within 1.5e-7) rather than adding an erf built-in, since
+    the result is f32 anyway; accents are stripped from characters below U+2000 only and
+    decomposed text is not recomposed (NFC) first, which only matters for unusual text in
+    cased models; a model without modules.json gets mean pooling and length-1 vectors.
+    rag.use_embedder(folder) makes rag.nn store each note with the model's vector
+    (store(dim: n), add(..., vector:)) and search with the question's vector (hybrid
+    meaning + keyword search, as before); the AI service picks the quickest embedding
+    model installed among its models (models.embedder(); models.installed() now leaves
+    embedding models out of the language-model choice), or the one --embedder names.
+    tests/compare_bert.py checks two random models (uncased + tokenizer.json + mean +
+    normalize + erf GELU; cased + vocab.txt + [CLS] + tanh GELU) on 13 texts in several
+    scripts against a reference tokenizer written from Hugging Face's rules and numpy's
+    BertModel: ids identical, vectors within 2e-7, interpreter = nunnc run = native.
+    CI downloads all-MiniLM-L6-v2 (tests/check_real_embedder.py) and runs the service with
+    it. Not yet: batching several texts, cross-encoders for re-ranking, XLM-R
+    (SentencePiece) multilingual models.
+70. lines() splits at "\n", "\r\n" and "\r" only (2 Dec 2026). The interpreter used
+    Python's splitlines(), which also breaks at U+2028, U+0085, form feed and others,
+    while compiled code broke at "\n" only (and left a "\r" alone): the same program
+    gave different notes in compare_bert.py. Both now follow the one rule;
+    tests/cases/text_lines.nn.
+71. Qwen2 and Llama 3 models (2 Dec 2026): llama.nn reads the pre-tokenizer of
+    tokenizer.json as steps instead of assuming GPT-2's: ByteLevel with its regex
+    ("gpt2"), a Split with Llama 3's regex (numbers in runs of up to 3 digits, "llama3")
+    or Qwen2's (single digits, "qwen2"), and Digits (each digit or each run apart), which some
+    tokenizers put before ByteLevel; a published tokenizer now gets exactly its own steps. The new
+    pattern is written out by hand like GPT-2's (pieces_v3: a contraction in any case;
+    letters with one character before them that is not a line break, letter or number;
+    digits; a space, other characters and line breaks; spaces up to the last line break).
+    Also: `ignore_merges` (a piece in the vocabulary is one token), ids the
+    post-processor puts first (Llama 3's <|begin_of_text|>), biases on the query, key
+    and value matrices (Qwen2), and chat_prompt(), which writes Llama 3's chat headers
+    when the tokenizer has them and ChatML otherwise (the service uses it). Decision: a
+    Split regex llama.nn does not know is taken as GPT-2's, and the normalizer (Qwen2's
+    NFC) is not applied. compare_llama.py checks the three tokenizers against Python's
+    re on 15 prompts and a model with biases against numpy; CI checks
+    Qwen2.5-0.5B-Instruct against numpy (check_real_model.py now follows the tokenizer's
+    steps, and has a prompt with numbers). Not yet: SentencePiece tokenizers
+    (TinyLlama, Llama 2, Gemma), Llama 3's RoPE scaling for long contexts.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

@@ -13,7 +13,10 @@
 // RMSNorm and the output matrix (the embedding again when tie_word_embeddings is true).
 // Weight matrices are stored [outputs, inputs] as Hugging Face stores them, so a layer
 // is W · x. Generation is greedy. The tokenizer is byte-level BPE (GPT-2's scheme), read
-// from tokenizer.json.
+// from tokenizer.json, with GPT-2's way of cutting text into pieces, or Llama 3's or
+// Qwen2's (numbers cut into runs of up to 3 digits or into single digits, a mark before
+// a word kept with it) when tokenizer.json gives their pattern. Qwen2 models have a bias
+// on the query, key and value matrices; it is added when the weights have one.
 //
 // load_gguf("model.gguf", bits) runs a model from llama.cpp's GGUF file instead (the
 // settings and tokenizer come from its metadata); use_bits() takes a .gguf path too.
@@ -364,9 +367,14 @@ fn forward_rows(rows: list) -> Tensor {
     while l < M[0].layers {
         let p = "model.layers." + text(l) + "."
         let At = transpose(norm_rows(X, M[0].w[p + "input_layernorm.weight"], M[0].eps))
-        let Q = transpose(M[0].w[p + "self_attn.q_proj.weight"] · At)
-        let K = transpose(M[0].w[p + "self_attn.k_proj.weight"] · At)
-        let V = transpose(M[0].w[p + "self_attn.v_proj.weight"] · At)
+        var Q = transpose(M[0].w[p + "self_attn.q_proj.weight"] · At)
+        var K = transpose(M[0].w[p + "self_attn.k_proj.weight"] · At)
+        var V = transpose(M[0].w[p + "self_attn.v_proj.weight"] · At)
+        if has(M[0].w, p + "self_attn.q_proj.bias") {
+            Q = Q + M[0].w[p + "self_attn.q_proj.bias"]
+            K = K + M[0].w[p + "self_attn.k_proj.bias"]
+            V = V + M[0].w[p + "self_attn.v_proj.bias"]
+        }
         var O = zeros(n, M[0].heads * hd, "f32")
         // the positions these rows fill are hidden until their row comes
         for row in rows { HIDES[row[0]][row[1]] = -1000000000.0 }
@@ -565,9 +573,20 @@ fn complete_many(prompts: list, kinds: list, ns: list) -> list {
     return out
 }
 
-// True when the tokenizer in use knows ChatML's <|im_start|> (an instruction-tuned model).
+// True when the tokenizer in use knows ChatML's <|im_start|> or Llama 3's
+// <|start_header_id|> (an instruction-tuned model).
 fn chat_model() -> bool {
-    return has(T[0].special, "<|im_start|>")
+    return has(T[0].special, "<|im_start|>") or has(T[0].special, "<|start_header_id|>")
+}
+
+// A chat prompt in the form of the model in use: Llama 3's headers when its tokenizer
+// has them, else ChatML.
+fn chat_prompt(system: text, user: text) -> text {
+    if not has(T[0].special, "<|start_header_id|>") { return chatml(system, user) }
+    var out = ""
+    if system != "" { out = "<|start_header_id|>system<|end_header_id|>\n\n" + system + "<|eot_id|>" }
+    return out + "<|start_header_id|>user<|end_header_id|>\n\n" + user +
+           "<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
 }
 
 // ------------------------------------------------------------------ the tokenizer
@@ -579,6 +598,10 @@ record Tokenizer {
     byte_char: list     // byte -> the character GPT-2's scheme shows it as
     char_byte: map      // and back
     special: list       // the added tokens (<|endoftext|>, <|im_start|>...), longest first
+    steps: list         // how text is cut into pieces, in order: "gpt2", "llama3", "qwen2"
+                        // (a pattern), "digits" or "digit" (numbers apart, or each digit)
+    whole: bool         // a piece in the vocabulary is one token, merges or not (Llama 3)
+    start: list         // ids put before every text (Llama 3's <|begin_of_text|>)
 }
 
 // GPT-2's map from bytes to printable characters: printable bytes stand for
@@ -626,7 +649,74 @@ fn tokenizer(folder: text) -> Tokenizer {
         cb[bc[b]] = b
         b = b + 1
     }
-    return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special))
+    var steps = pre_steps(cfg_or(spec, "pre_tokenizer", {}))
+    if len(steps) == 0 { steps = ["gpt2"] }
+    // ids the post-processor puts before every text
+    var start = []
+    let post = cfg_or(spec, "post_processor", {})
+    if type(post) == "map" and cfg_or(post, "type", "") == "TemplateProcessing" {
+        for item in post["single"] {
+            if has(item, "Sequence") { break }
+            if has(item, "SpecialToken") { push(start, vocab[item["SpecialToken"]["id"]]) }
+        }
+    }
+    return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special), steps,
+                     cfg_or(model, "ignore_merges", false), start)
+}
+
+// The steps of a pre-tokenizer (one, or a Sequence of them): ByteLevel with its regex
+// is GPT-2's pattern ("gpt2"); a Split with Llama 3's regex (numbers in runs of up to 3
+// digits) is "llama3", with Qwen2's (single digits) "qwen2"; Digits is "digit" (each
+// digit apart) or "digits" (runs of digits apart). Other kinds are left out.
+fn pre_steps(pre) -> list {
+    var out = []
+    if type(pre) != "map" { return out }
+    let kind = cfg_or(pre, "type", "")
+    if kind == "Sequence" {
+        for p in pre["pretokenizers"] {
+            for st in pre_steps(p) { push(out, st) }
+        }
+    } else if kind == "ByteLevel" {
+        if cfg_or(pre, "use_regex", true) { push(out, "gpt2") }
+    } else if kind == "Digits" {
+        if cfg_or(pre, "individual_digits", false) { push(out, "digit") } else { push(out, "digits") }
+    } else if kind == "Split" and has(pre, "pattern") and has(pre["pattern"], "Regex") {
+        let rx = pre["pattern"]["Regex"]
+        if find(rx, "\\p{N}{1,3}") >= 0 {
+            push(out, "llama3")
+        } else if find(rx, "\\p{N}|") >= 0 {
+            push(out, "qwen2")
+        } else {
+            push(out, "gpt2")
+        }
+    }
+    return out
+}
+
+// The pieces of `s` after one step of the pre-tokenizer.
+fn cut(s: text, step: text) -> list {
+    if step == "gpt2" { return pieces(s) }
+    if step == "llama3" { return pieces_v3(s, 3) }
+    if step == "qwen2" { return pieces_v3(s, 1) }
+    // digits apart: each digit (or each run of digits) a piece, the text between them too
+    var out = []
+    var cur = ""
+    var i = 0
+    while i < len(s) {
+        if class_of(s[i]) == "number" {
+            if cur != "" { push(out, cur) }
+            cur = ""
+            var j = i + 1
+            if step == "digits" { j = run_end(s, i, "number") }
+            push(out, substring(s, i, j))
+            i = j
+        } else {
+            cur = cur + s[i]
+            i = i + 1
+        }
+    }
+    if cur != "" { push(out, cur) }
+    return out
 }
 
 // The UTF-8 bytes of one character.
@@ -641,6 +731,7 @@ fn utf8(c: text) -> list {
 // The classes of GPT-2's pattern: letters (\p{L}), numbers (\p{N}), spaces (\s) and the
 // rest; a combining mark is not a letter there, so it counts as "other".
 fn class_of(c: text) -> text {
+    if c == "\r" or c == "\n" { return "space" }
     let k = char_kind(c)
     if k == "mark" { return "other" }
     return k
@@ -693,6 +784,68 @@ fn pieces(s: text) -> list {
     return out
 }
 
+// Llama 3's and Qwen2's pre-tokenizer, the pattern
+//     (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,D}| ?[^\s\p{L}\p{N}]+[\r\n]*|
+//     \s*[\r\n]+|\s+(?!\S)|\s+
+// written out, with D = `digits` (3 for Llama 3, 1 for Qwen2): at each place the first
+// of these that matches, as a regex tries them.
+fn pieces_v3(s: text, digits: int) -> list {
+    var out = []
+    let n = len(s)
+    var i = 0
+    while i < n {
+        let c = s[i]
+        let k = class_of(c)
+        var j = -1
+        // a contraction, in any case
+        if c == "'" {
+            for suffix in ["s", "t", "re", "ve", "m", "ll", "d"] {
+                if j < 0 and lower(substring(s, i + 1, min(n, i + 1 + len(suffix)))) == suffix { j = i + 1 + len(suffix) }
+            }
+        }
+        // letters, with one character before them that is not a line break, letter or number
+        if j < 0 {
+            var at = i
+            if k != "letter" and k != "number" and c != "\r" and c != "\n" { at = i + 1 }
+            if at < n and class_of(s[at]) == "letter" { j = run_end(s, at, "letter") }
+        }
+        // up to `digits` numbers
+        if j < 0 and k == "number" {
+            j = i + 1
+            while j < n and j - i < digits and class_of(s[j]) == "number" { j = j + 1 }
+        }
+        // a space, then other characters, then line breaks
+        if j < 0 {
+            var at = i
+            if c == " " { at = i + 1 }
+            if at < n and class_of(s[at]) == "other" {
+                j = run_end(s, at, "other")
+                while j < n and (s[j] == "\r" or s[j] == "\n") { j = j + 1 }
+            }
+        }
+        if j < 0 {
+            // spaces: up to the last line break among them, if there is one
+            let end = run_end(s, i, "space")
+            var last = -1
+            var m = i
+            while m < end {
+                if s[m] == "\r" or s[m] == "\n" { last = m }
+                m = m + 1
+            }
+            if last >= 0 {
+                j = last + 1
+            } else if end < n and end - i >= 2 {
+                j = end - 1        // the last space goes with what follows
+            } else {
+                j = end
+            }
+        }
+        push(out, substring(s, i, j))
+        i = j
+    }
+    return out
+}
+
 fn substring(s: text, a: int, b: int) -> text {
     var out = ""
     var i = a
@@ -712,6 +865,7 @@ fn bpe(tok: Tokenizer, piece: text) -> list {
         for b in utf8(piece[i]) { push(parts, tok.byte_char[b]) }
         i = i + 1
     }
+    if tok.whole and has(tok.vocab, join(parts, "")) { return [join(parts, "")] }
     while len(parts) > 1 {
         var best = -1
         var best_rank = 0
@@ -750,6 +904,7 @@ fn bpe(tok: Tokenizer, piece: text) -> list {
 // becomes its own id; the text between them goes through the pre-tokenizer and BPE.
 fn encode(tok: Tokenizer, s: text) -> list {
     var ids = []
+    for id in tok.start { push(ids, id) }
     var rest = s
     while len(rest) > 0 {
         // the added token that starts first (the longest one where two start together)
@@ -764,7 +919,15 @@ fn encode(tok: Tokenizer, s: text) -> list {
         }
         var plain = rest
         if at >= 0 { plain = substring(rest, 0, at) }
-        for piece in pieces(plain) {
+        var ps = [plain]
+        for step in tok.steps {
+            var next = []
+            for p in ps {
+                for q in cut(p, step) { push(next, q) }
+            }
+            ps = next
+        }
+        for piece in ps {
             for part in bpe(tok, piece) {
                 if has(tok.vocab, part) { push(ids, tok.vocab[part]) }
             }

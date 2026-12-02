@@ -1672,7 +1672,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 return Err(err(format!("{}(): this needs text, not a {}", name, got), line));
             };
             match (name, &args[1..]) {
-                ("lines", []) => Value::list(t.lines().map(Value::text).collect()),
+                ("lines", []) => Value::list(text_lines(t).iter().map(|l| Value::text(l)).collect()),
                 ("trim", []) => Value::text(t.trim()),
                 ("split", [Value::Text(sep)]) => {
                     if sep.is_empty() {
@@ -2056,4 +2056,15 @@ pub fn memory_used() -> Value {
 pub fn power_mode() -> Value {
     let p = REGIONS.with(|r| r.borrow().iter().rev().find_map(|r| r.power));
     Value::text(p.unwrap_or("balanced"))
+}
+
+/// lines(): the text split at each line break ("\n", "\r\n" or "\r"); a break at the
+/// very end ends the last line rather than starting an empty one.
+pub fn text_lines(t: &str) -> Vec<String> {
+    let flat = t.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out: Vec<String> = flat.split('\n').map(String::from).collect();
+    if out.last().map_or(false, |l| l.is_empty()) {
+        out.pop();
+    }
+    out
 }

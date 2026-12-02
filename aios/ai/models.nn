@@ -58,13 +58,45 @@ fn size(folder: text) -> map {
     return {"weights": weights, "bytes": bytes, "bytes8": bytes8, "layers": layers}
 }
 
-// The installed models (folders with a config.json) in name order, each a map with
-// "name", "path" and what size() says.
+// Whether the model in `folder` turns text into vectors (a BERT-family encoder such as
+// all-MiniLM-L6-v2, run by bert.nn) rather than writing text.
+fn is_embedder(folder: text) -> bool {
+    if not exists(folder + "/config.json") { return false }
+    let cfg = from_json(read(folder + "/config.json"))
+    if cfg_or(cfg, "model_type", "") == "bert" { return true }
+    for a in cfg_or(cfg, "architectures", []) {
+        if find(a, "Bert") >= 0 { return true }
+    }
+    return false
+}
+
+// The installed embedding model with the fewest layers (the quickest; of two alike, the
+// first by name), or "" when there is none: its path.
+fn embedder(models: text) -> text {
+    var best = ""
+    var best_layers = 0
+    if not exists(models) { return best }
+    for name in folders(models) {
+        let path = models + "/" + name
+        if is_embedder(path) {
+            let layers = from_json(read(path + "/config.json"))["num_hidden_layers"]
+            if best == "" or layers < best_layers {
+                best = path
+                best_layers = layers
+            }
+        }
+    }
+    return best
+}
+
+// The installed language models (folders with a config.json, embedding models left
+// out) in name order, each a map with "name", "path" and what size() says.
 fn installed(models: text) -> list {
     var out = []
     if not exists(models) { return out }
     for name in folders(models) {
-        let s = size(models + "/" + name)
+        var s = {}
+        if not is_embedder(models + "/" + name) { s = size(models + "/" + name) }
         if len(s) > 0 {
             var m = s
             m["name"] = name

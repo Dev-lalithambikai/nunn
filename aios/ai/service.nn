@@ -21,6 +21,7 @@ import rag
 var KIND = ""        // "tiny" or "llama"
 var TINY = []        // the tiny model, when KIND is "tiny"
 var NOTES = []       // the store of notes
+var EMBEDDED = false // whether NOTES holds the embedding model's vectors (rag.nn)
 
 // Loads the model: a folder with config.json is a Llama-family model, anything else a
 // tiny model file. Gives a line saying what was loaded.
@@ -43,16 +44,26 @@ fn use_model_bits(path: text, bits: int) -> text {
     return "tiny model, " + text(TINY[0].layers) + " layers, " + text(len(TINY[0].vocab)) + " characters"
 }
 
+// Notes are found with the vectors of the embedding model in `folder` (bert.nn) from
+// now on; call before use_notes(). Gives a line saying what was loaded.
+fn use_embedder(folder: text) -> text {
+    return rag.use_embedder(folder)
+}
+
 // The notes questions are answered from: a notes file (one "note|question|answer" a
 // line, rag.nn), or a folder of documents (.txt, .md and the other text files in it and
 // its folders), each split into pieces of whole sentences, about 48 words each, that
-// are found by meaning and keywords. Gives a line saying what was read.
+// are found by meaning and keywords. Gives a line saying what was read. A notes file is
+// stored with the embedding model's vectors when one is in use (use_embedder); a folder
+// of documents always with the built-in embedder (vectors()).
 fn use_notes(path: text) -> text {
     if exists(path + "/.") {
         NOTES = [vectors(path, words: 48)]
+        EMBEDDED = false
         return text(len(NOTES[0])) + " pieces of the documents in " + path
     }
     NOTES = [rag.notes_from(path)]
+    EMBEDDED = rag.EMBEDDER != ""
     return text(len(NOTES[0])) + " notes"
 }
 
@@ -60,10 +71,16 @@ fn use_notes(path: text) -> text {
 // from; "" when there are no notes.
 fn note_for(request: text) -> text {
     if len(NOTES) == 0 { return "" }
-    let hits = search(NOTES[0], request, top: 1)
+    let hits = hits_for(request)
     if len(hits) == 0 { return "" }
     if has(hits[0], "source") { return hits[0]["value"] + " (" + hits[0]["source"] + ")" }
     return hits[0]["value"]
+}
+
+// The closest note to a request (a list of at most one search result).
+fn hits_for(request: text) -> list {
+    if EMBEDDED { return rag.find_notes(NOTES[0], request, 1) }
+    return search(NOTES[0], request, top: 1)
 }
 
 // What the model writes after `prompt`, up to the end of the line.
@@ -82,12 +99,12 @@ fn plan(request: text) -> list {
     }
     if request == "" { return ["text", "(empty request)"] }
     if len(NOTES) == 0 { return ["line", "Question: " + request + "\nAnswer:", ""] }
-    let hits = search(NOTES[0], request, top: 1)
+    let hits = hits_for(request)
     if len(hits) == 0 { return ["line", "Question: " + request + "\nAnswer:", ""] }
     let note = hits[0]["value"]
     if KIND == "llama" and llama.chat_model() {
         // an instruction-tuned model: ask in its chat form, with the note as background
-        return ["turn", llama.chatml("Answer briefly, using this note: " + note, request), ""]
+        return ["turn", llama.chat_prompt("Answer briefly, using this note: " + note, request), ""]
     }
     return ["line", rag.prompt_for(note, request), ""]
 }

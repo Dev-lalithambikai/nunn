@@ -1,6 +1,7 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4]
+//             [--embedder folder]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -10,6 +11,9 @@
 // balanced), in 8 bits when it fits only that way. --bits 8 (or 4) keeps a model's
 // matrices in that many bits whatever the memory. Defaults: /run/aios/ai, and the tiny
 // model and notes next to this program's source.
+// Notes are found by meaning with the vector store's built-in embedder, or with an
+// embedding model (a BERT-family model such as all-MiniLM-L6-v2, bert.nn): the one
+// --embedder names, else the quickest one installed in the folder of models.
 // Apps ask by writing a file into folder/ask (the answer appears in folder/answers),
 // or, quicker, through the local socket folder/socket: one line out, one line back
 // (service.ask, or the aios-ask program). --once answers what is waiting and stops;
@@ -28,6 +32,7 @@ var notes_file = "notes.txt"
 var once = false
 var mode = "balanced"
 var bits = 0
+var embedder = ""
 if exists("/etc/aios/power-mode") { mode = trim(read("/etc/aios/power-mode")) }
 var plain = []
 let given = args()
@@ -37,6 +42,9 @@ while i < len(given) {
         once = true
     } else if given[i] == "--mode" and i + 1 < len(given) {
         mode = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--embedder" and i + 1 < len(given) {
+        embedder = given[i + 1]
         i = i + 1
     } else if given[i] == "--bits" and i + 1 < len(given) {
         if given[i + 1] == "8" or given[i + 1] == "4" {
@@ -62,7 +70,9 @@ if len(plain) > 2 { notes_file = plain[2] }
 // a model in one file (the tiny model's .safetensors, or a .gguf file), not a folder
 let is_file = (find(model, ".safetensors") >= 0 and find(model, ".safetensors") == len(model) - 12) or
     (find(model, ".gguf") >= 0 and find(model, ".gguf") == len(model) - 5)
-if exists(model) and not is_file and not exists(model + "/config.json") and len(models.installed(model)) > 0 {
+let is_folder = exists(model) and not is_file and not exists(model + "/config.json")
+if is_folder and embedder == "" { embedder = models.embedder(model) }
+if is_folder and len(models.installed(model)) > 0 {
     let budget = models.budget(mode)
     let pick = models.choose(model, budget)
     if len(pick) == 0 {
@@ -81,6 +91,13 @@ if exists(model) and not is_file and not exists(model + "/config.json") and len(
 if mode == "eco" { threads(max(1, floor(threads() / 2))) }
 service.prepare(folder)
 let loaded = service.use_model_bits(model, bits)
+if embedder != "" {
+    if models.is_embedder(embedder) {
+        print(service.use_embedder(embedder))
+    } else {
+        print("no embedding model in", embedder + ": notes are found with the built-in embedder")
+    }
+}
 let notes_read = service.use_notes(notes_file)
 print("AIOS AI service:", loaded + ";", notes_read + "; answering in", folder, "with", threads(), "threads (" + mode + " mode)")
 let server = service.open_socket(folder)

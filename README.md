@@ -14,7 +14,7 @@ quantum machines.
 | `interpreter/` | Nunn v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Nunn compiler) |
 | `examples/` | Nunn programs (`.nn`) |
 | `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
-| `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models from their published folders or llama.cpp's GGUF files (`llama.nn`; `read()` reads .safetensors and .gguf, K-quants included), answers from notes or a folder of documents (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket with `aios-ask.nn` or by leaving a file), which picks the largest installed model that fits the machine (`models.nn`) |
+| `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models from their published folders or llama.cpp's GGUF files (`llama.nn`; `read()` reads .safetensors and .gguf, K-quants included), sentence embeddings from BERT-family models such as all-MiniLM-L6-v2 (`bert.nn`), answers from notes or a folder of documents (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket with `aios-ask.nn` or by leaving a file), which picks the largest installed model that fits the machine (`models.nn`) |
 | `quantum/` | A quantum computer simulator written in Nunn, reading and writing OpenQASM 2.0 and 3, gate definitions, conditions and noise included (`quantum.nn`) |
 | `aios/image/` | The bootable AIOS image's `/init` (`sh tools/make_image.sh` builds the image) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
@@ -67,9 +67,11 @@ sh tools/bootstrap.sh                            # self-hosting: the Nunn compil
 python3 interpreter/nunn.py aios/ai/rag_test.nn  # the tiny model answers questions from notes it finds by meaning
 python3 tests/compare_llm.py --native            # the transformer in Nunn = a numpy transformer, in every way of running
 python3 tests/compare_llama.py --native          # Llama-family models and their BPE tokenizer: Nunn = numpy = Python's re
+python3 tests/compare_bert.py --native           # BERT sentence embeddings and WordPiece in Nunn = numpy = Hugging Face's rules
 python3 tests/compare_json.py                    # from_json: the runtime's JSON reader = Python's json
 python3 tests/compare_quantum.py --native        # the quantum simulator in Nunn = numpy, on random OpenQASM circuits
 python3 tests/check_real_model.py models/SmolLM-135M   # a real published model in Nunn = numpy (CI downloads it)
+python3 tests/check_real_embedder.py models/all-MiniLM-L6-v2   # a real embedding model in Nunn = numpy (CI too)
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024
 ```
 
