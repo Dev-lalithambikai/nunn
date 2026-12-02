@@ -742,6 +742,12 @@ Key decisions so far:
     CI, the same day: .github/workflows/native.yml had not been valid YAML since 1 Dec
     (two `run:` values held ": " in plain text), so GitHub ran none of its jobs; fixed
     (ed5bbae). The first runs will show whether the jobs added since then pass.
+    Next for real models (found while trying to have the planner, aios/planner.nn, name
+    an aios-ai command for its choice): none of the planner's catalogue runs on llama.nn
+    yet. Llama 3 needs its own pre-tokenizer pattern (not GPT-2's) and, for 3.1/3.2, its
+    rope scaling; Qwen2.5 needs the q/k/v biases; Phi-3 its fused qkv and gate_up
+    matrices; Gemma 2 its soft-capping and extra norms; and Q3_K/Q2_K blocks are not read.
+    SmolLM/SmolLM2 (Llama architecture, GPT-2 BPE) are what runs today.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
