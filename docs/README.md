@@ -638,6 +638,9 @@ Key decisions so far:
     only the requests that are in and keeps the other connections for later; one that
     sends nothing is let go after 500 checks (service.PATIENCE, about 5 s when idle), so
     a slow or stuck app cannot hold up the rest. Not yet: network sockets.
+    Native programs now send each printed line out as soon as it is printed, also into a
+    pipe or a file (line-buffered stdout), so a service's lines reach the system log as
+    they happen rather than when it stops; the output itself is unchanged.
     Search, the same day: keywords and the meaning of words are now matched on a light
     English stem (a final "s" dropped, "ies" made "y"; words ending in "ss", "us", "is" and
     words of 3 letters or fewer kept), in the interpreter and the runtime alike, so

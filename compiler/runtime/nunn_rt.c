@@ -117,6 +117,9 @@ long long gn_f64_to_i64(double v) { return (long long)v; }
 void gn_set_args(long long argc, char **argv);
 
 int main(int argc, char **argv) {
+    /* each line goes out when it is printed, even into a pipe or a log (a long-running
+       service such as aios-ai shows its lines in the system log as they happen) */
+    setvbuf(stdout, NULL, _IOLBF, 0);
     gn_set_args(argc, argv);
     gn_f0();
     fflush(stdout);
