@@ -21,7 +21,12 @@ from compare_checker import interpret_full, variants  # noqa: E402
 from native_target import SameStart  # noqa: E402
 
 def nunnc(cmd, path):
-    r = subprocess.run([str(NUNNC), cmd, str(path)], capture_output=True, text=True, timeout=60)
+    try:
+        r = subprocess.run([str(NUNNC), cmd, str(path)], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        # a changed program may wait for ever (a socket that never gets its line): the
+        # interpreter then runs out of its 5 s too, and the program is counted as slow
+        return -1, "", "timeout\n"
     return r.returncode, r.stdout, r.stderr
 
 def main():

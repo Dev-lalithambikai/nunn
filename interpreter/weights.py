@@ -98,3 +98,172 @@ def write(path, value):
     h += b" " * (-len(h) % 8)
     with open(path, "wb") as f:
         f.write(struct.pack("<Q", len(h)) + h + b"".join(chunks))
+
+# ================================================================ GGUF (llama.cpp's format)
+# read("model.gguf") gives {"metadata": {...}, "tensors": {...}}: the file's metadata (the
+# model's settings and tokenizer: numbers, text, true/false and lists of them) and its
+# tensors by name, in the file's order. A tensor's shape is its GGUF sizes in reverse
+# (GGUF lists the fastest-changing size first), as numpy and llama.cpp's Python tools
+# give it. F32, F64 and the whole-number types load as themselves (I16 as i32), F16 as
+# f16, BF16 as f32; the block formats Q8_0 and Q4_0 are expanded to f32: each block of
+# 32 values is its f16 scale times its 8-bit (or 4-bit, less 8) whole numbers, one f32
+# multiplication each; the K-quants Q4_K, Q5_K and Q6_K (blocks of 256 values with 6- or
+# 8-bit sub-block scales) as ggml's own dequantization gives them. With quantize (8 or 4) every decimal tensor of two or more
+# dimensions is quantized per row as for .safetensors.
+
+GGUF_BAD = ("this is not a GGUF file", "a .gguf file starts with GGUF, its version, and its tensor and metadata counts")
+GGML_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1",
+              10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K", 16: "IQ2_XXS",
+              17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS",
+              24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16"}
+# type -> (bytes per block, values per block)
+GGML_SIZES = {0: (4, 1), 1: (2, 1), 30: (2, 1), 28: (8, 1), 24: (1, 1), 25: (2, 1), 26: (4, 1), 27: (8, 1),
+              8: (34, 32), 2: (18, 32), 12: (144, 256), 13: (176, 256), 14: (210, 256)}
+
+def _scale_min_k4(j, q):
+    """The 6-bit scale and min of sub-block j (0..7) from a K-quant block's 12 bytes."""
+    if j < 4:
+        return q[j] & 63, q[j + 4] & 63
+    return (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4), (q[j + 4] >> 4) | ((q[j] >> 6) << 4)
+
+def _k_quants(t, raw):
+    """The f32 values of Q4_K (12), Q5_K (13) or Q6_K (14) blocks of 256 values, as
+    ggml's dequantize_row_q4_K/q5_K/q6_K give them: every product and difference in f32."""
+    f32 = np.float32
+    out = np.empty(len(raw) // GGML_SIZES[t][0] * 256, dtype="float32")
+    y = 0
+    for blk in range(len(raw) // GGML_SIZES[t][0]):
+        b = raw[blk * GGML_SIZES[t][0]:(blk + 1) * GGML_SIZES[t][0]]
+        if t == 14:
+            ql, qh, sc = b[0:128], b[128:192], np.frombuffer(b[192:208], dtype="i1")
+            d = f32(np.frombuffer(b[208:210], dtype="<f2")[0])
+            for n in range(2):
+                L, H, S = ql[64 * n:64 * n + 64], qh[32 * n:32 * n + 32], sc[8 * n:8 * n + 8]
+                for l in range(32):
+                    i = l // 16
+                    qs = [((L[l] & 0xF) | (((H[l] >> 0) & 3) << 4)) - 32, ((L[l + 32] & 0xF) | (((H[l] >> 2) & 3) << 4)) - 32,
+                          ((L[l] >> 4) | (((H[l] >> 4) & 3) << 4)) - 32, ((L[l + 32] >> 4) | (((H[l] >> 6) & 3) << 4)) - 32]
+                    for k in range(4):
+                        out[y + 128 * n + l + 32 * k] = (d * f32(S[i + 2 * k])) * f32(qs[k])
+            y += 256
+            continue
+        d = f32(np.frombuffer(b[0:2], dtype="<f2")[0])
+        dmin = f32(np.frombuffer(b[2:4], dtype="<f2")[0])
+        scales = b[4:16]
+        qh = b[16:48] if t == 13 else None
+        qs = b[48:176] if t == 13 else b[16:144]
+        for c in range(4):
+            sc1, m1 = _scale_min_k4(2 * c, scales)
+            sc2, m2 = _scale_min_k4(2 * c + 1, scales)
+            d1, mm1, d2, mm2 = d * f32(sc1), dmin * f32(m1), d * f32(sc2), dmin * f32(m2)
+            q = qs[32 * c:32 * c + 32]
+            for l in range(32):
+                lo, hi = q[l] & 0xF, q[l] >> 4
+                if t == 13:
+                    lo += 16 if qh[l] & (1 << (2 * c)) else 0
+                    hi += 16 if qh[l] & (2 << (2 * c)) else 0
+                out[y + 64 * c + l] = d1 * f32(lo) - mm1
+                out[y + 64 * c + 32 + l] = d2 * f32(hi) - mm2
+        y += 256
+    return out
+
+class _GReader:
+    def __init__(self, data):
+        self.d, self.i = data, 0
+
+    def take(self, n):
+        if self.i + n > len(self.d):
+            raise WeightsError(*GGUF_BAD)
+        b = self.d[self.i:self.i + n]
+        self.i += n
+        return b
+
+    def num(self, fmt):
+        return struct.unpack("<" + fmt, self.take(struct.calcsize("<" + fmt)))[0]
+
+    def text(self):
+        n = self.num("Q")
+        try:
+            return self.take(n).decode("utf-8")
+        except UnicodeDecodeError:
+            raise WeightsError(*GGUF_BAD)
+
+    def value(self, t):
+        fmts = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 10: "Q", 11: "q", 12: "d"}
+        if t in fmts:
+            v = self.num(fmts[t])
+            if t == 10 and v >= 2 ** 63:
+                v -= 2 ** 64          # as a 64-bit whole number, as in compiled code
+            return float(v) if t in (6, 12) else v
+        if t == 7:
+            return self.num("B") != 0
+        if t == 8:
+            return self.text()
+        if t == 9:
+            et, n = self.num("I"), self.num("Q")
+            return [self.value(et) for _ in range(n)]
+        raise WeightsError(*GGUF_BAD)
+
+def read_gguf(path, name, quantize=None):
+    with open(path, "rb") as f:
+        data = f.read()
+    r = _GReader(data)
+    if r.take(4) != b"GGUF":
+        raise WeightsError(*GGUF_BAD)
+    version = r.num("I")
+    if version not in (2, 3):
+        raise WeightsError(f"GGUF version {version} is not read", "Nunn reads GGUF versions 2 and 3")
+    n_tensors, n_kv = r.num("Q"), r.num("Q")
+    meta = {}
+    for _ in range(n_kv):
+        key = r.text()
+        meta[key] = r.value(r.num("I"))
+    infos = []
+    for _ in range(n_tensors):
+        tname = r.text()
+        nd = r.num("I")
+        ne = [r.num("Q") for _ in range(nd)]
+        infos.append((tname, ne, r.num("I"), r.num("Q")))
+    align = meta.get("general.alignment", 32)
+    if isinstance(align, bool) or not isinstance(align, int) or align <= 0:
+        align = 32
+    start = r.i + (-r.i % align)
+    tensors = {}
+    for tname, ne, t, off in infos:
+        if t not in GGML_SIZES:
+            raise WeightsError(f"tensor '{tname}' in {name} has GGUF type {GGML_NAMES.get(t, str(t))}, which Nunn cannot load yet",
+                               "Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K tensors")
+        count = 1
+        for d in ne:
+            count *= d
+        size, per = GGML_SIZES[t]
+        if count % per != 0 or (ne and ne[0] % per != 0):
+            raise WeightsError(f"tensor '{tname}' in {name} does not fit its shape {list(reversed(ne))}",
+                               "its first GGUF size must be a whole number of blocks")
+        nbytes = count // per * size
+        a = start + off
+        if a + nbytes > len(data):
+            raise WeightsError(f"tensor '{tname}' in {name} does not fit its shape {list(reversed(ne))}",
+                               "the file ends before the tensor's values do")
+        raw = data[a:a + nbytes]
+        if t == 8:
+            blocks = np.frombuffer(raw, dtype=np.dtype([("d", "<f2"), ("q", "i1", (32,))]))
+            arr = (blocks["d"].astype("float32")[:, None] * blocks["q"].astype("float32")).reshape(-1)
+        elif t == 2:
+            blocks = np.frombuffer(raw, dtype=np.dtype([("d", "<f2"), ("q", "u1", (16,))]))
+            q = np.concatenate([blocks["q"] & 0x0F, blocks["q"] >> 4], axis=1).astype("float32") - 8
+            arr = (blocks["d"].astype("float32")[:, None] * q).reshape(-1)
+        elif t in (12, 13, 14):
+            arr = _k_quants(t, raw)
+        elif t == 30:
+            arr = (np.frombuffer(raw, dtype="<u2").astype("uint32") << 16).view("<f4").astype("float32")
+        else:
+            fmt = {0: ("<f4", "float32"), 1: ("<f2", "float16"), 28: ("<f8", "float64"), 24: ("i1", "int8"),
+                   25: ("<i2", "int32"), 26: ("<i4", "int32"), 27: ("<i8", "int64")}[t]
+            arr = np.frombuffer(raw, dtype=fmt[0]).astype(fmt[1])
+        arr = arr.reshape(list(reversed(ne))).copy()
+        if quantize and arr.ndim >= 2 and arr.dtype.kind == "f":
+            tensors[tname] = T.quantize(Tensor(arr), quantize, per_row=True)
+        else:
+            tensors[tname] = Tensor(arr) if arr.ndim else arr.item()
+    return {"metadata": meta, "tensors": tensors}

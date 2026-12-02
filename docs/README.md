@@ -696,6 +696,52 @@ Key decisions so far:
     defines. compare_quantum.py turns every random circuit into OpenQASM 3 with its own
     small Python rewriter, independent of to_qasm3, and checks both ways give the same
     circuit.
+67. The AI service answers from a folder of documents (2 Dec 2026): `aios-ai` takes a
+    notes file as before or a folder (service.use_notes), whose text files (.txt, .md,
+    ...) are split into pieces of whole sentences of about 48 words with vectors() and
+    found by meaning and keywords; the piece found is the note the model answers from
+    (in its chat form with an instruction-tuned model). service.note_for(question) says
+    which piece, and from which file, a question would use. Decision: a path is a folder
+    when path + "/." exists (no new built-in needed). The tiny built-in model only knows
+    its own notes, so useful answers from your documents need a real model (SmolLM2 or
+    larger).
+68. GGUF files (2 Dec 2026): `read("model.gguf")` reads llama.cpp's format, in the
+    interpreter (weights.py) and the runtime (weights.rs), without outside code:
+    `{"metadata": map, "tensors": map}`, the metadata as numbers, text, true/false and
+    lists (a u64 beyond 64-bit whole numbers wraps, as in compiled code), the tensors in
+    the file's order, each shaped as its GGUF sizes in reverse (GGUF lists the
+    fastest-changing size first). F32, F16, BF16, F64, I8, I16, I32 and I64 load as
+    safetensors' do; the block formats Q8_0 and Q4_0 are expanded to f32 (each value is
+    its block's f16 scale times its whole number, one f32 multiplication), and
+    `quantize: 8` or `4` quantizes per row as it reads, as for .safetensors. The
+    K-quants Q4_K, Q5_K and Q6_K (blocks of 256 values with 6-bit sub-block scales and
+    mins, or 8-bit scales for Q6_K; what Q4_K_M and Q5_K_M files hold) are expanded to
+    f32 the way ggml's dequantize_row_q4_K/q5_K/q6_K walk a block, each product and
+    difference rounded to f32. Versions 2 and 3; `general.alignment` is honoured.
+    Decisions: one map with the metadata and the tensors side by side, since a GGUF
+    model's settings and tokenizer live in its metadata; Q2_K, Q3_K, Q4_1, Q5_0 and the
+    IQ formats give a clear "cannot load yet" error. The K-quant layouts were written
+    from the format's description without a real file at hand; tests/check_real_gguf.py
+    runs SmolLM2-135M-Instruct's published Q4_K_M file against its safetensors in CI
+    (marked informative until it has passed once). tests/compare_gguf.py writes random GGUF files (every metadata type,
+    nested lists, every tensor type above, both versions, two alignments, broken files)
+    and checks the interpreter value by value against its own plain-Python reader, and
+    nunnc run and native code against the interpreter, bit for bit; tests/cases/gguf.nn.
+    llama.nn runs a Llama model from its GGUF file: `llama.load_gguf(path, bits)` gives
+    [model, tokenizer] (settings from `llama.*` metadata, tensors renamed to the Hugging
+    Face names, the BPE tokenizer from tokenizer.ggml.tokens/merges/token_type, control
+    tokens as the added ones); `llama.use_bits("model.gguf", 8)` and `aios-ai
+    model.gguf` work too. Decision: llama.cpp's converter permutes a Llama model's q and
+    k rows into pairs for its rotary positions; instead of undoing that (which would need
+    the full-width matrices in memory before quantizing), the model runs with rotary
+    positions on interleaved pairs (record field `interleaved`), which gives the same
+    values in another order. compare_llama.py writes both random models as GGUF the way
+    convert_hf_to_gguf.py does (F32, permuted q/k) and checks the token ids and that
+    the scores are within 1e-4 of numpy's (6.8e-6 and 1.1e-5: attention adds q's values
+    in the permuted order).
+    CI, the same day: .github/workflows/native.yml had not been valid YAML since 1 Dec
+    (two `run:` values held ": " in plain text), so GitHub ran none of its jobs; fixed
+    (ed5bbae). The first runs will show whether the jobs added since then pass.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

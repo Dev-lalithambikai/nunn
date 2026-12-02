@@ -63,3 +63,17 @@ close(slow)
 close(quick)
 close(silent)
 close(server)
+
+// notes from a folder of documents: each file in pieces of whole sentences, found by
+// meaning and keywords; note_for() says which piece (and file) a question would use
+for sub in ["/docs/", "/docs/garden/"] {
+    write(folder + sub + "start.txt", "")
+    for f in files(folder + sub) { delete(folder + sub + f) }
+}
+write(folder + "/docs/kitchen.txt", "Rice is rinsed twice before cooking. It cooks in two cups of water for each cup of rice. Leave it to rest for five minutes.")
+write(folder + "/docs/garden/tomatoes.md", "Tomatoes need six hours of sun a day. Water them at the roots in the morning, not on the leaves.")
+print(service.use_notes(folder + "/docs"))
+print(service.note_for("How much water does rice need?"))
+print(service.note_for("When should I water tomatoes?"))
+print(service.use_notes("notes.txt"))
+print(service.note_for("When does water boil?"))

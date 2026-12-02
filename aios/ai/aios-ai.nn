@@ -1,9 +1,10 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
-//     aios-ai [folder] [model] [notes.txt] [--once] [--mode eco|balanced|max] [--bits 8|4]
+//     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
-// Llama-family model (llama.nn), or a folder of such model folders: then the service
+// Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
+// such model folders: then the service
 // runs the largest one that fits in this machine's memory (models.nn), leaving room
 // for the system and apps by the power mode (--mode, else /etc/aios/power-mode, else
 // balanced), in 8 bits when it fits only that way. --bits 8 (or 4) keeps a model's
@@ -58,7 +59,9 @@ if len(plain) > 1 { model = plain[1] }
 if len(plain) > 2 { notes_file = plain[2] }
 
 // a folder of models: the largest that fits
-let is_file = find(model, ".safetensors") >= 0 and find(model, ".safetensors") == len(model) - 12
+// a model in one file (the tiny model's .safetensors, or a .gguf file), not a folder
+let is_file = (find(model, ".safetensors") >= 0 and find(model, ".safetensors") == len(model) - 12) or
+    (find(model, ".gguf") >= 0 and find(model, ".gguf") == len(model) - 5)
 if exists(model) and not is_file and not exists(model + "/config.json") and len(models.installed(model)) > 0 {
     let budget = models.budget(mode)
     let pick = models.choose(model, budget)
@@ -78,8 +81,8 @@ if exists(model) and not is_file and not exists(model + "/config.json") and len(
 if mode == "eco" { threads(max(1, floor(threads() / 2))) }
 service.prepare(folder)
 let loaded = service.use_model_bits(model, bits)
-service.use_notes(notes_file)
-print("AIOS AI service:", loaded + "; answering in", folder, "with", threads(), "threads (" + mode + " mode)")
+let notes_read = service.use_notes(notes_file)
+print("AIOS AI service:", loaded + ";", notes_read + "; answering in", folder, "with", threads(), "threads (" + mode + " mode)")
 let server = service.open_socket(folder)
 print("apps can also ask through", folder + "/socket")
 var answered = 0

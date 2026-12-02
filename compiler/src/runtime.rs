@@ -1647,8 +1647,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
                 return crate::weights::read(&path, &shown, quantize).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
             }
+            if ext == "gguf" {
+                let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
+                return crate::weights::read_gguf(&path, &shown, quantize).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
+            }
             if quantize.is_some() {
-                return Err(err("read(): quantize works only on .safetensors files", line)
+                return Err(err("read(): quantize works only on .safetensors and .gguf files", line)
                     .hint("other files are read as they are"));
             }
             if let Some(r) = crate::media::read_media(&path, &ext) {

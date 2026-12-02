@@ -394,3 +394,279 @@ pub fn write(path: &std::path::Path, v: &Value) -> Result<(), TErr> {
     file.extend_from_slice(&body);
     std::fs::write(path, file).map_err(|e| (format!("could not write the file ({})", e), None))
 }
+
+// ------------------------------------------------------------------ GGUF (llama.cpp's format)
+//
+// read("model.gguf") gives {"metadata": {...}, "tensors": {...}}, exactly as
+// interpreter/weights.py read_gguf does: the metadata (numbers, text, true/false and
+// lists of them) and the tensors by name in the file's order, each shaped as its GGUF
+// sizes in reverse. Q8_0 and Q4_0 blocks are expanded to f32 (the block's f16 scale
+// times each whole number, one f32 multiplication). The header is read through a
+// buffer; each tensor is read on its own, so the file is never all in memory.
+
+const GGUF_BAD: &str = "this is not a GGUF file";
+const GGUF_BAD_HINT: &str = "a .gguf file starts with GGUF, its version, and its tensor and metadata counts";
+
+fn gguf_bad<T>() -> Result<T, TErr> {
+    Err((GGUF_BAD.into(), Some(GGUF_BAD_HINT.into())))
+}
+
+fn ggml_name(t: u32) -> String {
+    let names = [(0, "F32"), (1, "F16"), (2, "Q4_0"), (3, "Q4_1"), (6, "Q5_0"), (7, "Q5_1"), (8, "Q8_0"), (9, "Q8_1"),
+                 (10, "Q2_K"), (11, "Q3_K"), (12, "Q4_K"), (13, "Q5_K"), (14, "Q6_K"), (15, "Q8_K"), (16, "IQ2_XXS"),
+                 (17, "IQ2_XS"), (18, "IQ3_XXS"), (19, "IQ1_S"), (20, "IQ4_NL"), (21, "IQ3_S"), (22, "IQ2_S"),
+                 (23, "IQ4_XS"), (24, "I8"), (25, "I16"), (26, "I32"), (27, "I64"), (28, "F64"), (29, "IQ1_M"),
+                 (30, "BF16")];
+    names.iter().find(|(k, _)| *k == t).map(|(_, n)| n.to_string()).unwrap_or_else(|| t.to_string())
+}
+
+/// (bytes per block, values per block) of the GGUF types Nunn loads
+fn ggml_size(t: u32) -> Option<(usize, usize)> {
+    Some(match t {
+        0 => (4, 1),
+        1 | 30 | 25 => (2, 1),
+        28 | 27 => (8, 1),
+        24 => (1, 1),
+        26 => (4, 1),
+        8 => (34, 32),
+        2 => (18, 32),
+        12 => (144, 256),
+        13 => (176, 256),
+        14 => (210, 256),
+        _ => return None,
+    })
+}
+
+struct GReader<R: std::io::Read> {
+    r: R,
+    at: u64,
+}
+
+impl<R: std::io::Read> GReader<R> {
+    fn take(&mut self, n: usize) -> Result<Vec<u8>, TErr> {
+        let mut b = vec![0u8; n];
+        if self.r.read_exact(&mut b).is_err() {
+            return gguf_bad();
+        }
+        self.at += n as u64;
+        Ok(b)
+    }
+    fn u32(&mut self) -> Result<u32, TErr> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> Result<u64, TErr> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn text(&mut self) -> Result<String, TErr> {
+        let n = self.u64()?;
+        if n > 1 << 32 {
+            return gguf_bad();
+        }
+        String::from_utf8(self.take(n as usize)?).or_else(|_| gguf_bad())
+    }
+    fn value(&mut self, t: u32) -> Result<Value, TErr> {
+        let b = |s: &mut Self, n: usize| s.take(n);
+        Ok(match t {
+            0 => Value::Int(b(self, 1)?[0] as i64),
+            1 => Value::Int(b(self, 1)?[0] as i8 as i64),
+            2 => Value::Int(u16::from_le_bytes(b(self, 2)?.try_into().unwrap()) as i64),
+            3 => Value::Int(i16::from_le_bytes(b(self, 2)?.try_into().unwrap()) as i64),
+            4 => Value::Int(self.u32()? as i64),
+            5 => Value::Int(self.u32()? as i32 as i64),
+            6 => Value::Float(f32::from_le_bytes(b(self, 4)?.try_into().unwrap()) as f64),
+            7 => Value::Bool(b(self, 1)?[0] != 0),
+            8 => Value::text(&self.text()?),
+            9 => {
+                let et = self.u32()?;
+                let n = self.u64()?;
+                let mut items = vec![];
+                for _ in 0..n {
+                    items.push(self.value(et)?);
+                }
+                Value::list(items)
+            }
+            10 | 11 => Value::Int(self.u64()? as i64),
+            12 => Value::Float(f64::from_le_bytes(b(self, 8)?.try_into().unwrap())),
+            _ => return gguf_bad(),
+        })
+    }
+}
+
+/// The 6-bit scale and min of sub-block j (0..7) from a K-quant block's 12 bytes.
+fn scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
+    if j < 4 {
+        (q[j] & 63, q[j + 4] & 63)
+    } else {
+        ((q[j + 4] & 0xf) | ((q[j - 4] >> 6) << 4), (q[j + 4] >> 4) | ((q[j] >> 6) << 4))
+    }
+}
+
+/// The f32 values of Q4_K (12), Q5_K (13) or Q6_K (14) blocks of 256 values, as ggml's
+/// dequantize_row_q4_K/q5_K/q6_K give them: every product and difference in f32.
+fn k_quants(t: u32, raw: &[u8], out: &mut Vec<f32>) {
+    let size = ggml_size(t).unwrap().0;
+    let f16 = |b: &[u8]| f16_to_f64(u16::from_le_bytes([b[0], b[1]])) as f32;
+    for b in raw.chunks_exact(size) {
+        let at = out.len();
+        out.resize(at + 256, 0.0);
+        let y = &mut out[at..];
+        if t == 14 {
+            let (ql, qh, sc, d) = (&b[0..128], &b[128..192], &b[192..208], f16(&b[208..210]));
+            for n in 0..2 {
+                let (l_, h_, s_) = (&ql[64 * n..64 * n + 64], &qh[32 * n..32 * n + 32], &sc[8 * n..8 * n + 8]);
+                for l in 0..32 {
+                    let i = l / 16;
+                    let qs = [
+                        ((l_[l] & 0xf) | ((h_[l] & 3) << 4)) as i32 - 32,
+                        ((l_[l + 32] & 0xf) | (((h_[l] >> 2) & 3) << 4)) as i32 - 32,
+                        ((l_[l] >> 4) | (((h_[l] >> 4) & 3) << 4)) as i32 - 32,
+                        ((l_[l + 32] >> 4) | (((h_[l] >> 6) & 3) << 4)) as i32 - 32,
+                    ];
+                    for k in 0..4 {
+                        y[128 * n + l + 32 * k] = (d * (s_[i + 2 * k] as i8) as f32) * qs[k] as f32;
+                    }
+                }
+            }
+            continue;
+        }
+        let (d, dmin, scales) = (f16(&b[0..2]), f16(&b[2..4]), &b[4..16]);
+        let (qh, qs) = if t == 13 { (&b[16..48], &b[48..176]) } else { (&b[0..0], &b[16..144]) };
+        for c in 0..4 {
+            let (sc1, m1) = scale_min_k4(2 * c, scales);
+            let (sc2, m2) = scale_min_k4(2 * c + 1, scales);
+            let (d1, mm1, d2, mm2) = (d * sc1 as f32, dmin * m1 as f32, d * sc2 as f32, dmin * m2 as f32);
+            let q = &qs[32 * c..32 * c + 32];
+            for l in 0..32 {
+                let (mut lo, mut hi) = ((q[l] & 0xf) as u32, (q[l] >> 4) as u32);
+                if t == 13 {
+                    if qh[l] & (1 << (2 * c)) != 0 {
+                        lo += 16;
+                    }
+                    if qh[l] & (2 << (2 * c)) != 0 {
+                        hi += 16;
+                    }
+                }
+                y[64 * c + l] = d1 * lo as f32 - mm1;
+                y[64 * c + 32 + l] = d2 * hi as f32 - mm2;
+            }
+        }
+    }
+}
+
+/// The f32 values of a block-quantized tensor's bytes (Q8_0, Q4_0 or a K-quant).
+fn gguf_blocks(t: u32, raw: &[u8], out: &mut Vec<f32>) {
+    if matches!(t, 12 | 13 | 14) {
+        return k_quants(t, raw, out);
+    }
+    let size = if t == 8 { 34 } else { 18 };
+    for blk in raw.chunks_exact(size) {
+        let d = f16_to_f64(u16::from_le_bytes([blk[0], blk[1]])) as f32;
+        if t == 8 {
+            out.extend(blk[2..].iter().map(|q| d * (*q as i8) as f32));
+        } else {
+            out.extend(blk[2..].iter().map(|q| d * ((q & 0x0f) as f32 - 8.0)));
+            out.extend(blk[2..].iter().map(|q| d * ((q >> 4) as f32 - 8.0)));
+        }
+    }
+}
+
+pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Result<Value, TErr> {
+    use std::io::{Read, Seek, SeekFrom};
+    let ioerr = |e: std::io::Error| (format!("could not read {} ({})", name, e), None);
+    let file = std::fs::File::open(path).map_err(ioerr)?;
+    let size = file.metadata().map_err(ioerr)?.len();
+    let mut r = GReader { r: std::io::BufReader::new(file), at: 0 };
+    if r.take(4)? != b"GGUF" {
+        return gguf_bad();
+    }
+    let version = r.u32()?;
+    if version != 2 && version != 3 {
+        return Err((format!("GGUF version {} is not read", version), Some("Nunn reads GGUF versions 2 and 3".into())));
+    }
+    let (n_tensors, n_kv) = (r.u64()?, r.u64()?);
+    let mut meta: Vec<(Value, Value)> = vec![];
+    for _ in 0..n_kv {
+        let key = r.text()?;
+        let t = r.u32()?;
+        let v = r.value(t)?;
+        let k = Value::text(&key);
+        match meta.iter_mut().find(|(x, _)| *x == k) {
+            Some(slot) => slot.1 = v,
+            None => meta.push((k, v)),
+        }
+    }
+    let mut infos = vec![];
+    for _ in 0..n_tensors {
+        let tname = r.text()?;
+        let nd = r.u32()?;
+        let mut ne = vec![];
+        for _ in 0..nd {
+            ne.push(r.u64()? as usize);
+        }
+        let t = r.u32()?;
+        let off = r.u64()?;
+        infos.push((tname, ne, t, off));
+    }
+    let align = match meta.iter().find(|(k, _)| *k == Value::text("general.alignment")) {
+        Some((_, Value::Int(a))) if *a > 0 => *a as u64,
+        _ => 32,
+    };
+    let start = r.at + (align - r.at % align) % align;
+    let mut file = r.r.into_inner();
+    let mut tensors = vec![];
+    for (tname, ne, t, off) in infos {
+        let dims: Vec<usize> = ne.iter().rev().cloned().collect();
+        let Some((bsize, per)) = ggml_size(t) else {
+            return Err((format!("tensor '{}' in {} has GGUF type {}, which Nunn cannot load yet", tname, name, ggml_name(t)),
+                        Some("Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K tensors".into())));
+        };
+        let count: usize = ne.iter().product();
+        let shape_err = |hint: &str| -> Result<Value, TErr> {
+            Err((format!("tensor '{}' in {} does not fit its shape {}", tname, name,
+                         format!("[{}]", dims.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "))),
+                 Some(hint.into())))
+        };
+        if count % per != 0 || ne.first().map(|d| d % per != 0).unwrap_or(false) {
+            return shape_err("its first GGUF size must be a whole number of blocks");
+        }
+        let nbytes = count / per * bsize;
+        if start + off + nbytes as u64 > size {
+            return shape_err("the file ends before the tensor's values do");
+        }
+        file.seek(SeekFrom::Start(start + off)).map_err(ioerr)?;
+        let mut raw = vec![0u8; nbytes];
+        file.read_exact(&mut raw).map_err(ioerr)?;
+        let u16_at = |i: usize| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]);
+        let (ntype, data) = match t {
+            0 => (DType::F32, Data::F32(raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect())),
+            1 => (DType::F16, Data::F32((0..count).map(|i| f16_to_f64(u16_at(i)) as f32).collect())),
+            30 => (DType::F32, Data::F32((0..count).map(|i| f32::from_bits((u16_at(i) as u32) << 16)).collect())),
+            28 => (DType::F64, Data::F64(raw.chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect())),
+            24 => (DType::I8, Data::I8(raw.iter().map(|b| *b as i8).collect())),
+            25 => (DType::I32, Data::I32((0..count).map(|i| u16_at(i) as i16 as i32).collect())),
+            26 => (DType::I32, Data::I32(raw.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).collect())),
+            27 => (DType::I64, Data::I64(raw.chunks_exact(8).map(|b| i64::from_le_bytes(b.try_into().unwrap())).collect())),
+            _ => {
+                let mut vals = Vec::with_capacity(count);
+                gguf_blocks(t, &raw, &mut vals);
+                (DType::F32, Data::F32(vals))
+            }
+        };
+        drop(raw);
+        let tensor = Tensor::from_data(ntype, dims.clone(), data);
+        if let (Some(bits), true, true) = (quantize, dims.len() >= 2, ntype.is_float()) {
+            let cols: usize = dims[1..].iter().product();
+            let vals = tensor.floats();
+            let q = crate::tensor::quantize_rows_with(dims, bits, |r, row: &mut [f32]| -> Result<(), TErr> {
+                for (c, x) in row.iter_mut().enumerate() {
+                    *x = vals[r * cols + c] as f32;
+                }
+                Ok(())
+            })?;
+            tensors.push((Value::text(&tname), wrap(q)));
+        } else {
+            tensors.push((Value::text(&tname), wrap(tensor)));
+        }
+    }
+    Ok(Value::map(vec![(Value::text("metadata"), Value::map(meta)), (Value::text("tensors"), Value::map(tensors))]))
+}

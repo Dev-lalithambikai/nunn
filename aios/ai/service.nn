@@ -31,7 +31,7 @@ fn use_model(path: text) -> text {
 // use_model() with a Llama-family model's matrices kept in `bits` (8 or 4) per row, or
 // 0 for the published width (llama.use_bits). The tiny model is always kept as it is.
 fn use_model_bits(path: text, bits: int) -> text {
-    if exists(path + "/config.json") {
+    if exists(path + "/config.json") or llama.is_gguf(path) {
         llama.use_bits(path, bits)
         KIND = "llama"
         var width = ""
@@ -43,8 +43,27 @@ fn use_model_bits(path: text, bits: int) -> text {
     return "tiny model, " + text(TINY[0].layers) + " layers, " + text(len(TINY[0].vocab)) + " characters"
 }
 
-fn use_notes(path: text) {
+// The notes questions are answered from: a notes file (one "note|question|answer" a
+// line, rag.nn), or a folder of documents (.txt, .md and the other text files in it and
+// its folders), each split into pieces of whole sentences, about 48 words each, that
+// are found by meaning and keywords. Gives a line saying what was read.
+fn use_notes(path: text) -> text {
+    if exists(path + "/.") {
+        NOTES = [vectors(path, words: 48)]
+        return text(len(NOTES[0])) + " pieces of the documents in " + path
+    }
     NOTES = [rag.notes_from(path)]
+    return text(len(NOTES[0])) + " notes"
+}
+
+// The note (or piece of a document, with its file) a question would be answered
+// from; "" when there are no notes.
+fn note_for(request: text) -> text {
+    if len(NOTES) == 0 { return "" }
+    let hits = search(NOTES[0], request, top: 1)
+    if len(hits) == 0 { return "" }
+    if has(hits[0], "source") { return hits[0]["value"] + " (" + hits[0]["source"] + ")" }
+    return hits[0]["value"]
 }
 
 // What the model writes after `prompt`, up to the end of the line.

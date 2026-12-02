@@ -160,7 +160,9 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
 10. **Text, images and audio** are values. `read(path)` picks the type from the file
     name (.txt and similar give text, .png/.jpg an image, .wav audio, .safetensors a
     map of tensors: model weights); `write(path, v)` saves text, PNG, WAV or a map of
-    tensors as .safetensors. `exists(path)` says whether a file or folder is there,
+    tensors as .safetensors. `read("model.gguf")` gives `{"metadata": ..., "tensors": ...}`
+    from llama.cpp's GGUF files (F32, F16, BF16, F64, whole numbers, Q8_0 and Q4_0).
+    `exists(path)` says whether a file or folder is there,
     `files(folder)` lists a folder's files in order and `folders(folder)` its folders,
     `delete(path)` removes a file and
     `sleep(time)` waits (`sleep(50 ms)`; a bare number is a mistake), and

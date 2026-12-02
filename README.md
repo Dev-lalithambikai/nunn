@@ -14,8 +14,8 @@ quantum machines.
 | `interpreter/` | Nunn v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Nunn compiler) |
 | `examples/` | Nunn programs (`.nn`) |
 | `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
-| `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models from their published folders (`llama.nn`), answers from notes (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket with `aios-ask.nn` or by leaving a file), which picks the largest installed model that fits the machine (`models.nn`) |
-| `quantum/` | A quantum computer simulator written in Nunn, reading and writing OpenQASM 2.0, gate definitions included (`quantum.nn`) |
+| `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models from their published folders or llama.cpp's GGUF files (`llama.nn`; `read()` reads .safetensors and .gguf, K-quants included), answers from notes or a folder of documents (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket with `aios-ask.nn` or by leaving a file), which picks the largest installed model that fits the machine (`models.nn`) |
+| `quantum/` | A quantum computer simulator written in Nunn, reading and writing OpenQASM 2.0 and 3, gate definitions, conditions and noise included (`quantum.nn`) |
 | `aios/image/` | The bootable AIOS image's `/init` (`sh tools/make_image.sh` builds the image) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |

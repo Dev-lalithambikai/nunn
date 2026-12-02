@@ -7,8 +7,9 @@ here from a little text).
 Checked: the token ids of each prompt (against GPT-2's pattern run with Python's re and
 the GPT-2 BPE loop written here), decoding back to the prompt, the next-token scores
 (to 1e-4) and the greedy continuation, for a model with tied embeddings and one with
-lm_head, saved in two files with an index, both with grouped-query attention. The interpreter, `nunnc run` and (with
---native) a native build must print the same.
+lm_head, saved in two files with an index, both with grouped-query attention; in 8 and
+4 bits; and both saved as GGUF files the way llama.cpp's converter writes them. The
+interpreter, `nunnc run` and (with --native) a native build must print the same.
 
     python3 tests/compare_llama.py [--native]
 """
@@ -166,6 +167,64 @@ def make_model(rng, V, tied, eos):
         w["lm_head.weight"] = r(V, d)
     return cfg, w
 
+def gguf_str(t):
+    b = t.encode("utf-8")
+    return struct.pack("<Q", len(b)) + b
+
+def save_gguf(path, cfg, w, vocab, merges):
+    """The model as llama.cpp's convert_hf_to_gguf.py writes it (F32 tensors): GGUF names,
+    the q and k rows permuted in pairs for its rotary positions, settings and tokenizer
+    in the metadata."""
+    H, KV = cfg["num_attention_heads"], cfg["num_key_value_heads"]
+    def permute(a, n):
+        return a.reshape(n, 2, a.shape[0] // n // 2, *a.shape[1:]).swapaxes(1, 2).reshape(a.shape)
+    names = {"model.embed_tokens.weight": "token_embd.weight", "model.norm.weight": "output_norm.weight",
+             "lm_head.weight": "output.weight"}
+    parts = {"input_layernorm.weight": "attn_norm.weight", "self_attn.q_proj.weight": "attn_q.weight",
+             "self_attn.k_proj.weight": "attn_k.weight", "self_attn.v_proj.weight": "attn_v.weight",
+             "self_attn.o_proj.weight": "attn_output.weight", "post_attention_layernorm.weight": "ffn_norm.weight",
+             "mlp.gate_proj.weight": "ffn_gate.weight", "mlp.up_proj.weight": "ffn_up.weight",
+             "mlp.down_proj.weight": "ffn_down.weight"}
+    tensors = []
+    for k, v in w.items():
+        if k in names:
+            g = names[k]
+        else:
+            l, part = k[len("model.layers."):].split(".", 1)
+            g = f"blk.{l}.{parts[part]}"
+            if part == "self_attn.q_proj.weight":
+                v = permute(v, H)
+            elif part == "self_attn.k_proj.weight":
+                v = permute(v, KV)
+        tensors.append((g, np.ascontiguousarray(v, dtype="<f4")))
+    toks = [t for t, _ in sorted(vocab.items(), key=lambda kv: kv[1])]
+    kv = [("general.architecture", 8, gguf_str("llama")),
+          ("llama.block_count", 4, struct.pack("<I", cfg["num_hidden_layers"])),
+          ("llama.embedding_length", 4, struct.pack("<I", cfg["hidden_size"])),
+          ("llama.attention.head_count", 4, struct.pack("<I", H)),
+          ("llama.attention.head_count_kv", 4, struct.pack("<I", KV)),
+          ("llama.attention.layer_norm_rms_epsilon", 6, struct.pack("<f", cfg["rms_norm_eps"])),
+          ("llama.rope.freq_base", 6, struct.pack("<f", cfg["rope_theta"])),
+          ("tokenizer.ggml.model", 8, gguf_str("gpt2")),
+          ("tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, len(toks)) + b"".join(gguf_str(t) for t in toks)),
+          ("tokenizer.ggml.token_type", 9, struct.pack("<IQ", 5, len(toks))
+           + b"".join(struct.pack("<i", 3 if t in SPECIAL else 1) for t in toks)),
+          ("tokenizer.ggml.merges", 9, struct.pack("<IQ", 8, len(merges)) + b"".join(gguf_str(f"{a} {b}") for a, b in merges)),
+          ("tokenizer.ggml.eos_token_id", 4, struct.pack("<I", cfg["eos_token_id"]))]
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kv))
+    for k, t, b in kv:
+        out += gguf_str(k) + struct.pack("<I", t) + b
+    blobs, at = [], 0
+    for g, v in tensors:
+        out += gguf_str(g) + struct.pack("<I", v.ndim) + b"".join(struct.pack("<Q", d) for d in reversed(v.shape))
+        out += struct.pack("<IQ", 0, at)
+        raw = v.tobytes()
+        raw += b"\0" * (-len(raw) % 32)
+        blobs.append(raw)
+        at += len(raw)
+    out += b"\0" * (-len(out) % 32)
+    path.write_bytes(out + b"".join(blobs))
+
 def forward(cfg, w, ids):
     """The logits after the last id, the whole sequence at once, as transformers'
     LlamaForCausalLM computes them."""
@@ -243,6 +302,7 @@ def main():
             folder.mkdir()
             cfg, w = make_model(rng, len(vocab), tied, eos)
             models[name] = (cfg, save_model(folder, cfg, w, 1 if tied else 2))
+            save_gguf(tmp / f"{name}.gguf", cfg, models[name][1], vocab, merges)
             tk = dict(tokenizer)
             if not tied:   # the newer merges format: pairs
                 tk["model"] = dict(tk["model"], merges=[[a, b] for a, b in merges])
@@ -285,6 +345,15 @@ def main():
                     lines += ["out = []",
                               f"for x in llama.next_scores(q{bits}_{name}, llama.encode(t_{name}, {lit})) {{ push(out, text(x)) }}",
                               'print(join(out, " "))']
+        # the same models from GGUF files, as llama.cpp's converter writes them
+        for name in models:
+            lines.append(f'let gg_{name} = llama.load_gguf("{tmp / name}.gguf", 0)')
+            for p in PROMPTS:
+                lit = json.dumps(p, ensure_ascii=False)
+                lines += [f"print(llama.encode(gg_{name}[1], {lit}))",
+                          "out = []",
+                          f"for x in llama.next_scores(gg_{name}[0], llama.encode(gg_{name}[1], {lit})) {{ push(out, text(x)) }}",
+                          'print(join(out, " "))']
         prog = tmp / "llama_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -303,7 +372,7 @@ def main():
                       f"  {k}: {o.splitlines()[first:first + 2]}\n  interpreter: {outs['interpreter'].splitlines()[first:first + 2]}")
                 bad += 1
         got = outs["interpreter"].splitlines()
-        if len(got) != (7 * len(PROMPTS) + 4) * len(models):
+        if len(got) != (9 * len(PROMPTS) + 4) * len(models):
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at = 0
@@ -375,6 +444,21 @@ def main():
                 at += 1
             print(f"ok   {name} {bits}-bit per-row weights: scores match numpy's; they move {moved:.1%} of the largest score "
                   f"from the full-width model's")
+        # GGUF: the same token ids, and scores within 1e-4 of numpy's (the attention adds
+        # q's values in llama.cpp's order, so the last bits may differ)
+        for name, (cfg, w) in models.items():
+            worst = 0.0
+            for p in PROMPTS:
+                ids = encode(p, vocab, ranks)
+                scores = np.array([float(x) for x in got[at + 1].split()])
+                err = float(np.abs(scores - forward(cfg, w, ids)).max())
+                worst = max(worst, err)
+                ok = (got[at] == json.dumps(ids).replace(",", ", ") or got[at] == str(ids)) and err < 1e-4
+                bad += not ok
+                if not ok:
+                    print(f"DIFF {name} GGUF {p!r}: ids {got[at]} want {ids}, scores within {err:.1e}")
+                at += 2
+            print(f"ok   {name} from a GGUF file: the same token ids, scores within {worst:.1e} of numpy's")
         # aios/ai/models.nn: the weights counted from config.json alone, and the choice
         (tmp / "models.nn").write_text((ROOT / "aios" / "ai" / "models.nn").read_text(encoding="utf-8"), encoding="utf-8")
         prog = tmp / "models_check.nn"

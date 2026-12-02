@@ -1,3 +1,3 @@
-Error on line 2: read(): quantize works only on .safetensors files
+Error on line 2: read(): quantize works only on .safetensors and .gguf files
     2 | let notes = read("data/../quantize_rows.nn", quantize: 8)
   Hint: other files are read as they are

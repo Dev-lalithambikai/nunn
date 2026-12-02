@@ -308,8 +308,8 @@ def read(p, quantize=None):
     if not os.path.exists(path):
         raise MediaError(f"file not found: {p}", "paths start from the program's folder")
     ext = os.path.splitext(p)[1].lower()
-    if quantize is not None and ext != ".safetensors":
-        raise MediaError("quantize works only on .safetensors files", "other files are read as they are")
+    if quantize is not None and ext not in (".safetensors", ".gguf"):
+        raise MediaError("quantize works only on .safetensors and .gguf files", "other files are read as they are")
     if ext == ".wav":
         return read_wav(path)
     if ext in (".png", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
@@ -317,6 +317,11 @@ def read(p, quantize=None):
     if ext == ".safetensors":
         try:
             return W.read(path, p, int(quantize) if quantize is not None else None)
+        except W.WeightsError as e:
+            raise MediaError(e.msg, e.hint)
+    if ext == ".gguf":
+        try:
+            return W.read_gguf(path, p, int(quantize) if quantize is not None else None)
         except W.WeightsError as e:
             raise MediaError(e.msg, e.hint)
     with open(path, encoding="utf-8") as f:
