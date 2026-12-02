@@ -744,10 +744,10 @@ def _rng():
     return T.RNG
 
 def _need_tensor(fn):
-    def f(t, *a):
+    def f(t, *a, **kw):
         if not isinstance(t, Tensor):
             raise TensorError("this needs a tensor; make one with tensor([...])")
-        return fn(t, *a)
+        return fn(t, *a, **kw)
     return f
 
 TENSOR_BUILTINS = {
@@ -771,7 +771,7 @@ def _need_media():
     return M
 
 def _media(fn_name):
-    return lambda *a: getattr(_need_media(), fn_name)(*a)
+    return lambda *a, **kw: getattr(_need_media(), fn_name)(*a, **kw)
 
 def _typed(fn, kind, what):
     def f(v, *a):

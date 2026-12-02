@@ -546,6 +546,74 @@ Key decisions so far:
     machine the Rust compiler does. Decision: argument lists mix numbers and texts
     (["imm64", 5], ["str", "x"]), so the code generators convert with int()/text()
     where only one kind can arrive, which is all the checker needs to see.
+59. Models in 8 bits (2 Dec 2026): `quantize(t, bits, per_row: true)` gives each row (each
+    t[i]) its own f32 scale instead of one for the whole tensor; it prints as
+    `(i8, row scales [...])` and `sizeof` counts 4 bytes a row for the scales. `read(file,
+    quantize: 8)` (or 4) quantizes every decimal tensor with two or more dimensions of a
+    .safetensors file per row as it is read; other tensors and other files are read as
+    they are (`quantize:` on another kind of file is a mistake). The compiled runtime
+    reads such a file one tensor at a time and quantizes each matrix one row at a time,
+    so the full-width weights are never in memory together: a 50M-weight SmolLM-shaped
+    model loads in 53 MB instead of 198 MB, and makes tokens about 1.5x faster (an 8-bit
+    `W · x` reads a quarter of the memory). llama.nn has `load_bits(folder, 8)` and
+    `use_bits(folder, 8)`; aios/ai/models.nn works out a model's 8-bit size too, and the
+    AI service runs a model in 8 bits when it fits only that way, so a machine with
+    0.7 GB to spare runs Qwen2.5-0.5B in 8 bits rather than SmolLM-135M in full width
+    (`aios-ai --bits 8` forces it). Decisions: per row rather than per block of 32 (as
+    GGUF's Q8_0 does) because a row is what `W · x` reads at once and it needs no new
+    tensor layout; a larger model in 8 bits is preferred to a smaller one in full width,
+    because per-row 8-bit weights change a model's scores little (tests/compare_llama.py
+    measures it; tests/check_real_model.py checks SmolLM-135M in 8 bits against numpy in
+    CI); 4-bit values are still stored a byte each while running (sizeof counts them
+    packed), so 4 bits saves no memory yet. Rounding is half to even in f32 with the
+    scale = the row's largest size / 127 (or / 7) in f64 then rounded to f32, the same in
+    the interpreter, the runtime, numpy and on every machine. Also: t[i] of a quantized
+    tensor now works out only that row (it used to undo the quantization of the whole
+    tensor, which made each token's embedding lookup slow).
+60. Prompts all at once, and several apps at once (2 Dec 2026): llama.nn sends rows of
+    tokens through each layer as one matrix, so each weight matrix is read once for all of
+    them: a whole prompt at first (its tokens are the rows), then one new token for each
+    prompt still going. `run_many(prompts, ns, stops)` and `complete_many(prompts, kinds,
+    ns)` run several prompts together; run(), complete_line() and complete_turn() are
+    run_many with one. Attention still goes row by row over each prompt's own cache as it
+    stands after that row's token, and the norms row by row, so every score is the same to
+    the last bit as one token and one prompt at a time (checked on a 50M-weight model in
+    full width and 8 bits, and by tests/compare_llama.py: six prompts at once give each
+    its own text). The output matrix is applied only to the last row of each prompt. The
+    AI service answers the requests waiting together as one batch (up to 8 at once,
+    service.answer_all). On the 50M-weight model a 64-token prompt now takes 0.5 s
+    instead of 7.1 s, and four requests of 40 tokens each 4.5 s instead of 13 s (2.9 s
+    instead of 6.8 s in 8 bits). For this the f32 product `W · B` with B [k, m] keeps
+    the m sums of a result row side by side (with fixed-size code for m up to 8, which
+    the C compiler turns into vector instructions); each sum still adds its products in
+    order from 0, so the results are those of m separate products to the last bit.
+    Decision: a single prompt's next token stays one plain sum in order per output (no
+    reordering for vector instructions), as decided for every machine (decision 21); an
+    f32 `W · x` now works out four rows' sums side by side instead (each still in order),
+    about 20% faster. Doing the same for 8-bit rows was measured slower, so it is not
+    done there.
+61. OpenQASM if-statements (2 Dec 2026): `if(c==3) x q[0];` runs a gate, measurement or
+    reset only when the classical register c holds 3 (c[0] the lowest bit), as each shot
+    reaches it; a gate defined in the program, or a statement over a whole register,
+    looks at the condition once for the whole statement. `gate_if(c, name, qubits,
+    params, first, size, value)` does the same from Nunn. Decisions: state() and
+    probabilities() run no measurements, so the classical bits stay 0 there and a gate
+    under a condition runs only when its value is 0; to_qasm() writes one classical
+    register c, or, when conditions look at parts of the bits, one register per part (c0,
+    c1, ...), since a condition compares a whole register. tests/compare_quantum.py now
+    also makes random dynamic circuits (measurements in the middle, resets, conditions on
+    whole or partial registers) and checks the counts against the exact chance of every
+    outcome, which numpy works out by following both results of each measurement.
+    quantum_test.nn teleports a qubit (all four corrections come up; the teleported 1
+    always arrives; a teleported ry(1.2) state read 1 in 1272 of 4000 shots, sin(0.6)^2 =
+    0.3188 expected).
+    Noise, the same day: `noisy_counts(c, shots, seed, p)` runs a circuit on a model of
+    a noisy device: after each gate, each qubit it acted on gets an X, Y or Z error (one
+    of the three, equally likely) with chance p, the depolarizing channel. Each shot
+    follows its own errors (simulated one at a time); counts() is noisy_counts with p = 0
+    and gives the same counts as before. compare_quantum.py checks random noisy circuits
+    against numpy's density matrix with the same channel. Not yet: readout errors, other
+    noise channels, opaque gates, OpenQASM 3.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

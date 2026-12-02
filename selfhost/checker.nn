@@ -2177,6 +2177,10 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         options = ["v", "dim"]
     } else if name == "round" {
         options = ["x", "n"]
+    } else if name == "quantize" {
+        options = ["t", "bits", "per_row"]
+    } else if name == "read" {
+        options = ["p", "quantize"]
     } else {
         takes_options = false
     }
@@ -2329,12 +2333,36 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         }
         return ["tensor", sizes]
     }
-    if name == "quantize" and n_args == 2 and len(named) == 0 and is_tensor(a[0]) {
+    let quantize_form = (n_args == 2 or n_args == 3) and len(named) == 0 or
+                        n_args == 2 and len(named) == 1 and named[0][0] == "per_row"
+    if name == "quantize" and quantize_form and is_tensor(a[0]) {
         let b = literal_number(args[1])
         if len(b) == 1 and b[0] != 8.0 and b[0] != 4.0 { return bfail(name, "quantize() supports 8 or 4 bits", "", line) }
+        let per = arg_at(2, "per_row", args, a, named, kts)
+        // per_row is looked at only after the bits, so only when they are certainly right
+        if len(per) > 0 and len(b) == 1 {
+            if known(per[0]) and per[0] != ["bool"] { return bfail(name, "per_row must be true or false", "", line) }
+            let e = per[1]
+            let shape = a[0][1]
+            if e[0] == "bool" and e[2] == true and shape != none and len(shape) < 2 {
+                return bfail(name, "per_row needs a matrix or more dimensions", "a vector has one scale: quantize(v, 8)", line)
+            }
+        }
         return a[0]
     }
     if name == "dequantize" and n_args == 1 and is_tensor(a[0]) { return a[0] }
+    if name == "read" and n_args + len(named) == 2 {
+        let qv = arg_at(1, "quantize", args, a, named, kts)
+        if len(qv) > 0 {
+            let b = literal_number(qv[1])
+            var bad = qv[0] == ["bool"] or qv[0] == ["text"]
+            if len(b) == 1 { bad = b[0] != 8.0 and b[0] != 4.0 }
+            if bad {
+                return bfail(name, "quantize must be 8 or 4 bits",
+                             "read(\"model.safetensors\", quantize: 8) keeps each weight in 1 byte", line)
+            }
+        }
+    }
     if name == "store" and n_args + len(named) <= 1 {
         let v = arg_at(0, "dim", args, a, named, kts)
         if len(v) > 0 {

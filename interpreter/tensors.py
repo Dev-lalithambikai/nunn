@@ -34,7 +34,8 @@ def shape_text(shape):
 
 class Tensor:
     """`a` holds the numbers. A quantized tensor also has `bits` and `scale`:
-    real value = stored integer × scale."""
+    real value = stored integer × scale. `scale` is one number, or (quantize(t, 8,
+    per_row: true)) a float32 array with one scale per row, shaped to broadcast."""
     __slots__ = ("a", "bits", "scale")
 
     def __init__(self, a, bits=None, scale=None):
@@ -49,7 +50,9 @@ class Tensor:
     @property
     def nbytes(self):
         if self.bits:
-            return math.ceil(self.a.size * self.bits / 8) + 8  # packed values + the scale
+            # packed values + the scale (4 bytes a row when each row has its own)
+            extra = 4 * self.a.shape[0] if isinstance(self.scale, np.ndarray) else 8
+            return math.ceil(self.a.size * self.bits / 8) + extra
         return self.a.nbytes
 
     def real(self):
@@ -234,7 +237,11 @@ def index(t, i):
     if not -n <= i < n:
         raise TensorError(f"position {i} is outside the tensor (its first size is {n})",
                           f"positions start at 0, so the last one is {n - 1}")
-    return wrap(t.real()[i]) if t.scale is not None else wrap(t.a[i])
+    if t.scale is None:
+        return wrap(t.a[i])
+    # only this row's values, as real() gives them
+    scale = t.scale[i] if isinstance(t.scale, np.ndarray) else t.scale
+    return wrap(t.a[i].astype("float32") * scale)
 
 def set_index(t, i, v):
     if t.scale is not None:
@@ -266,6 +273,9 @@ def show(t, show_num):
             return "[" + ", ".join(rec(y) for y in x) + "]"
         return show_num(x.item())
     body = rec(t.a)
+    if isinstance(t.scale, np.ndarray):
+        rows = ", ".join(show_num(float(x)) for x in t.scale.reshape(-1))
+        return f"{body} ({t.dtype}, row scales [{rows}])"
     if t.scale is not None:
         return f"{body} ({t.dtype}, scale {show_num(float(t.scale))})"
     return body
@@ -303,12 +313,27 @@ def reshape(t, shape):
                           f"to {shape_text(shape)} ({math.prod(shape)} values)")
     return Tensor(t.real().reshape(shape).copy())
 
-def quantize(t, bits):
-    """Store as 8-bit or 4-bit integers with one scale: 4x or 8x less memory than f32."""
+def quantize(t, bits, per_row=False):
+    """Store as 8-bit or 4-bit integers with one scale: 4x or 8x less memory than f32.
+    per_row: true gives each row (each t[i]) its own scale, as model weights need."""
     if bits not in (8, 4):
         raise TensorError("quantize() supports 8 or 4 bits")
+    if not isinstance(per_row, bool):
+        raise TensorError("per_row must be true or false")
     A = t.real().astype("float32")
     top = 127 if bits == 8 else 7
+    if per_row:
+        if A.ndim < 2:
+            raise TensorError("per_row needs a matrix or more dimensions",
+                              "a vector has one scale: quantize(v, 8)")
+        rows = np.abs(A).reshape(A.shape[0], -1)
+        big = rows.max(axis=1) if rows.shape[1] else np.zeros(A.shape[0], "float32")
+        scale = big.astype("float64") / top
+        scale[scale == 0] = 1.0
+        s32 = scale.astype("float32").reshape((A.shape[0],) + (1,) * (A.ndim - 1))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            q = np.clip(np.round(A / s32), -top - 1, top)
+        return Tensor(np.nan_to_num(q, nan=0.0).astype("int8"), bits, s32)
     scale = float(np.abs(A).max()) / top or 1.0
     q = np.clip(np.round(A / scale), -top - 1, top).astype("int8")
     return Tensor(q, bits, scale)

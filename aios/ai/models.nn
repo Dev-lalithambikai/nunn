@@ -7,10 +7,12 @@
 //     models/Qwen2.5-0.5B-Instruct/config.json ...
 //
 // size(folder) works out from config.json how many weights a model has and how much
-// memory it needs once loaded by llama.nn; choose(models, budget) picks the largest
-// model that fits in a memory budget, and budget(mode) is this machine's, by the
-// planner's rule (aios/planner.nn): leave 40% (eco), 25% (balanced) or 12% (max) of the
-// memory and another 0.5 GB for the system and the other apps.
+// memory it needs once loaded by llama.nn, as published and with its matrices in 8 bits
+// (llama.load_bits: one byte a weight and an f32 scale a row); choose(models, budget)
+// picks the largest model that fits in a memory budget, in full width when it fits,
+// else in 8 bits; budget(mode) is this machine's, by the planner's rule
+// (aios/planner.nn): leave 40% (eco), 25% (balanced) or 12% (max) of the memory and
+// another 0.5 GB for the system and the other apps.
 
 let GiB = 1073741824.0
 // llama.nn keeps f32, bf16 and f16 weights as 4-byte numbers (decision 49), f64 as 8
@@ -25,7 +27,8 @@ fn cfg_or(cfg: map, key: text, default) {
 
 // What config.json says about a model: a map with "weights" (how many), "bytes" (the
 // memory it needs loaded, with the cache for CONTEXT tokens and 10% for the work in
-// between) and "layers". An empty map when the folder holds no config.json.
+// between), "bytes8" (the same with 8-bit matrices) and "layers". An empty map when the
+// folder holds no config.json.
 fn size(folder: text) -> map {
     if not exists(folder + "/config.json") { return {} }
     let cfg = from_json(read(folder + "/config.json"))
@@ -45,7 +48,14 @@ fn size(folder: text) -> map {
     let width = BYTES[cfg_or(cfg, "torch_dtype", "float32")]
     let cache = 2 * layers * kv_heads * head_dim * CONTEXT * 4
     let bytes = (weights * width + cache) * 1.1
-    return {"weights": weights, "bytes": bytes, "layers": layers}
+    // 8 bits: the matrices take a byte a weight and 4 bytes a row (its scale); the norms
+    // stay f32
+    let norms = layers * 2 * dim + dim
+    var rows = vocab
+    if not cfg_or(cfg, "tie_word_embeddings", false) { rows = rows * 2 }
+    rows = rows + layers * (heads * head_dim + 2 * kv_heads * head_dim + dim + 2 * inner + dim)
+    let bytes8 = ((weights - norms) + 4 * rows + 4 * norms + cache) * 1.1
+    return {"weights": weights, "bytes": bytes, "bytes8": bytes8, "layers": layers}
 }
 
 // The installed models (folders with a config.json) in name order, each a map with
@@ -73,11 +83,19 @@ fn instructed(name: text) -> bool {
 }
 
 // The largest installed model (most weights) that fits in `budget` bytes, or an empty
-// map when none does. Of two the same size, an instruction-tuned one, then the first
-// by name.
+// map when none does: as published when that fits ("bits" 0), else with 8-bit matrices
+// ("bits" 8, "bytes" then the 8-bit size). A larger model in 8 bits is chosen over a
+// smaller one in full width: it knows more, and per-row 8-bit weights change its scores
+// little. Of two the same size, an instruction-tuned one, then the first by name.
 fn choose(models: text, budget: f64) -> map {
     var best = {}
-    for m in installed(models) {
+    for model in installed(models) {
+        var m = model
+        m["bits"] = 0
+        if m["bytes"] > budget and m["bytes8"] <= budget {
+            m["bits"] = 8
+            m["bytes"] = m["bytes8"]
+        }
         if m["bytes"] <= budget {
             var better = len(best) == 0 or m["weights"] > best["weights"]
             if len(best) > 0 and m["weights"] == best["weights"] and instructed(m["name"]) and not instructed(best["name"]) {

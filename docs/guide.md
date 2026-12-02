@@ -225,6 +225,23 @@ print(keys(m), m["w"] · m["b"])
 ["w", "b"] [-0.5, -0.5]
 ```
 
+Large models are kept in 8 (or 4) bits a weight. `quantize(w, 8)` gives the whole tensor one
+scale; `per_row: true` gives each row its own, so a row of small numbers keeps its detail
+next to a row of large ones. `read("model.safetensors", quantize: 8)` reads a model that
+way: every decimal matrix is quantized per row as it is read, a quarter of the memory of
+f32, and `·` works on the quantized matrix directly.
+
+```nunn
+let w = tensor([[1.0, -2.0, 0.5], [100.0, 3.0, -50.0]], "f32")
+print(quantize(w, 8))
+print(quantize(w, 8, per_row: true))
+```
+
+```output
+[[1, -3, 1], [127, 4, -64]] (i8, scale 0.7874015748)
+[[64, -127, 32], [127, 4, -64]] (i8, row scales [0.01574803144, 0.787401557])
+```
+
 `aios/ai/llm.nn` is a whole language model written this way: it loads a transformer's
 weights with `read` and writes text with `·`, `softmax` and `relu`.
 

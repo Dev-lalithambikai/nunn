@@ -120,6 +120,7 @@ Tensors, with shapes checked on every operation:
 let W: Matrix<f32, 4, 3> = rand(4, 3)
 let y = relu(W · x + b)                 // one neural-network layer
 let q = quantize(W, 4)                  // 8x smaller than f32
+let m = read("model.safetensors", quantize: 8)   // every matrix in 8 bits, a scale per row
 A · A                                   // Error: cannot multiply shapes [2, 3] · [2, 3]
 ```
 

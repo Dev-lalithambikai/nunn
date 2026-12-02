@@ -125,6 +125,11 @@ def main():
             lines += [f"let ids{k} = llama.encode(t, {json.dumps(p)})", f"print(ids{k})", f"var out{k} = []",
                       f"for x in llama.next_scores(m, ids{k}) {{ push(out{k}, text(x)) }}",
                       f'print(join(out{k}, " "))', f"print(llama.run(m, ids{k}, {N}))"]
+        # the model again with 8-bit weights, one scale per row (llama.load_bits)
+        lines.append(f'let q = llama.load_bits("{folder}", 8)')
+        for k, p in enumerate(PROMPTS):
+            lines += [f"var q{k} = []", f"for x in llama.next_scores(q, ids{k}) {{ push(q{k}, text(x)) }}",
+                      f'print(join(q{k}, " "))', f"print(llama.run(q, ids{k}, {N}))"]
         prog = tmp / "real.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         exe = tmp / "real"
@@ -135,7 +140,7 @@ def main():
         for how, cmd in runs.items():
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
             got = r.stdout.splitlines()
-            if r.returncode or len(got) != 3 * len(PROMPTS):
+            if r.returncode or len(got) != 5 * len(PROMPTS):
                 print(f"DIFF {how}: the Nunn program failed:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
                 bad += 1
                 continue
@@ -166,6 +171,22 @@ def main():
                 print(f"{'ok  ' if ok else 'DIFF'} {how} {p!r}: {len(ids)} tokens, scores within {err:.1e}, "
                       f"continues {decode(cont, vocab)!r}" + (f" ({ties} near ties)" if ties else "")
                       + ("" if ok else f"  {checks}"))
+            # 8-bit: the same numbers as numpy with the same quantization; how the text
+            # compares with the full-width model's is only reported
+            wq = {key: ref.quantize_rows(v) if v.ndim >= 2 else v for key, v in w.items()}
+            at = 3 * len(PROMPTS)
+            for k, p in enumerate(PROMPTS):
+                ids = encode(p, vocab, ranks)
+                want = forward(cfg, wq, ids)
+                scores = np.array([float(x) for x in got[at + 2 * k].split()])
+                err = float(np.abs(scores - want).max() / np.abs(want).max())
+                full = forward(cfg, w, ids)
+                cont = json.loads(got[at + 2 * k + 1])
+                ok = err < 1e-3
+                bad += not ok
+                print(f"{'ok  ' if ok else 'DIFF'} {how} 8-bit {p!r}: scores within {err:.1e} of numpy's 8-bit model, "
+                      f"best token {'the same as' if int(np.argmax(scores)) == int(np.argmax(full)) else 'not'} "
+                      f"the full model's, continues {decode(cont, vocab)!r}")
     print(f"{len(PROMPTS)} prompts on {folder.name}: {bad} differ")
     sys.exit(1 if bad else 0)
 

@@ -1,0 +1,3 @@
+Error on line 3: quantize(): per_row needs a matrix or more dimensions
+    3 | print(quantize(v, 8, per_row: true))
+  Hint: a vector has one scale: quantize(v, 8)

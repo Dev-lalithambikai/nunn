@@ -1,13 +1,14 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
-//     aios-ai [folder] [model] [notes.txt] [--once] [--mode eco|balanced|max]
+//     aios-ai [folder] [model] [notes.txt] [--once] [--mode eco|balanced|max] [--bits 8|4]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn), or a folder of such model folders: then the service
 // runs the largest one that fits in this machine's memory (models.nn), leaving room
 // for the system and apps by the power mode (--mode, else /etc/aios/power-mode, else
-// balanced). Defaults: /run/aios/ai, and the tiny model and notes next to this
-// program's source.
+// balanced), in 8 bits when it fits only that way. --bits 8 (or 4) keeps a model's
+// matrices in that many bits whatever the memory. Defaults: /run/aios/ai, and the tiny
+// model and notes next to this program's source.
 // --once answers what is waiting and stops; otherwise it checks for requests every
 // 50 ms until it is stopped.
 //
@@ -22,6 +23,7 @@ var model = "tiny.safetensors"
 var notes_file = "notes.txt"
 var once = false
 var mode = "balanced"
+var bits = 0
 if exists("/etc/aios/power-mode") { mode = trim(read("/etc/aios/power-mode")) }
 var plain = []
 let given = args()
@@ -31,6 +33,13 @@ while i < len(given) {
         once = true
     } else if given[i] == "--mode" and i + 1 < len(given) {
         mode = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--bits" and i + 1 < len(given) {
+        if given[i + 1] == "8" or given[i + 1] == "4" {
+            bits = int(given[i + 1])
+        } else {
+            print("--bits takes 8 or 4: keeping the weights as they are")
+        }
         i = i + 1
     } else {
         push(plain, given[i])
@@ -54,13 +63,16 @@ if exists(model) and not is_file and not exists(model + "/config.json") and len(
         print("no installed model fits in", models.gb(budget), "(" + mode + " mode): using the tiny model")
         model = "tiny.safetensors"
     } else {
-        print("chose", pick["name"], "(" + models.gb(pick["bytes"]) + ") for", models.gb(budget), "of memory (" + mode + " mode)")
+        var how = ""
+        if pick["bits"] > 0 { how = ", " + text(pick["bits"]) + "-bit weights" }
+        print("chose", pick["name"], "(" + models.gb(pick["bytes"]) + how + ") for", models.gb(budget), "of memory (" + mode + " mode)")
         model = pick["path"]
+        if bits == 0 { bits = pick["bits"] }
     }
 }
 
 service.prepare(folder)
-let loaded = service.use_model(model)
+let loaded = service.use_model_bits(model, bits)
 service.use_notes(notes_file)
 print("AIOS AI service:", loaded + "; answering in", folder)
 var answered = 0

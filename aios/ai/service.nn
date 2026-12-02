@@ -8,7 +8,8 @@
 // A request is a question, answered from the notes (the closest note is found by
 // meaning and the model answers from it, rag.nn), or "complete: <text>", which the
 // model continues for one line. Any program in any language can use the service: it
-// only writes and reads files. Requests are answered in name order.
+// only writes and reads files. Requests are answered in name order; with a Llama-family
+// model, the requests waiting together are worked on at once (answer_all).
 //
 // The model is either the tiny built-in one (llm.nn, a .safetensors file) or a
 // Llama-family model from its folder (llama.nn: config.json, weights, tokenizer.json).
@@ -24,10 +25,18 @@ var NOTES = []       // the store of notes
 // Loads the model: a folder with config.json is a Llama-family model, anything else a
 // tiny model file. Gives a line saying what was loaded.
 fn use_model(path: text) -> text {
+    return use_model_bits(path, 0)
+}
+
+// use_model() with a Llama-family model's matrices kept in `bits` (8 or 4) per row, or
+// 0 for the published width (llama.use_bits). The tiny model is always kept as it is.
+fn use_model_bits(path: text, bits: int) -> text {
     if exists(path + "/config.json") {
-        llama.use(path)
+        llama.use_bits(path, bits)
         KIND = "llama"
-        return "Llama-family model, " + text(llama.M[0].layers) + " layers, " + text(len(llama.T[0].tokens)) + " tokens"
+        var width = ""
+        if bits > 0 { width = ", " + text(bits) + "-bit weights" }
+        return "Llama-family model, " + text(llama.M[0].layers) + " layers, " + text(len(llama.T[0].tokens)) + " tokens" + width
     }
     TINY = [llm.load(path)]
     KIND = "tiny"
@@ -44,33 +53,106 @@ fn complete(prompt: text) -> text {
     return llm.complete(TINY[0], prompt, 120, "\n")
 }
 
-fn answer(request: text) -> text {
+// What answering `request` takes: ["text", the answer] when no model is needed, or
+// ["line", prompt, before] / ["turn", prompt, before]: the model's line (or chat turn)
+// after prompt, put after `before`, or trimmed when `before` is "".
+fn plan(request: text) -> list {
     if find(request, "complete:") == 0 {
         let prompt = trim(replace(request, "complete:", ""))
-        return prompt + complete(prompt)
+        return ["line", prompt, prompt]
     }
-    if request == "" { return "(empty request)" }
-    if len(NOTES) == 0 { return trim(complete("Question: " + request + "\nAnswer:")) }
+    if request == "" { return ["text", "(empty request)"] }
+    if len(NOTES) == 0 { return ["line", "Question: " + request + "\nAnswer:", ""] }
     let hits = search(NOTES[0], request, top: 1)
-    if len(hits) == 0 { return trim(complete("Question: " + request + "\nAnswer:")) }
+    if len(hits) == 0 { return ["line", "Question: " + request + "\nAnswer:", ""] }
     let note = hits[0]["value"]
     if KIND == "llama" and llama.chat_model() {
         // an instruction-tuned model: ask in its chat form, with the note as background
-        return trim(llama.complete_turn(llama.chatml("Answer briefly, using this note: " + note, request), 200))
+        return ["turn", llama.chatml("Answer briefly, using this note: " + note, request), ""]
     }
-    return trim(complete(rag.prompt_for(note, request)))
+    return ["line", rag.prompt_for(note, request), ""]
+}
+
+fn finish(p: list, made: text) -> text {
+    if p[2] == "" { return trim(made) }
+    return p[2] + made
+}
+
+// The longest a chat turn may be, in tokens.
+let TURN_TOKENS = 200
+// The most requests the model works on at once (each has its own cache).
+let BATCH = 8
+
+fn answer(request: text) -> text {
+    let p = plan(request)
+    if p[0] == "text" { return p[1] }
+    if p[0] == "turn" { return finish(p, llama.complete_turn(p[1], TURN_TOKENS)) }
+    return finish(p, complete(p[1]))
+}
+
+// Answers for several requests. A Llama-family model works on up to BATCH of them at
+// once, reading its weights once a step for all of them; each answer is what it would
+// be alone.
+fn answer_all(requests: list) -> list {
+    var plans = []
+    for r in requests { push(plans, plan(r)) }
+    var out = []
+    if KIND != "llama" {
+        for r in requests { push(out, answer(r)) }
+        return out
+    }
+    var prompts = []
+    var kinds = []
+    var ns = []
+    for p in plans {
+        if p[0] != "text" {
+            push(prompts, p[1])
+            push(kinds, p[0])
+            if p[0] == "turn" { push(ns, TURN_TOKENS) } else { push(ns, 64) }
+        }
+    }
+    var made = []
+    var at = 0
+    while at < len(prompts) {
+        let end = min(at + BATCH, len(prompts))
+        var ps = []
+        var ks = []
+        var nn = []
+        var i = at
+        while i < end {
+            push(ps, prompts[i])
+            push(ks, kinds[i])
+            push(nn, ns[i])
+            i = i + 1
+        }
+        for t in llama.complete_many(ps, ks, nn) { push(made, t) }
+        at = end
+    }
+    var j = 0
+    for p in plans {
+        if p[0] == "text" {
+            push(out, p[1])
+        } else {
+            push(out, finish(p, made[j]))
+            j = j + 1
+        }
+    }
+    return out
 }
 
 // Answers every request waiting in folder/ask; gives how many there were.
 fn serve_once(folder: text) -> int {
-    var count = 0
-    for name in files(folder + "/ask") {
-        let request = trim(read(folder + "/ask/" + name))
-        write(folder + "/answers/" + name, answer(request) + "\n")
-        delete(folder + "/ask/" + name)
-        count = count + 1
+    let names = files(folder + "/ask")
+    var requests = []
+    for name in names { push(requests, trim(read(folder + "/ask/" + name))) }
+    let answers = answer_all(requests)
+    var i = 0
+    while i < len(names) {
+        write(folder + "/answers/" + names[i], answers[i] + "\n")
+        delete(folder + "/ask/" + names[i])
+        i = i + 1
     }
-    return count
+    return len(names)
 }
 
 // Makes the folders if they are missing (writing a file makes its folder).

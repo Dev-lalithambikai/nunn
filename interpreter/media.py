@@ -298,18 +298,25 @@ def _path(p):
 
 TEXT_EXT = {".txt", ".md", ".csv", ".json", ".nn", ".html", ".xml", ".log", ""}
 
-def read(p):
+def read(p, quantize=None):
+    """read(path); read("model.safetensors", quantize: 8) quantizes every decimal matrix
+    per row as it is read (weights.py)."""
+    if quantize is not None and (isinstance(quantize, bool) or quantize not in (8, 4)):
+        raise MediaError("quantize must be 8 or 4 bits",
+                         'read("model.safetensors", quantize: 8) keeps each weight in 1 byte')
     path = _path(p)
     if not os.path.exists(path):
         raise MediaError(f"file not found: {p}", "paths start from the program's folder")
     ext = os.path.splitext(p)[1].lower()
+    if quantize is not None and ext != ".safetensors":
+        raise MediaError("quantize works only on .safetensors files", "other files are read as they are")
     if ext == ".wav":
         return read_wav(path)
     if ext in (".png", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
         return read_image(path, ext)
     if ext == ".safetensors":
         try:
-            return W.read(path, p)
+            return W.read(path, p, int(quantize) if quantize is not None else None)
         except W.WeightsError as e:
             raise MediaError(e.msg, e.hint)
     with open(path, encoding="utf-8") as f:

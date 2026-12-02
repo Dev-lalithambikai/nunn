@@ -197,6 +197,15 @@ def forward(cfg, w, ids):
     out = w["lm_head.weight"] if "lm_head.weight" in w else w["model.embed_tokens.weight"]
     return out @ f
 
+def quantize_rows(a):
+    """quantize(a, 8, per_row: true) and back, as Nunn does it."""
+    a = a.astype("float32")
+    big = np.abs(a).reshape(a.shape[0], -1).max(axis=1).astype("float64") / 127
+    big[big == 0] = 1.0
+    s = big.astype("float32").reshape((a.shape[0],) + (1,) * (a.ndim - 1))
+    q = np.clip(np.round(a / s), -128, 127)
+    return q.astype("float32") * s
+
 def greedy(cfg, w, ids, n):
     ids, out = list(ids), []
     for _ in range(n):
@@ -258,6 +267,21 @@ def main():
                 lines.append(f"print(llama.complete_line({json.dumps(p, ensure_ascii=False)}, {N}))")
             lines.append("llama.sampling(0.0, 40, 1)")
             lines.append(f"print(llama.complete_turn({json.dumps(PROMPTS[6])}, {N}))")
+            # several prompts at once (as the AI service runs waiting requests): each text
+            # must be what it is alone
+            many = [json.dumps(p, ensure_ascii=False) for p in PROMPTS[:6]]
+            kinds = ["line", "turn", "line", "line", "turn", "line"]
+            alone = ", ".join(f"llama.complete_{k}({p}, {N})" for p, k in zip(many, kinds))
+            lines.append(f"print(llama.complete_many([{', '.join(many)}], {json.dumps(kinds)}, "
+                         f"[{', '.join([str(N)] * 6)}]) == [{alone}])")
+        # the same models with their matrices read in 8 bits, one scale per row
+        for name in models:
+            lines.append(f'let q_{name} = llama.load_bits("{tmp / name}", 8)')
+            for p in PROMPTS:
+                lit = json.dumps(p, ensure_ascii=False)
+                lines += ["out = []",
+                          f"for x in llama.next_scores(q_{name}, llama.encode(t_{name}, {lit})) {{ push(out, text(x)) }}",
+                          'print(join(out, " "))']
         prog = tmp / "llama_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -276,7 +300,7 @@ def main():
                       f"  {k}: {o.splitlines()[first:first + 2]}\n  interpreter: {outs['interpreter'].splitlines()[first:first + 2]}")
                 bad += 1
         got = outs["interpreter"].splitlines()
-        if len(got) != (5 * len(PROMPTS) + 3) * len(models):
+        if len(got) != (6 * len(PROMPTS) + 4) * len(models):
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at = 0
@@ -325,6 +349,29 @@ def main():
             bad += not ok
             print(f"{'ok  ' if ok else 'DIFF'} {name} complete_turn: {got[at]!r}" + ("" if ok else f" numpy: {want!r}"))
             at += 1
+            ok = got[at] == "true"
+            bad += not ok
+            print(f"{'ok  ' if ok else 'DIFF'} {name} complete_many: six prompts at once give each one's own text")
+            at += 1
+        # 8-bit weights: numpy with the same per-row quantization (each row's largest size
+        # / 127 as its f32 scale, values rounded half to even), and how far the scores
+        # move from the full-width model's
+        for name, (cfg, w) in models.items():
+            wq = {k: quantize_rows(v) if v.ndim >= 2 else v for k, v in w.items()}
+            moved = 0.0
+            for p in PROMPTS:
+                ids = encode(p, vocab, ranks)
+                scores = np.array([float(x) for x in got[at].split()])
+                err = float(np.abs(scores - forward(cfg, wq, ids)).max())
+                full = forward(cfg, w, ids)
+                moved = max(moved, float(np.abs(scores - full).max() / np.abs(full).max()))
+                ok = err < 1e-4
+                bad += not ok
+                if not ok:
+                    print(f"DIFF {name} 8-bit {p!r}: scores differ from numpy's by {err:.1e}")
+                at += 1
+            print(f"ok   {name} 8-bit per-row weights: scores match numpy's; they move {moved:.1%} of the largest score "
+                  f"from the full-width model's")
         # aios/ai/models.nn: the weights counted from config.json alone, and the choice
         (tmp / "models.nn").write_text((ROOT / "aios" / "ai" / "models.nn").read_text(encoding="utf-8"), encoding="utf-8")
         prog = tmp / "models_check.nn"

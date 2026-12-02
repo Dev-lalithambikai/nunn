@@ -145,3 +145,8 @@ jobs:
           ./aios-ai $PWD/ai $PWD/models $PWD/aios/ai/notes.txt --once --mode max | tee service.log
           for f in 1 2; do echo "answer $f: $(cat ai/answers/$f.txt)"; done
           grep -q "chose SmolLM2-135M-Instruct" service.log && test -s ai/answers/1.txt && test -s ai/answers/2.txt
+      - run: |
+          echo "When does water boil?" > ai/ask/3.txt
+          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/aios/ai/notes.txt --once --bits 8 | tee service8.log
+          echo "answer 3 (8-bit weights): $(cat ai/answers/3.txt)"
+          grep -q "8-bit weights" service8.log && test -s ai/answers/3.txt

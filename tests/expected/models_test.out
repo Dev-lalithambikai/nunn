@@ -1,10 +1,12 @@
-qwen 494005120 weights, 2.1 GB loaded, 24 layers
-small 195392 weights, 0.0 GB loaded, 2 layers
-smollm 134515008 weights, 0.6 GB loaded, 30 layers
-smollm-Instruct 134515008 weights, 0.6 GB loaded, 30 layers
+qwen 494005120 weights, 2.1 GB loaded, 0.6 GB in 8 bits, 24 layers
+small 195392 weights, 0.0 GB loaded, 0.0 GB in 8 bits, 2 layers
+smollm 134515008 weights, 0.6 GB loaded, 0.2 GB in 8 bits, 30 layers
+smollm-Instruct 134515008 weights, 0.6 GB loaded, 0.2 GB in 8 bits, 30 layers
 budget 0 GB: nothing fits
-budget 0.01 GB: small
-budget 0.7 GB: smollm-Instruct
-budget 4 GB: qwen
+budget 0.01 GB: small in 0 bits, 0.0 GB
+budget 0.5 GB: smollm-Instruct in 8 bits, 0.2 GB
+budget 0.7 GB: qwen in 8 bits, 0.6 GB
+budget 2 GB: qwen in 8 bits, 0.6 GB
+budget 4 GB: qwen in 0 bits, 2.1 GB
 9.1 GB 11.5 GB 11.5 GB 0.0 GB
 0

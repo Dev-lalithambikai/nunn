@@ -24,3 +24,32 @@ unknown qubit 'b' in gate g
 g takes 1 parameter(s), not 0
 cannot read the parameter 'theta' (in gate g)
 the gate 'h' is defined twice
+true {"11": 100}
+true {"100": 16, "101": 14, "110": 14, "111": 16}
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[3];
+creg c0[1];
+creg c1[1];
+creg c2[1];
+x q[0];
+h q[1];
+cx q[1],q[2];
+cx q[0],q[1];
+h q[0];
+measure q[0] -> c0[0];
+measure q[1] -> c1[0];
+if(c1==1) x q[2];
+if(c0==1) z q[2];
+measure q[2] -> c2[0];
+
+true
+{"11": 50}
+{"11": 20}
+unknown classical register 'd' in 'if(d==1) x q[0]'
+a condition is written if(register==number): 'if(c=1) x q[0]'
+an if-statement runs a gate, a measurement or a reset, not 'barrier q'
+cannot read the condition in 'if(c==1 x q[0]'
+the condition's bits 0..1 are outside the circuit's 1 classical bits
+{"00": 84, "01": 10, "10": 17, "11": 89}
+true

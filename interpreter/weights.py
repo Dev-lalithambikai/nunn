@@ -17,6 +17,7 @@ import json, struct
 import numpy as np
 
 from tensors import Tensor
+import tensors as T
 
 class WeightsError(Exception):
     def __init__(self, msg, hint=None):
@@ -31,7 +32,9 @@ SAVE = {"float64": ("F64", "<f8"), "float32": ("F32", "<f4"), "float16": ("F16",
 
 BAD = ("this is not a safetensors file", "a .safetensors file starts with its header's length and a JSON header")
 
-def read(path, name):
+def read(path, name, quantize=None):
+    """With quantize (8 or 4), every decimal tensor with two or more dimensions is
+    quantized per row as it is read: quantize(t, bits, per_row: true)."""
     with open(path, "rb") as f:
         data = f.read()
     if len(data) < 8:
@@ -70,7 +73,10 @@ def read(path, name):
         else:
             arr = np.frombuffer(body[start:end], dtype=LOAD[dt][0]).astype(LOAD[dt][1])
         arr = arr.reshape(shape).copy()
-        out[key] = Tensor(arr) if arr.ndim else arr.item()
+        if quantize and arr.ndim >= 2 and arr.dtype.kind == "f":
+            out[key] = T.quantize(Tensor(arr), quantize, per_row=True)
+        else:
+            out[key] = Tensor(arr) if arr.ndim else arr.item()
     return out
 
 def write(path, value):

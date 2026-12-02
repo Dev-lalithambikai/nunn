@@ -218,18 +218,30 @@ fn load_type(dt: &str) -> Option<(usize, DType)> {
 
 // ------------------------------------------------------------------ read and write
 
-pub fn read(path: &std::path::Path, name: &str) -> Result<Value, TErr> {
-    let data = std::fs::read(path).map_err(|e| (format!("could not read {} ({})", name, e), None))?;
-    if data.len() < 8 {
+/// read("model.safetensors"), or with `quantize` (8 or 4) read(path, quantize: 8): every
+/// decimal tensor with two or more dimensions is quantized per row as it is read, so a
+/// model never needs its full-width weights in memory. Tensors are read from the file
+/// one at a time, not the whole file at once.
+pub fn read(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Result<Value, TErr> {
+    use std::io::{Read, Seek, SeekFrom};
+    let ioerr = |e: std::io::Error| (format!("could not read {} ({})", name, e), None);
+    let mut file = std::fs::File::open(path).map_err(ioerr)?;
+    let size = file.metadata().map_err(ioerr)?.len();
+    if size < 8 {
         return bad();
     }
-    let n = u64::from_le_bytes(data[..8].try_into().unwrap());
-    if n > (data.len() - 8) as u64 {
+    let mut len8 = [0u8; 8];
+    file.read_exact(&mut len8).map_err(ioerr)?;
+    let n = u64::from_le_bytes(len8);
+    if n > size - 8 {
         return bad();
     }
     let n = n as usize;
+    let mut head = vec![0u8; n];
+    file.read_exact(&mut head).map_err(ioerr)?;
+    let body_len = (size - 8) as usize - n;
     let Some(J::Obj(header)) = (|| {
-        let text = std::str::from_utf8(&data[8..8 + n]).ok()?;
+        let text = std::str::from_utf8(&head).ok()?;
         let mut p = P { s: text.as_bytes(), i: 0 };
         let v = p.value()?;
         p.ws();
@@ -240,7 +252,6 @@ pub fn read(path: &std::path::Path, name: &str) -> Result<Value, TErr> {
     })() else {
         return bad();
     };
-    let body = &data[8 + n..];
     let mut out = vec![];
     for (key, info) in header {
         if key == "__metadata__" {
@@ -269,11 +280,35 @@ pub fn read(path: &std::path::Path, name: &str) -> Result<Value, TErr> {
         let [J::Num(start), J::Num(end)] = offs.as_slice() else { return bad() };
         let count: usize = dims.iter().product();
         let (start, end) = (*start, *end);
-        if !(0.0 <= start && start <= end && end <= body.len() as f64) || (end - start) as usize != count * width {
+        if !(0.0 <= start && start <= end && end <= body_len as f64) || (end - start) as usize != count * width {
             return Err((format!("tensor '{}' in {} does not fit its shape {}", key, name,
                                 crate::tensor::shape_text(&dims)), Some("its data_offsets must hold exactly as many values as its shape".into())));
         }
-        let bytes = &body[start as usize..end as usize];
+        file.seek(SeekFrom::Start(8 + n as u64 + start as u64)).map_err(ioerr)?;
+        if let (Some(bits), true, true) = (quantize, dims.len() >= 2, ntype.is_float()) {
+            // quantized as it is read, one row at a time: the full-width values are never
+            // all in memory
+            let cols: usize = dims[1..].iter().product();
+            let mut raw = vec![0u8; cols * width];
+            let dt = dt.clone();
+            let t = crate::tensor::quantize_rows_with(dims, bits, |_, row: &mut [f32]| {
+                file.read_exact(&mut raw).map_err(ioerr)?;
+                for (c, x) in row.iter_mut().enumerate() {
+                    let b = &raw[c * width..(c + 1) * width];
+                    *x = match dt.as_str() {
+                        "F64" => f64::from_le_bytes(b.try_into().unwrap()) as f32,
+                        "F32" => f32::from_le_bytes(b.try_into().unwrap()),
+                        "BF16" => f32::from_bits((u16::from_le_bytes(b.try_into().unwrap()) as u32) << 16),
+                        _ => f16_to_f64(u16::from_le_bytes(b.try_into().unwrap())) as f32,
+                    };
+                }
+                Ok(())
+            })?;
+            out.push((Value::text(&key), wrap(t)));
+            continue;
+        }
+        let mut bytes = vec![0u8; count * width];
+        file.read_exact(&mut bytes).map_err(ioerr)?;
         let at = |i: usize| &bytes[i * width..(i + 1) * width];
         let u16_at = |i: usize| u16::from_le_bytes(at(i).try_into().unwrap());
         let data = match dt.as_str() {
@@ -288,8 +323,8 @@ pub fn read(path: &std::path::Path, name: &str) -> Result<Value, TErr> {
             "U8" => Data::I32((0..count).map(|i| at(i)[0] as i32).collect()),
             _ => Data::I8((0..count).map(|i| at(i)[0] as i8).collect()),
         };
-        let t = Tensor::from_data(ntype, dims, data);
-        out.push((Value::text(&key), wrap(t)));
+        drop(bytes);
+        out.push((Value::text(&key), wrap(Tensor::from_data(ntype, dims, data))));
     }
     Ok(Value::map(out))
 }

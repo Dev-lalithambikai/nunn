@@ -66,7 +66,16 @@ def gen():
                             "softmax", "transpose", "dequantize"])
             if f in ("sqrt", "log"): e = "%s(abs(%s) + 1)" % (f, a)
             else: e = "%s(%s)" % (f, a)
-        elif k < 0.85: e = "quantize(%s, %d)" % (a, rng.choice([8, 4]))
+        elif k < 0.85:
+            bits = rng.choice([8, 4])
+            r = rng.random()
+            if r < 0.4: e = "quantize(%s, %d)" % (a, bits)
+            elif r < 0.7 or len(sa) > 2: e = "quantize(%s, %d, per_row: %s)" % (a, bits, rng.choice(["true", "true", "false"]))
+            else:
+                # a matrix quantized per row, times something it fits (as model weights are used)
+                ok = [n for n, sb in names if len(sb) <= 2 and sa[-1] == sb[0]]
+                if not ok: continue
+                e = "quantize(%s, %d, per_row: true) · %s" % (a, bits, rng.choice(ok))
         elif k < 0.9: e = "%s[%d]" % (a, rng.randint(-sa[0], sa[0] - 1))
         elif k < 0.95: e = "%s.%s" % (a, rng.choice(["shape", "rank", "size", "dtype"] + (["T"] if len(sa) == 2 else [])))
         else: e = "-%s" % a

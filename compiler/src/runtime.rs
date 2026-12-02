@@ -1166,6 +1166,11 @@ fn tensor_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                 let t = t.borrow();
                 if name == "reshape" { T::reshape(&t, x) } else { T::quantize(&t, x) }.map_err(fail)?
             }
+            [t, x, per_row] if name == "quantize" => {
+                let t = need(t)?;
+                let t = t.borrow();
+                T::quantize_rows(&t, x, per_row).map_err(fail)?
+            }
             [t] => {
                 need(t)?;
                 return Err(bad());
@@ -1405,7 +1410,16 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::None
         }
         "read" => {
-            let p = one()?;
+            // read(path) or read(path, quantize: 8)
+            let (p, quantize) = match args {
+                [p] => (p, None),
+                [p, Value::None] => (p, None),
+                [p, Value::Int(b @ (8 | 4))] => (p, Some(*b as u8)),
+                [p, Value::Float(b)] if *b == 8.0 || *b == 4.0 => (p, Some(*b as u8)),
+                [_, _] => return Err(err("read(): quantize must be 8 or 4 bits", line)
+                    .hint("read(\"model.safetensors\", quantize: 8) keeps each weight in 1 byte")),
+                _ => (one()?, None),
+            };
             let path = file_path(name, p, line)?;
             if !path.exists() {
                 return Err(err(format!("read(): file not found: {}", show(p)), line)
@@ -1414,7 +1428,11 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             if ext == "safetensors" {
                 let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
-                return crate::weights::read(&path, &shown).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
+                return crate::weights::read(&path, &shown, quantize).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
+            }
+            if quantize.is_some() {
+                return Err(err("read(): quantize works only on .safetensors files", line)
+                    .hint("other files are read as they are"));
             }
             if let Some(r) = crate::media::read_media(&path, &ext) {
                 return r.map_err(|e| terr((format!("read(): {}", e.0), e.1), line));

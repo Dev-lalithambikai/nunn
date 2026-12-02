@@ -202,7 +202,8 @@ pub enum Data {
 }
 
 /// A tensor. A quantized one stores i8 values with `bits` (8 or 4) and `scale`:
-/// real value = stored integer × scale.
+/// real value = stored integer × scale. With `quantize(t, 8, per_row: true)` each row
+/// (each t[i]) has its own f32 scale in `rows`, and `scale` only marks it quantized.
 ///
 /// t[i] is a view, as in numpy: it shares its parent's storage (`store`, from
 /// `offset`), so `t[i][j] = x` changes t. Binding a view to a name copies it.
@@ -214,6 +215,7 @@ pub struct Tensor {
     offset: usize,
     pub bits: Option<u8>,
     pub scale: Option<f64>,
+    pub rows: Option<Rc<Vec<f32>>>,
 }
 
 pub fn shape_text(shape: &[usize]) -> String {
@@ -233,7 +235,7 @@ impl Tensor {
             I32 => Data::I32(vals.into_iter().map(|v| int(v) as i32).collect()),
             I8 => Data::I8(vals.into_iter().map(|v| int(v) as i8).collect()),
         };
-        Tensor { dtype, shape, store: Rc::new(RefCell::new(data)), offset: 0, bits: None, scale: None }
+        Tensor { dtype, shape, store: Rc::new(RefCell::new(data)), offset: 0, bits: None, scale: None, rows: None }
     }
     pub fn size(&self) -> usize {
         self.shape.iter().product()
@@ -250,7 +252,7 @@ impl Tensor {
     }
     /// A tensor straight from its storage (the values already of dtype's width).
     pub fn from_data(dtype: DType, shape: Vec<usize>, data: Data) -> Tensor {
-        Tensor { dtype, shape, store: Rc::new(RefCell::new(data)), offset: 0, bits: None, scale: None }
+        Tensor { dtype, shape, store: Rc::new(RefCell::new(data)), offset: 0, bits: None, scale: None, rows: None }
     }
     /// A tensor of the given float type made from values.
     pub fn from_floats(dtype: DType, shape: Vec<usize>, vals: Vec<f64>) -> Tensor {
@@ -273,6 +275,7 @@ impl Tensor {
         let mut t = Tensor::from_data(self.dtype, self.shape.clone(), data);
         t.bits = self.bits;
         t.scale = self.scale;
+        t.rows = self.rows.clone();
         t
     }
     fn nums(&self) -> Vec<Num> {
@@ -283,7 +286,8 @@ impl Tensor {
     }
     pub fn nbytes(&self) -> usize {
         match self.bits {
-            Some(b) => (self.size() * b as usize).div_ceil(8) + 8,
+            Some(b) => (self.size() * b as usize).div_ceil(8)
+                + self.rows.as_ref().map(|r| 4 * r.len()).unwrap_or(8),
             None => self.size() * self.dtype.size(),
         }
     }
@@ -296,6 +300,12 @@ impl Tensor {
     }
     /// The values as ordinary numbers (undoes quantization).
     pub fn real(&self) -> Tensor {
+        if let Some(rows) = &self.rows {
+            let per = (self.size() / rows.len().max(1)).max(1);
+            let vals = self.nums().into_iter().enumerate()
+                .map(|(i, v)| Num::F((v.f() as f32 * rows[i / per]) as f64)).collect();
+            return Tensor::new(F32, self.shape.clone(), vals);
+        }
         match self.scale {
             Some(s) => {
                 let s = s as f32;
@@ -312,13 +322,18 @@ impl Tensor {
     fn row(&self, i: usize) -> Value {
         let inner: Vec<usize> = self.shape[1..].to_vec();
         let n: usize = inner.iter().product();
-        if self.scale.is_some() {
-            let t = self.real();
-            let vals = (i * n..(i + 1) * n).map(|k| t.get(k)).collect();
-            return wrap(Tensor::new(t.dtype, inner, vals));
+        if let Some(s) = self.scale {
+            // only this row's values, as real() gives them (an embedding table is read
+            // one row a token)
+            let sc = match &self.rows {
+                Some(rows) => rows[i],
+                None => s as f32,
+            };
+            let vals = (i * n..(i + 1) * n).map(|k| Num::F((self.get(k).f() as f32 * sc) as f64)).collect();
+            return wrap(Tensor::new(F32, inner, vals));
         }
         wrap(Tensor { dtype: self.dtype, shape: inner, store: self.store.clone(), offset: self.offset + i * n,
-                      bits: None, scale: None })
+                      bits: None, scale: None, rows: None })
     }
 }
 
@@ -359,6 +374,8 @@ fn floats_as(t: &Tensor, dt: DType) -> Floats<'_> {
 enum F32Src<'a> {
     Shared(std::cell::Ref<'a, [f32]>),
     Quant(std::cell::Ref<'a, [i8]>, f32),
+    /// i8 values with one scale per row of `cols` values
+    QuantRows(std::cell::Ref<'a, [i8]>, Rc<Vec<f32>>, usize),
     Own(Vec<f32>),
 }
 
@@ -368,6 +385,7 @@ impl F32Src<'_> {
         match self {
             F32Src::Shared(v) => v[i],
             F32Src::Quant(q, s) => q[i] as f32 * *s,
+            F32Src::QuantRows(q, r, cols) => q[i] as f32 * r[i / *cols],
             F32Src::Own(v) => v[i],
         }
     }
@@ -389,7 +407,13 @@ fn f32_src(t: &Tensor) -> F32Src<'_> {
                 Data::I8(v) => Some(&v[from..to]),
                 _ => None,
             }) {
-                return F32Src::Quant(r, s as f32);
+                return match &t.rows {
+                    Some(rows) if !rows.is_empty() => {
+                        let cols = (t.size() / rows.len()).max(1);
+                        F32Src::QuantRows(r, rows.clone(), cols)
+                    }
+                    _ => F32Src::Quant(r, s as f32),
+                };
             }
         }
         _ => {}
@@ -734,6 +758,39 @@ pub fn negate(t: &Tensor) -> Value {
     wrap(Tensor::new(r.dtype, r.shape.clone(), vals))
 }
 
+/// acc[j] = the sum over p, in order, of row[p] × b[p][j], for b with acc.len() columns
+/// (b row after row): the sums side by side, each still a plain sum in order from 0.
+fn row_times(row: &[f32], b: &[f32], acc: &mut [f32]) {
+    fn fixed<const M: usize>(row: &[f32], b: &[f32], acc: &mut [f32]) {
+        let mut s = [0f32; M];
+        for (p, w) in row.iter().enumerate() {
+            let bp: &[f32; M] = b[p * M..(p + 1) * M].try_into().unwrap();
+            for j in 0..M {
+                s[j] = s[j] + *w * bp[j];
+            }
+        }
+        acc.copy_from_slice(&s);
+    }
+    let m = acc.len();
+    match m {
+        2 => fixed::<2>(row, b, acc),
+        3 => fixed::<3>(row, b, acc),
+        4 => fixed::<4>(row, b, acc),
+        5 => fixed::<5>(row, b, acc),
+        6 => fixed::<6>(row, b, acc),
+        7 => fixed::<7>(row, b, acc),
+        8 => fixed::<8>(row, b, acc),
+        _ => {
+            acc.iter_mut().for_each(|x| *x = 0.0);
+            for (p, w) in row.iter().enumerate() {
+                for (x, bv) in acc.iter_mut().zip(&b[p * m..(p + 1) * m]) {
+                    *x = *x + *w * *bv;
+                }
+            }
+        }
+    }
+}
+
 /// a · b with the inner sizes checked.
 pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     let (sa, sb) = (a.shape.clone(), b.shape.clone());
@@ -757,15 +814,78 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     if dt == F32 {
         // a plain sum of products in order, in f32: no fused multiply-add, no reordering
         let (xa, xb) = (f32_src(a), f32_src(b));
-        if let (F32Src::Shared(ra), F32Src::Shared(rb)) = (&xa, &xb) {
-            for i in 0..n {
-                let row = &ra[i * k..(i + 1) * k];
-                for j in 0..m {
+        if let (F32Src::QuantRows(qa, rows, cols), F32Src::Shared(rb)) = (&xa, &xb) {
+            // a matrix quantized per row (model weights) times f32 values: each row's
+            // values are q × its scale, as real() gives them
+            if *cols == k && m == 1 {
+                // (four rows at a time, as for f32 below, measured slower here)
+                for i in 0..n {
+                    let (row, sc) = (&qa[i * k..(i + 1) * k], rows[i]);
                     let mut s = 0.0f32;
                     for p in 0..k {
-                        s = s + row[p] * rb[p * m + j];
+                        s = s + (row[p] as f32 * sc) * rb[p];
                     }
                     vals.push(Num::F(s as f64));
+                }
+            } else if *cols == k {
+                // a matrix on the right (a whole prompt at once): each result row adds
+                // up its sums side by side, every sum still over p in order
+                let mut acc = vec![0f32; m];
+                let mut wrow = vec![0f32; k];
+                for i in 0..n {
+                    let (row, sc) = (&qa[i * k..(i + 1) * k], rows[i]);
+                    // the row's real values (q × its scale), once for all m columns
+                    for p in 0..k {
+                        wrow[p] = row[p] as f32 * sc;
+                    }
+                    row_times(&wrow, rb, &mut acc);
+                    vals.extend(acc.iter().map(|x| Num::F(*x as f64)));
+                }
+            } else {
+                for i in 0..n {
+                    for j in 0..m {
+                        let mut s = 0.0f32;
+                        for p in 0..k {
+                            s = s + xa.at(i * k + p) * rb[p * m + j];
+                        }
+                        vals.push(Num::F(s as f64));
+                    }
+                }
+            }
+        } else if let (F32Src::Shared(ra), F32Src::Shared(rb)) = (&xa, &xb) {
+            if m == 1 {
+                // four rows at a time: four sums side by side, each still in order
+                let mut i = 0;
+                while i + 4 <= n {
+                    let (r0, r1) = (&ra[i * k..(i + 1) * k], &ra[(i + 1) * k..(i + 2) * k]);
+                    let (r2, r3) = (&ra[(i + 2) * k..(i + 3) * k], &ra[(i + 3) * k..(i + 4) * k]);
+                    let x = &rb[..k];
+                    let mut s = [0f32; 4];
+                    for p in 0..k {
+                        s[0] = s[0] + r0[p] * x[p];
+                        s[1] = s[1] + r1[p] * x[p];
+                        s[2] = s[2] + r2[p] * x[p];
+                        s[3] = s[3] + r3[p] * x[p];
+                    }
+                    vals.extend(s.iter().map(|v| Num::F(*v as f64)));
+                    i += 4;
+                }
+                while i < n {
+                    let row = &ra[i * k..(i + 1) * k];
+                    let mut s = 0.0f32;
+                    for p in 0..k {
+                        s = s + row[p] * rb[p];
+                    }
+                    vals.push(Num::F(s as f64));
+                    i += 1;
+                }
+            } else {
+                // each result row's sums side by side, every sum still over p in order
+                let mut acc = vec![0f32; m];
+                for i in 0..n {
+                    let row = &ra[i * k..(i + 1) * k];
+                    row_times(row, rb, &mut acc);
+                    vals.extend(acc.iter().map(|x| Num::F(*x as f64)));
                 }
             }
         } else {
@@ -947,6 +1067,10 @@ pub fn show_tensor(t: &Tensor) -> String {
     }
     let mut body = String::new();
     rec(t, 0, 0, &mut body);
+    if let Some(rows) = &t.rows {
+        let r: Vec<String> = rows.iter().map(|x| show(&Value::Float(*x as f64))).collect();
+        return format!("{} ({}, row scales [{}])", body, t.dtype_name(), r.join(", "));
+    }
     match t.scale {
         Some(s) => format!("{} ({}, scale {})", body, t.dtype_name(), show(&Value::Float(s))),
         None => body,
@@ -1151,6 +1275,74 @@ pub fn reshape(t: &Tensor, shape: &Value) -> TRes<Value> {
     }
     let r = t.real();
     Ok(wrap(Tensor { shape: dims.iter().map(|d| *d as usize).collect(), ..r }))  // real() is a fresh copy
+}
+
+/// quantize(t, bits, per_row: b): with per_row true, one scale for each row (each t[i]).
+pub fn quantize_rows(t: &Tensor, bits: &Value, per_row: &Value) -> TRes<Value> {
+    let bits = match bits {
+        Value::Int(8) => 8,
+        Value::Int(4) => 4,
+        Value::Float(f) if *f == 8.0 => 8,
+        Value::Float(f) if *f == 4.0 => 4,
+        _ => return terr("quantize() supports 8 or 4 bits"),
+    };
+    let per_row = match per_row {
+        Value::Bool(b) => *b,
+        _ => return terr("per_row must be true or false"),
+    };
+    if !per_row {
+        return quantize(t, &Value::Int(bits));
+    }
+    if t.shape.len() < 2 {
+        return terr_h("per_row needs a matrix or more dimensions", "a vector has one scale: quantize(v, 8)");
+    }
+    // the values as f32 (as real().astype(F32) gives them), read in place when the
+    // tensor already holds f32
+    let src = f32_src(t);
+    let cols: usize = t.shape[1..].iter().product();
+    let q = quantize_rows_with(t.shape.clone(), bits as u8, |r, row| {
+        for (c, x) in row.iter_mut().enumerate() {
+            *x = src.at(r * cols + c);
+        }
+        Ok(())
+    })?;
+    Ok(wrap(q))
+}
+
+/// The tensor quantize(t, bits, per_row: true) gives for a tensor of `shape` whose rows
+/// `fill` writes as f32 values one at a time, so the full-width values never need to be
+/// in memory together (weights.rs reads model files this way).
+pub fn quantize_rows_with<E>(shape: Vec<usize>, bits: u8, mut fill: impl FnMut(usize, &mut [f32]) -> Result<(), E>)
+                             -> Result<Tensor, E> {
+    let top: i64 = if bits == 8 { 127 } else { 7 };
+    let nrows = shape[0];
+    let cols: usize = shape[1..].iter().product();
+    let mut scales = Vec::with_capacity(nrows);
+    let mut vals: Vec<i8> = Vec::with_capacity(nrows * cols);
+    let mut row = vec![0f32; cols];
+    for r in 0..nrows {
+        fill(r, &mut row)?;
+        // numpy's max: a NaN anywhere makes the maximum NaN
+        let big = row.iter().fold(0f64, |m, x| {
+            let x = *x as f64;
+            if m.is_nan() { m } else if x.is_nan() || x.abs() > m { x.abs() } else { m }
+        });
+        let mut scale = big / top as f64;
+        if scale == 0.0 {
+            scale = 1.0;
+        }
+        let s32 = scale as f32;
+        scales.push(s32);
+        for x in &row {
+            let q = (*x / s32).round_ties_even();
+            vals.push(if q.is_nan() { 0 } else { q.clamp((-top - 1) as f32, top as f32) as i8 });
+        }
+    }
+    let mut q = Tensor::from_data(I8, shape, Data::I8(vals));
+    q.bits = Some(bits);
+    q.scale = Some(1.0);
+    q.rows = Some(Rc::new(scales));
+    Ok(q)
 }
 
 /// Store as 8-bit or 4-bit integers with one scale.

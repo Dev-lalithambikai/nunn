@@ -1705,6 +1705,8 @@ impl Checker {
             "tensor" => Some(&["v", "dtype"]),
             "embed" => Some(&["v", "dim"]),
             "round" => Some(&["x", "n"]),
+            "quantize" => Some(&["t", "bits", "per_row"]),
+            "read" => Some(&["p", "quantize"]),
             _ => None,
         };
         if !named.is_empty() {
@@ -1844,15 +1846,43 @@ impl Checker {
                 }
                 return Ty::Tensor(Some(sizes.into_iter().map(Some).collect()));
             }
-            "quantize" if args.len() == 2 && named.is_empty() && a[0].is_tensor() => {
-                if let Some(b) = literal_number(&args[1]) {
+            "quantize" if (args.len() == 2 && named.is_empty()
+                           || args.len() == 3 && named.is_empty()
+                           || args.len() == 2 && named.len() == 1 && named[0].0 == "per_row")
+                          && a[0].is_tensor() => {
+                let bits = literal_number(&args[1]);
+                if let Some(b) = bits {
                     if b != 8.0 && b != 4.0 {
                         return fail(self, "quantize() supports 8 or 4 bits".into(), None);
+                    }
+                }
+                // per_row is looked at only after the bits, so only when they are certainly right
+                if let (Some((t, e)), Some(_)) = (arg(2, "per_row"), bits) {
+                    if t.known() && t != Ty::Bool {
+                        return fail(self, "per_row must be true or false".into(), None);
+                    }
+                    if let (Expr::Bool(_, true), Ty::Tensor(Some(shape))) = (e, &a[0]) {
+                        if shape.len() < 2 {
+                            return fail(self, "per_row needs a matrix or more dimensions".into(),
+                                        Some("a vector has one scale: quantize(v, 8)"));
+                        }
                     }
                 }
                 return a[0].clone();
             }
             "dequantize" if args.len() == 1 && a[0].is_tensor() => return a[0].clone(),
+            "read" if args.len() + named.len() == 2 => {
+                if let Some((t, e)) = arg(1, "quantize") {
+                    let bad = match literal_number(e) {
+                        Some(b) => b != 8.0 && b != 4.0,
+                        None => matches!(t, Ty::Bool | Ty::Text),
+                    };
+                    if bad {
+                        return fail(self, "quantize must be 8 or 4 bits".into(),
+                                    Some("read(\"model.safetensors\", quantize: 8) keeps each weight in 1 byte"));
+                    }
+                }
+            }
             "store" if args.len() + named.len() <= 1 => {
                 if let Some((t, e)) = arg(0, "dim") {
                     let bad = match t {

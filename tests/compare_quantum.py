@@ -10,6 +10,14 @@ qubit order) to 1e-9. to_qasm() must read back to the same circuit, and the inte
 `nunnc run` and (with --native) a native build must print exactly the same, counts of
 measured shots included.
 
+Dynamic circuits (measurements in the middle, resets, and `if(c==n)` gates, also on
+parts of the classical bits) are checked by their counts: numpy works out the exact
+chance of every outcome by following both results of each measurement, and each count
+of 1000 shots must be within five standard deviations of it (outcomes numpy says never
+happen must never appear). Noisy circuits (noisy_counts: an X, Y or Z error with chance p
+on each qubit after each gate) are checked the same way against numpy's density matrix
+with the depolarizing channel after each gate.
+
     python3 tests/compare_quantum.py [seed] [count] [--native]
 """
 import json, math, pathlib, random, struct, subprocess, sys, tempfile
@@ -167,6 +175,121 @@ def random_circuit(rng):
     lines.append("measure q -> c;")
     return n, "\n".join(lines) + "\n", ops
 
+def random_dynamic(rng):
+    """A circuit with measurements in the middle, resets and if-statements: its text and
+    its operations (name, qubits, params, bit, condition: (first, size, value) or None,
+    statement number)."""
+    n = rng.randint(1, 3)
+    sizes = rng.choice([[n], [1] * n, [n, 1]] if n > 1 else [[1], [2]])
+    regs, first = [], 0
+    lines = ["OPENQASM 2.0;", 'include "qelib1.inc";', f"qreg q[{n}];"]
+    for k, size in enumerate(sizes):
+        regs.append((f"r{k}", first, size))
+        lines.append(f"creg r{k}[{size}];")
+        first += size
+    nbits = first
+    ops = []
+    for stmt in range(rng.randint(3, 14)):
+        cond = None
+        head = ""
+        if stmt > 0 and rng.random() < 0.35:
+            name, f, size = rng.choice(regs)
+            value = rng.randint(0, 2 ** size - 1)
+            cond = (f, size, value)
+            head = f"if({name}=={value}) "
+        kind = rng.random()
+        if kind < 0.3:
+            q, b = rng.randrange(n), rng.randrange(nbits)
+            name, f, size = next(r for r in regs if r[1] <= b < r[1] + r[2])
+            lines.append(f"{head}measure q[{q}] -> {name}[{b - f}];")
+            ops.append(("measure", [q], [], b, cond, stmt))
+        elif kind < 0.4:
+            q = rng.randrange(n)
+            lines.append(f"{head}reset q[{q}];")
+            ops.append(("reset", [q], [], None, cond, stmt))
+        else:
+            choices = ONE + (TWO if n >= 2 else [])
+            g = rng.choice(choices)
+            k = 1 if g in ONE else 2
+            qs = rng.sample(range(n), k)
+            ps = [rng.choice(PARAM_TEXTS) for _ in range(NPARAM.get(g, 0))]
+            lines.append(f"{head}{g}{'(' + ','.join(ps) + ')' if ps else ''} {','.join(f'q[{x}]' for x in qs)};")
+            ops.append((g, qs, [param_value(t) for t in ps], None, cond, stmt))
+    # every bit read at the end from some qubit, so the outcomes say something
+    for b in range(nbits):
+        q = b % n
+        name, f, size = next(r for r in regs if r[1] <= b < r[1] + r[2])
+        lines.append(f"measure q[{q}] -> {name}[{b - f}];")
+        ops.append(("measure", [q], [], b, None, 1000 + b))
+    return n, nbits, "\n".join(lines) + "\n", ops
+
+def outcome_chances(n, nbits, ops):
+    """Every outcome's exact chance, following both results of each measurement."""
+    start = np.zeros(2 ** n, dtype=complex)
+    start[0] = 1
+    branches = [(1.0, start, [0] * nbits)]
+    for name, qs, a, bit, cond, stmt in ops:
+        out = []
+        for p, st, bits in branches:
+            if cond is not None:
+                f, size, value = cond
+                if sum(bits[f + i] << i for i in range(size)) != value:
+                    out.append((p, st, bits))
+                    continue
+            if name in ("measure", "reset"):
+                q = qs[0]
+                ones = np.array([(i >> q) & 1 for i in range(2 ** n)])
+                p1 = float(np.sum(np.abs(st[ones == 1]) ** 2))
+                for r, pr in ((0, 1 - p1), (1, p1)):
+                    if pr <= 1e-12:
+                        continue
+                    ns = np.where(ones == r, st, 0) / np.sqrt(pr)
+                    nb = list(bits)
+                    if name == "measure":
+                        nb[bit] = r
+                    elif r == 1:
+                        ns = apply_gate(ns, n, "x", [q], [])
+                    out.append((p * pr, ns, nb))
+            else:
+                out.append((p, apply_gate(st, n, name, qs, a), bits))
+        branches = out
+    chances = {}
+    for p, _, bits in branches:
+        key = "".join(str(b) for b in reversed(bits))
+        chances[key] = chances.get(key, 0.0) + p
+    return chances
+
+def random_noisy(rng):
+    """A circuit of gates measured at the end, and a noise level."""
+    n = rng.randint(1, 3)
+    lines = ["OPENQASM 2.0;", 'include "qelib1.inc";', f"qreg q[{n}];", f"creg c[{n}];"]
+    ops = []
+    for _ in range(rng.randint(1, 8)):
+        g = rng.choice(ONE + (TWO if n >= 2 else []))
+        qs = rng.sample(range(n), 1 if g in ONE else 2)
+        ps = [rng.choice(PARAM_TEXTS) for _ in range(NPARAM.get(g, 0))]
+        lines.append(f"{g}{'(' + ','.join(ps) + ')' if ps else ''} {','.join(f'q[{x}]' for x in qs)};")
+        ops.append((g, qs, [param_value(t) for t in ps]))
+    lines.append("measure q -> c;")
+    return n, "\n".join(lines) + "\n", ops, rng.choice([0.02, 0.1, 0.3])
+
+def noisy_chances(n, ops, noise):
+    """The outcome chances from the density matrix, with the depolarizing channel on each
+    qubit a gate acted on, after the gate."""
+    dim = 2 ** n
+    rho = np.zeros((dim, dim), dtype=complex)
+    rho[0, 0] = 1
+    def unitary(name, qs, a):
+        return np.column_stack([apply_gate(np.eye(dim, dtype=complex)[:, i], n, name, qs, a) for i in range(dim)])
+    for name, qs, a in ops:
+        U = unitary(name, qs, a)
+        rho = U @ rho @ U.conj().T
+        for q in qs:
+            errs = [unitary(e, [q], []) for e in "xyz"]
+            rho = (1 - noise) * rho + noise / 3 * sum(E @ rho @ E.conj().T for E in errs)
+    probs = np.real(np.diag(rho))
+    return {format(i, f"0{n}b"): float(p) for i, p in enumerate(probs) if p > 1e-12}
+
 def lit(s):
     return json.dumps(s)
 
@@ -190,6 +313,18 @@ def main():
                      'print(join(out, " "))',
                      f"print(q.to_qasm(q.from_qasm(q.to_qasm(c{k}))) == q.to_qasm(c{k}))",
                      f"print(q.counts(c{k}, 64, {k}))"]
+        rng2 = random.Random(seed + 1000)
+        dynamic = [random_dynamic(rng2) for _ in range(max(6, count // 10))]
+        for k, (n, nbits, src, _) in enumerate(dynamic):
+            prog += [f"let d{k} = q.from_qasm({lit(src)})",
+                     f'print(d{k}.error)',
+                     f"print(q.to_qasm(q.from_qasm(q.to_qasm(d{k}))) == q.to_qasm(d{k}))",
+                     f"print(q.counts(d{k}, 1000, {k}))",
+                     f"print(q.counts(q.from_qasm(q.to_qasm(d{k})), 200, {k}) == q.counts(d{k}, 200, {k}))"]
+        rng3 = random.Random(seed + 2000)
+        noisy = [random_noisy(rng3) for _ in range(max(6, count // 10))]
+        for k, (n, src, _, noise) in enumerate(noisy):
+            prog += [f"print(q.noisy_counts(q.from_qasm({lit(src)}), 1000, {k}, {noise}))"]
         p = tmp / "quantum_check.nn"
         p.write_text("\n".join(prog) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(p)],
@@ -206,7 +341,7 @@ def main():
             print(f"DIFFER: {k} prints something else than the interpreter")
             bad += 1
     got = outs["interpreter"].splitlines()
-    if len(got) != 4 * len(circuits):
+    if len(got) != 4 * len(circuits) + 4 * len(dynamic) + len(noisy):
         print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
         sys.exit(1)
     worst = 0.0
@@ -226,8 +361,38 @@ def main():
             bad += 1
             print(f"DIFF circuit {k} (error {err!r}, amplitudes within {e:.1e}, round trip {roundtrip}, "
                   f"{total} shots):\n{src}")
+    at = 4 * len(circuits)
+    for k, (n, nbits, src, ops) in enumerate(dynamic):
+        err, roundtrip, counts, same = got[at:at + 4]
+        at += 4
+        want = outcome_chances(n, nbits, ops)
+        have = json.loads(counts) if counts.startswith("{") else {}
+        far = []
+        for key in set(want) | set(have):
+            pr, c = want.get(key, 0.0), have.get(key, 0)
+            if abs(c - 1000 * pr) > 5 * math.sqrt(1000 * pr * (1 - pr)) + 1:
+                far.append((key, c, round(1000 * pr, 1)))
+        ok = err == "" and roundtrip == "true" and same == "true" and sum(have.values()) == 1000 and not far
+        if not ok:
+            bad += 1
+            print(f"DIFF dynamic circuit {k} (error {err!r}, round trip {roundtrip}, same counts after it {same}, "
+                  f"counts far from numpy's chances: {far}):\n{src}")
+    for k, (n, src, ops, noise) in enumerate(noisy):
+        counts = got[at]
+        at += 1
+        want = noisy_chances(n, ops, noise)
+        have = json.loads(counts) if counts.startswith("{") else {}
+        far = []
+        for key in set(want) | set(have):
+            pr, c = want.get(key, 0.0), have.get(key, 0)
+            if abs(c - 1000 * pr) > 5 * math.sqrt(1000 * pr * (1 - pr)) + 1:
+                far.append((key, c, round(1000 * pr, 1)))
+        if sum(have.values()) != 1000 or far:
+            bad += 1
+            print(f"DIFF noisy circuit {k} (noise {noise}, counts far from numpy's chances: {far}):\n{src}")
     print(f"{len(circuits)} random circuits, {len(runs)} ways of running Nunn: amplitudes within {worst:.1e} "
-          f"of numpy, {bad} differ")
+          f"of numpy; {len(dynamic)} dynamic circuits (mid-circuit measurements, resets, if) and "
+          f"{len(noisy)} noisy ones with counts matching numpy's chances; {bad} differ")
     sys.exit(1 if bad else 0)
 
 if __name__ == "__main__":

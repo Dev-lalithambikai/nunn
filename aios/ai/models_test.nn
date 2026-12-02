@@ -16,14 +16,14 @@ write(root + "/notes/readme.txt", "not a model")
 // the same model tuned to follow instructions: of two the same size, it is chosen
 write(root + "/smollm-Instruct/config.json", read(root + "/smollm/config.json"))
 for m in models.installed(root) {
-    print(m["name"], m["weights"], "weights,", models.gb(m["bytes"]), "loaded,", m["layers"], "layers")
+    print(m["name"], m["weights"], "weights,", models.gb(m["bytes"]), "loaded,", models.gb(m["bytes8"]), "in 8 bits,", m["layers"], "layers")
 }
-for b in [0.0, 0.01, 0.7, 4.0] {
+for b in [0.0, 0.01, 0.5, 0.7, 2.0, 4.0] {
     let pick = models.choose(root, b * models.GiB)
     if len(pick) == 0 {
         print("budget", b, "GB: nothing fits")
     } else {
-        print("budget", b, "GB:", pick["name"])
+        print("budget", b, "GB:", pick["name"], "in", pick["bits"], "bits,", models.gb(pick["bytes"]))
     }
 }
 let GiB = models.GiB
