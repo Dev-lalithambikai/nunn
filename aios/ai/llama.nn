@@ -140,7 +140,21 @@ fn tokenizer_from_gguf(meta: map) -> Tokenizer {
         cb[bc[b]] = b
         b = b + 1
     }
-    return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special))
+    // how text is cut: llama.cpp names the pre-tokenizer ("llama-bpe" is Llama 3's)
+    var steps = ["gpt2"]
+    var whole = false
+    let pre = cfg_or(meta, "tokenizer.ggml.pre", "default")
+    if pre == "llama-bpe" or pre == "llama3" {
+        steps = ["llama3"]
+        whole = true
+    }
+    if pre == "qwen2" { steps = ["qwen2"] }
+    var start = []
+    if cfg_or(meta, "tokenizer.ggml.add_bos_token", false) and has(meta, "tokenizer.ggml.bos_token_id") {
+        push(start, meta["tokenizer.ggml.bos_token_id"])
+    }
+    return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special), steps, whole, start, "", "never", false,
+                     chat_from(special, cfg_or(meta, "tokenizer.chat_template", "")))
 }
 
 // The weights: model.safetensors, or the files model.safetensors.index.json lists
@@ -733,11 +747,17 @@ fn uses_metaspace(x) -> bool {
 // The chat form a model was tuned on: from its added tokens, else from the chat template
 // in tokenizer_config.json.
 fn chat_form(folder: text, special: list) -> text {
+    var template = ""
+    if exists(folder + "/tokenizer_config.json") {
+        template = cfg_or(from_json(read(folder + "/tokenizer_config.json")), "chat_template", "")
+    }
+    return chat_from(special, template)
+}
+
+// chat_form() from the added tokens and a chat template (text, or anything else for none).
+fn chat_from(special: list, template) -> text {
     if has(special, "<|im_start|>") { return "chatml" }
     if has(special, "<|start_header_id|>") { return "llama3" }
-    if not exists(folder + "/tokenizer_config.json") { return "" }
-    let tc = from_json(read(folder + "/tokenizer_config.json"))
-    let template = cfg_or(tc, "chat_template", "")
     if type(template) != "text" { return "" }
     if find(template, "<|im_start|>") >= 0 { return "chatml" }
     if find(template, "<|start_header_id|>") >= 0 { return "llama3" }

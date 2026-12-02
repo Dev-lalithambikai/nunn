@@ -797,8 +797,12 @@ Key decisions so far:
     NFC) is not applied. compare_llama.py checks the three tokenizers against Python's
     re on 15 prompts and a model with biases against numpy; CI checks
     Qwen2.5-0.5B-Instruct against numpy (check_real_model.py now follows the tokenizer's
-    steps, and has a prompt with numbers). Not yet: Llama 3's RoPE scaling for long
-    contexts.
+    steps, and has a prompt with numbers). A GGUF file's tokenizer gets the same steps
+    from llama.cpp's name for its pre-tokenizer (tokenizer.ggml.pre: "llama-bpe" is Llama
+    3's, "qwen2" Qwen2's), <|begin_of_text|> first when tokenizer.ggml.add_bos_token says
+    so, and its chat form from its tokens or tokenizer.chat_template. This covers two of
+    the gaps listed under 68 (Llama 3's pattern, Qwen2.5's biases). Not yet: Llama 3.1/3.2's
+    RoPE scaling for long contexts.
 70. SentencePiece-style tokenizers (2 Dec 2026): llama.nn also reads the tokenizer.json
     of Llama 2, TinyLlama and Mistral models: spaces written "▁" by the normalizer
     (Prepend + Replace: each text between added tokens gets a "▁" in front and is one
