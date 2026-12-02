@@ -108,7 +108,8 @@ jobs:
       - run: sudo chmod a+r /boot/vmlinuz-*
       - run: sh tools/make_image.sh
       - run: timeout 900 qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
-      - run: grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log
+      - run: |
+          grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log
   image-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -120,7 +121,8 @@ jobs:
       - run: |
           if [ -w /dev/kvm ]; then ACCEL="-accel kvm -cpu host"; else ACCEL="-accel tcg -cpu max"; fi
           timeout 2000 qemu-system-aarch64 -M virt $ACCEL -smp 2 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyAMA0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
-      - run: grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log
+      - run: |
+          grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log
   real-model:
     runs-on: ubuntu-latest
     timeout-minutes: 60
