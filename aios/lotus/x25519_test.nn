@@ -1,0 +1,26 @@
+// aios/lotus/x25519_test.nn - X25519 against RFC 7748's test vectors: section 5.2's first
+// scalar multiplication and one round of its iteration, and section 6.1's Diffie-Hellman
+// example (Alice's public key and the shared secret). tests/compare_crypto.py checks more,
+// natively, against OpenSSL.
+import bytes as by
+import x25519 as xx
+
+var failed = 0
+fn check(what: text, got: list, want: text) -> int {
+    if by.hex(got) == want {
+        print("ok  ", what)
+        return 0
+    }
+    print("FAIL", what, by.hex(got), "!=", want)
+    return 1
+}
+
+failed = failed + check("RFC 7748 5.2, first vector", xx.x25519(by.from_hex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"), by.from_hex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")), "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+// 5.2, iterated: k = u = 9, then k = X25519(k, u), u = old k; after one round
+var nine = [9]
+while len(nine) < 32 { push(nine, 0) }
+failed = failed + check("RFC 7748 5.2, one iteration", xx.x25519(nine, nine), "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079")
+let alice = by.from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+failed = failed + check("RFC 7748 6.1, Alice's public key", xx.public_key(alice), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+failed = failed + check("RFC 7748 6.1, shared secret", xx.x25519(alice, by.from_hex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")), "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+print(failed, "failed")

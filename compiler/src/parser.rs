@@ -22,11 +22,18 @@ pub struct Parser {
     /// How deep we are in loops and functions, so break and return are checked.
     loops: usize,
     fns: usize,
+    /// How deeply the code being read is nested (MAX_NEST).
+    nest: usize,
 }
+
+/// How deeply code may be nested: brackets, blocks, operators in a chain, calls and fields
+/// in a chain. Deeper is a mistake, so no program can exhaust a parser's or an evaluator's
+/// stack; interpreter/nunn.py and selfhost/parser.nn count the same places.
+pub const MAX_NEST: usize = 256;
 
 impl Parser {
     pub fn new(toks: Vec<Tok>) -> Self {
-        Parser { t: toks, p: 0, loops: 0, fns: 0 }
+        Parser { t: toks, p: 0, loops: 0, fns: 0, nest: 0 }
     }
 
     // ------------------------------------------------------------ token helpers
@@ -70,6 +77,15 @@ impl Parser {
             _ => Err(NunnError::new(format!("expected {} but found {}", what, tok.found()), tok.line)),
         }
     }
+    /// One level deeper; more than MAX_NEST levels is a mistake.
+    fn deeper(&mut self, line: usize) -> Result<()> {
+        self.nest += 1;
+        if self.nest > MAX_NEST {
+            return Err(NunnError::new(format!("this is nested too deeply (more than {} levels)", MAX_NEST), line)
+                .hint("split it into smaller pieces, e.g. with let"));
+        }
+        Ok(())
+    }
     fn is_id(&self, tok: &Tok, val: &str) -> bool {
         matches!(&tok.kind, Kind::Id(s) if s == val)
     }
@@ -84,7 +100,8 @@ impl Parser {
     }
 
     fn block(&mut self) -> Result<Vec<Stmt>> {
-        self.expect("{", Some("blocks of code go inside { }"))?;
+        let line = self.expect("{", Some("blocks of code go inside { }"))?.line;
+        self.deeper(line)?;
         let mut body = Vec::new();
         while !self.at("}") {
             if self.peek().kind == Kind::Eof {
@@ -94,6 +111,7 @@ impl Parser {
             body.push(self.statement()?);
         }
         self.next();
+        self.nest -= 1;
         Ok(body)
     }
 
@@ -120,7 +138,8 @@ impl Parser {
             return Ok(name);
         }
         if name == "list" || name == "map" {
-            self.next();
+            let lt = self.next().line;
+            self.deeper(lt)?;
             let mut args = vec![self.parse_type()?];
             while self.at(",") {
                 self.next();
@@ -128,6 +147,7 @@ impl Parser {
             }
             let example = if name == "list" { "list<f64>" } else { "map<text, int>" };
             self.expect(">", Some(&format!("close the type with >, e.g. {}", example)))?;
+            self.nest -= 1;
             let want = if name == "list" { 1 } else { 2 };
             if args.len() != want {
                 return Err(NunnError::new(
@@ -368,48 +388,72 @@ impl Parser {
         let mut other = None;
         if self.at("else") {
             self.next();
-            other = Some(if self.at("if") { vec![self.if_stmt()?] } else { self.block()? });
+            other = Some(if self.at("if") {
+                let l = self.peek().line;
+                self.deeper(l)?;
+                let s = self.if_stmt()?;
+                self.nest -= 1;
+                vec![s]
+            } else {
+                self.block()?
+            });
         }
         Ok(Stmt::If { line, cond, then, other })
     }
 
     // ------------------------------------------------------------ expressions
     pub fn expr(&mut self) -> Result<Expr> {
-        self.or()
+        let line = self.peek().line;
+        self.deeper(line)?;
+        let e = self.or()?;
+        self.nest -= 1;
+        Ok(e)
     }
 
     fn or(&mut self) -> Result<Expr> {
         let mut e = self.and()?;
+        let nest = self.nest;
         while self.at("or") {
             let line = self.next().line;
+            self.deeper(line)?;
             e = Expr::Binary(line, "or".into(), Box::new(e), Box::new(self.and()?));
         }
+        self.nest = nest;
         Ok(e)
     }
 
     fn and(&mut self) -> Result<Expr> {
         let mut e = self.not()?;
+        let nest = self.nest;
         while self.at("and") {
             let line = self.next().line;
+            self.deeper(line)?;
             e = Expr::Binary(line, "and".into(), Box::new(e), Box::new(self.not()?));
         }
+        self.nest = nest;
         Ok(e)
     }
 
     fn not(&mut self) -> Result<Expr> {
         if self.at("not") {
             let line = self.next().line;
-            return Ok(Expr::Unary(line, "not".into(), Box::new(self.not()?)));
+            self.deeper(line)?;
+            let e = Expr::Unary(line, "not".into(), Box::new(self.not()?));
+            self.nest -= 1;
+            return Ok(e);
         }
         self.cmp()
     }
 
     fn cmp(&mut self) -> Result<Expr> {
         let mut e = self.range()?;
+        let nest = self.nest;
         while self.op_in(&["==", "!=", "<", "<=", ">", ">="]) {
             let tok = self.next();
+            self.deeper(tok.line)?;
             e = Expr::Binary(tok.line, tok.text(), Box::new(e), Box::new(self.range()?));
         }
+        self.nest = nest;
         Ok(e)
     }
 
@@ -467,30 +511,41 @@ impl Parser {
 
     fn add(&mut self) -> Result<Expr> {
         let mut e = self.mul()?;
+        let nest = self.nest;
         while self.op_in(&["+", "-"]) && !self.peek().nl {
             let tok = self.next();
+            self.deeper(tok.line)?;
             e = Expr::Binary(tok.line, tok.text(), Box::new(e), Box::new(self.mul()?));
         }
+        self.nest = nest;
         Ok(e)
     }
 
     fn mul(&mut self) -> Result<Expr> {
         let mut e = self.unary()?;
+        let nest = self.nest;
         while self.op_in(&["*", "/", "%", "·"]) {
             let tok = self.next();
+            self.deeper(tok.line)?;
             e = Expr::Binary(tok.line, tok.text(), Box::new(e), Box::new(self.unary()?));
         }
+        self.nest = nest;
         Ok(e)
     }
 
     fn unary(&mut self) -> Result<Expr> {
         if self.at("-") {
             let line = self.next().line;
-            return Ok(Expr::Unary(line, "-".into(), Box::new(self.unary()?)));
+            self.deeper(line)?;
+            let e = Expr::Unary(line, "-".into(), Box::new(self.unary()?));
+            self.nest -= 1;
+            return Ok(e);
         }
         if self.at("√") {
             let line = self.next().line;
+            self.deeper(line)?;
             let arg = self.unary()?;
+            self.nest -= 1;
             return Ok(Expr::Call(line, Box::new(Expr::Name(line, "sqrt".into())), vec![arg], vec![]));
         }
         self.power()
@@ -500,15 +555,22 @@ impl Parser {
         let e = self.postfix()?;
         if self.at("^") {
             let line = self.next().line;
-            return Ok(Expr::Binary(line, "^".into(), Box::new(e), Box::new(self.unary()?)));
+            self.deeper(line)?;
+            let e = Expr::Binary(line, "^".into(), Box::new(e), Box::new(self.unary()?));
+            self.nest -= 1;
+            return Ok(e);
         }
         Ok(e)
     }
 
     fn postfix(&mut self) -> Result<Expr> {
         let mut e = self.primary()?;
+        let nest = self.nest;
         loop {
             let tok = self.peek().clone();
+            if (self.at("(") || self.at(".") || self.at("[")) && !tok.nl || self.at("²") || self.at("³") {
+                self.deeper(tok.line)?;
+            }
             if self.at("(") && !tok.nl {
                 self.next();
                 let (mut args, mut named): (Vec<Expr>, Vec<(String, Expr)>) = (vec![], vec![]);
@@ -551,6 +613,7 @@ impl Parser {
                 let p = if tok.text() == "²" { "2" } else { "3" };
                 e = Expr::Binary(tok.line, "^".into(), Box::new(e), Box::new(Expr::Int(tok.line, p.into())));
             } else {
+                self.nest = nest;
                 return Ok(e);
             }
         }
@@ -616,7 +679,9 @@ impl Parser {
                 self.expect("in", None)?;
                 let iter = self.expr()?;
                 self.expect(")", None)?;
+                self.deeper(line)?;
                 let body = self.unary()?;
+                self.nest -= 1;
                 Ok(Expr::Sum(line, var, Box::new(iter), Box::new(body)))
             }
             _ => Err(NunnError::new(format!("expected a value but found {}", tok.found()), line)),

@@ -1,0 +1,23 @@
+// 64-bit words: the bit built-ins used by cryptography and binary formats.
+// Whole numbers are two's complement 64-bit words, as in compiled code.
+let mask32 = 4294967295
+print(bit_and(12, 10), bit_or(12, 10), bit_xor(12, 10), bit_not(0), bit_not(-1))
+print(shift_left(1, 63), shift_right(-1, 1), shift_right(-1, 63), shift_left(3, 62))
+print(wrap_add(9223372036854775807, 1), wrap_mul(4294967296, 4294967296), wrap_mul(-3, 7))
+
+// a 32-bit rotation, as ChaCha20 and SHA-256 use it
+fn rotl32(x: int, n: int) -> int {
+    return bit_and(bit_or(shift_left(x, n), shift_right(x, 32 - n)), mask32)
+}
+print(rotl32(2147483649, 1), rotl32(305419896, 8))
+
+// a 64-bit rotation, as SHA-512 uses it
+fn rotr64(x: int, n: int) -> int {
+    return bit_or(shift_right(x, n), shift_left(x, 64 - n))
+}
+print(rotr64(1, 1), rotr64(-2, 1), rotr64(81985529216486895, 28))
+
+// the bits of a byte, highest first
+var s = ""
+for i in 0..7 { s = s + text(bit_and(shift_right(165, 7 - i), 1)) }
+print(s)

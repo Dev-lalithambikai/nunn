@@ -1,0 +1,399 @@
+// aios/lotus/mlkem.nn - ML-KEM-1024 (FIPS 203), the Lotus key exchange (CNSA 2.0), used
+// together with X25519 (hybrid; see kem.nn).
+//
+// Written from FIPS 203's text (algorithm numbers below are the standard's); mlkem_test.nn
+// and tests/compare_crypto.py check it against other implementations. Parameters of
+// ML-KEM-1024: n = 256, q = 3329, k = 4, eta1 = eta2 = 2, du = 11, dv = 5. Keys: the
+// encapsulation key is 1568 bytes, the decapsulation key 3168, a ciphertext 1568, the
+// shared secret 32.
+//
+// Constant time: secret numbers are never divided (division takes data-dependent time
+// on many CPUs, the "KyberSlash" attack): reduction modulo q is a multiplication by
+// 2^48 / q and a shift, checked exactly for every number below 2^24; Compress rounds the
+// same way. Decapsulation compares the ciphertexts by looking at every byte and picks
+// the real or the rejection key with masks, never with a branch (the implicit rejection
+// of FIPS 203 algorithm 18).
+import bytes as by
+import sha3
+
+let Q = 3329
+let K = 4
+let ETA1 = 2
+let ETA2 = 2
+let DU = 11
+let DV = 5
+// floor(n / q) = (n * M48) >> 48 for every 0 <= n < 2^24
+let M48 = 84552411148
+
+fn div_q(n: int) -> int {
+    return shift_right(n * M48, 48)
+}
+
+// n mod q for 0 <= n < 2^24, without division
+fn mod_q(n: int) -> int {
+    return n - Q * div_q(n)
+}
+
+// ------------------------------------------------------------------ the NTT
+
+fn bitrev7(i: int) -> int {
+    var r = 0
+    for b in 0..6 { r = bit_or(r, shift_left(bit_and(shift_right(i, b), 1), 6 - b)) }
+    return r
+}
+
+fn pow_q(x: int, e: int) -> int {
+    var r = 1
+    for i in 1..e { r = mod_q(r * x) }
+    return r
+}
+
+// zeta^BitRev7(i) and zeta^(2 BitRev7(i) + 1) for zeta = 17 (FIPS 203 appendix A)
+fn zetas() -> list {
+    var z = []
+    for i in 0..127 { push(z, pow_q(17, bitrev7(i))) }
+    return z
+}
+
+fn gammas() -> list {
+    var g = []
+    for i in 0..127 { push(g, pow_q(17, 2 * bitrev7(i) + 1)) }
+    return g
+}
+
+let ZETA = zetas()
+let GAMMA = gammas()
+
+// Algorithm 9
+fn ntt(f: list) -> list {
+    var a = f
+    var i = 1
+    var len = 128
+    while len >= 2 {
+        var start = 0
+        while start < 256 {
+            let z = ZETA[i]
+            i = i + 1
+            for j in start..start + len - 1 {
+                let t = mod_q(z * a[j + len])
+                a[j + len] = mod_q(a[j] + Q - t)
+                a[j] = mod_q(a[j] + t)
+            }
+            start = start + 2 * len
+        }
+        len = shift_right(len, 1)
+    }
+    return a
+}
+
+// Algorithm 10
+fn ntt_inv(f: list) -> list {
+    var a = f
+    var i = 127
+    var len = 2
+    while len <= 128 {
+        var start = 0
+        while start < 256 {
+            let z = ZETA[i]
+            i = i - 1
+            for j in start..start + len - 1 {
+                let t = a[j]
+                a[j] = mod_q(t + a[j + len])
+                a[j + len] = mod_q(z * (a[j + len] + Q - t))
+            }
+            start = start + 2 * len
+        }
+        len = shift_left(len, 1)
+    }
+    var out = []
+    for x in a { push(out, mod_q(x * 3303)) }
+    return out
+}
+
+// Algorithms 11 and 12: the product of two polynomials in NTT form
+fn mul_ntt(f: list, g: list) -> list {
+    var h = []
+    for i in 0..127 {
+        let a0 = f[2 * i]
+        let a1 = f[2 * i + 1]
+        let b0 = g[2 * i]
+        let b1 = g[2 * i + 1]
+        push(h, mod_q(mod_q(a0 * b0) + mod_q(mod_q(a1 * b1) * GAMMA[i])))
+        push(h, mod_q(mod_q(a0 * b1) + mod_q(a1 * b0)))
+    }
+    return h
+}
+
+fn add_poly(f: list, g: list) -> list {
+    var h = []
+    for i in 0..255 { push(h, mod_q(f[i] + g[i])) }
+    return h
+}
+
+fn sub_poly(f: list, g: list) -> list {
+    var h = []
+    for i in 0..255 { push(h, mod_q(f[i] + Q - g[i])) }
+    return h
+}
+
+fn zero_poly() -> list {
+    var h = []
+    for i in 0..255 { push(h, 0) }
+    return h
+}
+
+// ------------------------------------------------------------------ encoding
+
+// Algorithm 5: 256 numbers of d bits each, little-endian bit order, into 32 d bytes
+fn encode(f: list, d: int) -> list {
+    var out = []
+    var acc = 0
+    var bits = 0
+    for x in f {
+        acc = bit_or(acc, shift_left(x, bits))
+        bits = bits + d
+        while bits >= 8 {
+            push(out, bit_and(acc, 255))
+            acc = shift_right(acc, 8)
+            bits = bits - 8
+        }
+    }
+    return out
+}
+
+// Algorithm 6: 32 d bytes from position off into 256 numbers (modulo q when d = 12)
+fn decode(b: list, off: int, d: int) -> list {
+    var f = []
+    var acc = 0
+    var bits = 0
+    var i = off
+    let mask = shift_left(1, d) - 1
+    while len(f) < 256 {
+        while bits < d {
+            acc = bit_or(acc, shift_left(b[i], bits))
+            i = i + 1
+            bits = bits + 8
+        }
+        var x = bit_and(acc, mask)
+        if d == 12 { x = mod_q(x) }
+        push(f, x)
+        acc = shift_right(acc, d)
+        bits = bits - d
+    }
+    return f
+}
+
+// round(2^d x / q) mod 2^d, as floor((2^(d+1) x + q) / 2q), without division
+fn compress(f: list, d: int) -> list {
+    var out = []
+    let mask = shift_left(1, d) - 1
+    for x in f {
+        push(out, bit_and(shift_right(div_q(shift_left(x, d + 1) + Q), 1), mask))
+    }
+    return out
+}
+
+// round(q y / 2^d)
+fn decompress(f: list, d: int) -> list {
+    var out = []
+    for y in f { push(out, shift_right(Q * y + shift_left(1, d - 1), d)) }
+    return out
+}
+
+// ------------------------------------------------------------------ sampling
+
+// Algorithm 7: a polynomial in NTT form from SHAKE128(rho || j || i), by rejection
+// (rho is public, so the loop's length gives nothing away)
+fn sample_ntt(seed: list) -> list {
+    var want = 840
+    while true {
+        let b = sha3.shake128(seed, want)
+        var a = []
+        var i = 0
+        while len(a) < 256 and i + 3 <= len(b) {
+            let d1 = b[i] + 256 * bit_and(b[i + 1], 15)
+            let d2 = shift_right(b[i + 1], 4) + 16 * b[i + 2]
+            if d1 < Q { push(a, d1) }
+            if d2 < Q and len(a) < 256 { push(a, d2) }
+            i = i + 3
+        }
+        if len(a) == 256 { return a }
+        want = want + 168
+    }
+    return []
+}
+
+// Algorithm 8: a small polynomial (coefficients -eta..eta) from 64 eta bytes; bits are
+// added, never compared
+fn sample_cbd(b: list, eta: int) -> list {
+    var f = []
+    for i in 0..255 {
+        var x = 0
+        var y = 0
+        for j in 0..eta - 1 {
+            let p = 2 * i * eta + j
+            x = x + bit_and(shift_right(b[shift_right(p, 3)], bit_and(p, 7)), 1)
+            let r = p + eta
+            y = y + bit_and(shift_right(b[shift_right(r, 3)], bit_and(r, 7)), 1)
+        }
+        push(f, mod_q(x + Q - y))
+    }
+    return f
+}
+
+fn prf(eta: int, s: list, n: int) -> list {
+    var m = s
+    push(m, n)
+    return sha3.shake256(m, 64 * eta)
+}
+
+// A[i][j] = SampleNTT(rho || j || i)
+fn matrix(rho: list) -> list {
+    var a = []
+    for i in 0..K - 1 {
+        var row = []
+        for j in 0..K - 1 {
+            var seed = rho
+            push(seed, j)
+            push(seed, i)
+            push(row, sample_ntt(seed))
+        }
+        push(a, row)
+    }
+    return a
+}
+
+// ------------------------------------------------------------------ K-PKE
+
+// Algorithm 13: [encryption key, decryption key] from a 32-byte seed d
+fn pke_keygen(d: list) -> list {
+    var dk = d
+    push(dk, K)
+    let g = sha3.sha3_512(dk)
+    let rho = by.part(g, 0, 32)
+    let sigma = by.part(g, 32, 32)
+    let a = matrix(rho)
+    var n = 0
+    var s = []
+    for i in 0..K - 1 {
+        push(s, ntt(sample_cbd(prf(ETA1, sigma, n), ETA1)))
+        n = n + 1
+    }
+    var e = []
+    for i in 0..K - 1 {
+        push(e, ntt(sample_cbd(prf(ETA1, sigma, n), ETA1)))
+        n = n + 1
+    }
+    var ek = []
+    var dkp = []
+    for i in 0..K - 1 {
+        var t = e[i]
+        for j in 0..K - 1 { t = add_poly(t, mul_ntt(a[i][j], s[j])) }
+        ek = by.concat(ek, encode(t, 12))
+        dkp = by.concat(dkp, encode(s[i], 12))
+    }
+    return [by.concat(ek, rho), dkp]
+}
+
+// Algorithm 14: encrypts the 32-byte message m with randomness r
+fn pke_encrypt(ek: list, m: list, r: list) -> list {
+    var t = []
+    for i in 0..K - 1 { push(t, decode(ek, 384 * i, 12)) }
+    let rho = by.part(ek, 384 * K, 32)
+    let a = matrix(rho)
+    var n = 0
+    var y = []
+    for i in 0..K - 1 {
+        push(y, ntt(sample_cbd(prf(ETA1, r, n), ETA1)))
+        n = n + 1
+    }
+    var e1 = []
+    for i in 0..K - 1 {
+        push(e1, sample_cbd(prf(ETA2, r, n), ETA2))
+        n = n + 1
+    }
+    let e2 = sample_cbd(prf(ETA2, r, n), ETA2)
+    var c = []
+    for i in 0..K - 1 {
+        var u = zero_poly()
+        for j in 0..K - 1 { u = add_poly(u, mul_ntt(a[j][i], y[j])) }
+        c = by.concat(c, encode(compress(add_poly(ntt_inv(u), e1[i]), DU), DU))
+    }
+    var v = zero_poly()
+    for j in 0..K - 1 { v = add_poly(v, mul_ntt(t[j], y[j])) }
+    let mu = decompress(decode(m, 0, 1), 1)
+    v = add_poly(add_poly(ntt_inv(v), e2), mu)
+    return by.concat(c, encode(compress(v, DV), DV))
+}
+
+// Algorithm 15
+fn pke_decrypt(dkp: list, c: list) -> list {
+    var w = decompress(decode(c, 32 * DU * K, DV), DV)
+    var acc = zero_poly()
+    for i in 0..K - 1 {
+        let u = decompress(decode(c, 32 * DU * i, DU), DU)
+        acc = add_poly(acc, mul_ntt(decode(dkp, 384 * i, 12), ntt(u)))
+    }
+    w = sub_poly(w, ntt_inv(acc))
+    return encode(compress(w, 1), 1)
+}
+
+// ------------------------------------------------------------------ ML-KEM
+
+// Algorithm 16: [encapsulation key, decapsulation key] from the 32-byte seeds d and z.
+// (A new key pair takes 64 fresh random bytes as d and z.)
+fn keygen(d: list, z: list) -> list {
+    let p = pke_keygen(d)
+    let ek = p[0]
+    var dk = by.concat(p[1], ek)
+    dk = by.concat(dk, sha3.sha3_256(ek))
+    return [ek, by.concat(dk, z)]
+}
+
+// Is ek a well-formed encapsulation key (FIPS 203 7.2: its length, and every number
+// below q)? Public data, so a plain check.
+fn valid_ek(ek: list) -> bool {
+    if len(ek) != 384 * K + 32 { return false }
+    for i in 0..K - 1 {
+        if encode(decode(ek, 384 * i, 12), 12) != by.part(ek, 384 * i, 384) { return false }
+    }
+    return true
+}
+
+// Algorithm 17: [shared secret (32 bytes), ciphertext] for ek, from 32 random bytes m.
+fn encaps(ek: list, m: list) -> list {
+    let g = sha3.sha3_512(by.concat(m, sha3.sha3_256(ek)))
+    let key = by.part(g, 0, 32)
+    let c = pke_encrypt(ek, m, by.part(g, 32, 32))
+    return [key, c]
+}
+
+// Algorithm 18: the shared secret from a ciphertext. A changed ciphertext gives a
+// pseudorandom key (from z) instead, chosen in constant time, so a forger learns nothing.
+fn decaps(dk: list, c: list) {
+    if len(c) != 32 * (DU * K + DV) or len(dk) != 768 * K + 96 { return none }
+    let dkp = by.part(dk, 0, 384 * K)
+    let ek = by.part(dk, 384 * K, 384 * K + 32)
+    let h = by.part(dk, 768 * K + 32, 32)
+    let z = by.part(dk, 768 * K + 64, 32)
+    let m = pke_decrypt(dkp, c)
+    let g = sha3.sha3_512(by.concat(m, h))
+    let good = by.part(g, 0, 32)
+    let bad = sha3.shake256(by.concat(z, c), 32)
+    let c2 = pke_encrypt(ek, m, by.part(g, 32, 32))
+    // all ones when the ciphertexts match, zero otherwise
+    var diff = 0
+    for i in 0..len(c) - 1 { diff = bit_or(diff, bit_xor(c[i], c2[i])) }
+    let same = shift_right(diff - 1, 63) * 255
+    var out = []
+    for i in 0..31 {
+        push(out, bit_or(bit_and(good[i], same), bit_and(bad[i], 255 - same)))
+    }
+    return out
+}
+
+// Does dk hold the hash of its own encapsulation key (FIPS 203 7.3)?
+fn valid_dk(dk: list) -> bool {
+    if len(dk) != 768 * K + 96 { return false }
+    return by.same(sha3.sha3_256(by.part(dk, 384 * K, 384 * K + 32)), by.part(dk, 768 * K + 32, 32))
+}

@@ -1,0 +1,224 @@
+// aios/lotus/chacha.nn - ChaCha20, Poly1305 and the ChaCha20-Poly1305 AEAD (RFC 8439).
+//
+// The Lotus cipher for chips without AES instructions (spec: "ChaCha20-Poly1305 on chips
+// without AES instructions"). Written from RFC 8439's text; chacha_test.nn checks the
+// RFC's test vectors. Everything here is constant time: ChaCha20 is only additions,
+// rotations and xors of 32-bit words; Poly1305 works on 26-bit limbs with no branch on
+// secret values, and its last reduction chooses with masks; a tag is checked by
+// looking at every byte (bytes.same).
+import bytes as by
+
+let M26 = 67108863
+let M32 = 4294967295
+// "expand 32-byte k"
+let SIGMA = [1634760805, 857760878, 2036477234, 1797285236]
+
+// ------------------------------------------------------------------ ChaCha20
+
+fn quarter(s: list, a: int, b: int, c: int, d: int) -> list {
+    var x = s
+    x[a] = by.add32(x[a], x[b])
+    x[d] = by.rotl32(bit_xor(x[d], x[a]), 16)
+    x[c] = by.add32(x[c], x[d])
+    x[b] = by.rotl32(bit_xor(x[b], x[c]), 12)
+    x[a] = by.add32(x[a], x[b])
+    x[d] = by.rotl32(bit_xor(x[d], x[a]), 8)
+    x[c] = by.add32(x[c], x[d])
+    x[b] = by.rotl32(bit_xor(x[b], x[c]), 7)
+    return x
+}
+
+// The 16 words a block starts from: constants, key (32 bytes), counter, nonce (12 bytes).
+fn start(key: list, counter: int, nonce: list) -> list {
+    var s = SIGMA
+    for i in 0..7 { push(s, by.get_le32(key, 4 * i)) }
+    push(s, counter)
+    for i in 0..2 { push(s, by.get_le32(nonce, 4 * i)) }
+    return s
+}
+
+// One 64-byte block of key stream (RFC 8439 2.3).
+fn block(key: list, counter: int, nonce: list) -> list {
+    let s0 = start(key, counter, nonce)
+    var s = s0
+    for i in 1..10 {
+        s = quarter(s, 0, 4, 8, 12)
+        s = quarter(s, 1, 5, 9, 13)
+        s = quarter(s, 2, 6, 10, 14)
+        s = quarter(s, 3, 7, 11, 15)
+        s = quarter(s, 0, 5, 10, 15)
+        s = quarter(s, 1, 6, 11, 12)
+        s = quarter(s, 2, 7, 8, 13)
+        s = quarter(s, 3, 4, 9, 14)
+    }
+    var out = []
+    for i in 0..15 {
+        for x in by.le32(by.add32(s[i], s0[i])) { push(out, x) }
+    }
+    return out
+}
+
+// ChaCha20 encryption (and decryption: the same) of some bytes (RFC 8439 2.4).
+fn chacha20(key: list, counter: int, nonce: list, m: list) -> list {
+    var out = []
+    var ks = []
+    for i in 0..len(m) - 1 {
+        if i % 64 == 0 {
+            ks = block(key, bit_and(counter + shift_right(i, 6), M32), nonce)
+        }
+        push(out, bit_xor(m[i], ks[i % 64]))
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ Poly1305
+
+// The 16-byte tag of a message under a one-time 32-byte key (RFC 8439 2.5): the message
+// as numbers below 2^130 - 5, evaluated as a polynomial at r, plus s.
+fn poly1305(key: list, m: list) -> list {
+    let r0 = bit_and(by.get_le32(key, 0), 67108863)
+    let r1 = bit_and(shift_right(by.get_le32(key, 3), 2), 67108611)
+    let r2 = bit_and(shift_right(by.get_le32(key, 6), 4), 67092735)
+    let r3 = bit_and(shift_right(by.get_le32(key, 9), 6), 66076671)
+    let r4 = bit_and(shift_right(by.get_le32(key, 12), 8), 1048575)
+    let s1 = r1 * 5
+    let s2 = r2 * 5
+    let s3 = r3 * 5
+    let s4 = r4 * 5
+    var h0 = 0
+    var h1 = 0
+    var h2 = 0
+    var h3 = 0
+    var h4 = 0
+    var off = 0
+    while off < len(m) {
+        // the next 16 bytes with a 1 after them (a shorter last piece is padded with
+        // zeros after its 1; a whole block's 1 is bit 128, at the top of limb 4)
+        var b = []
+        var n = len(m) - off
+        if n > 16 { n = 16 }
+        for i in 0..n - 1 { push(b, m[off + i]) }
+        var hibit = 16777216
+        if n < 16 {
+            push(b, 1)
+            hibit = 0
+        }
+        while len(b) < 16 { push(b, 0) }
+        h0 = h0 + bit_and(by.get_le32(b, 0), M26)
+        h1 = h1 + bit_and(shift_right(by.get_le32(b, 3), 2), M26)
+        h2 = h2 + bit_and(shift_right(by.get_le32(b, 6), 4), M26)
+        h3 = h3 + bit_and(shift_right(by.get_le32(b, 9), 6), M26)
+        h4 = h4 + bit_or(shift_right(by.get_le32(b, 12), 8), hibit)
+        // h = h * r mod 2^130 - 5 (2^130 = 5 there, hence the s = r * 5)
+        let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+        var d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+        var d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+        var d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+        var d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+        var c = shift_right(d0, 26)
+        h0 = bit_and(d0, M26)
+        d1 = d1 + c
+        c = shift_right(d1, 26)
+        h1 = bit_and(d1, M26)
+        d2 = d2 + c
+        c = shift_right(d2, 26)
+        h2 = bit_and(d2, M26)
+        d3 = d3 + c
+        c = shift_right(d3, 26)
+        h3 = bit_and(d3, M26)
+        d4 = d4 + c
+        c = shift_right(d4, 26)
+        h4 = bit_and(d4, M26)
+        h0 = h0 + c * 5
+        c = shift_right(h0, 26)
+        h0 = bit_and(h0, M26)
+        h1 = h1 + c
+        off = off + 16
+    }
+    // carry fully, then h - p when h >= p, chosen with a mask (no branch)
+    var c = shift_right(h1, 26)
+    h1 = bit_and(h1, M26)
+    h2 = h2 + c
+    c = shift_right(h2, 26)
+    h2 = bit_and(h2, M26)
+    h3 = h3 + c
+    c = shift_right(h3, 26)
+    h3 = bit_and(h3, M26)
+    h4 = h4 + c
+    c = shift_right(h4, 26)
+    h4 = bit_and(h4, M26)
+    h0 = h0 + c * 5
+    c = shift_right(h0, 26)
+    h0 = bit_and(h0, M26)
+    h1 = h1 + c
+    var g0 = h0 + 5
+    c = shift_right(g0, 26)
+    g0 = bit_and(g0, M26)
+    var g1 = h1 + c
+    c = shift_right(g1, 26)
+    g1 = bit_and(g1, M26)
+    var g2 = h2 + c
+    c = shift_right(g2, 26)
+    g2 = bit_and(g2, M26)
+    var g3 = h3 + c
+    c = shift_right(g3, 26)
+    g3 = bit_and(g3, M26)
+    let g4 = h4 + c - 67108864
+    // all ones when g4 >= 0 (h >= p: take g), zero otherwise (keep h)
+    let take = shift_right(g4, 63) - 1
+    let keep = bit_not(take)
+    h0 = bit_or(bit_and(h0, keep), bit_and(g0, take))
+    h1 = bit_or(bit_and(h1, keep), bit_and(g1, take))
+    h2 = bit_or(bit_and(h2, keep), bit_and(g2, take))
+    h3 = bit_or(bit_and(h3, keep), bit_and(g3, take))
+    h4 = bit_or(bit_and(h4, keep), bit_and(bit_and(g4, M26), take))
+    // h as four 32-bit words, plus s (the key's second half), modulo 2^128
+    let w0 = bit_and(bit_or(h0, shift_left(h1, 26)), M32)
+    let w1 = bit_and(bit_or(shift_right(h1, 6), shift_left(h2, 20)), M32)
+    let w2 = bit_and(bit_or(shift_right(h2, 12), shift_left(h3, 14)), M32)
+    let w3 = bit_and(bit_or(shift_right(h3, 18), shift_left(h4, 8)), M32)
+    var f = w0 + by.get_le32(key, 16)
+    var out = by.le32(bit_and(f, M32))
+    f = w1 + by.get_le32(key, 20) + shift_right(f, 32)
+    out = by.concat(out, by.le32(bit_and(f, M32)))
+    f = w2 + by.get_le32(key, 24) + shift_right(f, 32)
+    out = by.concat(out, by.le32(bit_and(f, M32)))
+    f = w3 + by.get_le32(key, 28) + shift_right(f, 32)
+    out = by.concat(out, by.le32(bit_and(f, M32)))
+    return out
+}
+
+// ------------------------------------------------------------------ the AEAD (RFC 8439 2.8)
+
+fn pad16(b: list) -> list {
+    var out = b
+    while len(out) % 16 != 0 { push(out, 0) }
+    return out
+}
+
+fn tag_of(otk: list, aad: list, ct: list) -> list {
+    var mac = by.concat(pad16(aad), pad16(ct))
+    mac = by.concat(mac, by.le64(len(aad)))
+    mac = by.concat(mac, by.le64(len(ct)))
+    return poly1305(otk, mac)
+}
+
+// Encrypts and authenticates: the ciphertext followed by its 16-byte tag. The key is 32
+// bytes; the nonce 12 bytes and never used twice with one key; aad is authenticated but
+// not encrypted.
+fn seal(key: list, nonce: list, aad: list, plain: list) -> list {
+    let otk = by.part(block(key, 0, nonce), 0, 32)
+    let ct = chacha20(key, 1, nonce, plain)
+    return by.concat(ct, tag_of(otk, aad, ct))
+}
+
+// Checks and decrypts what seal() gave: the plaintext, or none when the tag is wrong
+// (then nothing about the plaintext is given out).
+fn open(key: list, nonce: list, aad: list, sealed: list) {
+    if len(sealed) < 16 { return none }
+    let ct = by.part(sealed, 0, len(sealed) - 16)
+    let tag = by.part(sealed, len(sealed) - 16, 16)
+    let otk = by.part(block(key, 0, nonce), 0, 32)
+    if not by.same(tag_of(otk, aad, ct), tag) { return none }
+    return chacha20(key, 1, nonce, ct)
+}

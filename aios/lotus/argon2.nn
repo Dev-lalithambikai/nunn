@@ -1,0 +1,202 @@
+// aios/lotus/argon2.nn - Argon2id (RFC 9106), the Lotus password hash: owner PINs and
+// passwords are stretched with it before they open any key.
+//
+// Written from RFC 9106's text (version 0x13); argon2_test.nn checks its Argon2id test
+// vector (section 5.3). Memory is a list of 1 KiB blocks of 128 64-bit words. The block
+// function G uses BlaMka's multiplications of the low 32 bits (wrap_mul) and BLAKE2b's
+// rotations; no branch depends on the password. Argon2id is by design half data-
+// independent (the first half of the first pass picks blocks from a counter, as
+// Argon2i, which resists cache-timing attacks) and half data-dependent (as Argon2d,
+// which resists GPU cracking); RFC 9106 recommends this mix.
+import bytes as by
+import blake2
+
+let M32 = 4294967295
+
+fn lo32(x: int) -> int {
+    return bit_and(x, M32)
+}
+
+// GB: BLAKE2b's G with each sum also adding twice the product of the low 32 bits
+fn gb(v: list, a: int, b: int, c: int, d: int) -> list {
+    var w = v
+    w[a] = wrap_add(wrap_add(w[a], w[b]), shift_left(wrap_mul(lo32(w[a]), lo32(w[b])), 1))
+    w[d] = by.rotr64(bit_xor(w[d], w[a]), 32)
+    w[c] = wrap_add(wrap_add(w[c], w[d]), shift_left(wrap_mul(lo32(w[c]), lo32(w[d])), 1))
+    w[b] = by.rotr64(bit_xor(w[b], w[c]), 24)
+    w[a] = wrap_add(wrap_add(w[a], w[b]), shift_left(wrap_mul(lo32(w[a]), lo32(w[b])), 1))
+    w[d] = by.rotr64(bit_xor(w[d], w[a]), 16)
+    w[c] = wrap_add(wrap_add(w[c], w[d]), shift_left(wrap_mul(lo32(w[c]), lo32(w[d])), 1))
+    w[b] = by.rotr64(bit_xor(w[b], w[c]), 63)
+    return w
+}
+
+// the permutation P on 16 words
+fn perm(v: list) -> list {
+    var w = v
+    w = gb(w, 0, 4, 8, 12)
+    w = gb(w, 1, 5, 9, 13)
+    w = gb(w, 2, 6, 10, 14)
+    w = gb(w, 3, 7, 11, 15)
+    w = gb(w, 0, 5, 10, 15)
+    w = gb(w, 1, 6, 11, 12)
+    w = gb(w, 2, 7, 8, 13)
+    w = gb(w, 3, 4, 9, 14)
+    return w
+}
+
+// the compression function G(X, Y): P on the 8 rows, then on the 8 columns, of X xor Y
+fn g(x: list, y: list) -> list {
+    var r = []
+    for i in 0..127 { push(r, bit_xor(x[i], y[i])) }
+    var q = r
+    for row in 0..7 {
+        var v = []
+        for k in 0..15 { push(v, q[16 * row + k]) }
+        v = perm(v)
+        for k in 0..15 { q[16 * row + k] = v[k] }
+    }
+    for col in 0..7 {
+        var v = []
+        for row in 0..7 {
+            push(v, q[16 * row + 2 * col])
+            push(v, q[16 * row + 2 * col + 1])
+        }
+        v = perm(v)
+        for row in 0..7 {
+            q[16 * row + 2 * col] = v[2 * row]
+            q[16 * row + 2 * col + 1] = v[2 * row + 1]
+        }
+    }
+    var out = []
+    for i in 0..127 { push(out, bit_xor(q[i], r[i])) }
+    return out
+}
+
+// H': a hash of any length (RFC 9106 3.3)
+fn hash_long(x: list, t: int) -> list {
+    let input = by.concat(by.le32(t), x)
+    if t <= 64 { return blake2.blake2b(input, t) }
+    let r = shift_right(t + 31, 5) - 2
+    var v = blake2.blake2b(input, 64)
+    var out = by.part(v, 0, 32)
+    for i in 2..r {
+        v = blake2.blake2b(v, 64)
+        out = by.concat(out, by.part(v, 0, 32))
+    }
+    return by.concat(out, blake2.blake2b(v, t - 32 * r))
+}
+
+fn block_of(b: list) -> list {
+    var w = []
+    for i in 0..127 { push(w, by.get_le64(b, 8 * i)) }
+    return w
+}
+
+fn with_length(b: list) -> list {
+    return by.concat(by.le32(len(b)), b)
+}
+
+// Argon2id: a tag of tag_len bytes from a password and salt, with t passes over
+// m KiB of memory in p lanes; secret and ad are optional (RFC 9106 3.1).
+fn argon2id(password: list, salt: list, secret: list, ad: list, t: int, m: int, p: int, tag_len: int) -> list {
+    var h0in = by.concat(by.concat(by.le32(p), by.le32(tag_len)), by.concat(by.le32(m), by.le32(t)))
+    h0in = by.concat(h0in, by.concat(by.le32(19), by.le32(2)))
+    h0in = by.concat(h0in, with_length(password))
+    h0in = by.concat(h0in, with_length(salt))
+    h0in = by.concat(h0in, with_length(secret))
+    h0in = by.concat(h0in, with_length(ad))
+    let h0 = blake2.blake2b(h0in, 64)
+    let blocks = m - m % (4 * p)
+    let q = blocks / p
+    let seg = q / 4
+    var mem = []
+    for i in 0..blocks - 1 { push(mem, []) }
+    for l in 0..p - 1 {
+        mem[l * q] = block_of(hash_long(by.concat(h0, by.concat(by.le32(0), by.le32(l))), 1024))
+        mem[l * q + 1] = block_of(hash_long(by.concat(h0, by.concat(by.le32(1), by.le32(l))), 1024))
+    }
+    var zero = []
+    for i in 0..127 { push(zero, 0) }
+    for pass in 0..t - 1 {
+        for slice in 0..3 {
+            for l in 0..p - 1 {
+                let independent = pass == 0 and slice < 2
+                var addresses = []
+                var input = zero
+                if independent {
+                    input[0] = pass
+                    input[1] = l
+                    input[2] = slice
+                    input[3] = blocks
+                    input[4] = t
+                    input[5] = 2
+                }
+                var start = 0
+                if pass == 0 and slice == 0 {
+                    start = 2
+                    if independent {
+                        input[6] = input[6] + 1
+                        addresses = g(zero, g(zero, input))
+                    }
+                }
+                for i in start..seg - 1 {
+                    let col = slice * seg + i
+                    var prev = col - 1
+                    if col == 0 { prev = q - 1 }
+                    var rand = 0
+                    if independent {
+                        if i % 128 == 0 {
+                            input[6] = input[6] + 1
+                            addresses = g(zero, g(zero, input))
+                        }
+                        rand = addresses[i % 128]
+                    } else {
+                        rand = mem[l * q + prev][0]
+                    }
+                    let j1 = lo32(rand)
+                    var lane = shift_right(rand, 32) % p
+                    if pass == 0 and slice == 0 { lane = l }
+                    // the blocks this one may refer to (RFC 9106 3.4.1.2)
+                    var area = 0
+                    if pass == 0 {
+                        if slice == 0 or lane == l {
+                            area = slice * seg + i - 1
+                        } else if i == 0 {
+                            area = slice * seg - 1
+                        } else {
+                            area = slice * seg
+                        }
+                    } else {
+                        if lane == l {
+                            area = q - seg + i - 1
+                        } else if i == 0 {
+                            area = q - seg - 1
+                        } else {
+                            area = q - seg
+                        }
+                    }
+                    let x = shift_right(wrap_mul(j1, j1), 32)
+                    let rel = area - 1 - shift_right(wrap_mul(area, x), 32)
+                    var first = 0
+                    if pass > 0 and slice < 3 { first = (slice + 1) * seg }
+                    let ref = (first + rel) % q
+                    var nb = g(mem[l * q + prev], mem[lane * q + ref])
+                    if pass > 0 {
+                        let old = mem[l * q + col]
+                        for k in 0..127 { nb[k] = bit_xor(nb[k], old[k]) }
+                    }
+                    mem[l * q + col] = nb
+                }
+            }
+        }
+    }
+    var c = mem[q - 1]
+    for l in 1..p - 1 {
+        let last = mem[l * q + q - 1]
+        for k in 0..127 { c[k] = bit_xor(c[k], last[k]) }
+    }
+    var cb = []
+    for w in c { cb = by.concat(cb, by.le64(w)) }
+    return hash_long(cb, tag_len)
+}

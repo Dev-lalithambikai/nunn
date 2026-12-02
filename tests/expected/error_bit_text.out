@@ -1,0 +1,3 @@
+6
+Error on line 2: bit_xor(): this needs a whole number, not a text
+    2 | print(bit_xor(5, "3"))

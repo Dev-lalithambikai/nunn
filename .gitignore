@@ -9,3 +9,4 @@ tmp*.nn
 tests/cases/out/
 aios/ai/out/
 aios/image/out/
+tests/attack/findings/

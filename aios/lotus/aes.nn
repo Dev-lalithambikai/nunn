@@ -1,0 +1,291 @@
+// aios/lotus/aes.nn - AES-256 (FIPS 197) and AES-256-GCM (NIST SP 800-38D).
+//
+// The Lotus cipher for data at rest and in transit (CNSA 2.0). Written from the
+// standards' text; aes_test.nn checks FIPS 197's AES-256 example and the GCM test
+// vectors (the GCM specification's AES-256 test cases).
+//
+// Constant time, with no tables: a table S-box (sbox[x]) reads memory at a place that
+// depends on the secret byte, which cache timing can reveal. Here the S-box is worked
+// out: the inverse in GF(2^8) (x^254, by multiplications on bit planes: bit i of every
+// byte of the state is one word, so one AND or XOR works on all bytes at once), then
+// FIPS 197's affine map. MixColumns doubles bytes with a mask instead of a branch, and
+// GHASH multiplies in GF(2^128) bit by bit with masks. Up to 64 bytes (four blocks)
+// go through the S-box together, so counter mode works on four blocks at a time.
+import bytes as by
+
+// ------------------------------------------------------------------ the S-box on bit planes
+
+// Bit i of byte j of b becomes bit j of plane i (n = len(b) <= 64).
+fn to_planes(b: list) -> list {
+    var planes = []
+    for i in 0..7 {
+        var p = 0
+        for j in 0..len(b) - 1 {
+            p = bit_or(p, shift_left(bit_and(shift_right(b[j], i), 1), j))
+        }
+        push(planes, p)
+    }
+    return planes
+}
+
+fn from_planes(planes: list, n: int) -> list {
+    var out = []
+    for j in 0..n - 1 {
+        var x = 0
+        for i in 0..7 {
+            x = bit_or(x, shift_left(bit_and(shift_right(planes[i], j), 1), i))
+        }
+        push(out, x)
+    }
+    return out
+}
+
+// x^8 = x^4 + x^3 + x + 1 (the AES polynomial, 0x11b): fold c[8..14] down.
+fn reduce(c: list) -> list {
+    var r = c
+    var k = 14
+    while k >= 8 {
+        let t = r[k]
+        r[k - 8] = bit_xor(r[k - 8], t)
+        r[k - 7] = bit_xor(r[k - 7], t)
+        r[k - 5] = bit_xor(r[k - 5], t)
+        r[k - 4] = bit_xor(r[k - 4], t)
+        k = k - 1
+    }
+    return [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]]
+}
+
+// a * b in GF(2^8), for every byte at once.
+fn gf_mul(a: list, b: list) -> list {
+    var c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..7 {
+        for j in 0..7 {
+            c[i + j] = bit_xor(c[i + j], bit_and(a[i], b[j]))
+        }
+    }
+    return reduce(c)
+}
+
+// a^2 in GF(2^8): squaring only spreads the bits out (it is linear over GF(2)).
+fn gf_sq(a: list) -> list {
+    return reduce([a[0], 0, a[1], 0, a[2], 0, a[3], 0, a[4], 0, a[5], 0, a[6], 0, a[7]])
+}
+
+// The AES S-box of each byte of b (at most 64 bytes).
+fn sub_bytes(b: list) -> list {
+    let n = len(b)
+    var lanes = -1
+    if n < 64 { lanes = shift_left(1, n) - 1 }
+    let x = to_planes(b)
+    // x^254 = x^-1 (and 0 for 0): x^2, x^3, x^12, x^15, x^240, x^252, x^254
+    let x2 = gf_sq(x)
+    let x3 = gf_mul(x2, x)
+    let x12 = gf_sq(gf_sq(x3))
+    let x15 = gf_mul(x12, x3)
+    let x240 = gf_sq(gf_sq(gf_sq(gf_sq(x15))))
+    let x252 = gf_mul(x240, x12)
+    let inv = gf_mul(x252, x2)
+    // the affine map: s_i = b_i + b_(i+4) + b_(i+5) + b_(i+6) + b_(i+7) + bit i of 0x63
+    var s = []
+    for i in 0..7 {
+        var v = bit_xor(bit_xor(inv[i], inv[(i + 4) % 8]), bit_xor(inv[(i + 5) % 8], inv[(i + 6) % 8]))
+        v = bit_xor(v, inv[(i + 7) % 8])
+        if i == 0 or i == 1 or i == 5 or i == 6 { v = bit_xor(v, lanes) }
+        push(s, bit_and(v, lanes))
+    }
+    return from_planes(s, n)
+}
+
+// ------------------------------------------------------------------ AES-256
+
+// The 15 round keys (240 bytes) of a 32-byte key (FIPS 197 5.2).
+fn expand(key: list) -> list {
+    var w = key
+    var rcon = 1
+    var i = 8
+    while i < 60 {
+        var t = [w[4 * i - 4], w[4 * i - 3], w[4 * i - 2], w[4 * i - 1]]
+        if i % 8 == 0 {
+            t = sub_bytes([t[1], t[2], t[3], t[0]])
+            t[0] = bit_xor(t[0], rcon)
+            rcon = xtime(rcon)
+        } else if i % 8 == 4 {
+            t = sub_bytes(t)
+        }
+        for k in 0..3 { push(w, bit_xor(w[4 * i - 32 + k], t[k])) }
+        i = i + 1
+    }
+    return w
+}
+
+// 2 * b in GF(2^8), without a branch on b.
+fn xtime(b: int) -> int {
+    return bit_and(bit_xor(shift_left(b, 1), bit_and(27, 0 - shift_right(b, 7))), 255)
+}
+
+fn add_round_key(s: list, w: list, round: int) -> list {
+    var out = []
+    for i in 0..len(s) - 1 {
+        push(out, bit_xor(s[i], w[16 * round + i % 16]))
+    }
+    return out
+}
+
+// Row r of each block moves r places left (the state is column by column: byte r + 4c).
+fn shift_rows(s: list) -> list {
+    var out = []
+    for b in 0..len(s) / 16 - 1 {
+        for c in 0..3 {
+            for r in 0..3 {
+                push(out, s[16 * b + r + 4 * ((c + r) % 4)])
+            }
+        }
+    }
+    return out
+}
+
+fn mix_columns(s: list) -> list {
+    var out = []
+    var c = 0
+    while c < len(s) {
+        let a0 = s[c]
+        let a1 = s[c + 1]
+        let a2 = s[c + 2]
+        let a3 = s[c + 3]
+        let all = bit_xor(bit_xor(a0, a1), bit_xor(a2, a3))
+        push(out, bit_xor(bit_xor(a0, all), xtime(bit_xor(a0, a1))))
+        push(out, bit_xor(bit_xor(a1, all), xtime(bit_xor(a1, a2))))
+        push(out, bit_xor(bit_xor(a2, all), xtime(bit_xor(a2, a3))))
+        push(out, bit_xor(bit_xor(a3, all), xtime(bit_xor(a3, a0))))
+        c = c + 4
+    }
+    return out
+}
+
+// Encrypts up to four 16-byte blocks at once with the round keys w.
+fn encrypt_blocks(w: list, blocks: list) -> list {
+    var s = add_round_key(blocks, w, 0)
+    for round in 1..14 {
+        s = shift_rows(sub_bytes(s))
+        if round < 14 { s = mix_columns(s) }
+        s = add_round_key(s, w, round)
+    }
+    return s
+}
+
+// One block with a 32-byte key (FIPS 197).
+fn encrypt_block(key: list, block: list) -> list {
+    return encrypt_blocks(expand(key), block)
+}
+
+// ------------------------------------------------------------------ GCM (SP 800-38D)
+
+// x * y in GF(2^128) with GCM's bit order (SP 800-38D 6.3): each 16-byte value is two
+// 64-bit words, the first bit of the first byte at the top. Bit by bit with masks.
+fn gf128_mul(x: list, y: list) -> list {
+    let xh = by.get_be64(x, 0)
+    let xl = by.get_be64(x, 8)
+    var vh = by.get_be64(y, 0)
+    var vl = by.get_be64(y, 8)
+    var zh = 0
+    var zl = 0
+    // R = 11100001 || 0^120
+    let r = -2233785415175766016
+    for i in 0..127 {
+        var bit = 0
+        if i < 64 {
+            bit = bit_and(shift_right(xh, 63 - i), 1)
+        } else {
+            bit = bit_and(shift_right(xl, 127 - i), 1)
+        }
+        let m = 0 - bit
+        zh = bit_xor(zh, bit_and(vh, m))
+        zl = bit_xor(zl, bit_and(vl, m))
+        let lsb = bit_and(vl, 1)
+        vl = bit_or(shift_right(vl, 1), shift_left(vh, 63))
+        vh = bit_xor(shift_right(vh, 1), bit_and(r, 0 - lsb))
+    }
+    return by.concat(by.be64(zh), by.be64(zl))
+}
+
+fn ghash(h: list, data: list) -> list {
+    var y = by.zeros_bytes(16)
+    var off = 0
+    while off < len(data) {
+        y = gf128_mul(by.xor_bytes(y, by.part(data, off, 16)), h)
+        off = off + 16
+    }
+    return y
+}
+
+fn pad16(b: list) -> list {
+    var out = b
+    while len(out) % 16 != 0 { push(out, 0) }
+    return out
+}
+
+// The counter block plus k, in its last 32 bits (inc32 applied k times).
+fn counter_plus(j: list, k: int) -> list {
+    var out = by.part(j, 0, 12)
+    return by.concat(out, by.be32(bit_and(by.get_be32(j, 12) + k, 4294967295)))
+}
+
+// GCTR: the bytes xored with E(K, counter), E(K, counter + 1), ..., four blocks at a time.
+fn gctr(w: list, j: list, m: list) -> list {
+    var out = []
+    var off = 0
+    var k = 0
+    while off < len(m) {
+        var ctrs = []
+        var n = 0
+        while n < 4 and off + 16 * n < len(m) {
+            ctrs = by.concat(ctrs, counter_plus(j, k + n))
+            n = n + 1
+        }
+        let ks = encrypt_blocks(w, ctrs)
+        var i = 0
+        while i < 16 * n and off + i < len(m) {
+            push(out, bit_xor(m[off + i], ks[i]))
+            i = i + 1
+        }
+        off = off + 16 * n
+        k = k + n
+    }
+    return out
+}
+
+// J0, the first counter block: the IV and 1 for a 12-byte IV, else GHASH of the IV.
+fn first_counter(h: list, iv: list) -> list {
+    if len(iv) == 12 { return by.concat(iv, [0, 0, 0, 1]) }
+    var data = pad16(iv)
+    data = by.concat(data, by.zeros_bytes(8))
+    return ghash(h, by.concat(data, by.be64(len(iv) * 8)))
+}
+
+fn gcm_tag(w: list, h: list, j0: list, aad: list, ct: list) -> list {
+    var data = by.concat(pad16(aad), pad16(ct))
+    data = by.concat(data, by.be64(len(aad) * 8))
+    data = by.concat(data, by.be64(len(ct) * 8))
+    return by.xor_bytes(encrypt_blocks(w, j0), ghash(h, data))
+}
+
+// AES-256-GCM: the ciphertext followed by its 16-byte tag. The key is 32 bytes; the IV
+// (12 bytes is the usual size) must never repeat under one key; aad is authenticated only.
+fn seal(key: list, iv: list, aad: list, plain: list) -> list {
+    let w = expand(key)
+    let h = encrypt_blocks(w, by.zeros_bytes(16))
+    let j0 = first_counter(h, iv)
+    let ct = gctr(w, counter_plus(j0, 1), plain)
+    return by.concat(ct, gcm_tag(w, h, j0, aad, ct))
+}
+
+// Checks and decrypts: the plaintext, or none when the tag is wrong.
+fn open(key: list, iv: list, aad: list, sealed: list) {
+    if len(sealed) < 16 { return none }
+    let w = expand(key)
+    let h = encrypt_blocks(w, by.zeros_bytes(16))
+    let j0 = first_counter(h, iv)
+    let ct = by.part(sealed, 0, len(sealed) - 16)
+    if not by.same(gcm_tag(w, h, j0, aad, ct), by.part(sealed, len(sealed) - 16, 16)) { return none }
+    return gctr(w, counter_plus(j0, 1), ct)
+}

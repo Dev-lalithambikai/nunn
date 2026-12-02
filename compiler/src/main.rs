@@ -41,7 +41,18 @@ mod units;
 
 use std::process::ExitCode;
 
+/// Runs the compiler on a thread with a large stack: code may be nested
+/// parser::MAX_NEST levels deep, and the checker and lowering walk it recursively.
 fn main() -> ExitCode {
+    std::thread::Builder::new()
+        .stack_size(1 << 28)
+        .spawn(real_main)
+        .expect("could not start the compiler's thread")
+        .join()
+        .unwrap_or(ExitCode::from(101))
+}
+
+fn real_main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
     // options: -o out, --target name
     let mut build_out = None;

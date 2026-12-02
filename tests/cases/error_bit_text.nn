@@ -1,0 +1,2 @@
+print(bit_xor(5, 3))
+print(bit_xor(5, "3"))

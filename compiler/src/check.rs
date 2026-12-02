@@ -1969,6 +1969,7 @@ impl Checker {
             "text" | "type" | "unit" | "join" | "lower" | "upper" | "replace" | "power_mode" | "char_kind" | "char" => Ty::Text,
             "has" | "exists" => Ty::Bool,
             "int" | "bits" => Ty::Int,
+            "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shift_left" | "shift_right" | "wrap_add" | "wrap_mul" => Ty::Int,
             "float" | "from_bits" => Ty::F64,
             "sizeof" | "memory_used" => Ty::Qty(DATA),
             "floor" | "ceil" if all_num => Ty::Int,

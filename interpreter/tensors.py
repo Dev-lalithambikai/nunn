@@ -116,6 +116,19 @@ def make(kind, args, rng):
     if not args or any(isinstance(d, bool) or not isinstance(d, int) or d < 0 for d in args):
         raise TensorError(f"{kind}() needs sizes as whole numbers, e.g. {kind}(3, 4)")
     dt = DTYPES[dtype]
+    count = 1
+    for d in (args if kind != "eye" else args[:1] * 2):
+        count *= d
+    if count > MAX_VALUES:
+        raise TensorError("this tensor would be too large for memory", f"a tensor holds at most {MAX_VALUES} values")
+    try:
+        return _make(kind, args, dt, rng)
+    except MemoryError:
+        raise TensorError("this tensor would be too large for memory", "make it smaller")
+
+MAX_VALUES = 2**34   # the most values one tensor may hold (as compiler/src/tensor.rs)
+
+def _make(kind, args, dt, rng):
     if kind == "zeros": return Tensor(np.zeros(args, dtype=dt))
     if kind == "ones": return Tensor(np.ones(args, dtype=dt))
     if kind == "eye":

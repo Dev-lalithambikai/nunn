@@ -23,3 +23,7 @@ for src in samples {
     print(ps.show_program(src))
     print("--")
 }
+// code nested more than 256 levels deep is a mistake (here a chain of 256 additions)
+var deep = "print(1"
+for i in 1..256 { deep = deep + " + 1" }
+print(ps.show_program(deep + ")"))

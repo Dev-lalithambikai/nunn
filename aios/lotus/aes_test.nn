@@ -1,0 +1,74 @@
+// aios/lotus/aes_test.nn - AES-256 and AES-256-GCM against published test vectors: the
+// FIPS 197 appendix C.3 example, the whole S-box (FIPS 197 figure 7), and the AES-256 test
+// cases 13-18 of the GCM specification (McGrew and Viega; also in NIST's CAVP files),
+// which cover an empty message, 12-byte, 8-byte and 60-byte IVs and authenticated data.
+// Then other lengths and tampering.
+import bytes as by
+import aes
+
+var failed = 0
+fn check(what: text, got: list, want: text) -> int {
+    if by.hex(got) == want {
+        print("ok  ", what)
+        return 0
+    }
+    print("FAIL", what, by.hex(got), "!=", want)
+    return 1
+}
+
+var all = []
+for i in 0..255 { push(all, i) }
+var sbox = []
+for k in 0..3 { sbox = by.concat(sbox, aes.sub_bytes(by.part(all, 64 * k, 64))) }
+failed = failed + check("the S-box, FIPS 197 figure 7", sbox, "637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0add4a2af9ca472c0b7fd9326363ff7cc34a5e5f171d8311504c723c31896059a071280e2eb27b27509832c1a1b6e5aa0523bd6b329e32f8453d100ed20fcb15b6acbbe394a4c58cfd0efaafb434d338545f9027f503c9fa851a3408f929d38f5bcb6da2110fff3d2cd0c13ec5f974417c4a77e3d645d197360814fdc222a908846eeb814de5e0bdbe0323a0a4906245cc2d3ac629195e479e7c8376d8dd54ea96c56f4ea657aae08ba78252e1ca6b4c6e8dd741f4bbd8b8a703eb5664803f60e613557b986c11d9ee1f8981169d98e949b1e87e9ce5528df8ca1890dbfe6426841992d0fb054bb16")
+failed = failed + check("AES-256, FIPS 197 C.3", aes.encrypt_block(by.from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"), by.from_hex("00112233445566778899aabbccddeeff")), "8ea2b7ca516745bfeafc49904b496089")
+let s13 = aes.seal(by.from_hex("0000000000000000000000000000000000000000000000000000000000000000"), by.from_hex("000000000000000000000000"), by.from_hex(""), by.from_hex(""))
+failed = failed + check("AES-256-GCM test case 13", s13, "530f8afbc74536b9a963b4f1c4cb738b")
+failed = failed + check("AES-256-GCM test case 13, open", aes.open(by.from_hex("0000000000000000000000000000000000000000000000000000000000000000"), by.from_hex("000000000000000000000000"), by.from_hex(""), s13), "")
+let s14 = aes.seal(by.from_hex("0000000000000000000000000000000000000000000000000000000000000000"), by.from_hex("000000000000000000000000"), by.from_hex(""), by.from_hex("00000000000000000000000000000000"))
+failed = failed + check("AES-256-GCM test case 14", s14, "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919")
+failed = failed + check("AES-256-GCM test case 14, open", aes.open(by.from_hex("0000000000000000000000000000000000000000000000000000000000000000"), by.from_hex("000000000000000000000000"), by.from_hex(""), s14), "00000000000000000000000000000000")
+let s15 = aes.seal(by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"), by.from_hex("cafebabefacedbaddecaf888"), by.from_hex(""), by.from_hex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255"))
+failed = failed + check("AES-256-GCM test case 15", s15, "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015adb094dac5d93471bdec1a502270e3cc6c")
+failed = failed + check("AES-256-GCM test case 15, open", aes.open(by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"), by.from_hex("cafebabefacedbaddecaf888"), by.from_hex(""), s15), "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+let s16 = aes.seal(by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"), by.from_hex("cafebabefacedbaddecaf888"), by.from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2"), by.from_hex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"))
+failed = failed + check("AES-256-GCM test case 16", s16, "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b")
+failed = failed + check("AES-256-GCM test case 16, open", aes.open(by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"), by.from_hex("cafebabefacedbaddecaf888"), by.from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2"), s16), "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+let s17 = aes.seal(by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"), by.from_hex("cafebabefacedbad"), by.from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2"), by.from_hex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"))
+failed = failed + check("AES-256-GCM test case 17", s17, "c3762df1ca787d32ae47c13bf19844cbaf1ae14d0b976afac52ff7d79bba9de0feb582d33934a4f0954cc2363bc73f7862ac430e64abe499f47c9b1f3a337dbf46a792c45e454913fe2ea8f2")
+failed = failed + check("AES-256-GCM test case 17, open", aes.open(by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"), by.from_hex("cafebabefacedbad"), by.from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2"), s17), "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+let s18 = aes.seal(by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"), by.from_hex("9313225df88406e555909c5aff5269aa6a7a9538534f7da1e4c303d2a318a728c3c0c95156809539fcf0e2429a6b525416aedbf5a0de6a57a637b39b"), by.from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2"), by.from_hex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"))
+failed = failed + check("AES-256-GCM test case 18", s18, "5a8def2f0c9e53f1f75d7853659e2a20eeb2b22aafde6419a058ab4f6f746bf40fc0c3b780f244452da3ebf1c5d82cdea2418997200ef82e44ae7e3fa44a8266ee1c8eb0c8b5d4cf5ae9f19a")
+failed = failed + check("AES-256-GCM test case 18, open", aes.open(by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"), by.from_hex("9313225df88406e555909c5aff5269aa6a7a9538534f7da1e4c303d2a318a728c3c0c95156809539fcf0e2429a6b525416aedbf5a0de6a57a637b39b"), by.from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2"), s18), "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+failed = failed + check("AES-256-GCM of 1 bytes", aes.seal(by.from_hex("010e1b2835424f5c697683909daab7c4d1deebf805121f2c394653606d7a8794"), by.from_hex("020910171e252c333a41484f"), by.from_hex("00"), by.from_hex("09")), "442870a551a03dd741b6cab80cdcb34b3e")
+failed = failed + check("AES-256-GCM of 15 bytes", aes.seal(by.from_hex("010e1b2835424f5c697683909daab7c4d1deebf805121f2c394653606d7a8794"), by.from_hex("020910171e252c333a41484f"), by.from_hex("00"), by.from_hex("090e13181d22272c31363b40454a4f")), "44f0eae74c989c835f903360692f6ff2b6e9761ca0384232d11dca176c16c6")
+failed = failed + check("AES-256-GCM of 17 bytes", aes.seal(by.from_hex("010e1b2835424f5c697683909daab7c4d1deebf805121f2c394653606d7a8794"), by.from_hex("020910171e252c333a41484f"), by.from_hex("000102"), by.from_hex("090e13181d22272c31363b40454a4f5459")), "44f0eae74c989c835f903360692f6f56da83e14931c848542c3c52553df71ff4ec")
+failed = failed + check("AES-256-GCM of 64 bytes", aes.seal(by.from_hex("010e1b2835424f5c697683909daab7c4d1deebf805121f2c394653606d7a8794"), by.from_hex("020910171e252c333a41484f"), by.from_hex("00"), by.from_hex("090e13181d22272c31363b40454a4f54595e63686d72777c81868b90959a9fa4a9aeb3b8bdc2c7ccd1d6dbe0e5eaeff4f9fe03080d12171c21262b30353a3f44")), "44f0eae74c989c835f903360692f6f56da0bb05cb43e0395d19f50774225f2c152c7ca8e0695a975dbee2511515c75d1a2871e6754ba9fbcf8a25b3f1bb58aef027539a7af6b839264acc63256baf17b")
+failed = failed + check("AES-256-GCM of 65 bytes", aes.seal(by.from_hex("010e1b2835424f5c697683909daab7c4d1deebf805121f2c394653606d7a8794"), by.from_hex("020910171e252c333a41484f"), by.from_hex("0001"), by.from_hex("090e13181d22272c31363b40454a4f54595e63686d72777c81868b90959a9fa4a9aeb3b8bdc2c7ccd1d6dbe0e5eaeff4f9fe03080d12171c21262b30353a3f4449")), "44f0eae74c989c835f903360692f6f56da0bb05cb43e0395d19f50774225f2c152c7ca8e0695a975dbee2511515c75d1a2871e6754ba9fbcf8a25b3f1bb58aef53a8aade6f530f5c5584bc32399d52ba04")
+failed = failed + check("AES-256-GCM of 100 bytes", aes.seal(by.from_hex("010e1b2835424f5c697683909daab7c4d1deebf805121f2c394653606d7a8794"), by.from_hex("020910171e252c333a41484f"), by.from_hex("0001"), by.from_hex("090e13181d22272c31363b40454a4f54595e63686d72777c81868b90959a9fa4a9aeb3b8bdc2c7ccd1d6dbe0e5eaeff4f9fe03080d12171c21262b30353a3f44494e53585d62676c71767b80858a8f94999ea3a8adb2b7bcc1c6cbd0d5dadfe4e9eef3f8")), "44f0eae74c989c835f903360692f6f56da0bb05cb43e0395d19f50774225f2c152c7ca8e0695a975dbee2511515c75d1a2871e6754ba9fbcf8a25b3f1bb58aef5380c3d7c68244a0cf8f660d3f1aa0aa2028a9792f41be5ea5cb50d4cfbd5b64bf4e6dd1784b19f26817cb27d28a3de3b3e273c4")
+
+// tampering: every changed bit of the ciphertext or tag, the IV or the data is refused
+let key = by.from_hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+let iv = by.from_hex("cafebabefacedbaddecaf888")
+let aad = by.from_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+var refused = 0
+var tries = 0
+for i in [0, 30, len(s16) - 17, len(s16) - 16, len(s16) - 1] {
+    for bit in [0, 7] {
+        var bad = s16
+        bad[i] = bit_xor(bad[i], shift_left(1, bit))
+        tries = tries + 1
+        if aes.open(key, iv, aad, bad) == none { refused = refused + 1 }
+    }
+}
+var bad_iv = iv
+bad_iv[0] = bit_xor(bad_iv[0], 1)
+tries = tries + 1
+if aes.open(key, bad_iv, aad, s16) == none { refused = refused + 1 }
+var bad_aad = aad
+bad_aad[19] = bit_xor(bad_aad[19], 64)
+tries = tries + 1
+if aes.open(key, iv, bad_aad, s16) == none { refused = refused + 1 }
+print(refused, "of", tries, "changed messages refused")
+if refused != tries { failed = failed + 1 }
+print(failed, "failed")

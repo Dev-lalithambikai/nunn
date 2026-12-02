@@ -15,13 +15,14 @@ quantum machines.
 | `examples/` | Nunn programs (`.nn`) |
 | `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
 | `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models (Llama 2 and 3, SmolLM, Qwen2, Phi-3, Gemma 2, TinyLlama, Mistral...) from their published folders or llama.cpp's GGUF files (`llama.nn`; `read()` reads .safetensors and .gguf, K-quants included), sentence embeddings from BERT-family models such as all-MiniLM-L6-v2 (`bert.nn`), answers from notes or a folder of documents (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket with `aios-ask.nn` or by leaving a file), which picks the largest installed model that fits the machine (`models.nn`) |
+| `aios/lotus/` | The Lotus (தாமரை) security work: cryptography written in Nunn from the standards, constant time, checked against published test vectors: SHA-512/384, HMAC, HKDF (`sha2.nn`), SHA-3 and SHAKE (`sha3.nn`), AES-256-GCM (`aes.nn`), ChaCha20-Poly1305 (`chacha.nn`), X25519 (`x25519.nn`), ML-KEM-1024 (`mlkem.nn`) and the hybrid ML-KEM-1024 + X25519 key exchange (`kem.nn`) |
 | `quantum/` | A quantum computer simulator written in Nunn, reading and writing OpenQASM 2.0 and 3, gate definitions, conditions and noise included (`quantum.nn`) |
 | `aios/image/` | The bootable AIOS image's `/init` (`sh tools/make_image.sh` builds the image) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
 | `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering, optimiser and code generation for every target the Rust compiler has: x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `opt.nn`, `x86.nn`, `arm64.nn`, `riscv64.nn`, `i386.nn`, `armv7.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
 | `tools/` | `bootstrap.sh`: the self-hosting check (the Nunn compiler builds itself twice; both programs must be identical); `make_image.sh` and `mkinitramfs.py`: the bootable AIOS image |
-| `tests/` | Test suite: example programs and expected output |
+| `tests/` | Test suite: example programs and expected output. `tests/attack/` is the attack lab: fuzzers and attacks on Nunn's own compiler, runtime and cryptography |
 
 ## Try it
 
@@ -72,6 +73,10 @@ python3 tests/compare_json.py                    # from_json: the runtime's JSON
 python3 tests/compare_quantum.py --native        # the quantum simulator in Nunn = numpy, on random OpenQASM circuits
 python3 tests/check_real_model.py models/SmolLM-135M   # a real published model in Nunn = numpy (CI downloads it)
 python3 tests/check_real_embedder.py models/all-MiniLM-L6-v2   # a real embedding model in Nunn = numpy (CI too)
+python3 tests/compare_crypto.py                  # the Lotus cryptography = Python's hashlib/hmac and OpenSSL, on random inputs
+python3 tests/attack/fuzz_lang.py --run          # attack lab: mutated programs must never crash the interpreter or nunnc
+python3 tests/attack/nesting.py                  # attack lab: code nested at and past the 256-level limit
+python3 tests/attack/timing.py                   # attack lab: the compiled cryptography is constant time (dudect-style t-test)
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024
 ```
 

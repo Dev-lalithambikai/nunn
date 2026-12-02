@@ -1,0 +1,16 @@
+// aios/lotus/argon2_test.nn - Argon2id against RFC 9106's test vector (section 5.3:
+// password 32 bytes of 01, salt 16 of 02, secret 8 of 03, associated data 12 of 04,
+// 3 passes over 32 KiB in 4 lanes, a 32-byte tag). tests/compare_crypto.py checks other
+// settings against OpenSSL's Argon2id.
+import bytes as by
+import argon2
+
+fn filled(n: int, v: int) -> list {
+    var out = []
+    for i in 1..n { push(out, v) }
+    return out
+}
+
+let tag = argon2.argon2id(filled(32, 1), filled(16, 2), filled(8, 3), filled(12, 4), 3, 32, 4, 32)
+let want = "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
+if by.hex(tag) == want { print("ok   Argon2id, RFC 9106 5.3") } else { print("FAIL Argon2id", by.hex(tag)) }

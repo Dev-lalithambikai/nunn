@@ -1,0 +1,3 @@
+// a shift past the 64 bits of a word is a mistake, not a silent zero
+print(shift_left(1, 3))
+print(shift_left(1, 64))

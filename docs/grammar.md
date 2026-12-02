@@ -168,6 +168,12 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     `sleep(time)` waits (`sleep(50 ms)`; a bare number is a mistake), and
     `from_json(text)` reads JSON into maps, lists, numbers, text, bool and none.
     `bits(x)` gives a decimal's 64 bits as a whole number and `from_bits(n)` the decimal back.
+    Whole numbers are 64-bit words for the bit built-ins (two's complement, as compiled
+    code stores them): `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)`, `bit_not(a)`,
+    `shift_left(a, n)` (bits pushed past bit 63 are dropped), `shift_right(a, n)` (zeros
+    come in at the top, so it is a logical shift), `wrap_add(a, b)` and `wrap_mul(a, b)`
+    (sums and products modulo 2^64, where `+` and `*` stop with an overflow mistake). A
+    shift must be 0 to 63. They exist for cryptography and binary formats (aios/lotus/).
     Local (Unix) sockets let programs on one machine talk: `listen(path)` gives a
     server, `connect(path)` and `accept(server)` give a connection (each a whole
     number counting up from 1), `send(c, line)` writes one line (it may not hold a
@@ -200,7 +206,13 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     named options like these; an unknown option is an error.
 13. **Comparisons do not chain.** `a < b < c` compares `a < b` (a boolean) with `c`,
    which is an error. Write `a < b and b < c`.
-14. **`break` and `continue` only inside a loop, `return` only inside a function.**
+14. **Code may be nested at most 256 levels deep.** Every bracket, block, `else if`,
+   operator in a chain (`1 + 2 + 3 ...`), call, field or index in a chain (`a.b[0](x)`),
+   prefix `-`, `not` or `√`, `^`, `∑` and `list<`/`map<` inside a type is one level
+   deeper; more is the mistake "this is nested too deeply (more than 256 levels)". The
+   three parsers count the same places, so they agree; the limit keeps every parser,
+   checker and evaluator within its stack (it was a crash before, 3 Dec 2026).
+15. **`break` and `continue` only inside a loop, `return` only inside a function.**
    This is checked when the program is read. A loop's `break` cannot be inside a
    function defined in that loop: a function never stops the loop that called it.
 

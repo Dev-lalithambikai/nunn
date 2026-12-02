@@ -1,0 +1,555 @@
+// aios/lotus/mldsa.nn - ML-DSA-87 (FIPS 204), the Lotus signature for updates, secure
+// boot, signed model weights and signed recipes (CNSA 2.0).
+//
+// Written from FIPS 204's text (algorithm numbers below are the standard's); mldsa_test.nn
+// and tests/compare_crypto.py check it against OpenSSL's ML-DSA-87. Parameters: q =
+// 8380417, d = 13, tau = 60, lambda = 256, gamma1 = 2^19, gamma2 = (q - 1) / 32, k = 8,
+// l = 7, eta = 2, beta = 120, omega = 75. Public key 2592 bytes, private key 4896,
+// signature 4627.
+//
+// Constant time where secrets are handled: reduction modulo q uses q = 2^23 - 2^13 + 1
+// (2^23 is 2^13 - 1 there), folding high bits down with shifts and one masked
+// subtraction, never a division; centring, Decompose, norms and hints use masks, not
+// branches. Signing repeats until its candidate passes the checks, as FIPS 204 requires;
+// a rejected candidate is never shown.
+import bytes as by
+import sha3
+
+let Q = 8380417
+let D = 13
+let TAU = 60
+let GAMMA1 = 524288
+let GAMMA2 = 261888
+let K = 8
+let L = 7
+let ETA = 2
+let BETA = 120
+let OMEGA = 75
+let M23 = 8388607
+
+// x mod q for 0 <= x < 2^46, without division
+fn red(x: int) -> int {
+    var r = bit_and(x, M23) + shift_right(x, 23) * 8191
+    r = bit_and(r, M23) + shift_right(r, 23) * 8191
+    r = bit_and(r, M23) + shift_right(r, 23) * 8191
+    r = r - Q
+    return r + bit_and(Q, 0 - shift_right(r, 63))
+}
+
+fn mulq(a: int, b: int) -> int {
+    return red(a * b)
+}
+
+// arithmetic shift right (sign kept), without a branch
+fn sar(x: int, n: int) -> int {
+    let sign = 0 - shift_right(x, 63)
+    return bit_or(shift_right(x, n), bit_and(sign, shift_left(-1, 64 - n)))
+}
+
+// the centred value of 0 <= v < q: in -(q-1)/2 .. (q-1)/2
+fn centre(v: int) -> int {
+    return v - bit_and(Q, 0 - shift_right(4190208 - v, 63))
+}
+
+fn absv(v: int) -> int {
+    let m = sar(v, 63)
+    return bit_xor(v, m) - m
+}
+
+// ------------------------------------------------------------------ the NTT
+
+fn bitrev8(i: int) -> int {
+    var r = 0
+    for b in 0..7 { r = bit_or(r, shift_left(bit_and(shift_right(i, b), 1), 7 - b)) }
+    return r
+}
+
+fn make_zetas() -> list {
+    var z = []
+    for m in 0..255 {
+        var r = 1
+        for i in 1..bitrev8(m) { r = mulq(r, 1753) }
+        push(z, r)
+    }
+    return z
+}
+
+let ZETAS = make_zetas()
+
+// Algorithm 41
+fn ntt(f: list) -> list {
+    var w = f
+    var m = 0
+    var len = 128
+    while len >= 1 {
+        var start = 0
+        while start < 256 {
+            m = m + 1
+            let z = ZETAS[m]
+            for j in start..start + len - 1 {
+                let t = mulq(z, w[j + len])
+                w[j + len] = red(w[j] + Q - t)
+                w[j] = red(w[j] + t)
+            }
+            start = start + 2 * len
+        }
+        len = shift_right(len, 1)
+    }
+    return w
+}
+
+// Algorithm 42
+fn ntt_inv(f: list) -> list {
+    var w = f
+    var m = 256
+    var len = 1
+    while len < 256 {
+        var start = 0
+        while start < 256 {
+            m = m - 1
+            let z = Q - ZETAS[m]
+            for j in start..start + len - 1 {
+                let t = w[j]
+                w[j] = red(t + w[j + len])
+                w[j + len] = mulq(z, red(t + Q - w[j + len]))
+            }
+            start = start + 2 * len
+        }
+        len = shift_left(len, 1)
+    }
+    var out = []
+    for x in w { push(out, mulq(x, 8347681)) }
+    return out
+}
+
+fn pmul(a: list, b: list) -> list {
+    var out = []
+    for i in 0..255 { push(out, mulq(a[i], b[i])) }
+    return out
+}
+
+fn padd(a: list, b: list) -> list {
+    var out = []
+    for i in 0..255 { push(out, red(a[i] + b[i])) }
+    return out
+}
+
+fn psub(a: list, b: list) -> list {
+    var out = []
+    for i in 0..255 { push(out, red(a[i] + Q - b[i])) }
+    return out
+}
+
+fn zero_poly() -> list {
+    var out = []
+    for i in 0..255 { push(out, 0) }
+    return out
+}
+
+// the product of matrix a (k x l, NTT form) and vector v (NTT form), back from NTT form
+fn mat_vec(a: list, v: list) -> list {
+    var out = []
+    for i in 0..K - 1 {
+        var acc = zero_poly()
+        for j in 0..L - 1 { acc = padd(acc, pmul(a[i][j], v[j])) }
+        push(out, ntt_inv(acc))
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ packing
+
+// numbers of `bits` bits each, little-endian bit order (SimpleBitPack)
+fn pack(f: list, bits: int) -> list {
+    var out = []
+    var acc = 0
+    var n = 0
+    for x in f {
+        acc = bit_or(acc, shift_left(x, n))
+        n = n + bits
+        while n >= 8 {
+            push(out, bit_and(acc, 255))
+            acc = shift_right(acc, 8)
+            n = n - 8
+        }
+    }
+    return out
+}
+
+fn unpack(b: list, off: int, bits: int) -> list {
+    var f = []
+    var acc = 0
+    var n = 0
+    var i = off
+    let mask = shift_left(1, bits) - 1
+    while len(f) < 256 {
+        while n < bits {
+            acc = bit_or(acc, shift_left(b[i], n))
+            i = i + 1
+            n = n + 8
+        }
+        push(f, bit_and(acc, mask))
+        acc = shift_right(acc, bits)
+        n = n - bits
+    }
+    return f
+}
+
+// BitPack(w, a, b): b - w for centred w (as values mod q), in `bits` bits
+fn pack_centred(f: list, b: int, bits: int) -> list {
+    var v = []
+    for x in f { push(v, b - centre(x)) }
+    return pack(v, bits)
+}
+
+fn unpack_centred(bytes: list, off: int, b: int, bits: int) -> list {
+    var out = []
+    for x in unpack(bytes, off, bits) { push(out, red(b - x + Q)) }
+    return out
+}
+
+// ------------------------------------------------------------------ sampling
+
+// Algorithm 30: a polynomial in NTT form from SHAKE128 (rho is public)
+fn rej_ntt_poly(seed: list) -> list {
+    var want = 840
+    while true {
+        let b = sha3.shake128(seed, want)
+        var a = []
+        var i = 0
+        while len(a) < 256 and i + 3 <= len(b) {
+            let z = b[i] + 256 * b[i + 1] + 65536 * bit_and(b[i + 2], 127)
+            if z < Q { push(a, z) }
+            i = i + 3
+        }
+        if len(a) == 256 { return a }
+        want = want + 168
+    }
+    return []
+}
+
+// Algorithm 32: A[r][s] = RejNTTPoly(rho || s || r)
+fn expand_a(rho: list) -> list {
+    var a = []
+    for r in 0..K - 1 {
+        var row = []
+        for s in 0..L - 1 {
+            var seed = rho
+            push(seed, s)
+            push(seed, r)
+            push(row, rej_ntt_poly(seed))
+        }
+        push(a, row)
+    }
+    return a
+}
+
+// Algorithm 31 with eta = 2 (Algorithm 15: a half byte b < 15 gives 2 - (b mod 5))
+fn rej_bounded_poly(seed: list) -> list {
+    var want = 272
+    while true {
+        let b = sha3.shake256(seed, want)
+        var a = []
+        var i = 0
+        while len(a) < 256 and i < len(b) {
+            let z0 = bit_and(b[i], 15)
+            let z1 = shift_right(b[i], 4)
+            if z0 < 15 { push(a, red(2 - (z0 - 5 * shift_right(z0 * 205, 10)) + Q)) }
+            if z1 < 15 and len(a) < 256 { push(a, red(2 - (z1 - 5 * shift_right(z1 * 205, 10)) + Q)) }
+            i = i + 1
+        }
+        if len(a) == 256 { return a }
+        want = want + 136
+    }
+    return []
+}
+
+// Algorithm 33: [s1, s2]
+fn expand_s(rho: list) -> list {
+    var s1 = []
+    var s2 = []
+    for r in 0..L - 1 { push(s1, rej_bounded_poly(by.concat(rho, [r, 0]))) }
+    for r in 0..K - 1 { push(s2, rej_bounded_poly(by.concat(rho, [r + L, 0]))) }
+    return [s1, s2]
+}
+
+// Algorithm 34: y with coefficients in -(gamma1 - 1) .. gamma1
+fn expand_mask(rho: list, mu: int) -> list {
+    var y = []
+    for r in 0..L - 1 {
+        let n = mu + r
+        let v = sha3.shake256(by.concat(rho, [bit_and(n, 255), shift_right(n, 8)]), 640)
+        push(y, unpack_centred(v, 0, GAMMA1, 20))
+    }
+    return y
+}
+
+// Algorithm 29: c with tau coefficients +-1 (from the public c~)
+fn sample_in_ball(seed: list) -> list {
+    var c = zero_poly()
+    var want = 136
+    var b = sha3.shake256(seed, want)
+    var pos = 8
+    for i in 256 - TAU..255 {
+        var j = 256
+        while j > i {
+            if pos >= len(b) {
+                want = want + 136
+                b = sha3.shake256(seed, want)
+            }
+            j = b[pos]
+            pos = pos + 1
+        }
+        let k = i + TAU - 256
+        let sign = bit_and(shift_right(b[shift_right(k, 3)], bit_and(k, 7)), 1)
+        c[i] = c[j]
+        c[j] = 1
+        if sign == 1 { c[j] = Q - 1 }
+    }
+    return c
+}
+
+// ------------------------------------------------------------------ rounding
+
+// Algorithm 35: [t1, t0] with t = t1 * 2^13 + t0, t0 in -2^12 + 1 .. 2^12 (t0 mod q)
+fn power2round(r: int) -> list {
+    let r1 = shift_right(r + 4095, 13)
+    let r0 = r - shift_left(r1, 13)
+    return [r1, red(r0 + Q)]
+}
+
+// Algorithm 36 (gamma2 = (q - 1) / 32), as the reference implementation computes it
+// with multiplications and shifts: [r1, r0] with r0 centred
+fn decompose(r: int) -> list {
+    var r1 = shift_right(r + 127, 7)
+    r1 = bit_and(shift_right(r1 * 1025 + 2097152, 22), 15)
+    var r0 = r - r1 * 2 * GAMMA2
+    r0 = r0 - bit_and(sar(4190208 - r0, 63), Q)
+    return [r1, r0]
+}
+
+fn high_bits(r: int) -> int {
+    return decompose(r)[0]
+}
+
+// Algorithm 40
+fn use_hint(h: int, r: int) -> int {
+    let d = decompose(r)
+    if h == 0 { return d[0] }
+    if d[1] > 0 { return bit_and(d[0] + 1, 15) }
+    return bit_and(d[0] + 15, 15)
+}
+
+// ------------------------------------------------------------------ keys
+
+fn h(m: list, n: int) -> list {
+    return sha3.shake256(m, n)
+}
+
+// Algorithm 6: [public key, private key] from a 32-byte seed
+fn keygen(seed: list) -> list {
+    let e = h(by.concat(seed, [K, L]), 128)
+    let rho = by.part(e, 0, 32)
+    let rho2 = by.part(e, 32, 64)
+    let key = by.part(e, 96, 32)
+    let a = expand_a(rho)
+    let s = expand_s(rho2)
+    var s1n = []
+    for p in s[0] { push(s1n, ntt(p)) }
+    let as1 = mat_vec(a, s1n)
+    var pk = rho
+    var t0s = []
+    for i in 0..K - 1 {
+        let t = padd(as1[i], s[1][i])
+        var t1 = []
+        var t0 = []
+        for x in t {
+            let pr = power2round(x)
+            push(t1, pr[0])
+            push(t0, pr[1])
+        }
+        pk = by.concat(pk, pack(t1, 10))
+        push(t0s, t0)
+    }
+    let tr = h(pk, 64)
+    var sk = by.concat(by.concat(rho, key), tr)
+    for p in s[0] { sk = by.concat(sk, pack_centred(p, ETA, 3)) }
+    for p in s[1] { sk = by.concat(sk, pack_centred(p, ETA, 3)) }
+    for p in t0s { sk = by.concat(sk, pack_centred(p, 4096, 13)) }
+    return [pk, sk]
+}
+
+// ------------------------------------------------------------------ signing
+
+// coefficient-wise: 1 where |centred value| >= bound (a mask sum, no early exit)
+fn over(f: list, bound: int) -> int {
+    var flag = 0
+    for x in f { flag = bit_or(flag, shift_right(bound - 1 - absv(centre(x)), 63)) }
+    return flag
+}
+
+fn w1_encode(w1: list) -> list {
+    var out = []
+    for p in w1 { out = by.concat(out, pack(p, 4)) }
+    return out
+}
+
+// Algorithm 7: signs the message m' (already with its context prefix) with 32 bytes rnd
+fn sign_internal(sk: list, msg: list, rnd: list) -> list {
+    let rho = by.part(sk, 0, 32)
+    let key = by.part(sk, 32, 32)
+    let tr = by.part(sk, 64, 64)
+    var s1 = []
+    var s2 = []
+    var t0 = []
+    var off = 128
+    for i in 0..L - 1 {
+        push(s1, ntt(unpack_centred(sk, off, ETA, 3)))
+        off = off + 96
+    }
+    for i in 0..K - 1 {
+        push(s2, ntt(unpack_centred(sk, off, ETA, 3)))
+        off = off + 96
+    }
+    for i in 0..K - 1 {
+        push(t0, ntt(unpack_centred(sk, off, 4096, 13)))
+        off = off + 416
+    }
+    let a = expand_a(rho)
+    let mu = h(by.concat(tr, msg), 64)
+    let rho2 = h(by.concat(by.concat(key, rnd), mu), 64)
+    var kappa = 0
+    while true {
+        let y = expand_mask(rho2, kappa)
+        kappa = kappa + L
+        var yn = []
+        for p in y { push(yn, ntt(p)) }
+        let w = mat_vec(a, yn)
+        var w1 = []
+        for p in w {
+            var hb = []
+            for x in p { push(hb, high_bits(x)) }
+            push(w1, hb)
+        }
+        let ctilde = h(by.concat(mu, w1_encode(w1)), 64)
+        let c = ntt(sample_in_ball(ctilde))
+        var z = []
+        var bad = 0
+        for i in 0..L - 1 {
+            let zi = padd(y[i], ntt_inv(pmul(c, s1[i])))
+            bad = bit_or(bad, over(zi, GAMMA1 - BETA))
+            push(z, zi)
+        }
+        var hint = []
+        var ones = 0
+        for i in 0..K - 1 {
+            let wcs2 = psub(w[i], ntt_inv(pmul(c, s2[i])))
+            let ct0 = ntt_inv(pmul(c, t0[i]))
+            var hi = []
+            for j in 0..255 {
+                // r0 = LowBits(w - c s2) must be small
+                bad = bit_or(bad, shift_right(GAMMA2 - BETA - 1 - absv(decompose(wcs2[j])[1]), 63))
+                // MakeHint(-c t0, w - c s2 + c t0): do the high bits move?
+                let r = red(wcs2[j] + ct0[j])
+                let moved = bit_xor(high_bits(r), high_bits(wcs2[j]))
+                let hbit = shift_right(0 - moved, 63)
+                push(hi, hbit)
+                ones = ones + hbit
+            }
+            bad = bit_or(bad, over(ct0, GAMMA2))
+            push(hint, hi)
+        }
+        if bad == 0 and ones <= OMEGA {
+            var sig = ctilde
+            for p in z { sig = by.concat(sig, pack_centred(p, GAMMA1, 20)) }
+            var hb = []
+            for i in 0..OMEGA + K - 1 { push(hb, 0) }
+            var idx = 0
+            for i in 0..K - 1 {
+                for j in 0..255 {
+                    if hint[i][j] != 0 {
+                        hb[idx] = j
+                        idx = idx + 1
+                    }
+                }
+                hb[OMEGA + i] = idx
+            }
+            return by.concat(sig, hb)
+        }
+    }
+    return []
+}
+
+// M' = 0 || len(ctx) || ctx || M (FIPS 204 algorithms 2 and 3, "pure" ML-DSA)
+fn with_context(m: list, ctx: list) -> list {
+    return by.concat(by.concat([0, len(ctx)], ctx), m)
+}
+
+// Signs a message: rnd is 32 fresh random bytes (hedged signing), or 32 zero bytes for
+// the deterministic variant; ctx is a context of up to 255 bytes (usually empty).
+fn sign(sk: list, m: list, ctx: list, rnd: list) -> list {
+    return sign_internal(sk, with_context(m, ctx), rnd)
+}
+
+// ------------------------------------------------------------------ verifying
+
+// Algorithm 21: the hint from a signature, or none when it is malformed
+fn hint_unpack(y: list, off: int) {
+    var hint = []
+    var index = 0
+    for i in 0..K - 1 {
+        var hi = zero_poly()
+        let end = y[off + OMEGA + i]
+        if end < index or end > OMEGA { return none }
+        let first = index
+        while index < end {
+            if index > first {
+                if y[off + index - 1] >= y[off + index] { return none }
+            }
+            hi[y[off + index]] = 1
+            index = index + 1
+        }
+        push(hint, hi)
+    }
+    for i in index..OMEGA - 1 {
+        if y[off + i] != 0 { return none }
+    }
+    return hint
+}
+
+// Algorithm 8: is sig a valid signature of the message m' under pk? (Public data only.)
+fn verify_internal(pk: list, msg: list, sig: list) -> bool {
+    if len(pk) != 2592 or len(sig) != 4627 { return false }
+    let rho = by.part(pk, 0, 32)
+    let ctilde = by.part(sig, 0, 64)
+    var z = []
+    for i in 0..L - 1 { push(z, unpack_centred(sig, 64 + 640 * i, GAMMA1, 20)) }
+    let hint = hint_unpack(sig, 64 + 640 * L)
+    if hint == none { return false }
+    for p in z {
+        if over(p, GAMMA1 - BETA) != 0 { return false }
+    }
+    let a = expand_a(rho)
+    let tr = h(pk, 64)
+    let mu = h(by.concat(tr, msg), 64)
+    let c = ntt(sample_in_ball(ctilde))
+    var zn = []
+    for p in z { push(zn, ntt(p)) }
+    let az = mat_vec(a, zn)
+    var w1 = []
+    for i in 0..K - 1 {
+        var t1 = []
+        for x in unpack(pk, 32 + 320 * i, 10) { push(t1, shift_left(x, D)) }
+        let ct1 = ntt_inv(pmul(c, ntt(t1)))
+        let wa = psub(az[i], ct1)
+        var p = []
+        for j in 0..255 { push(p, use_hint(hint[i][j], wa[j])) }
+        push(w1, p)
+    }
+    return by.same(h(by.concat(mu, w1_encode(w1)), 64), ctilde)
+}
+
+fn verify(pk: list, m: list, ctx: list, sig: list) -> bool {
+    if len(ctx) > 255 { return false }
+    return verify_internal(pk, with_context(m, ctx), sig)
+}

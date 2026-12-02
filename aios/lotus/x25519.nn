@@ -1,0 +1,173 @@
+// aios/lotus/x25519.nn - X25519 (RFC 7748), the classical half of the Lotus hybrid key
+// exchange (ML-KEM-1024 + X25519, kem.nn).
+//
+// Written from RFC 7748's text, in the style of the well-known TweetNaCl formulas: a
+// number modulo 2^255 - 19 is 16 limbs of 16 bits, and the Montgomery ladder swaps its
+// points with masks (cswap) on every one of the 255 steps, so the time taken does not
+// depend on the secret scalar's bits. x25519_test.nn checks RFC 7748's test vectors.
+import bytes as by
+
+let M16 = 65535
+
+// arithmetic shift right (the sign is kept), without a branch
+fn sar(x: int, n: int) -> int {
+    let sign = 0 - shift_right(x, 63)
+    return bit_or(shift_right(x, n), bit_and(sign, shift_left(-1, 64 - n)))
+}
+
+fn carry(a: list) -> list {
+    var o = a
+    for i in 0..15 {
+        o[i] = o[i] + 65536
+        let c = sar(o[i], 16)
+        if i < 15 {
+            o[i + 1] = o[i + 1] + c - 1
+        } else {
+            o[0] = o[0] + 38 * (c - 1)
+        }
+        o[i] = o[i] - shift_left(c, 16)
+    }
+    return o
+}
+
+fn fadd(a: list, b: list) -> list {
+    var o = []
+    for i in 0..15 { push(o, a[i] + b[i]) }
+    return o
+}
+
+fn fsub(a: list, b: list) -> list {
+    var o = []
+    for i in 0..15 { push(o, a[i] - b[i]) }
+    return o
+}
+
+fn fmul(a: list, b: list) -> list {
+    var t = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..15 {
+        for j in 0..15 { t[i + j] = t[i + j] + a[i] * b[j] }
+    }
+    var o = []
+    for i in 0..15 {
+        if i < 15 {
+            push(o, t[i] + 38 * t[i + 16])
+        } else {
+            push(o, t[i])
+        }
+    }
+    return carry(carry(o))
+}
+
+fn fsq(a: list) -> list {
+    return fmul(a, a)
+}
+
+// [p, q] swapped when bit is 1, unchanged when 0; the same steps either way
+fn cswap(p: list, q: list, bit: int) -> list {
+    let mask = bit_not(bit - 1)
+    var a = p
+    var b = q
+    for i in 0..15 {
+        let t = bit_and(mask, bit_xor(a[i], b[i]))
+        a[i] = bit_xor(a[i], t)
+        b[i] = bit_xor(b[i], t)
+    }
+    return [a, b]
+}
+
+// a^(p - 2) = 1/a (the exponent is public, so its bits may steer the loop)
+fn finv(a: list) -> list {
+    var c = a
+    var e = 253
+    while e >= 0 {
+        c = fsq(c)
+        if e != 2 and e != 4 { c = fmul(c, a) }
+        e = e - 1
+    }
+    return c
+}
+
+fn unpack(b: list) -> list {
+    var o = []
+    for i in 0..15 { push(o, b[2 * i] + shift_left(b[2 * i + 1], 8)) }
+    o[15] = bit_and(o[15], 32767)
+    return o
+}
+
+// the canonical 32 bytes (fully reduced below 2^255 - 19)
+fn pack(n: list) -> list {
+    var t = carry(carry(carry(n)))
+    for j in 0..1 {
+        var m = [t[0] - 65517]
+        for i in 1..14 {
+            push(m, t[i] - 65535 - bit_and(shift_right(m[i - 1], 16), 1))
+            m[i - 1] = bit_and(m[i - 1], M16)
+        }
+        push(m, t[15] - 32767 - bit_and(shift_right(m[14], 16), 1))
+        let b = bit_and(shift_right(m[15], 16), 1)
+        m[14] = bit_and(m[14], M16)
+        t = cswap(t, m, 1 - b)[0]
+    }
+    var o = []
+    for i in 0..15 {
+        push(o, bit_and(t[i], 255))
+        push(o, shift_right(t[i], 8))
+    }
+    return o
+}
+
+// X25519(k, u): the u-coordinate of k times the point with u-coordinate u (32 bytes each)
+fn x25519(k: list, u: list) -> list {
+    var z = k
+    z[31] = bit_or(bit_and(z[31], 127), 64)
+    z[0] = bit_and(z[0], 248)
+    let x = unpack(u)
+    var a = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var b = x
+    var c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var d = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let a24 = [56129, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    var i = 254
+    while i >= 0 {
+        let r = bit_and(shift_right(z[shift_right(i, 3)], bit_and(i, 7)), 1)
+        var s = cswap(a, b, r)
+        a = s[0]
+        b = s[1]
+        s = cswap(c, d, r)
+        c = s[0]
+        d = s[1]
+        var e = fadd(a, c)
+        a = fsub(a, c)
+        c = fadd(b, d)
+        b = fsub(b, d)
+        d = fsq(e)
+        let f = fsq(a)
+        a = fmul(c, a)
+        c = fmul(b, e)
+        e = fadd(a, c)
+        a = fsub(a, c)
+        b = fsq(a)
+        c = fsub(d, f)
+        a = fmul(c, a24)
+        a = fadd(a, d)
+        c = fmul(c, a)
+        a = fmul(d, f)
+        d = fmul(b, x)
+        b = fsq(e)
+        s = cswap(a, b, r)
+        a = s[0]
+        b = s[1]
+        s = cswap(c, d, r)
+        c = s[0]
+        d = s[1]
+        i = i - 1
+    }
+    return pack(fmul(a, finv(c)))
+}
+
+// The public key of a 32-byte private key: X25519(k, 9).
+fn public_key(k: list) -> list {
+    var nine = [9]
+    while len(nine) < 32 { push(nine, 0) }
+    return x25519(k, nine)
+}

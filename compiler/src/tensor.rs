@@ -664,6 +664,22 @@ pub fn make(kind: &str, args: &[Value]) -> TRes<Tensor> {
     if args.is_empty() || dims.len() != args.len() {
         return terr(format!("{}() needs sizes as whole numbers, e.g. {}(3, 4)", kind, kind));
     }
+    // the most values one tensor may hold, as interpreter/tensors.py; a size the machine
+    // cannot hold is a mistake rather than a crash
+    const MAX_VALUES: usize = 1 << 34;
+    let count = if kind == "eye" && dims.len() == 1 { dims[0].checked_mul(dims[0]) } else {
+        dims.iter().try_fold(1usize, |a, d| a.checked_mul(*d))
+    };
+    let too_big = || terr_h("this tensor would be too large for memory", format!("a tensor holds at most {} values", MAX_VALUES));
+    match count {
+        Some(c) if c <= MAX_VALUES => {
+            let mut probe: Vec<Num> = Vec::new();
+            if probe.try_reserve_exact(c).is_err() {
+                return terr_h("this tensor would be too large for memory", "make it smaller");
+            }
+        }
+        _ => return too_big(),
+    }
     let n: usize = dims.iter().product();
     Ok(match kind {
         "zeros" => Tensor::new(dt, dims, vec![Num::I(0); n]),

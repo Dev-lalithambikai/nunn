@@ -877,6 +877,77 @@ Key decisions so far:
     and global rotary bases), and no Gemma check in CI (the smallest, 2B, is too large
     for the runner in f32 beside numpy's copy).
 
+76. The attack lab (3 Dec 2026), the first step of phase 5 ("breaking and cracking codes
+    first"). tests/attack/ attacks only this project's own code: fuzz_lang.py mutates every
+    program in the repository (random characters, tokens from other programs, extreme
+    numbers and texts, deep nesting, swapped and cut lines) and runs the mutants through
+    the interpreter and `nunnc parse/check/run`, looking for crashes rather than
+    differences: a Python traceback, a Rust panic, death by a signal, or a front end that
+    hangs. Mutants run in a scratch folder and only when they touch no files, sockets or
+    imports, so the fuzzer cannot harm the checkout. Findings, all fixed:
+    (a) deeply nested code crashed nunnc (a stack overflow abort at ~5000 brackets, or a
+    30000-term sum in check/run) and gave the interpreter a misleading "a function called
+    itself too many times" at ~300 brackets. Decision: code may be nested at most 256
+    levels (docs/grammar.md rule 14), counted in the same places by all three parsers
+    (interpreter, compiler/src/parser.rs, selfhost/parser.nn), and nunnc and the
+    interpreter now run on threads with large stacks so 256 levels always fit.
+    tests/attack/nesting.py tries fourteen ways of nesting at the limit and just past it.
+    The self-hosted parser, being a Nunn program limited to 900 calls inside each other,
+    reads chains up to the limit but stops with that error on brackets nested more than
+    about 70 deep; raising the call limit everywhere is left for later.
+    (b) The interpreter allowed about 200 recursive Nunn calls where compiled code allows
+    899; it now counts calls and stops at exactly the same depth (MAX_CALLS).
+    (c) zeros(300, 10^12) killed nunnc with an allocation failure and gave a numpy
+    traceback. Now a tensor holds at most 2^34 values, and an allocation that fails is the
+    mistake "this tensor would be too large for memory", the same in both.
+    tests/attack/timing.py (below) attacks the cryptography's timing.
+77. Bit built-ins (3 Dec 2026): bit_and, bit_or, bit_xor, bit_not, shift_left,
+    shift_right (logical), wrap_add and wrap_mul on 64-bit two's complement words, in the
+    interpreter, the runtime and both checkers (tests/cases/bit_words.nn). Decision:
+    built-in functions rather than operators (`&`, `|`, `<<`): no new syntax in three
+    parsers, names that say what they do, and `^` already means power. Wrapping is
+    explicit (wrap_add) because ordinary overflow stays a mistake. In compiled code they
+    are runtime calls for now; making them single machine instructions (new IR
+    operations in every back end) is the next speed step for the cryptography below.
+78. The Lotus cryptography library (3 Dec 2026), aios/lotus/, written in Nunn from the
+    standards' text: SHA-512, SHA-384, HMAC, HKDF (sha2.nn), SHA3-256/384/512, SHAKE128/256
+    (sha3.nn), AES-256 and AES-256-GCM (aes.nn), ChaCha20, Poly1305 and
+    ChaCha20-Poly1305 (chacha.nn), X25519 (x25519.nn), ML-KEM-1024 (mlkem.nn) and the
+    hybrid key exchange (kem.nn). Bytes are lists of 0-255 (bytes.nn). No cipher is
+    invented; every algorithm is checked against published test vectors in
+    aios/lotus/*_test.nn (FIPS 180-4 and FIPS 202 examples, RFC 4231, RFC 8439 including
+    the Poly1305 edge cases of appendix A.3, FIPS 197, the GCM specification's AES-256
+    cases 13-18, RFC 7748), and tests/compare_crypto.py checks hundreds of random inputs
+    against Python's hashlib/hmac and, when the optional `cryptography` package (OpenSSL)
+    is installed, against OpenSSL: AES-GCM, ChaCha20-Poly1305, X25519 and ML-KEM-1024
+    (same key pair from the same seed, OpenSSL's ciphertexts decapsulated, ours
+    decapsulated by OpenSSL, implicit rejection keys). Not yet checked: NIST's ACVP
+    vectors for ML-KEM (OpenSSL's FIPS 203 implementation stands in until they are added).
+    Constant time, by construction: no branch and no list position depends on a secret.
+    AES has no S-box table (a table read at a secret position leaks through the cache):
+    the S-box is computed as x^254 in GF(2^8) on bit planes (bit i of every byte of four
+    blocks in one word), then the affine map; MixColumns doubles with a mask; GHASH
+    multiplies bit by bit with masks. Poly1305 uses 26-bit limbs and picks its final
+    reduction with masks. ML-KEM never divides a secret (KyberSlash): x mod q is
+    x - q * ((x * 84552411148) >> 48), checked exactly for every x below 2^24, and
+    decapsulation chooses between the real and the rejection key with masks. X25519 swaps
+    with masks on all 255 ladder steps. Tags are compared by looking at every byte.
+    tests/attack/timing.py measures this on native code the way dudect does (two classes of
+    secret inputs, random order, Welch's t-test): a deliberately leaky comparison is found
+    (t = -173) and every Lotus operation stays under the |t| = 5 limit (same, Poly1305,
+    ChaCha20, AES, GHASH, HMAC: |t| <= 2.8). The interpreter is not constant time (Python
+    shares small whole numbers), so secrets should be handled by compiled code.
+    Decisions: hybrid key exchange (kem.nn) combines ML-KEM-1024 and X25519 as X-Wing does
+    (SHA3-256 of both secrets, the X25519 ciphertext and public key, and a label), with
+    our own label since X-Wing is defined for ML-KEM-768 only. The library lives in
+    aios/lotus/ as one flat folder because modules are found from the main program's
+    folder; a standard library folder searched after it (an open question in
+    docs/grammar.md) would let aios/ai/ use it directly.
+    Speed, native x86-64 (this machine), per operation: SHA-512 of 1 KB 3.0 ms, SHA3-256
+    of 1 KB 4.4 ms, ChaCha20-Poly1305 of 1 KB 4.9 ms, AES-256-GCM of 1 KB 94 ms, X25519
+    175 ms, ML-KEM-1024 key pair 69 ms, encapsulation 69 ms, decapsulation 76 ms. Slow
+    because every bit operation is a runtime call (77); correct and constant time first.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

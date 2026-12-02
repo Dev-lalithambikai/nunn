@@ -1,0 +1,182 @@
+// aios/lotus/bytes.nn - bytes for the Lotus cryptography library.
+//
+// Bytes are lists of whole numbers 0 to 255. Words are whole numbers worked on with the
+// bit built-ins (bit_and, bit_xor, shift_left, wrap_add, ...): 32-bit words are kept
+// 0 to 2^32 - 1; 64-bit words are two's complement, as compiled code stores them.
+//
+// Constant time: functions marked "constant time" take the same steps whatever the
+// secret values are (no branch and no list position depends on them); only lengths,
+// which are public, change the work done.
+
+let HEX = "0123456789abcdef"
+let MASK32 = 4294967295
+
+// "00ff10" -> [0, 255, 16]. Not constant time (hex is for test vectors and display).
+fn from_hex(t: text) -> list {
+    var out = []
+    var digits = []
+    for i in 0..len(t) - 1 {
+        let c = lower(t[i])
+        let k = find(HEX, c)
+        if k >= 0 { push(digits, k) }
+    }
+    var i = 0
+    while i + 1 < len(digits) {
+        push(out, digits[i] * 16 + digits[i + 1])
+        i = i + 2
+    }
+    return out
+}
+
+// [0, 255, 16] -> "00ff10"
+fn hex(b: list) -> text {
+    var out = ""
+    for x in b {
+        out = out + HEX[shift_right(x, 4)] + HEX[bit_and(x, 15)]
+    }
+    return out
+}
+
+// The UTF-8 bytes of a text.
+fn utf8(t: text) -> list {
+    var out = []
+    for i in 0..len(t) - 1 {
+        let c = code(t[i])
+        if c < 128 {
+            push(out, c)
+        } else if c < 2048 {
+            push(out, bit_or(192, shift_right(c, 6)))
+            push(out, bit_or(128, bit_and(c, 63)))
+        } else if c < 65536 {
+            push(out, bit_or(224, shift_right(c, 12)))
+            push(out, bit_or(128, bit_and(shift_right(c, 6), 63)))
+            push(out, bit_or(128, bit_and(c, 63)))
+        } else {
+            push(out, bit_or(240, shift_right(c, 18)))
+            push(out, bit_or(128, bit_and(shift_right(c, 12), 63)))
+            push(out, bit_or(128, bit_and(shift_right(c, 6), 63)))
+            push(out, bit_or(128, bit_and(c, 63)))
+        }
+    }
+    return out
+}
+
+// a and b joined.
+fn concat(a: list, b: list) -> list {
+    var out = a
+    for x in b { push(out, x) }
+    return out
+}
+
+// n bytes of b from position start.
+fn part(b: list, start: int, n: int) -> list {
+    var out = []
+    for i in start..start + n - 1 { push(out, b[i]) }
+    return out
+}
+
+// n zero bytes.
+fn zeros_bytes(n: int) -> list {
+    var out = []
+    for i in 1..n { push(out, 0) }
+    return out
+}
+
+// Are a and b the same bytes? Constant time for equal lengths: every byte is looked at,
+// whatever the first difference (a tag check must not tell an attacker how much of a
+// forged tag was right).
+fn same(a: list, b: list) -> bool {
+    if len(a) != len(b) { return false }
+    var diff = 0
+    for i in 0..len(a) - 1 {
+        diff = bit_or(diff, bit_xor(a[i], b[i]))
+    }
+    return diff == 0
+}
+
+// x with every byte xored with the byte of y at the same place (y at least as long).
+// Constant time.
+fn xor_bytes(x: list, y: list) -> list {
+    var out = []
+    for i in 0..len(x) - 1 { push(out, bit_xor(x[i], y[i])) }
+    return out
+}
+
+// 32-bit words <-> bytes, big-endian (SHA-2) and little-endian (ChaCha20, Poly1305).
+fn be32(w: int) -> list {
+    return [shift_right(w, 24), bit_and(shift_right(w, 16), 255), bit_and(shift_right(w, 8), 255), bit_and(w, 255)]
+}
+
+fn le32(w: int) -> list {
+    return [bit_and(w, 255), bit_and(shift_right(w, 8), 255), bit_and(shift_right(w, 16), 255), shift_right(w, 24)]
+}
+
+fn get_be32(b: list, i: int) -> int {
+    return bit_or(bit_or(shift_left(b[i], 24), shift_left(b[i + 1], 16)), bit_or(shift_left(b[i + 2], 8), b[i + 3]))
+}
+
+fn get_le32(b: list, i: int) -> int {
+    return bit_or(bit_or(b[i], shift_left(b[i + 1], 8)), bit_or(shift_left(b[i + 2], 16), shift_left(b[i + 3], 24)))
+}
+
+// 64-bit words, big-endian (SHA-512) and little-endian (lengths in Poly1305, Argon2).
+fn be64(w: int) -> list {
+    var out = []
+    for i in 0..7 { push(out, bit_and(shift_right(w, 56 - 8 * i), 255)) }
+    return out
+}
+
+fn le64(w: int) -> list {
+    var out = []
+    for i in 0..7 { push(out, bit_and(shift_right(w, 8 * i), 255)) }
+    return out
+}
+
+fn get_be64(b: list, i: int) -> int {
+    var w = 0
+    for k in 0..7 { w = bit_or(shift_left(w, 8), b[i + k]) }
+    return w
+}
+
+fn get_le64(b: list, i: int) -> int {
+    var w = 0
+    for k in 0..7 { w = bit_or(w, shift_left(b[i + k], 8 * k)) }
+    return w
+}
+
+// Words written in hexadecimal, as standards print their constants: "428a2f98 71374491".
+fn words(t: text) -> list {
+    var out = []
+    for w in split(trim_spaces(t), " ") {
+        if w != "" {
+            var v = 0
+            for i in 0..len(w) - 1 {
+                v = bit_or(shift_left(v, 4), find(HEX, lower(w[i])))
+            }
+            push(out, v)
+        }
+    }
+    return out
+}
+
+fn trim_spaces(t: text) -> text {
+    return replace(replace(t, "\n", " "), "\t", " ")
+}
+
+// 32-bit rotations and sum.
+fn rotl32(x: int, n: int) -> int {
+    return bit_and(bit_or(shift_left(x, n), shift_right(x, 32 - n)), MASK32)
+}
+
+fn rotr32(x: int, n: int) -> int {
+    return bit_and(bit_or(shift_right(x, n), shift_left(x, 32 - n)), MASK32)
+}
+
+fn add32(a: int, b: int) -> int {
+    return bit_and(a + b, MASK32)
+}
+
+// 64-bit rotation.
+fn rotr64(x: int, n: int) -> int {
+    return bit_or(shift_right(x, n), shift_left(x, 64 - n))
+}

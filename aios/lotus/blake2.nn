@@ -1,0 +1,92 @@
+// aios/lotus/blake2.nn - BLAKE2b (RFC 7693), the hash inside Argon2 (RFC 9106).
+//
+// Written from RFC 7693's text; blake2_test.nn checks its appendix A example and keyed
+// hashes against other implementations. 64-bit words, two's complement, sums with
+// wrap_add; only additions, xors and rotations, so constant time.
+import bytes as by
+import sha2
+
+// the SHA-512 starting words (RFC 7693 2.6)
+let IV = sha2.IV512
+
+let SIGMA = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+    [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+    [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+    [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+    [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0]]
+
+// the mixing function G on words a, b, c, d of v with message words x and y
+fn mix(v: list, a: int, b: int, c: int, d: int, x: int, y: int) -> list {
+    var w = v
+    w[a] = wrap_add(wrap_add(w[a], w[b]), x)
+    w[d] = by.rotr64(bit_xor(w[d], w[a]), 32)
+    w[c] = wrap_add(w[c], w[d])
+    w[b] = by.rotr64(bit_xor(w[b], w[c]), 24)
+    w[a] = wrap_add(wrap_add(w[a], w[b]), y)
+    w[d] = by.rotr64(bit_xor(w[d], w[a]), 16)
+    w[c] = wrap_add(w[c], w[d])
+    w[b] = by.rotr64(bit_xor(w[b], w[c]), 63)
+    return w
+}
+
+// the compression function F: one 128-byte block at off, t bytes so far
+fn compress(h: list, block: list, off: int, t: int, last: bool) -> list {
+    var m = []
+    for i in 0..15 { push(m, by.get_le64(block, off + 8 * i)) }
+    var v = by.concat(h, IV)
+    v[12] = bit_xor(v[12], t)
+    if last { v[14] = bit_not(v[14]) }
+    for i in 0..11 {
+        let s = SIGMA[i % 10]
+        v = mix(v, 0, 4, 8, 12, m[s[0]], m[s[1]])
+        v = mix(v, 1, 5, 9, 13, m[s[2]], m[s[3]])
+        v = mix(v, 2, 6, 10, 14, m[s[4]], m[s[5]])
+        v = mix(v, 3, 7, 11, 15, m[s[6]], m[s[7]])
+        v = mix(v, 0, 5, 10, 15, m[s[8]], m[s[9]])
+        v = mix(v, 1, 6, 11, 12, m[s[10]], m[s[11]])
+        v = mix(v, 2, 7, 8, 13, m[s[12]], m[s[13]])
+        v = mix(v, 3, 4, 9, 14, m[s[14]], m[s[15]])
+    }
+    var out = []
+    for i in 0..7 { push(out, bit_xor(bit_xor(h[i], v[i]), v[i + 8])) }
+    return out
+}
+
+// BLAKE2b with an n-byte result (1 to 64) and a key of 0 to 64 bytes
+fn blake2b_keyed(m: list, n: int, key: list) -> list {
+    var h = IV
+    h[0] = bit_xor(h[0], bit_xor(bit_xor(16842752, shift_left(len(key), 8)), n))
+    var data = m
+    if len(key) > 0 {
+        var kb = key
+        while len(kb) < 128 { push(kb, 0) }
+        data = by.concat(kb, m)
+    }
+    let total = len(data)
+    if len(data) == 0 or len(data) % 128 != 0 {
+        while len(data) == 0 or len(data) % 128 != 0 { push(data, 0) }
+    }
+    var off = 0
+    while off + 128 < len(data) {
+        h = compress(h, data, off, off + 128, false)
+        off = off + 128
+    }
+    h = compress(h, data, off, total, true)
+    var out = []
+    for w in h {
+        for x in by.le64(w) {
+            if len(out) < n { push(out, x) }
+        }
+    }
+    return out
+}
+
+fn blake2b(m: list, n: int) -> list {
+    return blake2b_keyed(m, n, [])
+}

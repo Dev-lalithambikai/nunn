@@ -23,6 +23,9 @@ var toks = []
 var pos = 0
 var loops = 0
 var fns = 0
+var nest = 0
+// how deeply code may be nested (compiler/src/parser.rs MAX_NEST)
+let MAX_NEST = 256
 var ERR = ""
 var ERR_LINE = 0
 
@@ -118,6 +121,17 @@ fn expect(val: text) -> bool {
     return true
 }
 
+// One level deeper: a bracket, a block, an operator in a chain, a call or field in a chain.
+// More than MAX_NEST levels is a mistake; false then.
+fn deeper(line: int) -> bool {
+    nest = nest + 1
+    if nest > MAX_NEST {
+        fail("this is nested too deeply (more than " + text(MAX_NEST) + " levels)", line)
+        return false
+    }
+    return true
+}
+
 fn ident(what: text) -> text {
     let t = peek()
     if t.kind == "Id" {
@@ -135,6 +149,7 @@ fn parse_program(src: text) -> list {
     pos = 0
     loops = 0
     fns = 0
+    nest = 0
     ERR = ""
     ERR_LINE = 0
     let last = toks[len(toks) - 1]
@@ -157,7 +172,7 @@ fn block() -> list {
         expect("{")
         return body
     }
-    next()
+    if not deeper(next().line) { return body }
     while not at("}") {
         if peek().kind == "Eof" {
             fail("a block was opened with { but never closed", peek().line)
@@ -168,6 +183,7 @@ fn block() -> list {
         push(body, s)
     }
     next()
+    nest = nest - 1
     return body
 }
 
@@ -182,7 +198,7 @@ fn parse_type() -> text {
     }
     if not at("<") { return name }
     if name == "list" or name == "map" {
-        next()
+        if not deeper(next().line) { return "" }
         var args = [parse_type()]
         if ERR != "" { return "" }
         while at(",") {
@@ -191,6 +207,7 @@ fn parse_type() -> text {
             if ERR != "" { return "" }
         }
         if not expect(">") { return "" }
+        nest = nest - 1
         var want = 2
         if name == "list" { want = 1 }
         if len(args) != want {
@@ -447,7 +464,9 @@ fn if_stmt() -> list {
         next()
         has_else = true
         if at("if") {
+            if not deeper(peek().line) { return NIL }
             other = [if_stmt()]
+            nest = nest - 1
         } else {
             other = block()
         }
@@ -458,41 +477,56 @@ fn if_stmt() -> list {
 // ------------------------------------------------------------ expressions
 
 fn expr() -> list {
-    return or_expr()
+    if not deeper(peek().line) { return NIL }
+    let e = or_expr()
+    nest = nest - 1
+    return e
 }
 
 fn or_expr() -> list {
     var e = and_expr()
+    let base = nest
     while at("or") and ERR == "" {
         let line = next().line
+        if not deeper(line) { return NIL }
         e = ["bin", line, "or", e, and_expr()]
     }
+    nest = base
     return e
 }
 
 fn and_expr() -> list {
     var e = not_expr()
+    let base = nest
     while at("and") and ERR == "" {
         let line = next().line
+        if not deeper(line) { return NIL }
         e = ["bin", line, "and", e, not_expr()]
     }
+    nest = base
     return e
 }
 
 fn not_expr() -> list {
     if at("not") {
         let line = next().line
-        return ["un", line, "not", not_expr()]
+        if not deeper(line) { return NIL }
+        let e = ["un", line, "not", not_expr()]
+        nest = nest - 1
+        return e
     }
     return cmp_expr()
 }
 
 fn cmp_expr() -> list {
     var e = range_expr()
+    let base = nest
     while op_in(["==", "!=", "<", "<=", ">", ">="]) and ERR == "" {
         let t = next()
+        if not deeper(t.line) { return NIL }
         e = ["bin", t.line, t.value, e, range_expr()]
     }
+    nest = base
     return e
 }
 
@@ -548,30 +582,41 @@ fn unit_atoms() -> list {
 
 fn add() -> list {
     var e = mul()
+    let base = nest
     while op_in(["+", "-"]) and not peek().nl and ERR == "" {
         let t = next()
+        if not deeper(t.line) { return NIL }
         e = ["bin", t.line, t.value, e, mul()]
     }
+    nest = base
     return e
 }
 
 fn mul() -> list {
     var e = unary()
+    let base = nest
     while op_in(["*", "/", "%", "·"]) and ERR == "" {
         let t = next()
+        if not deeper(t.line) { return NIL }
         e = ["bin", t.line, t.value, e, unary()]
     }
+    nest = base
     return e
 }
 
 fn unary() -> list {
     if at("-") {
         let line = next().line
-        return ["un", line, "-", unary()]
+        if not deeper(line) { return NIL }
+        let e = ["un", line, "-", unary()]
+        nest = nest - 1
+        return e
     }
     if at("√") {
         let line = next().line
+        if not deeper(line) { return NIL }
         let arg = unary()
+        nest = nest - 1
         return ["call", line, ["name", line, "sqrt"], [arg], []]
     }
     return power()
@@ -582,15 +627,22 @@ fn power() -> list {
     if ERR != "" { return NIL }
     if at("^") {
         let line = next().line
-        return ["bin", line, "^", e, unary()]
+        if not deeper(line) { return NIL }
+        let r = ["bin", line, "^", e, unary()]
+        nest = nest - 1
+        return r
     }
     return e
 }
 
 fn postfix() -> list {
     var e = primary()
+    let base = nest
     while ERR == "" {
         let t = peek()
+        if (at("(") or at(".") or at("[")) and not t.nl or at("²") or at("³") {
+            if not deeper(t.line) { return NIL }
+        }
         if at("(") and not t.nl {
             next()
             var args = []
@@ -641,6 +693,7 @@ fn postfix() -> list {
             if t.value == "²" { p = "2" }
             e = ["bin", t.line, "^", e, ["int", t.line, p]]
         } else {
+            nest = base
             return e
         }
     }
@@ -706,7 +759,9 @@ fn primary() -> list {
         let iter = expr()
         if ERR != "" { return NIL }
         if not expect(")") { return NIL }
+        if not deeper(line) { return NIL }
         let body = unary()
+        nest = nest - 1
         return ["sum", line, v, iter, body]
     }
     fail("expected a value but found " + found(t), line)

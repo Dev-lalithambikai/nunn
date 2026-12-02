@@ -37,3 +37,4 @@ Error on line 1: expected a contract (memory, latency or power) or '{' but found
 --
 Error on line 1: positional values must come before named ones
 --
+Error on line 1: this is nested too deeply (more than 256 levels)

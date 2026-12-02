@@ -1,0 +1,157 @@
+// aios/lotus/sha2.nn - SHA-512 and SHA-384 (FIPS 180-4), and HMAC on them (FIPS 198-1).
+//
+// The hashes of the Lotus: CNSA 2.0 lists SHA-384 and SHA-512. Written from the
+// standard's text; the constants are the standard's (fractional parts of the cube and
+// square roots of the first primes) and sha2_test.nn checks the published test vectors.
+// Words are 64-bit (two's complement); sums wrap with wrap_add, as the standard's are
+// taken modulo 2^64. The rounds use no secret-dependent branches or table positions, so
+// hashing a secret (as HMAC does with its key) takes the same steps for every secret.
+import bytes as by
+
+let K = by.words(join([
+    "428a2f98d728ae22 7137449123ef65cd b5c0fbcfec4d3b2f e9b5dba58189dbbc",
+    "3956c25bf348b538 59f111f1b605d019 923f82a4af194f9b ab1c5ed5da6d8118",
+    "d807aa98a3030242 12835b0145706fbe 243185be4ee4b28c 550c7dc3d5ffb4e2",
+    "72be5d74f27b896f 80deb1fe3b1696b1 9bdc06a725c71235 c19bf174cf692694",
+    "e49b69c19ef14ad2 efbe4786384f25e3 0fc19dc68b8cd5b5 240ca1cc77ac9c65",
+    "2de92c6f592b0275 4a7484aa6ea6e483 5cb0a9dcbd41fbd4 76f988da831153b5",
+    "983e5152ee66dfab a831c66d2db43210 b00327c898fb213f bf597fc7beef0ee4",
+    "c6e00bf33da88fc2 d5a79147930aa725 06ca6351e003826f 142929670a0e6e70",
+    "27b70a8546d22ffc 2e1b21385c26c926 4d2c6dfc5ac42aed 53380d139d95b3df",
+    "650a73548baf63de 766a0abb3c77b2a8 81c2c92e47edaee6 92722c851482353b",
+    "a2bfe8a14cf10364 a81a664bbc423001 c24b8b70d0f89791 c76c51a30654be30",
+    "d192e819d6ef5218 d69906245565a910 f40e35855771202a 106aa07032bbd1b8",
+    "19a4c116b8d2d0c8 1e376c085141ab53 2748774cdf8eeb99 34b0bcb5e19b48a8",
+    "391c0cb3c5c95a63 4ed8aa4ae3418acb 5b9cca4f7763e373 682e6ff3d6b2b8a3",
+    "748f82ee5defb2fc 78a5636f43172f60 84c87814a1f0ab72 8cc702081a6439ec",
+    "90befffa23631e28 a4506cebde82bde9 bef9a3f7b2c67915 c67178f2e372532b",
+    "ca273eceea26619c d186b8c721c0c207 eada7dd6cde0eb1e f57d4f7fee6ed178",
+    "06f067aa72176fba 0a637dc5a2c898a6 113f9804bef90dae 1b710b35131c471b",
+    "28db77f523047d84 32caab7b40c72493 3c9ebe0a15c9bebc 431d67c49c100d4c",
+    "4cc5d4becb3e42b6 597f299cfc657e2a 5fcb6fab3ad6faec 6c44198c4a475817"], " "))
+
+let IV512 = by.words(join([
+    "6a09e667f3bcc908 bb67ae8584caa73b 3c6ef372fe94f82b a54ff53a5f1d36f1",
+    "510e527fade682d1 9b05688c2b3e6c1f 1f83d9abfb41bd6b 5be0cd19137e2179"], " "))
+
+let IV384 = by.words(join([
+    "cbbb9d5dc1059ed8 629a292a367cd507 9159015a3070dd17 152fecd8f70e5939",
+    "67332667ffc00b31 8eb44a8768581511 db0c2e0d64f98fa7 47b5481dbefa4fa4"], " "))
+
+// One 128-byte block of m, from position off, into the hash state h.
+fn compress(h: list, m: list, off: int) -> list {
+    var w = []
+    for t in 0..15 { push(w, by.get_be64(m, off + 8 * t)) }
+    for t in 16..79 {
+        let x = w[t - 15]
+        let y = w[t - 2]
+        let s0 = bit_xor(bit_xor(by.rotr64(x, 1), by.rotr64(x, 8)), shift_right(x, 7))
+        let s1 = bit_xor(bit_xor(by.rotr64(y, 19), by.rotr64(y, 61)), shift_right(y, 6))
+        push(w, wrap_add(wrap_add(s1, w[t - 7]), wrap_add(s0, w[t - 16])))
+    }
+    var a = h[0]
+    var b = h[1]
+    var c = h[2]
+    var d = h[3]
+    var e = h[4]
+    var f = h[5]
+    var g = h[6]
+    var hh = h[7]
+    for t in 0..79 {
+        let big1 = bit_xor(bit_xor(by.rotr64(e, 14), by.rotr64(e, 18)), by.rotr64(e, 41))
+        let ch = bit_xor(bit_and(e, f), bit_and(bit_not(e), g))
+        let t1 = wrap_add(wrap_add(wrap_add(hh, big1), wrap_add(ch, K[t])), w[t])
+        let big0 = bit_xor(bit_xor(by.rotr64(a, 28), by.rotr64(a, 34)), by.rotr64(a, 39))
+        let maj = bit_xor(bit_xor(bit_and(a, b), bit_and(a, c)), bit_and(b, c))
+        let t2 = wrap_add(big0, maj)
+        hh = g
+        g = f
+        f = e
+        e = wrap_add(d, t1)
+        d = c
+        c = b
+        b = a
+        a = wrap_add(t1, t2)
+    }
+    return [wrap_add(h[0], a), wrap_add(h[1], b), wrap_add(h[2], c), wrap_add(h[3], d),
+            wrap_add(h[4], e), wrap_add(h[5], f), wrap_add(h[6], g), wrap_add(h[7], hh)]
+}
+
+// The message padded to whole blocks: a 1 bit, zeros, and the length in bits (128 bits).
+fn pad(m: list) -> list {
+    var p = m
+    let n = len(m)
+    push(p, 128)
+    while len(p) % 128 != 112 { push(p, 0) }
+    // the length in bits: n * 8 as 128 bits, big-endian (n < 2^61 bytes)
+    for i in 1..8 { push(p, 0) }
+    for x in by.be64(n * 8) { push(p, x) }
+    return p
+}
+
+fn digest(iv: list, m: list, words: int) -> list {
+    let p = pad(m)
+    var h = iv
+    var off = 0
+    while off < len(p) {
+        h = compress(h, p, off)
+        off = off + 128
+    }
+    var out = []
+    for i in 0..words - 1 {
+        for x in by.be64(h[i]) { push(out, x) }
+    }
+    return out
+}
+
+// The SHA-512 hash of some bytes (64 bytes).
+fn sha512(m: list) -> list {
+    return digest(IV512, m, 8)
+}
+
+// The SHA-384 hash of some bytes (48 bytes): SHA-512 with its own start, cut to 6 words.
+fn sha384(m: list) -> list {
+    return digest(IV384, m, 6)
+}
+
+fn hash(name: text, m: list) -> list {
+    if name == "sha384" { return sha384(m) }
+    return sha512(m)
+}
+
+// HMAC (FIPS 198-1, RFC 2104) with SHA-512 or SHA-384 ("sha512" or "sha384"); both have
+// 128-byte blocks. A key longer than a block is hashed first.
+fn hmac(name: text, key: list, m: list) -> list {
+    var k = key
+    if len(k) > 128 { k = hash(name, k) }
+    while len(k) < 128 { push(k, 0) }
+    var inner = []
+    var outer = []
+    for x in k {
+        push(inner, bit_xor(x, 54))
+        push(outer, bit_xor(x, 92))
+    }
+    return hash(name, by.concat(outer, hash(name, by.concat(inner, m))))
+}
+
+// HKDF (RFC 5869): a key of n bytes from input key material, a salt and a context.
+fn hkdf(name: text, ikm: list, salt: list, info: list, n: int) -> list {
+    var hl = 64
+    if name == "sha384" { hl = 48 }
+    var s = salt
+    if len(s) == 0 { s = by.zeros_bytes(hl) }
+    let prk = hmac(name, s, ikm)
+    var out = []
+    var t = []
+    var i = 1
+    while len(out) < n {
+        var msg = by.concat(t, info)
+        push(msg, i)
+        t = hmac(name, prk, msg)
+        for x in t {
+            if len(out) < n { push(out, x) }
+        }
+        i = i + 1
+    }
+    return out
+}

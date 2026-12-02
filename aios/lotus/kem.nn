@@ -1,0 +1,59 @@
+// aios/lotus/kem.nn - the Lotus key exchange: ML-KEM-1024 and X25519 together (hybrid),
+// so a shared secret stays safe if either one is broken (spec: "ML-KEM-1024 together
+// with X25519 (hybrid)", CNSA 2.0).
+//
+// Decision (3 Dec 2026): the two secrets are combined as X-Wing does (the CFRG draft
+// "X-Wing: general-purpose hybrid post-quantum KEM", which pairs ML-KEM-768 with X25519):
+//     shared = SHA3-256(ss_mlkem || ss_x25519 || ct_x25519 || pk_x25519 || label)
+// with ML-KEM-1024 and our own label, since X-Wing is defined only for ML-KEM-768. The
+// X25519 ciphertext and public key go into the hash so its part is bound to this
+// exchange; ML-KEM's own design already binds its ciphertext. Nothing new is invented:
+// two standard KEMs and a standard hash, combined the published way.
+//
+// Sizes: public key 1600 bytes (1568 + 32), private key 3232 (3168 + 32 + 32), ciphertext
+// 1600 (1568 + 32), shared secret 32.
+import bytes as by
+import sha3
+import mlkem
+import x25519 as xx
+
+// "Nunn Lotus ML-KEM-1024+X25519 v1"
+let LABEL = by.utf8("Nunn Lotus ML-KEM-1024+X25519 v1")
+
+// [public key, private key] from 96 random bytes: ML-KEM's d and z, then X25519's key.
+fn keygen(seed: list) -> list {
+    let kp = mlkem.keygen(by.part(seed, 0, 32), by.part(seed, 32, 32))
+    let xsk = by.part(seed, 64, 32)
+    let xpk = xx.public_key(xsk)
+    return [by.concat(kp[0], xpk), by.concat(by.concat(kp[1], xsk), xpk)]
+}
+
+fn combine(ss_m: list, ss_x: list, ct_x: list, pk_x: list) -> list {
+    var m = by.concat(ss_m, ss_x)
+    m = by.concat(m, ct_x)
+    m = by.concat(m, pk_x)
+    return sha3.sha3_256(by.concat(m, LABEL))
+}
+
+// [shared secret, ciphertext] for a public key, from 64 random bytes (ML-KEM's message,
+// then the X25519 ephemeral key).
+fn encaps(pk: list, rand: list) -> list {
+    let ek = by.part(pk, 0, 1568)
+    let pk_x = by.part(pk, 1568, 32)
+    let e = mlkem.encaps(ek, by.part(rand, 0, 32))
+    let eph = by.part(rand, 32, 32)
+    let ct_x = xx.public_key(eph)
+    let ss_x = xx.x25519(eph, pk_x)
+    return [combine(e[0], ss_x, ct_x, pk_x), by.concat(e[1], ct_x)]
+}
+
+// The shared secret of a ciphertext (a changed ciphertext gives an unrelated secret, so
+// the two sides simply fail to talk; nothing is revealed).
+fn decaps(sk: list, ct: list) {
+    if len(sk) != 3232 or len(ct) != 1600 { return none }
+    let ss_m = mlkem.decaps(by.part(sk, 0, 3168), by.part(ct, 0, 1568))
+    let xsk = by.part(sk, 3168, 32)
+    let pk_x = by.part(sk, 3200, 32)
+    let ct_x = by.part(ct, 1568, 32)
+    return combine(ss_m, xx.x25519(xsk, ct_x), ct_x, pk_x)
+}

@@ -1039,7 +1039,25 @@ pub const BUILTINS: &[&str] = &[
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
+    "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul",
 ];
+
+/// A 64-bit word for the bit built-ins (bit_and, shift_left, wrap_add, ...).
+fn word(name: &str, v: &Value, line: usize) -> RtResult<i64> {
+    match v {
+        Value::Int(i) => Ok(*i),
+        other => Err(err(format!("{}(): this needs a whole number, not a {}", name, other.type_name()), line)),
+    }
+}
+
+/// A shift of 0 to 63 bits.
+fn shift(name: &str, v: &Value, line: usize) -> RtResult<i64> {
+    match v {
+        Value::Int(i) if (0..=63).contains(i) => Ok(*i),
+        Value::Int(_) => Err(err(format!("{}(): the shift must be 0 to 63", name), line).hint("a 64-bit word has bits 0 to 63")),
+        other => Err(err(format!("{}(): the shift needs a whole number, not a {}", name, other.type_name()), line)),
+    }
+}
 
 /// Built-ins on vector stores; None when `name` is not one of them.
 fn store_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
@@ -1586,6 +1604,23 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             },
             other => return Err(err(format!("from_json(): this needs text, not a {}", other.type_name()), line)),
         },
+        "bit_and" | "bit_or" | "bit_xor" | "shift_left" | "shift_right" | "wrap_add" | "wrap_mul" => match args {
+            [a, b] => {
+                let a = word(name, a, line)?;
+                let b = if name.starts_with("shift") { shift(name, b, line)? } else { word(name, b, line)? };
+                Value::Int(match name {
+                    "bit_and" => a & b,
+                    "bit_or" => a | b,
+                    "bit_xor" => a ^ b,
+                    "shift_left" => ((a as u64) << b) as i64,
+                    "shift_right" => ((a as u64) >> b) as i64,
+                    "wrap_add" => a.wrapping_add(b),
+                    _ => a.wrapping_mul(b),
+                })
+            }
+            _ => return Err(bad()),
+        },
+        "bit_not" => Value::Int(!word(name, one()?, line)?),
         "threads" => match args {
             [] => Value::Int(crate::tensor::threads() as i64),
             [Value::Int(n)] if *n >= 1 => {

@@ -160,10 +160,23 @@ def lex(src):
 
 # ============================================================ parser -> tuples
 # Each node is a tuple: (kind, line, ...fields)
+MAX_NEST = 256   # how deeply code may be nested (Parser.deeper)
+MAX_CALLS = 899  # how many calls may be inside each other
+
 class Parser:
     def __init__(self, toks):
         self.t, self.p = toks, 0
         self.loops = self.fns = 0   # how deep we are in loops and functions, for break/return
+        self.nest = 0               # how deeply the code being read is nested (MAX_NEST)
+
+    def deeper(self, line):
+        """One level deeper: a bracket, a block, an operator in a chain, a call or field in a
+        chain. Deeper than MAX_NEST is a mistake, so no program can exhaust a parser's or an
+        evaluator's stack (all three parsers count the same places; docs/grammar.md)."""
+        self.nest += 1
+        if self.nest > MAX_NEST:
+            raise NunnError(f"this is nested too deeply (more than {MAX_NEST} levels)", line,
+                             "split it into smaller pieces, e.g. with let")
 
     def peek(self, k=0): return self.t[self.p + k]
     def at(self, val): return self.peek().val == val and self.peek().kind in ("op", "kw")
@@ -190,13 +203,14 @@ class Parser:
         return body
 
     def block(self):
-        self.expect("{", "blocks of code go inside { }")
+        self.deeper(self.expect("{", "blocks of code go inside { }").line)
         body = []
         while not self.at("}"):
             if self.peek().kind == "eof":
                 raise NunnError("a block was opened with { but never closed", self.peek().line, "add a closing }")
             body.append(self.statement())
         self.next()
+        self.nest -= 1
         return body
 
     def parse_type(self):
@@ -215,11 +229,12 @@ class Parser:
         if not self.at("<"):
             return name
         if name in ("list", "map"):
-            self.next()
+            self.deeper(self.next().line)
             args = [self.parse_type()]
             while self.at(","):
                 self.next(); args.append(self.parse_type())
             self.expect(">", f"close the type with >, e.g. {'list<f64>' if name == 'list' else 'map<text, int>'}")
+            self.nest -= 1
             want = 1 if name == "list" else 2
             if len(args) != want:
                 raise NunnError(f"{name} takes {want} type{'s' if want > 1 else ''} inside < >, not {len(args)}",
@@ -383,33 +398,45 @@ class Parser:
         other = None
         if self.at("else"):
             self.next()
-            other = [self.if_stmt()] if self.at("if") else self.block()
+            if self.at("if"):
+                self.deeper(self.peek().line); other = [self.if_stmt()]; self.nest -= 1
+            else:
+                other = self.block()
         return ("if", line, cond, then, other)
 
     # ---- expressions (precedence climbing)
-    def expr(self): return self.or_()
+    def expr(self):
+        self.deeper(self.peek().line)
+        e = self.or_()
+        self.nest -= 1
+        return e
 
     def or_(self):
-        e = self.and_()
+        e, nest = self.and_(), self.nest
         while self.at("or"):
-            line = self.next().line; e = ("bin", line, "or", e, self.and_())
+            line = self.next().line; self.deeper(line); e = ("bin", line, "or", e, self.and_())
+        self.nest = nest
         return e
 
     def and_(self):
-        e = self.not_()
+        e, nest = self.not_(), self.nest
         while self.at("and"):
-            line = self.next().line; e = ("bin", line, "and", e, self.not_())
+            line = self.next().line; self.deeper(line); e = ("bin", line, "and", e, self.not_())
+        self.nest = nest
         return e
 
     def not_(self):
         if self.at("not"):
-            line = self.next().line; return ("un", line, "not", self.not_())
+            line = self.next().line; self.deeper(line)
+            e = ("un", line, "not", self.not_()); self.nest -= 1
+            return e
         return self.cmp()
 
     def cmp(self):
-        e = self.range_()
+        e, nest = self.range_(), self.nest
         while self.peek().kind == "op" and self.peek().val in ("==", "!=", "<", "<=", ">", ">="):
-            tok = self.next(); e = ("bin", tok.line, tok.val, e, self.range_())
+            tok = self.next(); self.deeper(tok.line); e = ("bin", tok.line, tok.val, e, self.range_())
+        self.nest = nest
         return e
 
     def range_(self):
@@ -446,34 +473,43 @@ class Parser:
             return atoms
 
     def add(self):
-        e = self.mul()
+        e, nest = self.mul(), self.nest
         while self.peek().kind == "op" and self.peek().val in ("+", "-") and not self.peek().nl:
-            tok = self.next(); e = ("bin", tok.line, tok.val, e, self.mul())
+            tok = self.next(); self.deeper(tok.line); e = ("bin", tok.line, tok.val, e, self.mul())
+        self.nest = nest
         return e
 
     def mul(self):
-        e = self.unary()
+        e, nest = self.unary(), self.nest
         while self.peek().kind == "op" and self.peek().val in ("*", "/", "%", "·"):
-            tok = self.next(); e = ("bin", tok.line, tok.val, e, self.unary())
+            tok = self.next(); self.deeper(tok.line); e = ("bin", tok.line, tok.val, e, self.unary())
+        self.nest = nest
         return e
 
     def unary(self):
         if self.at("-"):
-            line = self.next().line; return ("un", line, "-", self.unary())
+            line = self.next().line; self.deeper(line)
+            e = ("un", line, "-", self.unary()); self.nest -= 1
+            return e
         if self.at("√"):
-            line = self.next().line; return ("call", line, ("name", line, "sqrt"), [self.unary()], [])
+            line = self.next().line; self.deeper(line)
+            e = ("call", line, ("name", line, "sqrt"), [self.unary()], []); self.nest -= 1
+            return e
         return self.power()
 
     def power(self):
         e = self.postfix()
         if self.at("^"):
-            line = self.next().line; return ("bin", line, "^", e, self.unary())
+            line = self.next().line; self.deeper(line)
+            e = ("bin", line, "^", e, self.unary()); self.nest -= 1
         return e
 
     def postfix(self):
-        e = self.primary()
+        e, nest = self.primary(), self.nest
         while True:
             tok = self.peek()
+            if (self.at("(") or self.at(".") or self.at("[")) and not tok.nl or self.at("²") or self.at("³"):
+                self.deeper(tok.line)
             if self.at("(") and not tok.nl:
                 self.next(); args, named = [], []
                 while not self.at(")"):
@@ -501,6 +537,7 @@ class Parser:
                 self.next()
                 e = ("bin", tok.line, "^", e, ("num", tok.line, 2 if tok.val == "²" else 3))
             else:
+                self.nest = nest
                 return e
 
     def primary(self):
@@ -538,7 +575,9 @@ class Parser:
         if tok.val == "∑":
             # ∑(i in a..b) body
             self.expect("("); var = self.ident(); self.expect("in"); it = self.expr(); self.expect(")")
-            return ("sum", tok.line, var, it, self.unary())
+            self.deeper(tok.line)
+            e = ("sum", tok.line, var, it, self.unary()); self.nest -= 1
+            return e
         found = "the end of the program" if tok.kind == "eof" else f"'{tok.val}'"
         raise NunnError(f"expected a value but found {found}", tok.line)
 
@@ -1110,6 +1149,36 @@ BUILTINS.update({k: _args(2 if k == "send" else 1, f) for k, f in {
     "send": _send, "receive": _receive, "close": _close}.items()})
 BUILTINS["threads"] = _threads
 
+# ---- 64-bit words (for cryptography and binary formats): two's complement, as compiled code
+def _word(n):
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TensorError(f"this needs a whole number, not a {type_name(n)}")
+    if not -2**63 <= n < 2**63:
+        raise TensorError("this needs a 64-bit whole number",
+                          "compiled programs use 64-bit whole numbers")
+    return n
+
+def _signed64(n):
+    return ((n + 2**63) % 2**64) - 2**63
+
+def _shift(n):
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TensorError(f"the shift needs a whole number, not a {type_name(n)}")
+    if not 0 <= n <= 63:
+        raise TensorError("the shift must be 0 to 63", "a 64-bit word has bits 0 to 63")
+    return n
+
+BUILTINS.update({
+    "bit_and": _args(2, lambda a, b: _word(a) & _word(b)),
+    "bit_or": _args(2, lambda a, b: _word(a) | _word(b)),
+    "bit_xor": _args(2, lambda a, b: _word(a) ^ _word(b)),
+    "bit_not": _args(1, lambda a: ~_word(a)),
+    "shift_left": _args(2, lambda a, n: _signed64(_word(a) << _shift(n))),
+    "shift_right": _args(2, lambda a, n: _signed64((_word(a) % 2**64) >> _shift(n))),
+    "wrap_add": _args(2, lambda a, b: _signed64(_word(a) + _word(b))),
+    "wrap_mul": _args(2, lambda a, b: _signed64(_word(a) * _word(b))),
+})
+
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
 class Interpreter:
@@ -1658,6 +1727,17 @@ class Interpreter:
     def call_function(self, f, args, line):
         if len(args) != len(f.params):
             raise NunnError(f"{f.name}() takes {len(f.params)} value(s) but got {len(args)}", line)
+        # at most MAX_CALLS calls inside each other, as in compiled code (vm.rs MAX_DEPTH,
+        # which counts the program itself as one)
+        self.calls = getattr(self, "calls", 0) + 1
+        try:
+            if self.calls > MAX_CALLS:
+                raise RecursionError
+            return self._call_function(f, args, line)
+        finally:
+            self.calls -= 1
+
+    def _call_function(self, f, args, line):
         inner = Env(f.closure)
         for p, typ, a in zip(f.params, f.ptypes, args):
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()", place=True)
@@ -1849,7 +1929,7 @@ def repl():
             print(show(result))
         buf = ""
 
-if __name__ == "__main__":
+def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
         with open(sys.argv[2], encoding="utf-8") as f:
             src = f.read()
@@ -1865,3 +1945,20 @@ if __name__ == "__main__":
         with open(sys.argv[1], encoding="utf-8") as f:
             sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is NunnError else 0)
     repl()
+
+if __name__ == "__main__":
+    # Code may be nested MAX_NEST levels deep, which takes more than Python's usual stack;
+    # run on a thread with room for it, and pass its exit status on.
+    import threading
+    sys.setrecursionlimit(20000)
+    threading.stack_size(512 * 1024 * 1024)
+    status = [0]
+    def _main():
+        try:
+            main()
+        except SystemExit as e:
+            status[0] = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    t = threading.Thread(target=_main)
+    t.start(); t.join()
+    sys.stdout.flush()
+    sys.exit(status[0])

@@ -1,0 +1,71 @@
+// aios/lotus/chacha_test.nn - ChaCha20, Poly1305 and ChaCha20-Poly1305 against RFC 8439's
+// test vectors (sections 2.3.2, 2.4.2, 2.5.2, 2.6.2, 2.8.2 and the Poly1305 edge cases of
+// appendix A.3, which test the last reduction modulo 2^130 - 5), then tampering: any
+// changed bit of the ciphertext, tag, nonce or authenticated data must be refused.
+import bytes as by
+import chacha as cc
+
+var failed = 0
+fn check(what: text, got: list, want: text) -> int {
+    if by.hex(got) == want {
+        print("ok  ", what)
+        return 0
+    }
+    print("FAIL", what, by.hex(got), "!=", want)
+    return 1
+}
+
+let key = by.from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+failed = failed + check("ChaCha20 block, RFC 8439 2.3.2", cc.block(key, 1, by.from_hex("000000090000004a00000000")), "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4ed2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e")
+let sunscreen = by.utf8("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+failed = failed + check("ChaCha20 encryption, RFC 8439 2.4.2", cc.chacha20(key, 1, by.from_hex("000000000000004a00000000"), sunscreen), "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d")
+failed = failed + check("Poly1305, RFC 8439 2.5.2", cc.poly1305(by.from_hex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"), by.utf8("Cryptographic Forum Research Group")), "a8061dc1305136c6c22b8baf0c0127a9")
+failed = failed + check("Poly1305 key generation, RFC 8439 2.6.2", by.part(cc.block(by.from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"), 0, by.from_hex("000000000001020304050607")), 0, 32), "8ad5a08b905f81cc815040274ab29471a833b637e3fd0da508dbb8e2fdd1a646")
+failed = failed + check("Poly1305 edge case, RFC 8439 A.3 #5", cc.poly1305(by.from_hex("0200000000000000000000000000000000000000000000000000000000000000"), by.from_hex("ffffffffffffffffffffffffffffffff")), "03000000000000000000000000000000")
+failed = failed + check("Poly1305 edge case, RFC 8439 A.3 #6", cc.poly1305(by.from_hex("02000000000000000000000000000000ffffffffffffffffffffffffffffffff"), by.from_hex("02000000000000000000000000000000")), "03000000000000000000000000000000")
+failed = failed + check("Poly1305 edge case, RFC 8439 A.3 #7", cc.poly1305(by.from_hex("0100000000000000000000000000000000000000000000000000000000000000"), by.from_hex("fffffffffffffffffffffffffffffffff0ffffffffffffffffffffffffffffff11000000000000000000000000000000")), "05000000000000000000000000000000")
+failed = failed + check("Poly1305 edge case, RFC 8439 A.3 #8", cc.poly1305(by.from_hex("0100000000000000000000000000000000000000000000000000000000000000"), by.from_hex("fffffffffffffffffffffffffffffffffbfefefefefefefefefefefefefefefe01010101010101010101010101010101")), "00000000000000000000000000000000")
+failed = failed + check("Poly1305 edge case, RFC 8439 A.3 #9", cc.poly1305(by.from_hex("0200000000000000000000000000000000000000000000000000000000000000"), by.from_hex("fdffffffffffffffffffffffffffffff")), "faffffffffffffffffffffffffffffff")
+failed = failed + check("Poly1305 edge case, RFC 8439 A.3 #10", cc.poly1305(by.from_hex("0100000000000000040000000000000000000000000000000000000000000000"), by.from_hex("e33594d7505e43b900000000000000003394d7505e4379cd01000000000000000000000000000000000000000000000001000000000000000000000000000000")), "14000000000000005500000000000000")
+failed = failed + check("Poly1305 edge case, RFC 8439 A.3 #11", cc.poly1305(by.from_hex("0100000000000000040000000000000000000000000000000000000000000000"), by.from_hex("e33594d7505e43b900000000000000003394d7505e4379cd010000000000000000000000000000000000000000000000")), "13000000000000000000000000000000")
+failed = failed + check("Poly1305 of 0 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("")), "b5c0cbd6e1ecf7020d18232e39444f5a")
+failed = failed + check("Poly1305 of 1 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("03")), "cef52c0478d1095123ade5ccdf89c219")
+failed = failed + check("Poly1305 of 15 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("030a11181f262d343b424950575e65")), "9448c33ae7e472056bd4388db08822a8")
+failed = failed + check("Poly1305 of 16 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("030a11181f262d343b424950575e656c")), "3ac09559d5a77c1aa4e2d5b434e2f6d1")
+failed = failed + check("Poly1305 of 17 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("030a11181f262d343b424950575e656c73")), "4345d18f5572db9efb09859a819fd18d")
+failed = failed + check("Poly1305 of 31 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5")), "aaa41f12d2a0755d3a4cb44c5ce9a82e")
+failed = failed + check("Poly1305 of 32 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dc")), "10e94874aa58bec3857738dc1a884c8e")
+failed = failed + check("Poly1305 of 33 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3")), "dd837629c6d3546c21bea97ba3b08bd8")
+failed = failed + check("Poly1305 of 64 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bc")), "ec6bdfddb1bf2cd15f459a4681ff5a4f")
+failed = failed + check("Poly1305 of 100 bytes", cc.poly1305(by.from_hex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"), by.from_hex("030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8")), "666309f646e2285b6e071409989aa4f9")
+let k2 = by.from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+let nonce = by.from_hex("070000004041424344454647")
+let aad = by.from_hex("50515253c0c1c2c3c4c5c6c7")
+let sealed = cc.seal(k2, nonce, aad, sunscreen)
+failed = failed + check("ChaCha20-Poly1305 seal, RFC 8439 2.8.2", sealed, "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691")
+failed = failed + check("ChaCha20-Poly1305 open", cc.open(k2, nonce, aad, sealed), by.hex(sunscreen))
+
+// tampering: every single-bit change must be refused
+var refused = 0
+var tries = 0
+for i in [0, 1, 57, len(sealed) - 17, len(sealed) - 16, len(sealed) - 1] {
+    for bit in [0, 3, 7] {
+        var bad = sealed
+        bad[i] = bit_xor(bad[i], shift_left(1, bit))
+        tries = tries + 1
+        if cc.open(k2, nonce, aad, bad) == none { refused = refused + 1 }
+    }
+}
+var bad_aad = aad
+bad_aad[0] = bit_xor(bad_aad[0], 1)
+tries = tries + 1
+if cc.open(k2, nonce, bad_aad, sealed) == none { refused = refused + 1 }
+var bad_nonce = nonce
+bad_nonce[11] = bit_xor(bad_nonce[11], 128)
+tries = tries + 1
+if cc.open(k2, bad_nonce, aad, sealed) == none { refused = refused + 1 }
+tries = tries + 1
+if cc.open(k2, nonce, aad, by.part(sealed, 0, 10)) == none { refused = refused + 1 }
+print(refused, "of", tries, "changed messages refused")
+if refused != tries { failed = failed + 1 }
+print(failed, "failed")
