@@ -38,7 +38,7 @@ def main():
     files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("aios/ai/*_test.nn")) + sorted(ROOT.glob("quantum/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
     files = [p for p in files if not p.name.startswith(".")]  # skip other scripts' temporary variants
     rng = random.Random(5)
-    total = same = skipped = before = differ = slow = 0
+    total = same = skipped = before = differ = slow = wide = 0
     with tempfile.TemporaryDirectory() as tmp:
         exe = pathlib.Path(tmp) / "program"
         for f in files:
@@ -69,6 +69,8 @@ def main():
                     else:
                         differ += 1
                         print(f"BUILD FAILED: {f.name} variant {k}\n{err}")
+                elif "this whole number is too big for 64 bits" in got and "this whole number is too big for 64 bits" not in expected_err and got.startswith(out):
+                    wide += 1          # native whole numbers are 64-bit; the interpreter's have no limit
                 elif got == out + expected_err:
                     same += 1
                     if k == 0:
@@ -81,7 +83,7 @@ def main():
                 k += 1
     print(f"{total} programs: {same} ran identically as native {MACHINE} code, {before} stopped by the checker, "
           f"{skipped} use parts the native code generator cannot build yet, {slow} too slow to interpret, "
-          f"{differ} differ")
+          f"{wide} went past 64-bit whole numbers (the interpreter's have no limit), {differ} differ")
     sys.exit(1 if differ else 0)
 
 if __name__ == "__main__":

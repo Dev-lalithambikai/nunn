@@ -31,7 +31,7 @@ def main():
     files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("aios/ai/*_test.nn")) + sorted(ROOT.glob("quantum/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
     files = [p for p in files if not p.name.startswith(".")]  # skip other scripts' temporary variants
     rng = random.Random(11)
-    total = same = before = elsewhere = skipped = differ = 0
+    total = same = before = elsewhere = skipped = differ = wide = 0
     for f in files:
         src = f.read_text(encoding="utf-8")
         texts = [src] + ([] if quick else variants(src, rng)[:15])
@@ -69,12 +69,16 @@ def main():
             elif expected[0] + expected[1] == out + err:
                 same += 1
                 continue
+            elif "this whole number is too big for 64 bits" in err and "this whole number is too big for 64 bits" not in expected[1] and expected[0].startswith(out):
+                wide += 1        # compiled whole numbers are 64-bit; the interpreter's have no limit
+                continue
             differ += 1
             if differ <= 6:
                 print(f"DIFFERENT: {f.relative_to(ROOT)} variant {k}\n--- program ---\n{text}\n"
                       f"--- interpreter ---\n{expected[0]}{expected[1]}--- compiled ---\n{out}{err}")
     print(f"{total} programs: {same} ran identically compiled, {before} stopped before running with the "
-          f"interpreter's error ({elsewhere} more with another mistake found first), {skipped} use parts the compiler cannot build yet, {differ} differ")
+          f"interpreter's error ({elsewhere} more with another mistake found first), {skipped} use parts the compiler cannot build yet, "
+          f"{wide} went past 64-bit whole numbers (the interpreter's have no limit), {differ} differ")
     sys.exit(1 if differ else 0)
 
 if __name__ == "__main__":

@@ -672,6 +672,15 @@ Key decisions so far:
     circuits a readout error too and checks the counts against numpy's density-matrix
     chances with the flips applied to the outcomes. Not yet: different chances for
     0 -> 1 and 1 -> 0, other noise channels, OpenQASM 3, real hardware.
+65. Large products use every core (2 Dec 2026): in compiled code a matrix product with
+    more than about 260,000 multiply-adds (f32, or model weights in 8 or 4 bits, times a
+    vector or a matrix) splits its result rows among threads, one per core
+    (std::thread, no outside crates; NUNN_THREADS=n sets how many). Decision: rows are
+    split, never a sum, so each result is worked out by one thread exactly as before and
+    the number of threads never changes a single bit (tests/cases/big_products.nn gives
+    the interpreter's numbers with 1, 2, 3 and 7 threads). A 2048 x 2048 4-bit matrix
+    times a vector: 1.1 ms on 2 cores instead of 1.8 ms. AIOS can later cap the threads
+    by power mode (eco could use the efficiency cores only).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

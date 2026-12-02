@@ -1,9 +1,10 @@
 # aios-ai.service - the AIOS AI service (written in Nunn): loads the language model
-# once and answers every app's requests through /run/aios/ai/ask and /run/aios/ai/answers
-# (see aios/ai/service.nn).
+# once and answers every app's requests through its socket /run/aios/ai/socket, or
+# through /run/aios/ai/ask and /run/aios/ai/answers (see aios/ai/service.nn).
 #
 # Install:
 #   compiler/target/release/nunnc build aios/ai/aios-ai.nn -o /usr/local/bin/aios-ai
+#   compiler/target/release/nunnc build aios/ai/aios-ask.nn -o /usr/local/bin/aios-ask
 #   sudo mkdir -p /usr/share/aios/ai
 #   sudo cp aios/ai/tiny.safetensors aios/ai/notes.txt /usr/share/aios/ai/
 #   sudo cp aios/aios-ai.service /etc/systemd/system/
@@ -11,7 +12,8 @@
 # To let it pick the largest model that fits this machine, give a folder of model folders
 # (Hugging Face layout) instead of tiny.safetensors, e.g. /var/lib/aios/models.
 # Ask:
-#   echo "When does water boil?" > /run/aios/ai/ask/q1.txt; sleep 1; cat /run/aios/ai/answers/q1.txt
+#   aios-ask "When does water boil?"
+#   (or: echo "When does water boil?" > /run/aios/ai/ask/q1.txt; sleep 1; cat /run/aios/ai/answers/q1.txt)
 [Unit]
 Description=AIOS AI service: one local language model shared by every app
 After=local-fs.target aios-plan.service

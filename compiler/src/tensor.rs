@@ -251,29 +251,53 @@ enum QSrc<'a> {
 }
 
 impl QSrc<'_> {
+    /// The same values as plain slices, which several threads can read at once.
+    fn view(&self) -> QView<'_> {
+        match self {
+            QSrc::B8(q) => QView::B8(q),
+            QSrc::B4(q, o) => QView::B4(q, *o),
+        }
+    }
+    #[inline(always)]
+    fn at(&self, i: usize) -> i8 {
+        self.view().at(i)
+    }
+}
+
+/// QSrc's values borrowed as plain slices.
+#[derive(Clone, Copy)]
+enum QView<'a> {
+    B8(&'a [i8]),
+    B4(&'a [u8], usize),
+}
+
+impl<'a> QView<'a> {
     #[inline(always)]
     fn at(&self, i: usize) -> i8 {
         match self {
-            QSrc::B8(q) => q[i],
-            QSrc::B4(q, o) => nib(q, o + i),
+            QView::B8(q) => q[i],
+            QView::B4(q, o) => nib(q, o + i),
         }
     }
     /// Values start..start + len as packed bytes, when they are 4-bit values that fill
     /// whole bytes (two values each, the first in the low half).
     #[inline(always)]
-    fn packed(&self, start: usize, len: usize) -> Option<&[u8]> {
-        match self {
-            QSrc::B4(q, o) if (o + start) % 2 == 0 && len % 2 == 0 => Some(&q[(o + start) / 2..(o + start + len) / 2]),
+    fn packed(&self, start: usize, len: usize) -> Option<&'a [u8]> {
+        match *self {
+            QView::B4(q, o) if (o + start) % 2 == 0 && len % 2 == 0 => Some(&q[(o + start) / 2..(o + start + len) / 2]),
             _ => None,
         }
     }
     /// Values start..start + len: the 8-bit values themselves, or 4-bit values unpacked
     /// into `buf`.
     #[inline(always)]
-    fn row<'b>(&'b self, start: usize, len: usize, buf: &'b mut Vec<i8>) -> &'b [i8] {
-        match self {
-            QSrc::B8(q) => &q[start..start + len],
-            QSrc::B4(q, o) => {
+    fn row<'b>(&self, start: usize, len: usize, buf: &'b mut Vec<i8>) -> &'b [i8]
+    where
+        'a: 'b,
+    {
+        match *self {
+            QView::B8(q) => &q[start..start + len],
+            QView::B4(q, o) => {
                 unpack4(q, o + start, len, buf);
                 &buf[..]
             }
@@ -883,6 +907,143 @@ fn row_times(row: &[f32], b: &[f32], acc: &mut [f32]) {
     }
 }
 
+/// How many threads a large product may use: NUNN_THREADS if set, else every core.
+/// Each result is worked out by one thread exactly as by one alone, so the number of
+/// threads never changes a result.
+fn threads() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        if let Some(n) = std::env::var("NUNN_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+            return n.max(1);
+        }
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    })
+}
+
+/// The result rows 0..n of a product, `f(lo, hi)` giving rows lo..hi: split among the
+/// threads when there is enough work (`work` multiply-adds per row), in order.
+fn par_rows<F>(n: usize, work: usize, f: F) -> Vec<f32>
+where
+    F: Fn(usize, usize) -> Vec<f32> + Sync,
+{
+    let t = threads().min(n / 4).max(1);
+    if t == 1 || n * work < (1 << 18) {
+        return f(0, n);
+    }
+    let chunk = n.div_ceil(t).div_ceil(4) * 4;
+    std::thread::scope(|sc| {
+        let f = &f;
+        let parts: Vec<_> = (0..n).step_by(chunk).map(|lo| sc.spawn(move || f(lo, (lo + chunk).min(n)))).collect();
+        parts.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    })
+}
+
+/// Rows lo..hi of W · x for W quantized per row (k values a row, `rows` its scales).
+fn quant_times_vector(q: QView, rows: &[f32], k: usize, rb: &[f32], lo: usize, hi: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(hi - lo);
+    // (four rows at a time, as for f32, measured slower for 8-bit rows)
+    let mut buf = Vec::with_capacity(k);
+    let mut i = lo;
+    // 4-bit rows that fill whole bytes: four rows' sums side by side (each still in
+    // order), which hides the time each addition waits for the last
+    while k % 2 == 0 && i + 4 <= hi && q.packed(i * k, 4 * k).is_some() {
+        let (b0, b1) = (q.packed(i * k, k).unwrap(), q.packed((i + 1) * k, k).unwrap());
+        let (b2, b3) = (q.packed((i + 2) * k, k).unwrap(), q.packed((i + 3) * k, k).unwrap());
+        let sc = [rows[i], rows[i + 1], rows[i + 2], rows[i + 3]];
+        let mut s = [0f32; 4];
+        let x = &rb[..k];
+        for j in 0..k / 2 {
+            let (x0, x1) = (x[2 * j], x[2 * j + 1]);
+            for (r, b) in [b0[j], b1[j], b2[j], b3[j]].iter().enumerate() {
+                s[r] = s[r] + ((((b << 4) as i8) >> 4) as f32 * sc[r]) * x0;
+                s[r] = s[r] + (((*b as i8) >> 4) as f32 * sc[r]) * x1;
+            }
+        }
+        out.extend_from_slice(&s);
+        i += 4;
+    }
+    for i in i..hi {
+        let sc = rows[i];
+        let mut s = 0.0f32;
+        if let Some(bytes) = q.packed(i * k, k) {
+            // 4-bit values straight from their bytes, still in order
+            for (b, x) in bytes.iter().zip(rb[..k].chunks_exact(2)) {
+                s = s + ((((b << 4) as i8) >> 4) as f32 * sc) * x[0];
+                s = s + (((*b as i8) >> 4) as f32 * sc) * x[1];
+            }
+        } else {
+            let row = q.row(i * k, k, &mut buf);
+            for p in 0..k {
+                s = s + (row[p] as f32 * sc) * rb[p];
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+/// Rows lo..hi of W · B for W quantized per row and B [k, m] (a whole prompt at once):
+/// each result row adds up its sums side by side, every sum still over p in order.
+fn quant_times_matrix(q: QView, rows: &[f32], k: usize, rb: &[f32], m: usize, lo: usize, hi: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity((hi - lo) * m);
+    let mut acc = vec![0f32; m];
+    let mut wrow = vec![0f32; k];
+    let mut buf = Vec::with_capacity(k);
+    for i in lo..hi {
+        let (row, sc) = (q.row(i * k, k, &mut buf), rows[i]);
+        // the row's real values (q × its scale), once for all m columns
+        for p in 0..k {
+            wrow[p] = row[p] as f32 * sc;
+        }
+        row_times(&wrow, rb, &mut acc);
+        out.extend_from_slice(&acc);
+    }
+    out
+}
+
+/// Rows lo..hi of A · x for f32 values: four rows at a time, four sums side by side,
+/// each still in order.
+fn f32_times_vector(ra: &[f32], k: usize, rb: &[f32], lo: usize, hi: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(hi - lo);
+    let mut i = lo;
+    while i + 4 <= hi {
+        let (r0, r1) = (&ra[i * k..(i + 1) * k], &ra[(i + 1) * k..(i + 2) * k]);
+        let (r2, r3) = (&ra[(i + 2) * k..(i + 3) * k], &ra[(i + 3) * k..(i + 4) * k]);
+        let x = &rb[..k];
+        let mut s = [0f32; 4];
+        for p in 0..k {
+            s[0] = s[0] + r0[p] * x[p];
+            s[1] = s[1] + r1[p] * x[p];
+            s[2] = s[2] + r2[p] * x[p];
+            s[3] = s[3] + r3[p] * x[p];
+        }
+        out.extend_from_slice(&s);
+        i += 4;
+    }
+    while i < hi {
+        let row = &ra[i * k..(i + 1) * k];
+        let mut s = 0.0f32;
+        for p in 0..k {
+            s = s + row[p] * rb[p];
+        }
+        out.push(s);
+        i += 1;
+    }
+    out
+}
+
+/// Rows lo..hi of A · B for f32 values: each result row's sums side by side, every sum
+/// still over p in order.
+fn f32_times_matrix(ra: &[f32], k: usize, rb: &[f32], m: usize, lo: usize, hi: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity((hi - lo) * m);
+    let mut acc = vec![0f32; m];
+    for i in lo..hi {
+        row_times(&ra[i * k..(i + 1) * k], rb, &mut acc);
+        out.extend_from_slice(&acc);
+    }
+    out
+}
+
 /// a · b with the inner sizes checked.
 pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     let (sa, sb) = (a.shape.clone(), b.shape.clone());
@@ -909,60 +1070,13 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
         if let (F32Src::QuantRows(qa, rows, cols), F32Src::Shared(rb)) = (&xa, &xb) {
             // a matrix quantized per row (model weights) times f32 values: each row's
             // values are q × its scale, as real() gives them
+            let (q, rows, rb): (QView, &[f32], &[f32]) = (qa.view(), rows, rb);
             if *cols == k && m == 1 {
-                // (four rows at a time, as for f32 below, measured slower here)
-                let mut buf = Vec::with_capacity(k);
-                let mut i = 0;
-                // 4-bit rows that fill whole bytes: four rows' sums side by side (each
-                // still in order), which hides the time each addition waits for the last
-                while k % 2 == 0 && i + 4 <= n && qa.packed(i * k, 4 * k).is_some() {
-                    let (b0, b1) = (qa.packed(i * k, k).unwrap(), qa.packed((i + 1) * k, k).unwrap());
-                    let (b2, b3) = (qa.packed((i + 2) * k, k).unwrap(), qa.packed((i + 3) * k, k).unwrap());
-                    let sc = [rows[i], rows[i + 1], rows[i + 2], rows[i + 3]];
-                    let mut s = [0f32; 4];
-                    let x = &rb[..k];
-                    for j in 0..k / 2 {
-                        let (x0, x1) = (x[2 * j], x[2 * j + 1]);
-                        for (r, b) in [b0[j], b1[j], b2[j], b3[j]].iter().enumerate() {
-                            s[r] = s[r] + ((((b << 4) as i8) >> 4) as f32 * sc[r]) * x0;
-                            s[r] = s[r] + (((*b as i8) >> 4) as f32 * sc[r]) * x1;
-                        }
-                    }
-                    vals.extend(s.iter().map(|v| Num::F(*v as f64)));
-                    i += 4;
-                }
-                for i in i..n {
-                    let sc = rows[i];
-                    let mut s = 0.0f32;
-                    if let Some(bytes) = qa.packed(i * k, k) {
-                        // 4-bit values straight from their bytes, still in order
-                        for (b, x) in bytes.iter().zip(rb[..k].chunks_exact(2)) {
-                            s = s + ((((b << 4) as i8) >> 4) as f32 * sc) * x[0];
-                            s = s + (((*b as i8) >> 4) as f32 * sc) * x[1];
-                        }
-                    } else {
-                        let row = qa.row(i * k, k, &mut buf);
-                        for p in 0..k {
-                            s = s + (row[p] as f32 * sc) * rb[p];
-                        }
-                    }
-                    vals.push(Num::F(s as f64));
-                }
+                vals.extend(par_rows(n, k, |lo, hi| quant_times_vector(q, rows, k, rb, lo, hi)).into_iter()
+                    .map(|v| Num::F(v as f64)));
             } else if *cols == k {
-                // a matrix on the right (a whole prompt at once): each result row adds
-                // up its sums side by side, every sum still over p in order
-                let mut acc = vec![0f32; m];
-                let mut wrow = vec![0f32; k];
-                let mut buf = Vec::with_capacity(k);
-                for i in 0..n {
-                    let (row, sc) = (qa.row(i * k, k, &mut buf), rows[i]);
-                    // the row's real values (q × its scale), once for all m columns
-                    for p in 0..k {
-                        wrow[p] = row[p] as f32 * sc;
-                    }
-                    row_times(&wrow, rb, &mut acc);
-                    vals.extend(acc.iter().map(|x| Num::F(*x as f64)));
-                }
+                vals.extend(par_rows(n, k * m, |lo, hi| quant_times_matrix(q, rows, k, rb, m, lo, hi)).into_iter()
+                    .map(|v| Num::F(v as f64)));
             } else {
                 for i in 0..n {
                     for j in 0..m {
@@ -975,40 +1089,13 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
                 }
             }
         } else if let (F32Src::Shared(ra), F32Src::Shared(rb)) = (&xa, &xb) {
+            let (ra, rb): (&[f32], &[f32]) = (ra, rb);
             if m == 1 {
-                // four rows at a time: four sums side by side, each still in order
-                let mut i = 0;
-                while i + 4 <= n {
-                    let (r0, r1) = (&ra[i * k..(i + 1) * k], &ra[(i + 1) * k..(i + 2) * k]);
-                    let (r2, r3) = (&ra[(i + 2) * k..(i + 3) * k], &ra[(i + 3) * k..(i + 4) * k]);
-                    let x = &rb[..k];
-                    let mut s = [0f32; 4];
-                    for p in 0..k {
-                        s[0] = s[0] + r0[p] * x[p];
-                        s[1] = s[1] + r1[p] * x[p];
-                        s[2] = s[2] + r2[p] * x[p];
-                        s[3] = s[3] + r3[p] * x[p];
-                    }
-                    vals.extend(s.iter().map(|v| Num::F(*v as f64)));
-                    i += 4;
-                }
-                while i < n {
-                    let row = &ra[i * k..(i + 1) * k];
-                    let mut s = 0.0f32;
-                    for p in 0..k {
-                        s = s + row[p] * rb[p];
-                    }
-                    vals.push(Num::F(s as f64));
-                    i += 1;
-                }
+                vals.extend(par_rows(n, k, |lo, hi| f32_times_vector(ra, k, rb, lo, hi)).into_iter()
+                    .map(|v| Num::F(v as f64)));
             } else {
-                // each result row's sums side by side, every sum still over p in order
-                let mut acc = vec![0f32; m];
-                for i in 0..n {
-                    let row = &ra[i * k..(i + 1) * k];
-                    row_times(row, rb, &mut acc);
-                    vals.extend(acc.iter().map(|x| Num::F(*x as f64)));
-                }
+                vals.extend(par_rows(n, k * m, |lo, hi| f32_times_matrix(ra, k, rb, m, lo, hi)).into_iter()
+                    .map(|v| Num::F(v as f64)));
             }
         } else {
             for i in 0..n {

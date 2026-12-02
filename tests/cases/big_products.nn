@@ -1,0 +1,23 @@
+// Products large enough to be split among threads (in compiled code): every result is
+// the same as one thread's, to the last bit.
+seed(11)
+let w: Matrix<f32, 520, 600> = rand(520, 600)
+let x: Vector<f32, 600> = rand(600)
+let b: Matrix<f32, 600, 3> = rand(600, 3)
+let y = w · x
+print(y[0], y[259], y[519], sum(y))
+let wb = w · b
+print(wb[0], wb[519], sum(wb))
+for bits in [8, 4] {
+    let q = quantize(w, bits, per_row: true)
+    let qy = q · x
+    print(bits, qy[0], qy[517], sum(qy))
+    let qb = q · b
+    print(bits, qb[3], sum(qb))
+}
+// an odd number of values a row: 4-bit rows start in the middle of a byte
+let w2: Matrix<f32, 450, 601> = rand(450, 601)
+let x2: Vector<f32, 601> = rand(601)
+let q2 = quantize(w2, 4, per_row: true)
+let y2 = q2 · x2
+print(y2[1], y2[448], sum(y2), sum(dequantize(q2) · x2) == sum(y2))
