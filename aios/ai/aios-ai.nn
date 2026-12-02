@@ -74,10 +74,12 @@ if exists(model) and not is_file and not exists(model + "/config.json") and len(
     }
 }
 
+// the model's products use every core, or half of them in eco mode (saving power)
+if mode == "eco" { threads(max(1, floor(threads() / 2))) }
 service.prepare(folder)
 let loaded = service.use_model_bits(model, bits)
 service.use_notes(notes_file)
-print("AIOS AI service:", loaded + "; answering in", folder)
+print("AIOS AI service:", loaded + "; answering in", folder, "with", threads(), "threads (" + mode + " mode)")
 let server = service.open_socket(folder)
 print("apps can also ask through", folder + "/socket")
 var answered = 0

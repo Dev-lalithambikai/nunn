@@ -15,7 +15,7 @@ print(q.to_qasm(back) == q.to_qasm(ghz))
 // a measurement in the middle: each shot is simulated on its own
 let mid = q.from_qasm("OPENQASM 2.0; qreg q[2]; creg c[2]; h q[0]; measure q[0] -> c[0]; cx q[0],q[1]; measure q[1] -> c[1];")
 print(q.counts(mid, 200, 3))
-for src in ["OPENQASM 3.0; qreg q[1];", "OPENQASM 2.0; qreg q[1]; foo q[0];", "OPENQASM 2.0; qreg q[2]; cx q[0],q[0];",
+for src in ["OPENQASM 4.0; qreg q[1];", "OPENQASM 2.0; qreg q[1]; foo q[0];", "OPENQASM 2.0; qreg q[2]; cx q[0],q[0];",
             "OPENQASM 2.0; qreg q[1]; rx(pi/) q[0];", "qreg q[1]; h q[0];", "OPENQASM 2.0; qreg q[1]; h q[3];"] {
     print(q.from_qasm(src).error)
 }
@@ -66,3 +66,16 @@ cond = q.measure(cond, 0, 0)
 cond = q.gate_if(cond, "x", [1], [], 0, 1, 1)
 cond = q.measure(cond, 1, 1)
 print(q.device_counts(cond, 1000, 6, 0.0, 0.2))
+
+// OpenQASM 3: declarations, c = measure q, if-blocks, one-bit conditions, stdgates names
+let v3 = q.from_qasm("OPENQASM 3.0;\ninclude \"stdgates.inc\";\n/* a Bell pair,\n   then a correction */\nqubit[2] q;\nbit[2] c;\nbit flag;\nh q[0];\ncx q[0], q[1];\nc = measure q;\nflag = measure q[0];\nif (c == 3) { x q[0]; x q[1]; }\nif (flag[0] == 1) u(pi/2, 0, pi) q[0];\nphase(pi/4) q[1];\ncphase(pi/8) q[0], q[1];\n")
+print(v3.error)
+print(q.to_qasm3(v3))
+print(q.to_qasm(v3))
+print(q.counts(v3, 100, 3))
+let back3 = q.from_qasm(q.to_qasm3(v3))
+print(back3.error, q.to_qasm(back3) == q.to_qasm(v3), q.counts(back3, 100, 3) == q.counts(v3, 100, 3))
+for src in ["OPENQASM 3; qubit[1] q; bit[1] c; if (c == 1) { if (c == 1) x q[0]; }", "OPENQASM 3; qubit[1] q; bit[2] c = \"00\";",
+            "OPENQASM 3; qubit[1] q; if (c == 1) { qubit r; }", "OPENQASM 4.0; qubit q;"] {
+    print(q.from_qasm(src).error)
+}

@@ -21,7 +21,7 @@ depolarizing channel after each gate, and the readout flips applied to its outco
 
     python3 tests/compare_quantum.py [seed] [count] [--native]
 """
-import json, math, pathlib, random, struct, subprocess, sys, tempfile
+import json, math, pathlib, random, re, struct, subprocess, sys, tempfile
 
 import numpy as np
 
@@ -294,6 +294,20 @@ def noisy_chances(n, ops, noise, readout=0.0):
         probs = np.array([(1 - readout) * probs[i] + readout * probs[i ^ (1 << b)] for i in range(dim)])
     return {format(i, f"0{n}b"): float(p) for i, p in enumerate(probs) if p > 1e-12}
 
+def to_v3(src):
+    """The same program in OpenQASM 3, written independently of quantum.nn's to_qasm3."""
+    out = []
+    for line in src.splitlines():
+        t = line.strip()
+        t = re.sub(r"^OPENQASM 2\.0;", "OPENQASM 3.0;", t)
+        t = t.replace('include "qelib1.inc";', 'include "stdgates.inc";')
+        t = re.sub(r"^qreg (\w+)\[(\d+)\];", r"qubit[\2] \1;", t)
+        t = re.sub(r"^creg (\w+)\[(\d+)\];", r"bit[\2] \1;", t)
+        t = re.sub(r"^if\((\w+)==(\d+)\) ", r"if (\1 == \2) ", t)
+        t = re.sub(r"measure ([^;]+?) -> ([^;]+);", r"\2 = measure \1;", t)
+        out.append(t)
+    return "\n".join(out) + "\n"
+
 def lit(s):
     return json.dumps(s)
 
@@ -315,14 +329,18 @@ def main():
                      f"for x in s{k}[0] {{ push(out, text(bits(x))) }}",
                      f"for x in s{k}[1] {{ push(out, text(bits(x))) }}",
                      'print(join(out, " "))',
-                     f"print(q.to_qasm(q.from_qasm(q.to_qasm(c{k}))) == q.to_qasm(c{k}))",
+                     f"print(q.to_qasm(q.from_qasm(q.to_qasm(c{k}))) == q.to_qasm(c{k}) and "
+                     f"q.to_qasm(q.from_qasm(q.to_qasm3(c{k}))) == q.to_qasm(c{k}) and "
+                     f"q.to_qasm(q.from_qasm({lit(to_v3(src))})) == q.to_qasm(c{k}))",
                      f"print(q.counts(c{k}, 64, {k}))"]
         rng2 = random.Random(seed + 1000)
         dynamic = [random_dynamic(rng2) for _ in range(max(6, count // 10))]
         for k, (n, nbits, src, _) in enumerate(dynamic):
             prog += [f"let d{k} = q.from_qasm({lit(src)})",
                      f'print(d{k}.error)',
-                     f"print(q.to_qasm(q.from_qasm(q.to_qasm(d{k}))) == q.to_qasm(d{k}))",
+                     f"print(q.to_qasm(q.from_qasm(q.to_qasm(d{k}))) == q.to_qasm(d{k}) and "
+                     f"q.to_qasm(q.from_qasm(q.to_qasm3(d{k}))) == q.to_qasm(d{k}) and "
+                     f"q.to_qasm(q.from_qasm({lit(to_v3(src))})) == q.to_qasm(d{k}))",
                      f"print(q.counts(d{k}, 1000, {k}))",
                      f"print(q.counts(q.from_qasm(q.to_qasm(d{k})), 200, {k}) == q.counts(d{k}, 200, {k}))"]
         rng3 = random.Random(seed + 2000)

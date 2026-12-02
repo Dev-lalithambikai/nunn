@@ -910,15 +910,26 @@ fn row_times(row: &[f32], b: &[f32], acc: &mut [f32]) {
 /// How many threads a large product may use: NUNN_THREADS if set, else every core.
 /// Each result is worked out by one thread exactly as by one alone, so the number of
 /// threads never changes a result.
-fn threads() -> usize {
-    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *N.get_or_init(|| {
-        if let Some(n) = std::env::var("NUNN_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
-            return n.max(1);
-        }
-        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
-    })
+pub fn threads() -> usize {
+    use std::sync::atomic::Ordering;
+    let n = THREADS.load(Ordering::Relaxed);
+    if n > 0 {
+        return n;
+    }
+    let n = match std::env::var("NUNN_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(n) => n.max(1),
+        None => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+    };
+    THREADS.store(n, Ordering::Relaxed);
+    n
 }
+
+/// threads(n): from now on, large products use n threads.
+pub fn set_threads(n: usize) {
+    THREADS.store(n.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The result rows 0..n of a product, `f(lo, hi)` giving rows lo..hi: split among the
 /// threads when there is enough work (`work` multiply-adds per row), in order.

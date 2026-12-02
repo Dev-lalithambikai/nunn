@@ -1062,6 +1062,28 @@ def _close(n):
             pass
     del SOCKETS[n]
 
+THREADS = [0]
+
+def _threads(*a):
+    """threads(): how many threads large products use in compiled code (every core
+    unless NUNN_THREADS says otherwise); threads(n) sets it. Results never depend on it,
+    so the interpreter only keeps the number."""
+    import os
+    if THREADS[0] == 0:
+        env = os.environ.get("NUNN_THREADS", "").strip()
+        cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+        THREADS[0] = max(1, int(env)) if env.isdigit() else cores
+    if len(a) > 1:
+        raise BadArgs()
+    if a:
+        n = a[0]
+        if isinstance(n, bool) or not isinstance(n, int):
+            raise TensorError(f"this needs a whole number, not a {type_name(n)}")
+        if n < 1:
+            raise TensorError("this needs a whole number of 1 or more")
+        THREADS[0] = n
+    return THREADS[0]
+
 def _sockets_reset():
     for n in list(SOCKETS):
         _close(n)
@@ -1080,6 +1102,7 @@ def _args(n, fn):
 BUILTINS.update({k: _args(2 if k == "send" else 1, f) for k, f in {
     "listen": _listen, "connect": _connect, "accept": _accept, "waiting": _waiting,
     "send": _send, "receive": _receive, "close": _close}.items()})
+BUILTINS["threads"] = _threads
 
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
@@ -1781,6 +1804,7 @@ def run_source(src, interp=None, path=None):
     fresh = interp is None
     if fresh:
         _sockets_reset()      # a new program: its sockets count from 1 again
+        THREADS[0] = 0
     interp = interp or Interpreter()
     if path:
         interp.root = os.path.dirname(os.path.abspath(path))

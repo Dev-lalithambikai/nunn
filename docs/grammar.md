@@ -173,6 +173,9 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     `waiting(server)` says whether a connection is waiting to be accepted (and
     `waiting(c)` whether a whole line has come, so `receive(c)` will not wait), and
     `close(s)` closes either (a server's socket file is removed).
+    `threads()` says how many threads a large tensor product uses in compiled code (every
+    core unless NUNN_THREADS says otherwise) and `threads(n)` sets it; results never
+    depend on it.
     Paths start from the program's folder. Images and audio
     never change in place: `gray`, `resize`, `crop`, `flip`, `trim`, `volume`, `mix`
     return new values, and `a + b` joins two audio clips. Times and frequencies take

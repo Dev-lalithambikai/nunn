@@ -679,8 +679,23 @@ Key decisions so far:
     split, never a sum, so each result is worked out by one thread exactly as before and
     the number of threads never changes a single bit (tests/cases/big_products.nn gives
     the interpreter's numbers with 1, 2, 3 and 7 threads). A 2048 x 2048 4-bit matrix
-    times a vector: 1.1 ms on 2 cores instead of 1.8 ms. AIOS can later cap the threads
-    by power mode (eco could use the efficiency cores only).
+    times a vector: 1.1 ms on 2 cores instead of 1.8 ms. New built-in `threads()` /
+    `threads(n)` reads and sets the number (the interpreter only keeps it); the AI
+    service uses half the cores in eco mode and says how many it uses.
+66. OpenQASM 3 in and out (2 Dec 2026): from_qasm() also reads the part of OpenQASM 3
+    that says what an OpenQASM 2.0 circuit can: `OPENQASM 3;` / `3.0`, `include
+    "stdgates.inc"`, `qubit[n] q;` and `bit[n] c;` (and single `qubit q;` / `bit b;`),
+    `c = measure q;` and `c[0] = measure q[1];`, `if (c == 3) stmt;`, `if (c[0] == 1)`
+    on one bit, and `if (...) { ... }` blocks (the condition is looked at once for the
+    whole block, as for a statement over a whole register), the stdgates names `phase`
+    and `cphase` (as p and cp), gate definitions, and `/* */` comments. to_qasm3(c)
+    writes a circuit as OpenQASM 3; to_qasm() still writes 2.0, which more tools read.
+    Decisions: anything OpenQASM 3 adds beyond that (classical types and arithmetic,
+    loops, subroutines, timing, nested if) gives a clear "not read yet" error rather than
+    a guess; to_qasm3 keeps the qelib1 names (u3, cu1, ...) that stdgates.inc also
+    defines. compare_quantum.py turns every random circuit into OpenQASM 3 with its own
+    small Python rewriter, independent of to_qasm3, and checks both ways give the same
+    circuit.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

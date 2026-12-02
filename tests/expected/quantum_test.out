@@ -13,11 +13,11 @@ true 3 9
 {"000": 265, "111": 235}
 true
 {"00": 103, "11": 97}
-only OpenQASM 2.0 is read, not 'OPENQASM 3.0'
+only OpenQASM 2.0 and 3 are read, not 'OPENQASM 4.0'
 unknown gate 'foo'
 cx uses qubit 0 twice
 cannot read the parameter 'pi/'
-an OpenQASM program starts with: OPENQASM 2.0;
+an OpenQASM program starts with: OPENQASM 2.0; (or OPENQASM 3.0;)
 unknown qubit 'q[3]' in 'h q[3]'
 true 6 [0.3850755765, 0.1149244235, 0.1149244235, 0.3850755765]
 unknown qubit 'b' in gate g
@@ -56,3 +56,42 @@ true
 {"00": 402, "01": 102, "10": 84, "11": 412}
 true
 {"00": 641, "01": 38, "10": 145, "11": 176}
+
+OPENQASM 3.0;
+include "stdgates.inc";
+qubit[2] q;
+bit[2] c0;
+bit[1] c1;
+h q[0];
+cx q[0],q[1];
+c0[0] = measure q[0];
+c0[1] = measure q[1];
+c1[0] = measure q[0];
+if (c0 == 3) x q[0];
+if (c0 == 3) x q[1];
+if (c1 == 1) u(pi/2,0,pi) q[0];
+p(pi/4) q[1];
+cp(pi/8) q[0],q[1];
+
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[2];
+creg c0[2];
+creg c1[1];
+h q[0];
+cx q[0],q[1];
+measure q[0] -> c0[0];
+measure q[1] -> c0[1];
+measure q[0] -> c1[0];
+if(c0==3) x q[0];
+if(c0==3) x q[1];
+if(c1==1) u(pi/2,0,pi) q[0];
+p(pi/4) q[1];
+cp(pi/8) q[0],q[1];
+
+{"000": 49, "111": 51}
+ true true
+an if-statement inside an if-block is not read yet: 'if (c == 1) x q[0]'
+cannot read the register 'bit[2] c = "00"'
+unknown classical register 'c' in 'if (c == 1) { qubit r; }'
+only OpenQASM 2.0 and 3 are read, not 'OPENQASM 4.0'

@@ -1038,7 +1038,7 @@ pub const BUILTINS: &[&str] = &[
     "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
-    "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close",
+    "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
 ];
 
 /// Built-ins on vector stores; None when `name` is not one of them.
@@ -1585,6 +1585,16 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 None => return Err(err(format!("from_json(): {}", crate::json::BAD), line).hint(crate::json::BAD_HINT)),
             },
             other => return Err(err(format!("from_json(): this needs text, not a {}", other.type_name()), line)),
+        },
+        "threads" => match args {
+            [] => Value::Int(crate::tensor::threads() as i64),
+            [Value::Int(n)] if *n >= 1 => {
+                crate::tensor::set_threads(*n as usize);
+                Value::Int(*n)
+            }
+            [Value::Int(_)] => return Err(err("threads(): this needs a whole number of 1 or more", line)),
+            [other] => return Err(err(format!("threads(): this needs a whole number, not a {}", other.type_name()), line)),
+            _ => return Err(bad()),
         },
         "sleep" => match one()? {
             Value::Qty(q) if q.dims == crate::types::TIME => {
