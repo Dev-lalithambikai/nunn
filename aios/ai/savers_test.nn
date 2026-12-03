@@ -15,7 +15,7 @@ var same_types = true
 var i = 0
 while i < len(rows) {
     for k in keys(rows[i]) {
-        if type(back[i][k]) != type(rows[i][k]) { same_types = false }
+        same_types = same_types and type(back[i][k]) == type(rows[i][k])
     }
     i = i + 1
 }
@@ -30,7 +30,7 @@ let f = sv.filter_output(log)
 print(f)
 var kept_all = true
 for l in split(log, "\n") {
-    if sv.must_keep(l) and find(f, l) < 0 { kept_all = false }
+    kept_all = kept_all and (not sv.must_keep(l) or find(f, l) >= 0)
 }
 print("every error and security line kept:", kept_all)
 
