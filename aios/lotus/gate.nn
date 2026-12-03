@@ -1,0 +1,521 @@
+// aios/lotus/gate.nn - the Data Gate, the one way out (spec, the Lotus; docs/README.md,
+// decision 85). Version 1: the gate's decisions, its owner's rules and its audit log.
+//
+// Nothing an app sends off the device leaves except through the gate. Before the first
+// connection the owner sees which app, to whom (domain and IP address), where (country),
+// what kinds of data, how much and how often, and allows once, always, never, or only
+// some kinds. The gate also looks at the data itself: an app that sends a kind of data
+// it did not declare (an e-mail address, a phone number, a location, a device ID, a
+// card number) is refused, so an app cannot hide personal data in an innocent request.
+//
+// Every request, decision and rule is a line of the audit log, and each line carries the
+// SHA-512 of the line before it and its own text (a hash chain), so a log that was
+// changed, reordered or had lines taken out of its middle is found by verify(). The
+// rules are never kept anywhere else: the gate rebuilds them by replaying the verified
+// log, so changing the rules means changing the log, which breaks the chain.
+//
+// The app is named by the gate from the kernel (peer() on its connection, "uid-<n>"),
+// never by the request; only the owner's own user may decide (aios-gate.nn).
+import bytes as by
+import sha2
+
+let KINDS = ["contacts", "location", "photos", "messages", "files", "device_ids", "health", "money", "none"]
+let EVERY = ["once", "hour", "day", "week", "always"]
+
+// ------------------------------------------------------------------ requests
+
+// A request line: "send to=<domain> ip=<address> country=<code> kinds=<a,b> bytes=<n>
+// every=<how often> data=<the rest of the line>". Gives a map, or {"error": why}.
+fn parse(line: text) -> map {
+    let start = "send "
+    if find(line, start) != 0 { return {"error": "a request starts with 'send '"} }
+    var rest = substring(line, len(start), len(line))
+    var data = ""
+    let at = find(rest, "data=")
+    if at >= 0 {
+        data = substring(rest, at + 5, len(rest))
+        rest = substring(rest, 0, at)
+    }
+    var r = {"to": "", "ip": "", "country": "", "kinds": [], "bytes": -1, "every": "", "data": data}
+    for word in split_spaces(rest) {
+        let eq = find(word, "=")
+        if eq <= 0 { return {"error": "'" + word + "' is not name=value"} }
+        let name = substring(word, 0, eq)
+        let value = substring(word, eq + 1, len(word))
+        if name == "to" or name == "ip" or name == "country" or name == "every" {
+            r[name] = value
+        } else if name == "kinds" {
+            var ks = []
+            for k in split(value, ",") {
+                if not has(KINDS, k) { return {"error": "unknown kind of data '" + k + "'"} }
+                if not has(ks, k) { push(ks, k) }
+            }
+            r["kinds"] = ks
+        } else if name == "bytes" {
+            if not all_digits(value) or len(value) > 12 { return {"error": "bytes must be a whole number"} }
+            r["bytes"] = int(value)
+        } else {
+            return {"error": "unknown field '" + name + "'"}
+        }
+    }
+    if not good_name(r["to"]) { return {"error": "to= must be a domain name"} }
+    if r["ip"] != "" and not good_address(r["ip"]) { return {"error": "ip= must be an IP address"} }
+    if len(r["country"]) != 2 or upper(r["country"]) != r["country"] or not letters(r["country"]) {
+        return {"error": "country= must be a two-letter country code"}
+    }
+    if len(r["kinds"]) == 0 { return {"error": "kinds= must name the kinds of data (or none)"} }
+    if r["bytes"] < 0 { return {"error": "bytes= must say how much"} }
+    if not has(EVERY, r["every"]) { return {"error": "every= must be once, hour, day, week or always"} }
+    if len(r["data"]) > r["bytes"] { return {"error": "the data is longer than bytes= says"} }
+    return r
+}
+
+fn substring(s: text, a: int, b: int) -> text {
+    var out = ""
+    var i = a
+    while i < b and i < len(s) {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+fn split_spaces(t: text) -> list {
+    var out = []
+    for w in split(t, " ") {
+        if w != "" { push(out, w) }
+    }
+    return out
+}
+
+fn all_digits(t: text) -> bool {
+    if t == "" { return false }
+    var i = 0
+    while i < len(t) {
+        let c = code(t[i])
+        if c < 48 or c > 57 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn letters(t: text) -> bool {
+    var i = 0
+    while i < len(t) {
+        let c = code(lower(t[i]))
+        if c < 97 or c > 122 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// a-z, 0-9, '-' and '.', with a dot, no empty label, at most 253 characters
+fn good_name(t: text) -> bool {
+    if len(t) == 0 or len(t) > 253 or find(t, ".") < 0 { return false }
+    for label in split(t, ".") {
+        if label == "" or len(label) > 63 { return false }
+        var i = 0
+        while i < len(label) {
+            let c = code(label[i])
+            let ok = (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45
+            if not ok { return false }
+            i = i + 1
+        }
+    }
+    return true
+}
+
+// IPv4 (four numbers 0-255) or IPv6 (hexadecimal groups and colons)
+fn good_address(t: text) -> bool {
+    let parts = split(t, ".")
+    if len(parts) == 4 {
+        for p in parts {
+            if not all_digits(p) or len(p) > 3 or int(p) > 255 { return false }
+        }
+        return true
+    }
+    if find(t, ":") < 0 or len(t) > 39 { return false }
+    var i = 0
+    while i < len(t) {
+        let c = code(lower(t[i]))
+        let ok = (c >= 48 and c <= 57) or (c >= 97 and c <= 102) or c == 58
+        if not ok { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// ------------------------------------------------------------------ what the data holds
+
+// The kinds of personal data found in the data itself: e-mail addresses and phone
+// numbers (contacts), coordinates (location), MAC addresses and 15-digit IMEIs
+// (device_ids), card numbers that pass the Luhn check (money).
+fn scan(data: text) -> list {
+    var found = []
+    var i = 0
+    let n = len(data)
+    while i < n {
+        let c = data[i]
+        if c == "@" and i > 0 and i + 1 < n and word_char(data[i - 1]) and find(after(data, i + 1, 64), ".") > 0 {
+            found = with_kind(found, "contacts")
+        }
+        i = i + 1
+    }
+    for run in digit_runs(data) {
+        let digits = run[0]
+        if run[1] and len(digits) >= 9 and len(digits) <= 15 { found = with_kind(found, "contacts") }
+        if len(digits) == 15 and not run[1] { found = with_kind(found, "device_ids") }
+        if len(digits) >= 13 and len(digits) <= 19 and luhn(digits) { found = with_kind(found, "money") }
+        if not run[1] and len(digits) >= 10 and len(digits) <= 12 { found = with_kind(found, "contacts") }
+    }
+    if has_coordinates(data) { found = with_kind(found, "location") }
+    if has_mac(data) { found = with_kind(found, "device_ids") }
+    return found
+}
+
+fn with_kind(found: list, k: text) -> list {
+    var out = found
+    if not has(out, k) { push(out, k) }
+    return out
+}
+
+fn word_char(c: text) -> bool {
+    let k = code(lower(c))
+    return (k >= 97 and k <= 122) or (k >= 48 and k <= 57) or c == "." or c == "_" or c == "-" or c == "+"
+}
+
+fn after(t: text, from: int, n: int) -> text {
+    var out = ""
+    var i = from
+    while i < len(t) and i < from + n {
+        let c = t[i]
+        if c == " " or c == "\n" { return out }
+        out = out + c
+        i = i + 1
+    }
+    return out
+}
+
+// Runs of digits, where spaces, '-', '.', '(' and ')' between digits do not break a run
+// (phone and card numbers are written so): [digits, starts with '+'].
+fn digit_runs(t: text) -> list {
+    var out = []
+    var cur = ""
+    var plus = false
+    var i = 0
+    while i <= len(t) {
+        var c = ""
+        if i < len(t) { c = t[i] }
+        let k = code_or(c)
+        if k >= 48 and k <= 57 {
+            if cur == "" and i > 0 and t[i - 1] == "+" { plus = true }
+            cur = cur + c
+        } else if cur != "" and (c == " " or c == "-" or c == "(" or c == ")") and i + 1 < len(t) and is_digit(t[i + 1]) {
+            // a separator inside a number
+        } else {
+            if cur != "" { push(out, [cur, plus]) }
+            cur = ""
+            plus = false
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn code_or(c: text) -> int {
+    if c == "" { return -1 }
+    return code(c)
+}
+
+fn is_digit(c: text) -> bool {
+    let k = code(c)
+    return k >= 48 and k <= 57
+}
+
+fn luhn(digits: text) -> bool {
+    var total = 0
+    var double = false
+    var i = len(digits) - 1
+    while i >= 0 {
+        var d = code(digits[i]) - 48
+        if double {
+            d = d * 2
+            if d > 9 { d = d - 9 }
+        }
+        total = total + d
+        double = not double
+        i = i - 1
+    }
+    return total % 10 == 0
+}
+
+// Two decimals with 4 or more places after the point, separated by a comma (and maybe a
+// space), the first within ±90 and the second within ±180: "12.9716, 77.5946".
+fn has_coordinates(t: text) -> bool {
+    let nums = decimals(t)
+    var i = 0
+    while i + 1 < len(nums) {
+        let a = nums[i]
+        let b = nums[i + 1]
+        if b[1] - a[2] <= 2 and abs(a[0]) <= 90 and abs(b[0]) <= 180 { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Decimals with at least 4 digits after the point: [value, start, end].
+fn decimals(t: text) -> list {
+    var out = []
+    var i = 0
+    let n = len(t)
+    while i < n {
+        var j = i
+        var neg = false
+        if t[j] == "-" and j + 1 < n and is_digit(t[j + 1]) {
+            neg = true
+            j = j + 1
+        }
+        if j < n and is_digit(t[j]) and (i == 0 or not is_digit(t[i - 1])) {
+            var whole = 0
+            while j < n and is_digit(t[j]) and whole < 1000 {
+                whole = whole * 10 + code(t[j]) - 48
+                j = j + 1
+            }
+            if j + 4 < n and t[j] == "." and is_digit(t[j + 1]) {
+                var k = j + 1
+                var frac = 0.0
+                var scale = 0.1
+                while k < n and is_digit(t[k]) {
+                    frac = frac + (code(t[k]) - 48) * scale
+                    scale = scale / 10
+                    k = k + 1
+                }
+                if k - j - 1 >= 4 {
+                    var v = whole + frac
+                    if neg { v = -v }
+                    push(out, [v, i, k])
+                }
+                i = k
+            } else {
+                i = j + 1
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    return out
+}
+
+// Six pairs of hexadecimal digits joined by ':' or '-': a network card's address.
+fn has_mac(t: text) -> bool {
+    var i = 0
+    while i + 17 <= len(t) {
+        var ok = true
+        var j = 0
+        while j < 17 and ok {
+            let c = lower(t[i + j])
+            if j % 3 == 2 {
+                ok = c == ":" or c == "-"
+            } else {
+                let k = code(c)
+                ok = (k >= 48 and k <= 57) or (k >= 97 and k <= 102)
+            }
+            j = j + 1
+        }
+        if ok and t[i + 2] == t[i + 5] { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// ------------------------------------------------------------------ the decision
+
+// The gate's state: the rules ("app|to" -> ["always" | "never" | "kinds", kinds]), the
+// one-time grants ("app|to" -> count), and the requests waiting for the owner.
+record Gate {
+    rules: map = {}
+    once: map = {}
+    pending: list = []
+    count: int = 0
+    log: list = []
+    head: text = ""
+}
+
+fn new_gate() -> Gate {
+    return Gate(head: genesis())
+}
+
+fn genesis() -> text {
+    return by.hex(sha2.sha512(by.utf8("aios-gate-v1")))
+}
+
+// What the gate says to `app` about request line `line`: ["allow", ""], ["deny", why]
+// or ["ask", id]; the gate's new state is the third item.
+fn decide(g: Gate, app: text, line: text) -> list {
+    var s = g
+    let r = parse(line)
+    if has(r, "error") {
+        s = record_line(s, "deny " + app + " bad-request " + clean(r["error"]))
+        return ["deny", r["error"], s]
+    }
+    let found = scan(r["data"])
+    var hidden = []
+    for k in found {
+        if not has(r["kinds"], k) { push(hidden, k) }
+    }
+    let what = app + " to=" + r["to"] + " ip=" + r["ip"] + " country=" + r["country"] + " kinds=" + join(r["kinds"], ",") +
+        " bytes=" + text(r["bytes"]) + " every=" + r["every"]
+    if len(hidden) > 0 {
+        s = record_line(s, "deny " + what + " undeclared=" + join(hidden, ","))
+        return ["deny", "the data holds kinds it did not declare: " + join(hidden, ", "), s]
+    }
+    let key = app + "|" + r["to"]
+    if has(s.rules, key) {
+        let rule = s.rules[key]
+        if rule[0] == "never" {
+            s = record_line(s, "deny " + what + " rule=never")
+            return ["deny", "the owner never allows this", s]
+        }
+        if rule[0] == "always" {
+            s = record_line(s, "allow " + what + " rule=always")
+            return ["allow", "", s]
+        }
+        var outside = []
+        for k in r["kinds"] {
+            if not has(rule[1], k) { push(outside, k) }
+        }
+        if len(outside) == 0 {
+            s = record_line(s, "allow " + what + " rule=kinds")
+            return ["allow", "", s]
+        }
+        s = record_line(s, "deny " + what + " not-allowed=" + join(outside, ","))
+        return ["deny", "the owner allows only " + join(rule[1], ", ") + " to " + r["to"], s]
+    }
+    if has(s.once, key) and s.once[key] > 0 {
+        s.once[key] = s.once[key] - 1
+        s = record_line(s, "allow " + what + " rule=once")
+        return ["allow", "", s]
+    }
+    s.count = s.count + 1
+    let id = "r" + text(s.count)
+    push(s.pending, [id, app, r["to"], r["ip"], r["country"], r["kinds"], r["bytes"], r["every"]])
+    s = record_line(s, "ask " + id + " " + what)
+    return ["ask", id, s]
+}
+
+// The owner's answer to waiting request `id`: "once", "always", "never" or "kinds a,b".
+// Gives ["ok" or "error", what, new state].
+fn owner_decides(g: Gate, id: text, answer: text) -> list {
+    var s = g
+    var at = -1
+    var i = 0
+    while i < len(s.pending) {
+        if s.pending[i][0] == id { at = i }
+        i = i + 1
+    }
+    if at < 0 { return ["error", "no waiting request " + id, s] }
+    let p = s.pending[at]
+    let key = p[1] + "|" + p[2]
+    var line = ""
+    if answer == "once" {
+        line = "rule " + key + " once"
+    } else if answer == "always" or answer == "never" {
+        line = "rule " + key + " " + answer
+    } else if find(answer, "kinds ") == 0 {
+        var ks = []
+        for k in split(substring(answer, 6, len(answer)), ",") {
+            if not has(KINDS, k) { return ["error", "unknown kind of data '" + k + "'", s] }
+            push(ks, k)
+        }
+        line = "rule " + key + " kinds " + join(ks, ",")
+    } else {
+        return ["error", "answer once, always, never or kinds a,b", s]
+    }
+    s = apply_rule(s, line)
+    var rest = []
+    i = 0
+    while i < len(s.pending) {
+        if i != at { push(rest, s.pending[i]) }
+        i = i + 1
+    }
+    s.pending = rest
+    s = record_line(s, line)
+    return ["ok", line, s]
+}
+
+// A rule line ("rule app|to always|never|once|kinds a,b") applied to the state.
+fn apply_rule(g: Gate, line: text) -> Gate {
+    var s = g
+    let w = split_spaces(line)
+    let key = w[1]
+    if w[2] == "once" {
+        if has(s.once, key) { s.once[key] = s.once[key] + 1 } else { s.once[key] = 1 }
+    } else if w[2] == "kinds" {
+        s.rules[key] = ["kinds", split(w[3], ",")]
+    } else {
+        s.rules[key] = [w[2], []]
+    }
+    return s
+}
+
+// A log line's text cannot hold a newline, and its fields no spaces of their own.
+fn clean(t: text) -> text {
+    return replace(replace(replace(t, "\n", "_"), "\r", "_"), " ", "_")
+}
+
+// ------------------------------------------------------------------ the audit log
+
+// Appends a line to the log: "<n> <sha512 of (previous hash, space, text)> <text>".
+fn record_line(g: Gate, t: text) -> Gate {
+    var s = g
+    let h = chain(s.head, t)
+    push(s.log, text(len(s.log) + 1) + " " + h + " " + t)
+    s.head = h
+    return s
+}
+
+fn chain(prev: text, t: text) -> text {
+    return by.hex(sha2.sha512(by.utf8(prev + " " + t)))
+}
+
+// "" when every line of the log follows from the one before it (and the first from the
+// start), or what is wrong where.
+fn verify(lines: list) -> text {
+    var prev = genesis()
+    var i = 0
+    while i < len(lines) {
+        let l = lines[i]
+        let a = find(l, " ")
+        if a < 0 { return "line " + text(i + 1) + " is not a log line" }
+        let rest = substring(l, a + 1, len(l))
+        let b = find(rest, " ")
+        if b < 0 or substring(l, 0, a) != text(i + 1) { return "line " + text(i + 1) + " is out of order or not a log line" }
+        let h = substring(rest, 0, b)
+        let t = substring(rest, b + 1, len(rest))
+        if chain(prev, t) != h { return "line " + text(i + 1) + " was changed, or a line before it was taken out" }
+        prev = h
+        i = i + 1
+    }
+    return ""
+}
+
+// The gate as the verified log leaves it: its rules, one-time grants and log. A log that
+// does not verify gives a gate with no rules and the reason in its pending list's place
+// (load() refuses it).
+fn replay(lines: list) -> Gate {
+    var s = new_gate()
+    for l in lines {
+        let parts = split_spaces(l)
+        let t = substring(l, len(parts[0]) + len(parts[1]) + 2, len(l))
+        if parts[2] == "rule" { s = apply_rule(s, t) }
+        if parts[2] == "allow" and find(t, " rule=once") > 0 {
+            let w = split_spaces(t)
+            let key = w[1] + "|" + substring(w[2], 3, len(w[2]))
+            if has(s.once, key) { s.once[key] = s.once[key] - 1 }
+        }
+        if parts[2] == "ask" { s.count = s.count + 1 }
+        push(s.log, l)
+        s.head = parts[1]
+    }
+    return s
+}

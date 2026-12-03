@@ -1104,6 +1104,44 @@ Key decisions so far:
     (decision 60: a 64-token prompt 0.5 s on a 50M-weight model); not measured on real models in this
     session (no model downloads here).
 
+85. The Data Gate, version 1 (3 Dec 2026): aios/lotus/gate.nn (the decisions, the
+    owner's rules, the audit log) and aios/lotus/aios-gate.nn (the service, a local
+    socket). An app sends "send to=<domain> ip=<address> country=<code> kinds=<a,b>
+    bytes=<n> every=<once|hour|day|week|always> data=<the data>" and gets "allow",
+    "deny <why>" or "ask <id>". The first time an app sends to a place, the owner is
+    asked and sees app, domain, IP address, country, kinds, amount and how often; the
+    owner's user (--owner, default root) answers "decide <id> once | always | never |
+    kinds a,b", lists "pending" and "rules", and asks "verify".
+    Decisions: (a) The app is named from the kernel (peer(), "uid-<n>"), never from the
+    request, so one app cannot use another's grants; only the owner's user may decide or
+    read the rules and waiting requests. (b) The gate reads the data, not only the
+    declared kinds: e-mail addresses and phone numbers (contacts), coordinates
+    (location), MAC addresses and IMEIs (device_ids) and card numbers passing the Luhn
+    check (money) found in data that did not declare them are refused, so an app cannot
+    hide personal data in an innocent request. This scanner is a stopgap until Nunn's
+    compiler labels personal data with its kind (the spec's plan); it errs towards
+    refusing (an IMEI also passes Luhn, so counts as money too). (c) The audit log is a
+    hash chain: line n is "n, SHA-512(previous hash, text), text", from a fixed start;
+    the rules are kept nowhere else but rebuilt by replaying the verified log at start,
+    so changing a rule means changing the log, and a changed, reordered or removed line
+    stops the gate (fail closed: nothing leaves until the owner looks). Limitation: a log
+    cut off at the end still verifies (it is the log of an earlier moment); anchoring the
+    newest hash in the hardware key core (ring 1, a TPM counter or signed checkpoints)
+    is part of row 44. (d) "once" is one request: a grant is used up, also across a
+    restart (replayed from the log). Waiting requests are not kept across a restart (the
+    app asks again). (e) Version 1 decides; it does not carry traffic yet: Nunn programs
+    have only local sockets, and the network edge (ring 5: firewall, encrypted DNS) that
+    lets nothing else out is still to come, as are the sandboxes that keep apps from
+    going around the gate (row 38 stays in progress).
+    Tests: aios/lotus/gate_test.nn (the scanner, bad requests, once/always/never/kinds,
+    another app, hidden data, the log: a changed line, a line taken out, two swapped and
+    a forged rule are each found; replay gives the same rules). Attack lab:
+    tests/attack/fuzz_gate.py, apps as other users (root starts them): an app cannot
+    decide, read rules or waiting requests; naming another app changes nothing; five
+    kinds of hidden data refused; once is not twice; junk, 20 KB lines, non-UTF-8 bytes
+    and silent connections leave it answering; a changed line, a removed rule, a forged
+    rule and swapped lines on disk each stop it from starting. 23 checks, 0 findings.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

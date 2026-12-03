@@ -1,0 +1,134 @@
+// aios/lotus/aios-gate.nn - the Data Gate service (gate.nn; docs/README.md, decision 85).
+//
+//     aios-gate [folder] [--owner uid] [--once]
+//
+// Listens at folder/socket (default /run/aios/gate). An app sends one line, a request
+// (gate.parse), and gets one line back: "allow", "deny <why>" or "ask <id>" (the owner
+// has not decided yet). The app is named from the kernel (peer()), never from the line.
+// The owner's user (--owner, default 0) may also send:
+//     pending                 the requests waiting, one per line, then "end"
+//     decide <id> <answer>    once | always | never | kinds a,b
+//     rules                   the rules, one per line, then "end"
+//     verify                  "ok" when the audit log's hash chain holds
+// Every request and decision is a line of folder/log.txt, a hash chain (gate.nn). At
+// start the log is verified and the rules are rebuilt from it; a log that does not verify
+// stops the gate (fail closed: nothing leaves) and says where it was changed.
+import gate as dg
+
+var folder = "/run/aios/gate"
+var owner = 0
+var once = false
+var plain = []
+let given = args()
+var i = 0
+while i < len(given) {
+    if given[i] == "--owner" and i + 1 < len(given) {
+        if dg.all_digits(given[i + 1]) and len(given[i + 1]) < 10 {
+            owner = int(given[i + 1])
+        } else {
+            print("--owner takes a user number: keeping 0")
+        }
+        i = i + 1
+    } else if given[i] == "--once" {
+        once = true
+    } else {
+        push(plain, given[i])
+    }
+    i = i + 1
+}
+if len(plain) > 0 { folder = plain[0] }
+
+fn lines_of(t: text) -> list {
+    var out = []
+    for l in split(t, "\n") {
+        if l != "" { push(out, l) }
+    }
+    return out
+}
+
+let log_file = folder + "/log.txt"
+var lines = []
+if exists(log_file) {
+    for l in lines_of(read(log_file)) { push(lines, l) }
+}
+
+let why = dg.verify(lines)
+if why != "" {
+    print("the Data Gate's audit log was changed (" + why + "): nothing may leave until the owner looks at it")
+} else {
+    var g = dg.replay(lines)
+    print("AIOS Data Gate:", len(g.rules), "rules,", len(g.log), "log lines; listening at", folder + "/socket; owner uid", owner)
+    write(folder + "/.ready", "")
+    delete(folder + "/.ready")
+    let server = listen(folder + "/socket")
+    var saved = len(g.log)
+    while true {
+        var served = 0
+        while waiting(server) {
+            let c = accept(server)
+            let who = peer(c)
+            // a request must come at once: a connection that sends nothing is let go
+            var tries = 0
+            while not waiting(c) and tries < 200 {
+                sleep(5 ms)
+                tries = tries + 1
+            }
+            var line = ""
+            if waiting(c) { line = receive(c) }
+            let app = "uid-" + text(who)
+            var answer = ""
+            if len(line) > 8192 {
+                g = dg.record_line(g, "deny " + app + " bad-request too-long")
+                answer = "deny a request is at most 8192 characters"
+            } else if find(line, "send ") == 0 {
+                let r = dg.decide(g, app, line)
+                g = r[2]
+                answer = r[0]
+                if r[1] != "" { answer = answer + " " + r[1] }
+            } else if who != owner {
+                g = dg.record_line(g, "deny " + app + " owner-command " + dg.clean(dg.substring(line, 0, 40)))
+                answer = "deny only the owner may do that"
+            } else if line == "pending" {
+                var out = []
+                for p in g.pending {
+                    push(out, p[0] + " " + p[1] + " to=" + p[2] + " ip=" + p[3] + " country=" + p[4] + " kinds=" +
+                         join(p[5], ",") + " bytes=" + text(p[6]) + " every=" + p[7])
+                }
+                push(out, "end")
+                answer = join(out, "\\n")
+            } else if line == "rules" {
+                var out = []
+                for k in keys(g.rules) {
+                    push(out, k + " " + g.rules[k][0] + " " + join(g.rules[k][1], ","))
+                }
+                push(out, "end")
+                answer = join(out, "\\n")
+            } else if line == "verify" {
+                let v = dg.verify(g.log)
+                if v == "" { answer = "ok" } else { answer = "broken: " + v }
+            } else if find(line, "decide ") == 0 {
+                let w = dg.split_spaces(line)
+                if len(w) < 3 {
+                    answer = "error decide <id> <answer>"
+                } else {
+                    let rest = dg.substring(line, len("decide ") + len(w[1]) + 1, len(line))
+                    let r = dg.owner_decides(g, w[1], rest)
+                    g = r[2]
+                    answer = r[0] + " " + r[1]
+                }
+            } else {
+                answer = "error unknown command"
+            }
+            send(c, answer)
+            close(c)
+            served = served + 1
+        }
+        if len(g.log) != saved {
+            write(log_file, join(g.log, "\n") + "\n")
+            saved = len(g.log)
+        }
+        if once and served > 0 { break }
+        if served == 0 { sleep(10 ms) }
+    }
+    close(server)
+}

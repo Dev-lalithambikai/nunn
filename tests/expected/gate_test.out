@@ -1,0 +1,35 @@
+[]
+["contacts"]
+["contacts"]
+["location"]
+["device_ids"]
+["money"]
+["device_ids", "money"]
+[]
+a request starts with 'send '
+to= must be a domain name
+country= must be a two-letter country code
+unknown kind of data 'secrets'
+the data is longer than bytes= says
+ip= must be an IP address
+ask r1
+["r1", "uid-1000", "api.weather.example", "93.184.216.34", "US", ["location"], 64, "hour"]
+ok rule uid-1000|api.weather.example once
+allow
+ask r2
+allow
+deny the owner allows only location to api.weather.example
+deny the data holds kinds it did not declare: contacts
+ask r3
+deny the owner never allows this
+no waiting request r9
+ask r4
+answer once, always, never or kinds a,b
+unknown kind of data 'secrets'
+12 log lines
+true
+true true true
+line 4 was changed, or a line before it was taken out
+line 5 is out of order or not a log line
+line 2 is out of order or not a log line
+line 13 was changed, or a line before it was taken out

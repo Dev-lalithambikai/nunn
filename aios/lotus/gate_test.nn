@@ -1,0 +1,95 @@
+// aios/lotus/gate_test.nn - the Data Gate (gate.nn): requests, what the data holds, the
+// owner's rules and the hash-chained audit log.
+import gate as dg
+
+// what the data holds
+print(dg.scan("hello world"))
+print(dg.scan("write to anna.k@example.org today"))
+print(dg.scan("call +91 98450 12345"))
+print(dg.scan("we are at 12.9716, 77.5946 now"))
+print(dg.scan("wifi 3c:22:fb:91:0a:7e seen"))
+print(dg.scan("card 4111 1111 1111 1111 exp"))
+print(dg.scan("IMEI 490154203237518"))
+print(dg.scan("version 3.14 and 2.7182 is not a place"))
+
+// bad requests
+for line in ["get x", "send to=bad_name country=IN kinds=none bytes=1 every=once",
+             "send to=a.com country=India kinds=none bytes=1 every=once",
+             "send to=a.com country=IN kinds=secrets bytes=1 every=once",
+             "send to=a.com country=IN kinds=none bytes=2 every=once data=too long",
+             "send to=a.com ip=999.1.1.1 country=IN kinds=none bytes=1 every=once"] {
+    print(dg.parse(line)["error"])
+}
+
+var g = dg.new_gate()
+// the first time: the owner is asked
+let req = "send to=api.weather.example ip=93.184.216.34 country=US kinds=location bytes=64 every=hour data=12.9716, 77.5946"
+var r = dg.decide(g, "uid-1000", req)
+print(r[0], r[1])
+g = r[2]
+print(g.pending[0])
+// the owner allows once: one request passes, the next asks again
+r = dg.owner_decides(g, "r1", "once")
+print(r[0], r[1])
+g = r[2]
+r = dg.decide(g, "uid-1000", req)
+print(r[0])
+g = r[2]
+r = dg.decide(g, "uid-1000", req)
+print(r[0], r[1])
+g = r[2]
+// the owner allows only location, always
+r = dg.owner_decides(g, "r2", "kinds location")
+g = r[2]
+r = dg.decide(g, "uid-1000", req)
+print(r[0])
+g = r[2]
+// contacts to the same place: refused
+r = dg.decide(g, "uid-1000", "send to=api.weather.example country=US kinds=contacts bytes=40 every=once data=anna@example.org")
+print(r[0], r[1])
+g = r[2]
+// hiding a phone number in a request that declares none: refused
+r = dg.decide(g, "uid-1000", "send to=api.weather.example country=US kinds=location bytes=60 every=once data=ring +44 20 7946 0958")
+print(r[0], r[1])
+g = r[2]
+// another app is not covered by uid-1000's rule
+r = dg.decide(g, "uid-1001", req)
+print(r[0], r[1])
+g = r[2]
+r = dg.owner_decides(g, "r3", "never")
+g = r[2]
+r = dg.decide(g, "uid-1001", req)
+print(r[0], r[1])
+g = r[2]
+print(dg.owner_decides(g, "r9", "always")[1])
+r = dg.decide(g, "uid-1002", "send to=sync.example.net country=DE kinds=files bytes=10 every=day data=notes.txt")
+print(r[0], r[1])
+g = r[2]
+print(dg.owner_decides(g, "r4", "maybe")[1])
+print(dg.owner_decides(g, "r4", "kinds files,secrets")[1])
+
+// the audit log
+print(len(g.log), "log lines")
+print(dg.verify(g.log) == "")
+// replaying the log gives the same rules
+let again = dg.replay(g.log)
+print(again.rules == g.rules, again.once == g.once, again.head == g.head)
+// a changed line, a line taken out, two lines swapped: all found
+var changed = g.log
+changed[3] = changed[3] + " rule=always"
+print(dg.verify(changed))
+var cut = []
+var i = 0
+while i < len(g.log) {
+    if i != 4 { push(cut, g.log[i]) }
+    i = i + 1
+}
+print(dg.verify(cut))
+var swapped = g.log
+swapped[1] = g.log[2]
+swapped[2] = g.log[1]
+print(dg.verify(swapped))
+// a forged rule line with the right number but no matching hash
+var forged = g.log
+push(forged, text(len(g.log) + 1) + " " + g.head + " rule uid-1001|api.weather.example always")
+print(dg.verify(forged))
