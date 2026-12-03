@@ -1041,7 +1041,7 @@ Key decisions so far:
     path, so plain bytes never touch the disk. (e) GGUF and other model files cannot be
     sealed: models are signed (decision 81), keys are for an app's own data. (f) No key
     is ever stored by the runtime; where keys live and how they rotate is the AI
-    service's and the Owner Gates' business (rows 36, 43).
+    service's and the Owner Gates' business (tracker rows 37 and 44).
     Checked: FIPS 197 C.3, the GCM specification's AES-256 test cases 14-16, RFC 8439
     2.8.2 and the Poly1305 edge cases of A.3 (cargo test aead), hardware and software AES
     agree on random inputs; the interpreter's ciphers equal OpenSSL's on random inputs;
@@ -1081,7 +1081,7 @@ Key decisions so far:
     could not be opened anyway even if a disk keeps their bytes. Since keys never touch
     the disk, saved KV files last until rotation or a restart; keeping them across
     restarts needs the hardware key core (ring 1) to wrap the keys. prefix.forget(app)
-    and forget_all() destroy caches, pages and keys (for the duress wipe, row 44).
+    and forget_all() destroy caches, pages and keys (for the duress wipe, tracker row 45).
     (f) A Nunn program cannot catch a mistake yet, so a page is first checked against the
     SHA-512 the service took when writing it (in memory no app can reach): a page that
     was changed, swapped or removed is dropped and the service goes on; a page changed
@@ -1127,12 +1127,12 @@ Key decisions so far:
     stops the gate (fail closed: nothing leaves until the owner looks). Limitation: a log
     cut off at the end still verifies (it is the log of an earlier moment); anchoring the
     newest hash in the hardware key core (ring 1, a TPM counter or signed checkpoints)
-    is part of row 44. (d) "once" is one request: a grant is used up, also across a
+    is part of tracker row 45. (d) "once" is one request: a grant is used up, also across a
     restart (replayed from the log). Waiting requests are not kept across a restart (the
     app asks again). (e) Version 1 decides; it does not carry traffic yet: Nunn programs
     have only local sockets, and the network edge (ring 5: firewall, encrypted DNS) that
     lets nothing else out is still to come, as are the sandboxes that keep apps from
-    going around the gate (row 38 stays in progress).
+    going around the gate (tracker row 39 stays in progress).
     Tests: aios/lotus/gate_test.nn (the scanner, bad requests, once/always/never/kinds,
     another app, hidden data, the log: a changed line, a line taken out, two swapped and
     a forged rule are each found; replay gives the same rules). Attack lab:

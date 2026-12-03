@@ -18,7 +18,7 @@
 //   - each app's key lives only in this service's memory and is replaced every 15
 //     minutes; the pages sealed with the old key are deleted (and could not be opened
 //     anyway, even if a disk keeps their bytes), and forget_all() destroys every key and
-//     page at once (for the duress wipe, row 44).
+//     page at once (for the duress wipe, tracker row 45).
 import llama
 
 // owner -> list of entries [ids, keys, vals, file, last use, SHA-512 of the file]; keys
