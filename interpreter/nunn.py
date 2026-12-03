@@ -1160,9 +1160,29 @@ def _args(n, fn):
         return fn(*a)
     return f
 
+def _peer(n):
+    """peer(c): the user (uid) the program at the other end of a connection runs as, from
+    the kernel (SO_PEERCRED), so an app cannot claim to be another."""
+    import socket as so, struct
+    s = _sock_get(n, "conn")
+    try:
+        pid, uid, gid = struct.unpack("3i", s[1].getsockopt(so.SOL_SOCKET, so.SO_PEERCRED, struct.calcsize("3i")))
+    except OSError:
+        raise TensorError("the other side has gone", "ask peer() right after accept()")
+    return uid
+
 BUILTINS.update({k: _args(2 if k == "send" else 1, f) for k, f in {
     "listen": _listen, "connect": _connect, "accept": _accept, "waiting": _waiting,
-    "send": _send, "receive": _receive, "close": _close}.items()})
+    "send": _send, "receive": _receive, "close": _close, "peer": _peer}.items()})
+
+START = time.monotonic()
+
+def _clock():
+    """clock(): the time since the program started (a monotonic clock, in s): it never goes
+    back, whatever the date is set to."""
+    return Quantity(time.monotonic() - START, UNITS["s"][1], "s", 1)
+
+BUILTINS["clock"] = _args(0, _clock)
 BUILTINS["threads"] = _threads
 
 # ---- 64-bit words (for cryptography and binary formats): two's complement, as compiled code

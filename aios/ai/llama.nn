@@ -380,7 +380,27 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         push(KEYS, keys)
         push(VALS, vals)
         push(HIDES, zeros(ctx, "f32") - 1000000000.0)
+        // the start this prompt shares with an earlier one of the same app: its key and
+        // value rows are copied, not worked out again (REUSE, below)
         var t = 0
+        if b < len(REUSE) and len(REUSE[b]) == 3 {
+            t = min(REUSE[b][0], len(prompts[b]) - 1)
+            c = 0
+            while c < M[0].layers * M[0].kv_heads {
+                var i = 0
+                while i < t {
+                    KEYS[b][c][i] = REUSE[b][1][c][i]
+                    VALS[b][c][i] = REUSE[b][2][c][i]
+                    i = i + 1
+                }
+                c = c + 1
+            }
+            var i = 0
+            while i < t {
+                HIDES[b][i] = 0
+                i = i + 1
+            }
+        }
         while t < len(prompts[b]) {
             push(rows, [b, t, prompts[b][t]])
             t = t + 1
@@ -443,11 +463,48 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         b = b + 1
     }
     // the caches belong to these requests only: nothing of them is left for the next
-    // (each app's KV cache lives in its own petal, never shared; spec, the Lotus)
+    // (each app's KV cache lives in its own petal, never shared; spec, the Lotus). When
+    // KEEP asks for them, they go to the caller (prefix.nn keeps them for the same app).
+    KEPT = []
+    if KEEP[0] {
+        b = 0
+        while b < len(prompts) {
+            push(KEPT, [prompts[b], KEYS[b], VALS[b]])
+            b = b + 1
+        }
+    }
+    REUSE = []
     KEYS = []
     VALS = []
     HIDES = []
     return res
+}
+
+// Prefix reuse (AI engine step 4, decision 84). Before run_many(), REUSE[i] may give
+// prompt i the key and value rows of an earlier prompt it starts with: [count, keys,
+// vals], the matrices as KEPT gave them; the first `count` rows are copied (at most all
+// but the prompt's last token, whose scores are needed). With f32 caches the result is
+// the same to the last bit as working the prompt out whole. With KEEP[0] true,
+// run_many() leaves each prompt's [ids, keys, vals] in KEPT. Only prefix.nn uses these,
+// and only for prompts of one app (never across apps: a shared cache leaks through
+// timing what other apps asked).
+var REUSE = []
+var KEPT = []
+var KEEP = [false]
+
+fn set_reuse(r: list) {
+    REUSE = r
+}
+
+fn keep_caches(on: bool) {
+    KEEP = [on]
+}
+
+// The caches KEPT holds, handed over once (none are left behind here).
+fn take_kept() -> list {
+    let k = KEPT
+    KEPT = []
+    return k
 }
 
 // Each prompt's key and value cache (one matrix per layer and key/value head) and which
@@ -753,20 +810,26 @@ fn complete_turn(prompt: text, n: int) -> text {
 // kinds[i] says, up to ns[i] tokens each: the model reads its weights once a step for
 // all of them (run_many), and each text is what it would be alone.
 fn complete_many(prompts: list, kinds: list, ns: list) -> list {
+    var ids = []
+    for p in prompts { push(ids, encode(T[0], p)) }
+    return complete_ids(ids, kinds, ns)
+}
+
+// complete_many() for prompts already turned into token ids (prefix.nn looks at the ids
+// first, to find the start an earlier prompt of the same app had).
+fn complete_ids(ids: list, kinds: list, ns: list) -> list {
     var turn_stop = {}
     for sp in T[0].special { turn_stop[T[0].vocab[sp]] = true }
-    var ids = []
     var stops = []
     var i = 0
-    while i < len(prompts) {
-        push(ids, encode(T[0], prompts[i]))
+    while i < len(ids) {
         if kinds[i] == "turn" { push(stops, turn_stop) } else { push(stops, NEWLINES) }
         i = i + 1
     }
     let runs = run_many(ids, ns, stops)
     var out = []
     i = 0
-    while i < len(prompts) {
+    while i < len(ids) {
         var kept = []
         for id in runs[i][0] {
             if id != M[0].eos and (kinds[i] != "turn" or not has(turn_stop, id)) { push(kept, id) }

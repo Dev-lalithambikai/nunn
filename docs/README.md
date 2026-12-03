@@ -1058,6 +1058,52 @@ Key decisions so far:
     instructions). write() of the page 0.44 s plain, 0.61 s sealed; read() 0.10 s plain,
     0.23 s sealed.
 
+84. Prefix caches per app, paged to disk sealed: AI engine steps 3 and 4 (3 Dec 2026).
+    aios/ai/prefix.nn. When an app asks again with a prompt that starts as an earlier one
+    of its own did (a fixed system prompt, a tool list, a document it keeps asking
+    about), the key and value rows of that start are copied into the new request's
+    caches (llama.set_reuse) and only the new tokens go through the model. Each prompt's
+    caches are kept after its batch (llama.keep_caches/take_kept) under its owner.
+    Decisions: (a) The owner is the user the app runs as, from the kernel: new built-in
+    `peer(c)` (SO_PEERCRED on the socket), so an app cannot claim to be another; the
+    service names it "uid-<n>". Requests from the ask folder (any app may write there)
+    neither use nor leave a cache. (b) Never across apps: a cache shared between apps
+    tells, through how fast an answer comes, what another app asked (the spec's
+    binding). (c) At least 8 shared tokens; at most all but the prompt's last token
+    (its scores are needed); at most 4 entries per app (least recently used go first);
+    an entry the new prompt extends is replaced. (d) Memory: --prefix-tokens N (default
+    2048) rows of cache for all apps together; beyond it the least recently used are
+    paged to --kv-pages (a folder on disk only the service may write) as .safetensors
+    sealed with the app's key (decision 83), or dropped when no folder is given. (e) Keys:
+    32 random bytes per app, kept only in the service's memory and replaced every 15
+    minutes (new built-in `clock()`, a monotonic clock: setting the date cannot stop a
+    rotation); replacing a key deletes the pages sealed with the old one, and those
+    could not be opened anyway even if a disk keeps their bytes. Since keys never touch
+    the disk, saved KV files last until rotation or a restart; keeping them across
+    restarts needs the hardware key core (ring 1) to wrap the keys. prefix.forget(app)
+    and forget_all() destroy caches, pages and keys (for the duress wipe, row 44).
+    (f) A Nunn program cannot catch a mistake yet, so a page is first checked against the
+    SHA-512 the service took when writing it (in memory no app can reach): a page that
+    was changed, swapped or removed is dropped and the service goes on; a page changed
+    between that check and reading is refused by its seal, which stops the service
+    rather than use it. (g) A quantized (8/4-bit) cache is paged as f32 and requantized
+    row by row when copied back; in practice the answers stayed the same.
+    Exactness: with f32 caches, reusing a start gives the same answer to the last bit
+    as working the prompt out whole (attention is row by row over the cache as it
+    stands, so copied rows are the same rows). tests/compare_prefix.py checks it, with
+    batches of several apps, another app (no reuse), paging out and in, a changed page,
+    rotation, forget_all and 8-bit caches, interpreted and native. Attack lab:
+    tests/attack/fuzz_prefix.py runs the service with apps as different users (root
+    starts them so): app B asking exactly app A's start does not reuse A's cache and gets
+    the same answer; naming another app in the request changes nothing; pages on disk
+    are sealed; A's pages swapped for B's are not used and the service keeps answering;
+    ask-folder requests get no cache. 16 checks, 0 findings.
+    Measured (native, the small random test model, a 250-token start): 0.113 s worked
+    out whole, 0.016 s with the start reused (7x). On real models the saving is the
+    start's whole prompt-processing time, the slow part of answering a long prompt
+    (decision 60: a 64-token prompt 0.5 s on a 50M-weight model); not measured on real models in this
+    session (no model downloads here).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

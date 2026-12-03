@@ -1040,6 +1040,7 @@ pub const BUILTINS: &[&str] = &[
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
     "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes",
+    "peer", "clock",
 ];
 
 /// A 64-bit word for the bit built-ins (bit_and, shift_left, wrap_add, ...).
@@ -1260,6 +1261,7 @@ static SOCKETS: std::sync::Mutex<Sockets> = std::sync::Mutex::new(Sockets { coun
 
 extern "C" {
     fn signal(sig: i32, handler: usize) -> usize;
+    fn getsockopt(fd: i32, level: i32, name: i32, value: *mut u8, len: *mut u32) -> i32;
 }
 
 /// Writing to a closed connection is a mistake the program sees, not a signal that ends it.
@@ -1353,6 +1355,12 @@ fn read_sealed(p: &Value, path: &std::path::Path, ext: &str, key: &[u8; 32], qua
     })
 }
 
+/// When the program started, for clock().
+pub fn start_time() -> std::time::Instant {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(std::time::Instant::now)
+}
+
 /// The longest line receive() gives at once (1 MiB); a longer one comes in pieces, so one
 /// connection cannot make a program hold an endless line in memory.
 const MAX_LINE: usize = 1 << 20;
@@ -1360,7 +1368,7 @@ const MAX_LINE: usize = 1 << 20;
 fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
-    if !matches!(name, "listen" | "connect" | "accept" | "waiting" | "send" | "receive" | "close") {
+    if !matches!(name, "listen" | "connect" | "accept" | "waiting" | "send" | "receive" | "close" | "peer") {
         return Ok(None);
     }
     let fail = |msg: String, hint: Option<&str>| {
@@ -1411,7 +1419,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
     let at = st.open.iter().position(|(k, _)| *k == n);
     let kind_ok = |s: &Sock| match name {
         "accept" => matches!(s, Sock::Server(..)),
-        "send" | "receive" => matches!(s, Sock::Conn(..)),
+        "send" | "receive" | "peer" => matches!(s, Sock::Conn(..)),
         _ => true,
     };
     let at = match at {
@@ -1419,13 +1427,25 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
         _ => {
             return Err(match name {
                 "accept" => fail(format!("{} is not a server", n), Some("use the number listen() gave")),
-                "send" | "receive" => fail(format!("{} is not an open connection", n),
+                "send" | "receive" | "peer" => fail(format!("{} is not an open connection", n),
                                            Some("use the number connect() or accept() gave")),
                 _ => fail(format!("{} is not open", n), Some("it may be closed already")),
             })
         }
     };
     match name {
+        "peer" => {
+            // the user the other side runs as, from the kernel (SO_PEERCRED: pid, uid, gid)
+            use std::os::unix::io::AsRawFd;
+            let Sock::Conn(c, _) = &st.open[at].1 else { unreachable!() };
+            let mut cred = [0u8; 12];
+            let mut len = 12u32;
+            let r = unsafe { getsockopt(c.as_raw_fd(), 1, 17, cred.as_mut_ptr(), &mut len) };
+            if r != 0 || len != 12 {
+                return Err(fail("the other side has gone".into(), Some("ask peer() right after accept()")));
+            }
+            Ok(Some(Value::Int(u32::from_ne_bytes([cred[4], cred[5], cred[6], cred[7]]) as i64)))
+        }
         "close" => {
             if let (_, Sock::Server(_, _, path)) = st.open.remove(at) {
                 let _ = std::fs::remove_file(path); // closing a server removes its socket file
@@ -1753,6 +1773,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             [other] => return Err(err(format!("threads(): this needs a whole number, not a {}", other.type_name()), line)),
             _ => return Err(bad()),
         },
+        "clock" => {
+            if !args.is_empty() {
+                return Err(bad());
+            }
+            Value::qty(start_time().elapsed().as_secs_f64(), crate::types::TIME, Some(Rc::from("s")), 1.0)
+        }
         "sleep" => match one()? {
             Value::Qty(q) if q.dims == crate::types::TIME => {
                 std::thread::sleep(std::time::Duration::from_secs_f64(q.value.max(0.0)));

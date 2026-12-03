@@ -16,6 +16,7 @@
 // The service keeps it here, in the module, so it is never copied per request.
 import llm
 import llama
+import prefix
 import rag
 
 var KIND = ""        // "tiny" or "llama"
@@ -42,6 +43,23 @@ fn use_model_bits(path: text, bits: int) -> text {
     TINY = [llm.load(path)]
     KIND = "tiny"
     return "tiny model, " + text(TINY[0].layers) + " layers, " + text(len(TINY[0].vocab)) + " characters"
+}
+
+// Whether apps' prefix caches are kept (prefix.nn): an app that asks again with the start
+// of an earlier prompt of its own gets that start's key and value rows back instead of
+// the model working them out again.
+var PREFIXES = [false]
+
+// Keeps at most `tokens` tokens of apps' prefix caches in memory (0: none are kept), and
+// pages more to `pages` sealed with each app's own key ("" drops them instead). Gives a
+// line saying so.
+fn use_prefix_cache(tokens: int, pages: text) -> text {
+    PREFIXES = [tokens > 0 and KIND == "llama"]
+    if not PREFIXES[0] { return "" }
+    prefix.setup(pages, tokens)
+    var where = "dropped when memory is short"
+    if pages != "" { where = "paged to " + pages + " sealed with each app's key, rotated every 15 min" }
+    return "prefix caches: " + text(tokens) + " tokens kept per service, each app's own (" + where + ")"
 }
 
 // Keeps a Llama-family model's key and value caches in k and v bits (0 = f32, 8 or 4;
@@ -148,6 +166,15 @@ fn answer(request: text) -> text {
 // once, reading its weights once a step for all of them; each answer is what it would
 // be alone.
 fn answer_all(requests: list) -> list {
+    var owners = []
+    for r in requests { push(owners, "") }
+    return answer_all_for(requests, owners)
+}
+
+// answer_all() for requests from these apps (owners[i] is "uid-<n>" for the app the
+// kernel says sent request i, or "" when that is not known): with prefix caches on, an
+// app's requests reuse the starts of its own earlier prompts, never another app's.
+fn answer_all_for(requests: list, owners: list) -> list {
     var plans = []
     for r in requests { push(plans, plan(r)) }
     var out = []
@@ -158,12 +185,16 @@ fn answer_all(requests: list) -> list {
     var prompts = []
     var kinds = []
     var ns = []
+    var whose = []
+    var k = 0
     for p in plans {
         if p[0] != "text" {
             push(prompts, p[1])
             push(kinds, p[0])
+            push(whose, owners[k])
             if p[0] == "turn" { push(ns, TURN_TOKENS) } else { push(ns, 64) }
         }
+        k = k + 1
     }
     var made = []
     var at = 0
@@ -172,14 +203,27 @@ fn answer_all(requests: list) -> list {
         var ps = []
         var ks = []
         var nn = []
+        var os = []
         var i = at
         while i < end {
             push(ps, prompts[i])
             push(ks, kinds[i])
             push(nn, ns[i])
+            push(os, whose[i])
             i = i + 1
         }
-        for t in llama.complete_many(ps, ks, nn) { push(made, t) }
+        var texts = []
+        if PREFIXES[0] {
+            texts = prefix.complete(ps, ks, nn, os)
+            var r = 0
+            while r < len(os) {
+                if prefix.LAST[r] > 0 { print("prefix cache:", os[r], "reused", prefix.LAST[r], "tokens") }
+                r = r + 1
+            }
+        } else {
+            texts = llama.complete_many(ps, ks, nn)
+        }
+        for t in texts { push(made, t) }
         at = end
     }
     var j = 0
@@ -257,6 +301,7 @@ fn open_socket(folder: text) -> int {
 fn serve(folder: text, server: int) -> int {
     var conns = []
     var requests = []
+    var owners = []
     if server > 0 {
         while waiting(server) { push(PENDING, [accept(server), 0]) }
         // only connections whose whole request is in: receive() will not wait for them
@@ -264,6 +309,8 @@ fn serve(folder: text, server: int) -> int {
         for p in PENDING {
             if waiting(p[0]) {
                 push(conns, p[0])
+                // which app this is, from the kernel: the user it runs as
+                push(owners, "uid-" + text(peer(p[0])))
                 let got = receive(p[0])
                 // too long to be answered: not even unpacked (see plan)
                 if len(got) > 2 * MAX_REQUEST {
@@ -280,9 +327,13 @@ fn serve(folder: text, server: int) -> int {
         PENDING = still
     }
     let names = files(folder + "/ask")
-    for name in names { push(requests, trim(read(folder + "/ask/" + name))) }
+    for name in names {
+        push(requests, trim(read(folder + "/ask/" + name)))
+        // a file in the ask folder could have been written by any app: no prefix cache
+        push(owners, "")
+    }
     if len(requests) == 0 { return 0 }
-    let answers = answer_all(requests)
+    let answers = answer_all_for(requests, owners)
     var i = 0
     while i < len(conns) {
         send(conns[i], pack(answers[i]))

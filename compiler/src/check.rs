@@ -1964,7 +1964,8 @@ impl Checker {
         let all_num = !a.is_empty() && a.iter().all(|t| t.is_num());
         match name {
             "print" | "seed" | "delete" | "sleep" | "close" => Ty::None,
-            "listen" | "connect" | "accept" | "threads" => Ty::Int,
+            "listen" | "connect" | "accept" | "threads" | "peer" => Ty::Int,
+            "clock" => Ty::Qty(TIME),
             "receive" => Ty::Text,
             "waiting" | "send" => Ty::Bool,
             "len" | "find" | "code" => Ty::Int,

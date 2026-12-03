@@ -1,7 +1,7 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4]
-//             [--embedder folder] [--keys folder] [--kv-bits K,V]
+//             [--embedder folder] [--keys folder] [--kv-bits K,V] [--prefix-tokens N] [--kv-pages folder]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -21,6 +21,13 @@
 // --kv-bits 8,4 keeps a Llama-family model's key cache in 8 bits and its value cache in
 // 4 (0 = f32); by default the caches are f32, or 8/8 when the weights run in 8 or 4 bits
 // (the machine is short of memory).
+// Prefix caches (prefix.nn): an app that asks through the socket again with the start of
+// an earlier prompt of its own (a system prompt, a document) reuses that start's key and
+// value rows; never another app's (the kernel says which app is on a connection).
+// --prefix-tokens N keeps N tokens of them in memory (default 2048, 0 = none);
+// --kv-pages folder pages more to that folder (it should be on disk, writable only by
+// the service), sealed with each app's own key, which lives only in memory and is
+// replaced every 15 minutes. Without --kv-pages they are dropped when memory is short.
 // Apps ask by writing a file into folder/ask (the answer appears in folder/answers),
 // or, quicker, through the local socket folder/socket: one line out, one line back
 // (service.ask, or the aios-ask program). --once answers what is waiting and stops;
@@ -34,6 +41,17 @@ import service
 import models
 import lotus.signing as sg
 
+// The characters of a text, one by one.
+fn split_chars(t: text) -> list {
+    var out = []
+    var i = 0
+    while i < len(t) {
+        push(out, t[i])
+        i = i + 1
+    }
+    return out
+}
+
 var folder = "/run/aios/ai"
 var model = "tiny.safetensors"
 var notes_file = "notes.txt"
@@ -43,6 +61,8 @@ var bits = 0
 var embedder = ""
 var keys_folder = "/etc/aios/keys"
 var kv = [-1, -1]
+var prefix_tokens = 2048
+var kv_pages = ""
 if exists("/etc/aios/power-mode") { mode = trim(read("/etc/aios/power-mode")) }
 var plain = []
 let given = args()
@@ -60,6 +80,21 @@ while i < len(given) {
         } else {
             print("--kv-bits takes two of 0, 8 and 4, e.g. 8,4: keeping the caches in f32")
         }
+        i = i + 1
+    } else if given[i] == "--prefix-tokens" and i + 1 < len(given) {
+        let n = given[i + 1]
+        var digits = len(n) > 0 and len(n) <= 9
+        for ch in split_chars(n) {
+            if char_kind(ch) != "number" or code(ch) < 48 or code(ch) > 57 { digits = false }
+        }
+        if digits {
+            prefix_tokens = int(n)
+        } else {
+            print("--prefix-tokens takes a whole number of tokens: keeping 2048")
+        }
+        i = i + 1
+    } else if given[i] == "--kv-pages" and i + 1 < len(given) {
+        kv_pages = given[i + 1]
         i = i + 1
     } else if given[i] == "--keys" and i + 1 < len(given) {
         keys_folder = given[i + 1]
@@ -136,6 +171,8 @@ if refused != "" {
     }
     let kv_line = service.use_kv_bits(kv[0], kv[1])
     if kv_line != "" { print(kv_line) }
+    let prefix_line = service.use_prefix_cache(prefix_tokens, kv_pages)
+    if prefix_line != "" { print(prefix_line) }
     if embedder != "" {
         if models.is_embedder(embedder) {
             print(service.use_embedder(embedder))

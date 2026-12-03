@@ -1,0 +1,21 @@
+// peer(c): the user (uid) the program at the other end of a local connection runs as,
+// from the kernel, so an app cannot claim to be another (the AI service keeps each
+// app's prefix caches and keys apart by it). clock(): seconds since the program
+// started, from a clock that never goes back (key rotation every 15 min).
+write("out/peer/keep.txt", "")
+for f in files("out/peer") {
+    if f != "keep.txt" { delete("out/peer/" + f) }
+}
+let server = listen("out/peer/s.sock")
+let c = connect("out/peer/s.sock")
+let s = accept(server)
+let me = peer(s)
+print(type(me), me >= 0, peer(c) == me)
+close(s)
+close(c)
+close(server)
+
+let t0 = clock()
+sleep(20 ms)
+let t1 = clock()
+print(unit(t1), t1 - t0 >= 0.02 s, t1 - t0 < 5 s, t0 >= 0 s)

@@ -196,7 +196,10 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     (`""` once the other side has closed; a line longer than 1 MiB comes in 1 MiB pieces),
     `waiting(server)` says whether a connection is waiting to be accepted (and
     `waiting(c)` whether a whole line has come, so `receive(c)` will not wait), and
-    `close(s)` closes either (a server's socket file is removed).
+    `close(s)` closes either (a server's socket file is removed). `peer(c)` gives the user
+    (uid) the program at the other end of connection c runs as, from the kernel, so a
+    program cannot pretend to be another. `clock()` gives the time since the program
+    started (`s`), from a clock that never goes back, whatever the date is set to.
     `threads()` says how many threads a large tensor product uses in compiled code (every
     core unless NUNN_THREADS says otherwise) and `threads(n)` sets it; results never
     depend on it.

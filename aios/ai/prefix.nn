@@ -1,0 +1,302 @@
+// aios/ai/prefix.nn - each app's prefix caches, kept in memory and paged to disk sealed
+// (AI engine steps 3 and 4; docs/README.md, decision 84).
+//
+// When an app asks again with a prompt that starts as an earlier one of its own did (a
+// fixed system prompt, a tool list, a long document it keeps asking about), the key and
+// value rows of that start are copied instead of being worked out again: only the new
+// tokens go through the model (llama.REUSE). With f32 caches the answer is the same to
+// the last bit.
+//
+// Security bindings (spec, "The zero-bloat AI engine inside the Lotus"):
+//   - a cache is used only for the app that made it, never across apps, because a cache
+//     shared between apps tells through timing what the others asked. The owner is the
+//     user the app runs as, from the kernel (peer() on its connection), not a name the
+//     app could choose;
+//   - when memory is short, the oldest entries are paged to disk sealed with the app's
+//     own key (AES-256-GCM, write(path, v, key: k)); a page that was changed, swapped
+//     or written for another app is refused, never used;
+//   - each app's key lives only in this service's memory and is replaced every 15
+//     minutes; the pages sealed with the old key are deleted (and could not be opened
+//     anyway, even if a disk keeps their bytes), and forget_all() destroys every key and
+//     page at once (for the duress wipe, row 44).
+import llama
+
+// owner -> list of entries [ids, keys, vals, file, last use, SHA-512 of the file]; keys
+// and vals are [] while the entry is paged out to `file`
+var OWNERS = {}
+// owner -> [key (32 random bytes), when it was made (clock())]
+var KEYS_OF = {}
+// where pages go ("" keeps nothing on disk: entries over the budget are dropped)
+var FOLDER = [""]
+// tokens of kept caches in memory, all apps together
+var BUDGET = [2048]
+var USES = [0]
+var PAGES = [0]
+// how often each app's key is replaced
+var ROTATE = [900 s]
+// the fewest tokens a prompt must share with an earlier one to reuse it
+let MIN_SHARED = 8
+// the most entries kept for one app
+let PER_APP = 4
+// how many tokens each request of the last complete() reused
+var LAST = []
+var STATS = {"asked": 0, "reused": 0, "tokens_saved": 0, "paged_out": 0, "paged_in": 0, "refused": 0,
+             "rotations": 0}
+
+// Keeps at most `budget` tokens of caches in memory; pages go to `folder` ("" for none).
+fn setup(folder: text, budget: int) {
+    FOLDER = [folder]
+    BUDGET = [budget]
+}
+
+fn set_rotation(every) {
+    ROTATE = [every]
+}
+
+// llama.complete_many() for requests from these owners ("" for a request whose app is
+// not known: it neither uses nor leaves a cache).
+fn complete(prompts: list, kinds: list, ns: list, owners: list) -> list {
+    var ids = []
+    for p in prompts { push(ids, llama.encode(llama.T[0], p)) }
+    var reuse = []
+    LAST = []
+    var i = 0
+    while i < len(ids) {
+        if owners[i] == "" {
+            push(reuse, [])
+        } else {
+            STATS["asked"] = STATS["asked"] + 1
+            push(reuse, find_for(owners[i], ids[i]))
+        }
+        if len(reuse[i]) > 0 { push(LAST, reuse[i][0]) } else { push(LAST, 0) }
+        i = i + 1
+    }
+    llama.set_reuse(reuse)
+    llama.keep_caches(true)
+    let out = llama.complete_ids(ids, kinds, ns)
+    llama.keep_caches(false)
+    let kept = llama.take_kept()
+    i = 0
+    while i < len(ids) {
+        if owners[i] != "" { keep(owners[i], kept[i]) }
+        i = i + 1
+    }
+    balance()
+    return out
+}
+
+// How many tokens two lists of ids start with in common.
+fn shared(a: list, b: list) -> int {
+    let n = min(len(a), len(b))
+    var i = 0
+    while i < n and a[i] == b[i] { i = i + 1 }
+    return i
+}
+
+// [count, keys, vals] for the longest start of `ids` this owner has a cache of, or [].
+fn find_for(owner: text, ids: list) -> list {
+    rotate_if_due(owner)
+    if not has(OWNERS, owner) { return [] }
+    var best = -1
+    var most = 0
+    var i = 0
+    let entries = OWNERS[owner]
+    while i < len(entries) {
+        let s = shared(entries[i][0], ids)
+        if s > most {
+            most = s
+            best = i
+        }
+        i = i + 1
+    }
+    if best < 0 or most < MIN_SHARED { return [] }
+    if entries[best][3] != "" and not page_in(owner, best) { return [] }
+    USES[0] = USES[0] + 1
+    OWNERS[owner][best][4] = USES[0]
+    let count = min(most, len(ids) - 1)
+    STATS["reused"] = STATS["reused"] + 1
+    STATS["tokens_saved"] = STATS["tokens_saved"] + count
+    return [count, OWNERS[owner][best][1], OWNERS[owner][best][2]]
+}
+
+// Keeps a finished prompt's caches ([ids, keys, vals]) for its owner. An entry whose ids
+// the new prompt starts with is replaced by it (the new one covers it).
+fn keep(owner: text, kept: list) {
+    USES[0] = USES[0] + 1
+    var entries = []
+    if has(OWNERS, owner) {
+        for e in OWNERS[owner] {
+            if shared(e[0], kept[0]) == len(e[0]) {
+                drop_file(e)
+            } else {
+                push(entries, e)
+            }
+        }
+    }
+    push(entries, [kept[0], kept[1], kept[2], "", USES[0], ""])
+    // the most PER_APP entries for one app: the least recently used go first
+    while len(entries) > PER_APP {
+        var oldest = 0
+        var i = 1
+        while i < len(entries) {
+            if entries[i][4] < entries[oldest][4] { oldest = i }
+            i = i + 1
+        }
+        drop_file(entries[oldest])
+        var rest = []
+        i = 0
+        while i < len(entries) {
+            if i != oldest { push(rest, entries[i]) }
+            i = i + 1
+        }
+        entries = rest
+    }
+    OWNERS[owner] = entries
+}
+
+fn drop_file(e: list) {
+    if e[3] != "" and exists(e[3]) { delete(e[3]) }
+}
+
+// Rows of cache an entry holds in memory (0 when paged out).
+fn rows_in_memory(e: list) -> int {
+    if len(e[1]) == 0 { return 0 }
+    return len(e[1][0])
+}
+
+// Tokens of kept caches in memory, all apps together.
+fn in_memory() -> int {
+    var total = 0
+    for owner in OWNERS {
+        for e in OWNERS[owner] { total = total + rows_in_memory(e) }
+    }
+    return total
+}
+
+// Pages out (or drops) the least recently used entries until memory is within budget.
+fn balance() {
+    while in_memory() > BUDGET[0] {
+        var who = ""
+        var at = -1
+        var oldest = -1
+        for owner in OWNERS {
+            var i = 0
+            while i < len(OWNERS[owner]) {
+                let e = OWNERS[owner][i]
+                if rows_in_memory(e) > 0 and (oldest < 0 or e[4] < oldest) {
+                    who = owner
+                    at = i
+                    oldest = e[4]
+                }
+                i = i + 1
+            }
+        }
+        if at < 0 { return }
+        if FOLDER[0] != "" {
+            page_out(who, at)
+        } else {
+            var rest = []
+            var i = 0
+            while i < len(OWNERS[who]) {
+                if i != at { push(rest, OWNERS[who][i]) }
+                i = i + 1
+            }
+            OWNERS[who] = rest
+        }
+    }
+}
+
+// The app's key, a new one when the old has been in use ROTATE long. Replacing a key
+// deletes every page sealed with the old one.
+fn rotate_if_due(owner: text) {
+    if has(KEYS_OF, owner) and clock() - KEYS_OF[owner][1] < ROTATE[0] { return }
+    if has(KEYS_OF, owner) {
+        STATS["rotations"] = STATS["rotations"] + 1
+        if has(OWNERS, owner) {
+            var rest = []
+            for e in OWNERS[owner] {
+                if e[3] != "" {
+                    drop_file(e)
+                } else {
+                    push(rest, e)
+                }
+            }
+            OWNERS[owner] = rest
+        }
+    }
+    KEYS_OF[owner] = [random_bytes(32), clock()]
+}
+
+fn page_out(owner: text, at: int) {
+    rotate_if_due(owner)
+    let e = OWNERS[owner][at]
+    var m = {}
+    var c = 0
+    while c < len(e[1]) {
+        m["k" + text(c)] = plain(e[1][c])
+        m["v" + text(c)] = plain(e[2][c])
+        c = c + 1
+    }
+    PAGES[0] = PAGES[0] + 1
+    let file = FOLDER[0] + "/" + owner + "/page-" + text(PAGES[0]) + ".safetensors"
+    write(file, m, key: KEYS_OF[owner][0])
+    OWNERS[owner][at] = [e[0], [], [], file, e[4], file_sha512(file)]
+    STATS["paged_out"] = STATS["paged_out"] + 1
+}
+
+// A cache matrix as f32 (a page holds f32; a quantized cache is requantized row by row
+// when it is copied back).
+fn plain(t: Tensor) -> Tensor {
+    if t.dtype == "f32" { return t }
+    return dequantize(t)
+}
+
+// Reads a paged-out entry back, sealed with this app's current key. A page is first
+// checked against the SHA-512 this service took when it wrote it (memory another app
+// cannot reach): a page that was changed, replaced or removed is dropped, never used,
+// and the service goes on. (A page changed between that check and the read is refused
+// by its seal, which stops the service rather than use it: pages live in a folder only
+// the service may write.)
+fn page_in(owner: text, at: int) -> bool {
+    let e = OWNERS[owner][at]
+    if not exists(e[3]) or file_sha512(e[3]) != e[5] {
+        STATS["refused"] = STATS["refused"] + 1
+        drop_file(e)
+        var rest = []
+        var i = 0
+        while i < len(OWNERS[owner]) {
+            if i != at { push(rest, OWNERS[owner][i]) }
+            i = i + 1
+        }
+        OWNERS[owner] = rest
+        return false
+    }
+    let m = read(e[3], key: KEYS_OF[owner][0])
+    var keys = []
+    var vals = []
+    var c = 0
+    while has(m, "k" + text(c)) {
+        push(keys, m["k" + text(c)])
+        push(vals, m["v" + text(c)])
+        c = c + 1
+    }
+    delete(e[3])
+    OWNERS[owner][at] = [e[0], keys, vals, "", e[4], ""]
+    STATS["paged_in"] = STATS["paged_in"] + 1
+    return true
+}
+
+// Destroys one app's caches, pages and key.
+fn forget(owner: text) {
+    if has(OWNERS, owner) {
+        for e in OWNERS[owner] { drop_file(e) }
+        remove(OWNERS, owner)
+    }
+    if has(KEYS_OF, owner) { remove(KEYS_OF, owner) }
+}
+
+// Destroys every app's caches, pages and keys (the duress wipe).
+fn forget_all() {
+    for owner in keys(OWNERS) { forget(owner) }
+    KEYS_OF = {}
+}
