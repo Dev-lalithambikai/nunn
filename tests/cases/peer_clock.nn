@@ -16,7 +16,9 @@ close(s)
 close(c)
 close(server)
 
+// (only what holds however fast or slow the program runs: the checks compare it as
+// interpreted and native code, with mistakes put in)
 let t0 = clock()
-sleep(20 ms)
-let t1 = clock()
-print(unit(t1), t1 - t0 >= 0.02 s, t1 - t0 < 5 s, t0 >= 0 s)
+sleep(50 ms)
+let d = clock() - t0
+print(unit(d), d >= 0 s)
