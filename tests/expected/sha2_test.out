@@ -1,0 +1,31 @@
+ok   SHA-512 empty
+ok   SHA-384 empty
+ok   SHA-512 abc (FIPS 180-4 example, one block)
+ok   SHA-384 abc (FIPS 180-4 example, one block)
+ok   SHA-512 FIPS 180-4 example, two blocks
+ok   SHA-384 FIPS 180-4 example, two blocks
+ok   SHA-512 56 bytes (SHA-256's two-block example)
+ok   SHA-384 56 bytes (SHA-256's two-block example)
+ok   SHA-512 of 111 bytes 'a' (padding edge)
+ok   SHA-512 of 112 bytes 'a' (padding edge)
+ok   SHA-512 of 127 bytes 'a' (padding edge)
+ok   SHA-512 of 128 bytes 'a' (padding edge)
+ok   SHA-512 of 129 bytes 'a' (padding edge)
+ok   SHA-512 of 239 bytes 'a' (padding edge)
+ok   SHA-512 of 240 bytes 'a' (padding edge)
+ok   SHA-512 of a non-ASCII text
+ok   HMAC-SHA-512 RFC 4231 case 1
+ok   HMAC-SHA-384 RFC 4231 case 1
+ok   HMAC-SHA-512 RFC 4231 case 2
+ok   HMAC-SHA-384 RFC 4231 case 2
+ok   HMAC-SHA-512 RFC 4231 case 3
+ok   HMAC-SHA-384 RFC 4231 case 3
+ok   HMAC-SHA-512 RFC 4231 case 4
+ok   HMAC-SHA-384 RFC 4231 case 4
+ok   HMAC-SHA-512 RFC 4231 case 5
+ok   HMAC-SHA-384 RFC 4231 case 5
+ok   HMAC-SHA-512 RFC 4231 case 6
+ok   HMAC-SHA-384 RFC 4231 case 6
+ok   HMAC-SHA-512 RFC 4231 case 7
+ok   HMAC-SHA-384 RFC 4231 case 7
+0 failed

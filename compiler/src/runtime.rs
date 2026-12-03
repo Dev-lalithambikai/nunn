@@ -1039,7 +1039,7 @@ pub const BUILTINS: &[&str] = &[
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
-    "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul",
+    "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes",
 ];
 
 /// A 64-bit word for the bit built-ins (bit_and, shift_left, wrap_add, ...).
@@ -1269,6 +1269,28 @@ fn ignore_sigpipe() {
     }
 }
 
+/// A new, empty file next to `path` that nobody else made (create_new refuses a name
+/// that exists, symbolic links included), for write() to fill and rename.
+fn fresh_temp(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    loop {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let tmp = dir.join(format!(".{}.{}-{}-{}.tmp", name, std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed), nanos));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(_) => return Ok(tmp),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The longest line receive() gives at once (1 MiB); a longer one comes in pieces, so one
+/// connection cannot make a program hold an endless line in memory.
+const MAX_LINE: usize = 1 << 20;
+
 fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -1347,7 +1369,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
         "waiting" if matches!(st.open[at].1, Sock::Conn(..)) => {
             // a whole line (or the end) has arrived, so receive() would not wait
             let Sock::Conn(c, buf) = &mut st.open[at].1 else { unreachable!() };
-            if buf.contains(&b'\n') {
+            if buf.contains(&b'\n') || buf.len() >= MAX_LINE {
                 return Ok(Some(Value::Bool(true)));
             }
             let _ = c.set_nonblocking(true);
@@ -1357,7 +1379,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                     Ok(0) => break true,
                     Ok(k) => {
                         buf.extend_from_slice(&chunk[..k]);
-                        if chunk[..k].contains(&b'\n') {
+                        if chunk[..k].contains(&b'\n') || buf.len() >= MAX_LINE {
                             break true;
                         }
                     }
@@ -1412,10 +1434,9 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             let Sock::Conn(c, _) = &mut st.open[at].1 else { unreachable!() };
             let mut bytes = t.as_bytes().to_vec();
             bytes.push(b'\n');
-            match c.write_all(&bytes) {
-                Ok(()) => Ok(Some(Value::None)),
-                Err(_) => Err(fail("the other side has closed the connection".into(), None)),
-            }
+            // false when the other side has gone: a program serving others must not be
+            // stopped by one that hangs up
+            Ok(Some(Value::Bool(c.write_all(&bytes).is_ok())))
         }
         _ => {
             // receive
@@ -1427,6 +1448,12 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                     let line_bytes = std::mem::replace(buf, rest);
                     let s = String::from_utf8_lossy(&line_bytes[..i]).to_string();
                     return Ok(Some(Value::text(&s)));
+                }
+                if buf.len() >= MAX_LINE {
+                    // a longer line is given in pieces of MAX_LINE bytes
+                    let rest = buf.split_off(MAX_LINE);
+                    let line_bytes = std::mem::replace(buf, rest);
+                    return Ok(Some(Value::text(&String::from_utf8_lossy(&line_bytes))));
                 }
                 let got = match c.read(&mut chunk) {
                     Ok(k) => k,
@@ -1567,7 +1594,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             let mut names: Vec<String> = std::fs::read_dir(&path)
                 .map_err(|e| err(format!("{}() could not use those values ({})", name, e), line))?
                 .filter_map(|e| e.ok())
-                .filter(|e| if want_files { e.path().is_file() } else { e.path().is_dir() })
+                // symbolic links are left out, so a program walking a folder is never led
+                // outside it (tests/attack/fuzz_service.py)
+                .filter(|e| match e.file_type() {
+                    Ok(t) => if want_files { t.is_file() } else { t.is_dir() },
+                    Err(_) => false,
+                })
                 .map(|e| e.file_name().to_string_lossy().to_string())
                 .collect();
             names.sort();
@@ -1621,6 +1653,30 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             _ => return Err(bad()),
         },
         "bit_not" => Value::Int(!word(name, one()?, line)?),
+        "file_sha512" => {
+            let p = one()?;
+            let path = file_path(name, p, line)?;
+            if !path.is_file() {
+                return Err(err(format!("file_sha512(): file not found: {}", show(p)), line)
+                    .hint("paths start from the program's folder"));
+            }
+            let digest = std::fs::File::open(&path)
+                .and_then(|mut f| crate::sha512::of_reader(&mut f))
+                .map_err(|e| err(format!("file_sha512() could not use those values ({})", e), line))?;
+            Value::text(&digest.iter().map(|b| format!("{:02x}", b)).collect::<String>())
+        }
+        "random_bytes" => match one()? {
+            Value::Int(n) if (0..=1 << 20).contains(n) => {
+                use std::io::Read;
+                let mut b = vec![0u8; *n as usize];
+                std::fs::File::open("/dev/urandom")
+                    .and_then(|mut f| f.read_exact(&mut b))
+                    .map_err(|e| err(format!("random_bytes() could not use those values ({})", e), line))?;
+                Value::list(b.into_iter().map(|x| Value::Int(x as i64)).collect())
+            }
+            Value::Int(_) => return Err(err("random_bytes(): this needs 0 to 1048576 bytes", line)),
+            other => return Err(err(format!("random_bytes(): this needs a whole number, not a {}", other.type_name()), line)),
+        },
         "threads" => match args {
             [] => Value::Int(crate::tensor::threads() as i64),
             [Value::Int(n)] if *n >= 1 => {
@@ -1646,19 +1702,30 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             let fail = |e: crate::media::MErr| terr((format!("write(): {}", e.0), e.1), line);
-            if ext == "safetensors" {
-                crate::weights::write(&path, v).map_err(fail)?;
-                return Ok(Value::None);
+            // written whole to a new file next to it, then renamed over the old one: never
+            // through a symbolic link planted at the name, and readers never see half a file
+            let tmp = fresh_temp(&path).map_err(|e| err(format!("write() could not use those values ({})", e), line))?;
+            let done = if ext == "safetensors" {
+                crate::weights::write(&tmp, v).map_err(fail)
+            } else {
+                match crate::media::write_media(&tmp, &ext, v) {
+                    Some(r) => r.map_err(fail),
+                    None => match v {
+                        Value::Text(t) => std::fs::write(&tmp, t.as_bytes())
+                            .map_err(|e| err(format!("write() could not use those values ({})", e), line)),
+                        _ => Err(fail(("write() saves text, images or audio".into(),
+                                       Some("turn other values into text first with text(value)".into())))),
+                    },
+                }
+            };
+            if let Err(e) = done {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
             }
-            match crate::media::write_media(&path, &ext, v) {
-                Some(r) => r.map_err(fail)?,
-                None => match v {
-                    Value::Text(t) => std::fs::write(&path, t.as_bytes())
-                        .map_err(|e| err(format!("write() could not use those values ({})", e), line))?,
-                    _ => return Err(fail(("write() saves text, images or audio".into(),
-                                          Some("turn other values into text first with text(value)".into())))),
-                },
-            }
+            std::fs::rename(&tmp, &path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                err(format!("write() could not use those values ({})", e), line)
+            })?;
             Value::None
         }
         "read" => {
@@ -1693,8 +1760,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             if let Some(r) = crate::media::read_media(&path, &ext) {
                 return r.map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
             }
-            match std::fs::read_to_string(&path) {
-                Ok(t) => Value::text(&t),
+            // bytes that are not UTF-8 become "\u{FFFD}", as receive() and from_utf8 do, so a
+            // broken file cannot stop a program that reads files it did not write
+            match std::fs::read(&path) {
+                Ok(b) => Value::text(&String::from_utf8_lossy(&b)),
                 Err(e) => return Err(err(format!("read() could not use those values ({})", e), line)),
             }
         }

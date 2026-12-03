@@ -1,7 +1,7 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4]
-//             [--embedder folder]
+//             [--embedder folder] [--keys folder] [--kv-bits K,V]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -14,6 +14,13 @@
 // Notes are found by meaning with the vector store's built-in embedder, or with an
 // embedding model (a BERT-family model such as all-MiniLM-L6-v2, bert.nn): the one
 // --embedder names, else the quickest one installed in the folder of models.
+// Signed models (the Lotus): when the keys folder (--keys, else /etc/aios/keys) holds
+// the owner's public keys (*.pub, made by aios/lotus/aios-sign.nn), the service loads a
+// model or embedder only if its ML-DSA-87 signature is valid for one of them, and
+// refuses to start otherwise. With no keys installed it says the model is unchecked.
+// --kv-bits 8,4 keeps a Llama-family model's key cache in 8 bits and its value cache in
+// 4 (0 = f32); by default the caches are f32, or 8/8 when the weights run in 8 or 4 bits
+// (the machine is short of memory).
 // Apps ask by writing a file into folder/ask (the answer appears in folder/answers),
 // or, quicker, through the local socket folder/socket: one line out, one line back
 // (service.ask, or the aios-ask program). --once answers what is waiting and stops;
@@ -25,6 +32,7 @@
 //     nunnc build aios/ai/aios-ask.nn -o aios-ask; ./aios-ask /tmp/ai "When does water boil?"
 import service
 import models
+import lotus.signing as sg
 
 var folder = "/run/aios/ai"
 var model = "tiny.safetensors"
@@ -33,6 +41,8 @@ var once = false
 var mode = "balanced"
 var bits = 0
 var embedder = ""
+var keys_folder = "/etc/aios/keys"
+var kv = [-1, -1]
 if exists("/etc/aios/power-mode") { mode = trim(read("/etc/aios/power-mode")) }
 var plain = []
 let given = args()
@@ -42,6 +52,17 @@ while i < len(given) {
         once = true
     } else if given[i] == "--mode" and i + 1 < len(given) {
         mode = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--kv-bits" and i + 1 < len(given) {
+        let parts = split(given[i + 1], ",")
+        if len(parts) == 2 and has(["0", "8", "4"], parts[0]) and has(["0", "8", "4"], parts[1]) {
+            kv = [int(parts[0]), int(parts[1])]
+        } else {
+            print("--kv-bits takes two of 0, 8 and 4, e.g. 8,4: keeping the caches in f32")
+        }
+        i = i + 1
+    } else if given[i] == "--keys" and i + 1 < len(given) {
+        keys_folder = given[i + 1]
         i = i + 1
     } else if given[i] == "--embedder" and i + 1 < len(given) {
         embedder = given[i + 1]
@@ -87,27 +108,52 @@ if is_folder and len(models.installed(model)) > 0 {
     }
 }
 
-// the model's products use every core, or half of them in eco mode (saving power)
-if mode == "eco" { threads(max(1, floor(threads() / 2))) }
-service.prepare(folder)
-let loaded = service.use_model_bits(model, bits)
-if embedder != "" {
-    if models.is_embedder(embedder) {
-        print(service.use_embedder(embedder))
-    } else {
-        print("no embedding model in", embedder + ": notes are found with the built-in embedder")
+// signatures are checked before anything is loaded
+let trusted = sg.trusted_keys(keys_folder)
+var refused = ""
+if len(trusted) > 0 {
+    for m in [model, embedder] {
+        if m != "" and refused == "" {
+            let why = sg.check_model(m, trusted)
+            if why != "" { refused = m + ": " + why }
+        }
     }
+    if refused == "" { print("signatures checked: the model is signed by a trusted key") }
+} else {
+    print("no trusted keys in", keys_folder + ": the model's signature is not checked")
 }
-let notes_read = service.use_notes(notes_file)
-print("AIOS AI service:", loaded + ";", notes_read + "; answering in", folder, "with", threads(), "threads (" + mode + " mode)")
-let server = service.open_socket(folder)
-print("apps can also ask through", folder + "/socket")
-var answered = 0
-while true {
-    let n = service.serve(folder, server)
-    answered = answered + n
-    if once { break }
-    if n == 0 { sleep(10 ms) }
+
+if refused != "" {
+    print("refused to load", refused)
+} else {
+    // the model's products use every core, or half of them in eco mode (saving power)
+    if mode == "eco" { threads(max(1, floor(threads() / 2))) }
+    service.prepare(folder)
+    let loaded = service.use_model_bits(model, bits)
+    if kv[0] < 0 {
+        kv = [0, 0]
+        if bits == 8 or bits == 4 { kv = [8, 8] }
+    }
+    let kv_line = service.use_kv_bits(kv[0], kv[1])
+    if kv_line != "" { print(kv_line) }
+    if embedder != "" {
+        if models.is_embedder(embedder) {
+            print(service.use_embedder(embedder))
+        } else {
+            print("no embedding model in", embedder + ": notes are found with the built-in embedder")
+        }
+    }
+    let notes_read = service.use_notes(notes_file)
+    print("AIOS AI service:", loaded + ";", notes_read + "; answering in", folder, "with", threads(), "threads (" + mode + " mode)")
+    let server = service.open_socket(folder)
+    print("apps can also ask through", folder + "/socket")
+    var answered = 0
+    while true {
+        let n = service.serve(folder, server)
+        answered = answered + n
+        if once { break }
+        if n == 0 { sleep(10 ms) }
+    }
+    close(server)
+    print("answered", answered, "requests")
 }
-close(server)
-print("answered", answered, "requests")

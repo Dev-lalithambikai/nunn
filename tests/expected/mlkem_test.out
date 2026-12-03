@@ -1,0 +1,5 @@
+key sizes 1568 3168 true true
+ok   encapsulation key (its SHA3-256)
+ok   shared secret of OpenSSL's ciphertext
+ok   implicit rejection of a changed ciphertext
+0 failed

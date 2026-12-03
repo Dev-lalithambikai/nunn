@@ -661,9 +661,17 @@ def value_size(v):
     if v is None: return 0
     return 8
 
+_DEEP = (list, dict)
+_PLAIN = (int, float, str, type(None), Quantity)   # values copy_value returns as they are
+
 def copy_value(v):
     """Value semantics: a binding gets its own copy, so changing it never changes another."""
-    if isinstance(v, list): return [copy_value(x) for x in v]
+    if isinstance(v, list):
+        # a list of plain values (numbers, text) needs only a shallow copy
+        for x in v:
+            if isinstance(x, _DEEP) or not isinstance(x, _PLAIN):
+                return [copy_value(x) for x in v]
+        return v[:]
     if isinstance(v, dict): return {k: copy_value(x) for k, x in v.items()}
     if isinstance(v, Record): return Record(v.rtype, {k: copy_value(x) for k, x in v.fields.items()})
     if isinstance(v, (Tensor, Store)): return v.copy()
@@ -1041,14 +1049,14 @@ def _waiting(n):
     s = _sock_get(n, None)
     if s[0] == "conn":
         # a whole line (or the end) has arrived, so receive() would not wait
-        if b"\n" in s[2]: return True
+        if b"\n" in s[2] or len(s[2]) >= MAX_LINE: return True
         s[1].setblocking(False)
         try:
             while True:
                 got = s[1].recv(65536)
                 if not got: return True
                 s[2] += got
-                if b"\n" in got: return True
+                if b"\n" in got or len(s[2]) >= MAX_LINE: return True
         except (BlockingIOError, InterruptedError):
             return False
         except OSError:
@@ -1073,15 +1081,23 @@ def _send(n, line):
         raise TensorError(f"this needs text, not a {type_name(line)}")
     if "\n" in line:
         raise TensorError("a line cannot hold a newline", "send each line on its own")
+    # false when the other side has gone: a program serving others must not be stopped
+    # by one that hangs up
     try:
         s[1].sendall(line.encode("utf-8", "surrogatepass") + b"\n")
+        return True
     except OSError:
-        raise TensorError("the other side has closed the connection")
+        return False
+
+MAX_LINE = 1 << 20   # receive() gives a longer line in pieces of this many bytes
 
 def _receive(n):
     s = _sock_get(n, "conn")
     buf = s[2]
     while b"\n" not in buf:
+        if len(buf) >= MAX_LINE:
+            s[2] = buf[MAX_LINE:]
+            return buf[:MAX_LINE].decode("utf-8", "replace")
         try:
             got = s[1].recv(65536)
         except OSError:
@@ -1178,6 +1194,31 @@ BUILTINS.update({
     "wrap_add": _args(2, lambda a, b: _signed64(_word(a) + _word(b))),
     "wrap_mul": _args(2, lambda a, b: _signed64(_word(a) * _word(b))),
 })
+
+def _file_sha512(p):
+    """file_sha512(path): the SHA-512 of a file's bytes, as hexadecimal text (for checking
+    signed model files at machine speed; aios/lotus/sha2.nn is the same algorithm)."""
+    import hashlib, os
+    path = M._path(p)
+    if not os.path.isfile(path):
+        raise TensorError(f"file not found: {p}", "paths start from the program's folder")
+    h = hashlib.sha512()
+    with open(path, "rb") as f:
+        for piece in iter(lambda: f.read(1 << 16), b""):
+            h.update(piece)
+    return h.hexdigest()
+
+def _random_bytes(n):
+    """random_bytes(n): n bytes (0 to 255) from the operating system's random source,
+    for keys and nonces (rand() is for simulations and is not secret)."""
+    import os
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TensorError(f"this needs a whole number, not a {type_name(n)}")
+    if not 0 <= n <= 1 << 20:
+        raise TensorError("this needs 0 to 1048576 bytes")
+    return list(os.urandom(n))
+
+BUILTINS.update({"file_sha512": _args(1, _file_sha512), "random_bytes": _args(1, _random_bytes)})
 
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
@@ -1698,7 +1739,13 @@ class Interpreter:
     def load_module(self, name, line):
         import os
         rel = os.path.join(*name.split(".")) + ".nn"
+        # next to the file that imports it, next to the main program, or one folder up
+        here = os.path.dirname(self.loading[-1]) if self.loading else self.root
         path = os.path.abspath(os.path.join(self.root, rel))
+        for folder in (here, self.root, os.path.join(self.root, os.pardir)):
+            if os.path.exists(os.path.join(folder, rel)):
+                path = os.path.abspath(os.path.join(folder, rel))
+                break
         if path in self.loading:
             chain = " -> ".join(os.path.basename(p) for p in self.loading + [path])
             raise NunnError(f"circular import: {chain}", line, "move the shared parts into a third module")
@@ -1706,7 +1753,7 @@ class Interpreter:
             return self.modules[path]
         if not os.path.exists(path):
             raise NunnError(f"cannot find module '{name}'", line,
-                             f"looked for {rel} next to the main program")
+                             f"looked for {rel} next to the program and in the folder above it")
         with open(path, encoding="utf-8") as fh:
             src = fh.read()
         env = Env(self.base)
@@ -1954,6 +2001,8 @@ if __name__ == "__main__":
     threading.stack_size(512 * 1024 * 1024)
     status = [0]
     def _main():
+        if T.np is not None:
+            T.np.seterr(all="ignore")   # numpy's error state is per thread (tensors.py)
         try:
             main()
         except SystemExit as e:

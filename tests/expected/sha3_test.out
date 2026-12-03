@@ -1,0 +1,28 @@
+ok   SHA3-256 empty
+ok   SHA3-256 abc
+ok   SHA3-256 200 bytes 0xa3
+ok   SHA3-384 empty
+ok   SHA3-384 abc
+ok   SHA3-384 200 bytes 0xa3
+ok   SHA3-512 empty
+ok   SHA3-512 abc
+ok   SHA3-512 200 bytes 0xa3
+ok   SHAKE128 empty
+ok   SHAKE128 200 bytes 0xa3
+ok   SHAKE128 600 bytes out (several squeezes)
+ok   SHAKE256 empty
+ok   SHAKE256 200 bytes 0xa3
+ok   SHAKE256 600 bytes out (several squeezes)
+ok   SHA3-256 of 135 bytes (rate edge)
+ok   SHAKE128 of 135 bytes (rate edge)
+ok   SHA3-256 of 136 bytes (rate edge)
+ok   SHAKE128 of 136 bytes (rate edge)
+ok   SHA3-256 of 137 bytes (rate edge)
+ok   SHAKE128 of 137 bytes (rate edge)
+ok   SHA3-256 of 167 bytes (rate edge)
+ok   SHAKE128 of 167 bytes (rate edge)
+ok   SHA3-256 of 168 bytes (rate edge)
+ok   SHAKE128 of 168 bytes (rate edge)
+ok   SHA3-256 of 169 bytes (rate edge)
+ok   SHAKE128 of 169 bytes (rate edge)
+0 failed

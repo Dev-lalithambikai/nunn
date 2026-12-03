@@ -102,6 +102,8 @@ struct Lowerer {
     modules: Vec<Ns>,
     module_paths: HashMap<std::path::PathBuf, (usize, usize)>,
     root: std::path::PathBuf,
+    /// the folders of the modules being lowered (innermost last): imports look there first
+    dirs: Vec<std::path::PathBuf>,
     b: Builder,
     /// the program has tasks somewhere, so allocations are counted (Charge)
     tasks: bool,
@@ -316,6 +318,19 @@ fn fresh(e: &Expr) -> bool {
 /// Restart key meaning "this program has tasks": lower again counting allocations.
 const TASKS_KEY: &str = "@tasks";
 
+/// Where `import a.b` finds a/b.nn: next to the file that imports it (`here`), next to
+/// the main program (`root`), or in the folder above the main program; the first that
+/// exists (else the main program's, for the "cannot find module" message).
+pub fn find_module(root: &std::path::Path, here: &std::path::Path, rel: &std::path::Path) -> std::path::PathBuf {
+    for folder in [here.to_path_buf(), root.to_path_buf(), root.join("..")] {
+        let full = folder.join(rel);
+        if full.exists() {
+            return full;
+        }
+    }
+    root.join(rel)
+}
+
 /// Lowers a program; `root` is its folder, where imports start.
 pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, NunnError> {
     let mut forced = HashSet::new();
@@ -347,6 +362,7 @@ impl Lowerer {
             modules: vec![],
             module_paths: HashMap::new(),
             root: root.to_path_buf(),
+            dirs: vec![],
             b: Builder::new("main", None, IrTy::Val, true),
             tasks: forced.contains(TASKS_KEY),
             task_contracts: HashMap::new(),
@@ -624,7 +640,8 @@ impl Lowerer {
     /// import lib.geometry as geo: lowers the module once and runs its top level here.
     fn import(&mut self, line: usize, path: &str, alias: &str) -> LResult<()> {
         let rel: std::path::PathBuf = path.split('.').collect::<std::path::PathBuf>().with_extension("nn");
-        let full = self.root.join(&rel);
+        let here = self.dirs.last().cloned().unwrap_or_else(|| self.root.clone());
+        let full = find_module(&self.root, &here, &rel);
         let key = std::fs::canonicalize(&full).unwrap_or(full.clone());
         let (ns_index, init) = match self.module_paths.get(&key) {
             Some(x) => *x,
@@ -643,7 +660,9 @@ impl Lowerer {
                 let outer = std::mem::replace(&mut self.ns, Ns { id, file: Some((file, src)), ..Default::default() });
                 let outer_b = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false));
                 let outer_decls = std::mem::take(&mut self.fn_decls);
+                self.dirs.push(key.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| self.root.clone()));
                 let r = self.lower_file(&prog, init);
+                self.dirs.pop();
                 self.b = outer_b;
                 self.fn_decls = outer_decls;
                 let done = std::mem::replace(&mut self.ns, outer);

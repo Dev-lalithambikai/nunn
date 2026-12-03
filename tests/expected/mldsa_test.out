@@ -1,0 +1,8 @@
+key sizes 2592 4896
+ok   public key (its SHA3-256)
+ok   OpenSSL's signature verifies
+ok   a changed message is refused
+ok   a changed signature is refused
+ok   another context is refused
+ok   our signature verifies
+0 failed

@@ -258,7 +258,22 @@ def index(t, i):
 
 def set_index(t, i, v):
     if t.scale is not None:
-        raise TensorError("a quantized tensor cannot be changed in place", "dequantize() it first")
+        index(t, i)  # a wrong position is the first mistake, as the checker reports it
+        if not isinstance(t.scale, np.ndarray) or len(t.shape) < 2:
+            raise TensorError("a quantized tensor cannot be changed in place", "dequantize() it first")
+        # a row of a matrix quantized per row: that row alone is quantized again, with
+        # its own scale, exactly as quantize(t, bits, per_row: true) gives it (a KV cache
+        # in 8 or 4 bits is written a token at a time this way)
+        index(t, i)
+        target_shape = t.shape[1:]
+        vs = v.shape if isinstance(v, Tensor) else ()
+        if vs != target_shape:
+            raise TensorError(f"cannot put shape {shape_text(vs)} where shape {shape_text(target_shape)} goes")
+        row = quantize(Tensor(np.asarray(as_array(v), dtype="float32").reshape((1,) + target_shape)), t.bits, True)
+        t.a[i] = row.a[0]
+        t.scale = t.scale.copy()   # copies share their scales until one changes
+        t.scale[i] = row.scale[0]
+        return
     index(t, i)  # bounds check
     target_shape = t.shape[1:]
     vs = v.shape if isinstance(v, Tensor) else ()

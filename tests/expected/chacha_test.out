@@ -1,0 +1,25 @@
+ok   ChaCha20 block, RFC 8439 2.3.2
+ok   ChaCha20 encryption, RFC 8439 2.4.2
+ok   Poly1305, RFC 8439 2.5.2
+ok   Poly1305 key generation, RFC 8439 2.6.2
+ok   Poly1305 edge case, RFC 8439 A.3 #5
+ok   Poly1305 edge case, RFC 8439 A.3 #6
+ok   Poly1305 edge case, RFC 8439 A.3 #7
+ok   Poly1305 edge case, RFC 8439 A.3 #8
+ok   Poly1305 edge case, RFC 8439 A.3 #9
+ok   Poly1305 edge case, RFC 8439 A.3 #10
+ok   Poly1305 edge case, RFC 8439 A.3 #11
+ok   Poly1305 of 0 bytes
+ok   Poly1305 of 1 bytes
+ok   Poly1305 of 15 bytes
+ok   Poly1305 of 16 bytes
+ok   Poly1305 of 17 bytes
+ok   Poly1305 of 31 bytes
+ok   Poly1305 of 32 bytes
+ok   Poly1305 of 33 bytes
+ok   Poly1305 of 64 bytes
+ok   Poly1305 of 100 bytes
+ok   ChaCha20-Poly1305 seal, RFC 8439 2.8.2
+ok   ChaCha20-Poly1305 open
+21 of 21 changed messages refused
+0 failed

@@ -38,6 +38,7 @@ mod wordchars;
 mod ziggurat;
 mod types;
 mod units;
+mod sha512;
 
 use std::process::ExitCode;
 

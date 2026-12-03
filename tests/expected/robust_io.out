@@ -1,0 +1,7 @@
+["good line", "broken �� here �", "end �"]
+33
+sent: true
+hello
+sent after the other side closed: false
+second, longer than the first
+["a.txt", "keep.txt"]

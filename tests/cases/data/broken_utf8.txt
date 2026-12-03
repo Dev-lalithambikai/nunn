@@ -1,0 +1,3 @@
+good line
+broken ÿþ here ร
+end เค

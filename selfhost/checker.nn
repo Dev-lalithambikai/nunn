@@ -24,7 +24,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
     "dequantize", "transpose", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
     "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
     "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "store", "vectors",
-    "search", "embed", "get", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads", "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "memory_used", "power_mode", "push", "remove", "add"]
+    "search", "embed", "get", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads", "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes", "memory_used", "power_mode", "push", "remove", "add"]
 
 // ------------------------------------------------------------ the checker's state
 
@@ -1312,7 +1312,9 @@ fn assign(line: int, target: list, value: list) {
 
 fn load_module(path: text, line: int) -> list {
     let rel = join(split(path, "."), "/") + ".nn"
-    let full = ROOT + "/" + rel
+    var here = ROOT
+    if len(LOADING) > 0 { here = ps.folder_of(LOADING[len(LOADING) - 1]) }
+    let full = ps.find_module(ROOT, here, rel)
     let key = full
     if has(LOADING, key) {
         var chain = []
@@ -1322,7 +1324,7 @@ fn load_module(path: text, line: int) -> list {
     }
     if has(MODULES, key) { return MODULES[key] }
     if not exists(full) {
-        return fail("cannot find module '" + path + "'", line, "looked for " + rel + " next to the main program")
+        return fail("cannot find module '" + path + "'", line, "looked for " + rel + " next to the program and in the folder above it")
     }
     let src = read(full)
     let file = file_name(key)
@@ -2441,14 +2443,16 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         if not is_num(t) { all_num = false }
     }
     let fk = first[0]
-    if name == "print" or name == "seed" or name == "delete" or name == "sleep" or name == "send" or name == "close" { return ["none"] }
+    if name == "print" or name == "seed" or name == "delete" or name == "sleep" or name == "close" { return ["none"] }
     if name == "listen" or name == "connect" or name == "accept" or name == "threads" { return ["int"] }
     if name == "receive" { return ["text"] }
-    if name == "waiting" { return ["bool"] }
+    if name == "waiting" or name == "send" { return ["bool"] }
     if name == "len" or name == "find" or name == "code" { return ["int"] }
     if has(["text", "type", "unit", "join", "lower", "upper", "replace", "power_mode", "char_kind", "char"], name) { return ["text"] }
     if name == "has" or name == "exists" { return ["bool"] }
     if name == "int" or name == "bits" { return ["int"] }
+    if name == "file_sha512" { return ["text"] }
+    if name == "random_bytes" { return ["list", ["int"]] }
     if has(["bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul"], name) { return ["int"] }
     if name == "float" or name == "from_bits" { return ["f64"] }
     if name == "sizeof" or name == "memory_used" { return ["qty", DATA] }

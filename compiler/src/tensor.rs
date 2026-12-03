@@ -1203,7 +1203,11 @@ pub fn index(t: &Tensor, i: &Value) -> TRes<Value> {
 
 pub fn set_index(t: &mut Tensor, i: &Value, v: &Value) -> TRes<()> {
     if t.scale.is_some() {
-        return terr_h("a quantized tensor cannot be changed in place", "dequantize() it first");
+        index(t, i)?; // a wrong position is the first mistake, as the checker reports it
+        if t.rows.is_none() || t.shape.len() < 2 {
+            return terr_h("a quantized tensor cannot be changed in place", "dequantize() it first");
+        }
+        return set_quantized_row(t, i, v);
     }
     index(t, i)?;
     let Value::Int(i) = i else { unreachable!() };
@@ -1580,6 +1584,55 @@ pub fn quantize_rows_with<E>(shape: Vec<usize>, bits: u8, mut fill: impl FnMut(u
     q.scale = Some(1.0);
     q.rows = Some(Rc::new(scales));
     Ok(q)
+}
+
+/// t[i] = v for a matrix quantized per row: that row alone is quantized again, with its
+/// own scale, exactly as quantize(t, bits, per_row: true) gives it (a KV cache in 8 or 4
+/// bits is written a token at a time this way).
+fn set_quantized_row(t: &mut Tensor, i: &Value, v: &Value) -> TRes<()> {
+    index(t, i)?;
+    let Value::Int(i) = i else { unreachable!() };
+    let n = t.shape[0] as i64;
+    let i = if *i < 0 { (*i + n) as usize } else { *i as usize };
+    let target: Vec<usize> = t.shape[1..].to_vec();
+    let (vs, vals): (Vec<usize>, Vec<f64>) = match v {
+        Value::Tensor(x) => {
+            let r = x.borrow().real().astype(F32);
+            (r.shape.clone(), r.floats().to_vec())
+        }
+        _ => (vec![], vec![]),
+    };
+    if vs != target {
+        return terr(format!("cannot put shape {} where shape {} goes", shape_text(&vs), shape_text(&target)));
+    }
+    let bits = t.bits.unwrap_or(8);
+    let one = quantize_rows_with(vec![1, vals.len()], bits, |_, row: &mut [f32]| {
+        for (x, y) in row.iter_mut().zip(&vals) {
+            *x = *y as f32;
+        }
+        Ok::<(), ()>(())
+    }).unwrap();
+    let w = vals.len();
+    let at = t.offset + i * w;
+    let new: Vec<i8> = (0..w).map(|k| match &*one.store.borrow() {
+        Data::I8(d) => d[k],
+        Data::I4(d) => nib(d, k),
+        _ => 0,
+    }).collect();
+    match &mut *t.store.borrow_mut() {
+        Data::I8(d) => d[at..at + w].copy_from_slice(&new),
+        Data::I4(d) => {
+            for (k, x) in new.iter().enumerate() {
+                let p = at + k;
+                let nb = (*x as u8) & 0x0f;
+                d[p >> 1] = if p & 1 == 0 { (d[p >> 1] & 0xf0) | nb } else { (d[p >> 1] & 0x0f) | (nb << 4) };
+            }
+        }
+        _ => return terr("a quantized tensor cannot be changed in place"),
+    }
+    let scale = one.rows.as_ref().unwrap()[0];
+    Rc::make_mut(t.rows.as_mut().unwrap())[i] = scale;
+    Ok(())
 }
 
 /// Store as 8-bit or 4-bit integers with one scale.

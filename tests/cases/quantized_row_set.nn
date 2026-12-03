@@ -1,0 +1,19 @@
+// A row of a matrix quantized per row can be replaced: it is quantized again with its
+// own scale (how llama.nn writes an 8- or 4-bit KV cache a token at a time).
+var Q = quantize(zeros(3, 4, "f32"), 8, per_row: true)
+Q[1] = tensor([1.0, -2.0, 0.5, 4.0], "f32")
+print(Q · tensor([1.0, 1.0, 1.0, 1.0], "f32"))
+print(dequantize(Q))
+print(tensor([0.2, 0.3, 0.5], "f32") · Q)
+var Q4 = quantize(zeros(3, 5, "f32"), 4, per_row: true)
+Q4[2] = tensor([1.0, -2.0, 0.5, 4.0, 3.3], "f32")
+Q4[1] = tensor([0.1, -0.2, 0.05, 0.4, 0.33], "f32")
+let copy = Q4
+Q4[1] = tensor([9.0, 9.0, 9.0, 9.0, 9.0], "f32")
+print(dequantize(copy))
+print(dequantize(Q4)[1])
+// the same as quantizing the whole matrix
+print(dequantize(copy) == dequantize(quantize(dequantize(copy), 4, per_row: true)))
+// one scale for the whole tensor: still cannot be changed in place
+var whole = quantize(zeros(2, 2, "f32"), 8)
+whole[0] = tensor([1.0, 2.0], "f32")

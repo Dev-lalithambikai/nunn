@@ -1,20 +1,31 @@
 #!/usr/bin/env python3
-"""Runs every Nunn program in examples/, tests/cases/, aios/*_test.nn and selfhost/*_test.nn and compares the
-output with tests/expected/. Run with --update to record new expected output."""
+"""Runs every Nunn program in examples/, tests/cases/, aios/*_test.nn, aios/ai/, aios/lotus/,
+quantum/ and selfhost/*_test.nn and compares the output with tests/expected/. Run with --update
+to record new expected output."""
 import pathlib, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNN = ROOT / "interpreter" / "nunn.py"
 EXPECTED = ROOT / "tests" / "expected"
 
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
+# Public-key cryptography takes minutes in the interpreter: these run compiled (`nunnc
+# run`, the same output) when nunnc is built; --interpret-all runs them interpreted too.
+COMPILED = {"mlkem_test", "x25519_test", "mldsa_test", "signing_test"}
+
 def run(prog):
-    r = subprocess.run([sys.executable, str(NUNN), str(prog)], capture_output=True, text=True, timeout=60)
+    if prog.stem in COMPILED and NUNNC.exists() and "--interpret-all" not in sys.argv:
+        cmd = [str(NUNNC), "run", str(prog)]
+    else:
+        cmd = [sys.executable, str(NUNN), str(prog)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     return r.stdout + r.stderr
 
 def main():
     update = "--update" in sys.argv
     progs = (sorted((ROOT / "examples").glob("*.nn")) + sorted((ROOT / "tests" / "cases").glob("*.nn"))
-             + sorted((ROOT / "aios").glob("*_test.nn")) + sorted((ROOT / "aios" / "ai").glob("*_test.nn")) + sorted((ROOT / "quantum").glob("*_test.nn")) + sorted((ROOT / "selfhost").glob("*_test.nn")))
+             + sorted((ROOT / "aios").glob("*_test.nn")) + sorted((ROOT / "aios" / "ai").glob("*_test.nn")) + sorted((ROOT / "quantum").glob("*_test.nn")) + sorted((ROOT / "selfhost").glob("*_test.nn"))
+             + sorted((ROOT / "aios" / "lotus").glob("*_test.nn")))
     failed = 0
     for prog in progs:
         out, exp = run(prog), EXPECTED / (prog.stem + ".out")

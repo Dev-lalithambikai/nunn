@@ -42,7 +42,7 @@ Error on line 1: 'y' has not been declared
   Hint: declare it first: let y = ...
 --
 Error on line 1: cannot find module 'lib.geometry'
-  Hint: looked for lib/geometry.nn next to the main program
+  Hint: looked for lib/geometry.nn next to the program and in the folder above it
 --
 Error on line 1: 'print' was declared with let, so it cannot change
   Hint: declare it with var print = ... if it should change
@@ -163,7 +163,7 @@ Error on line 1: upper(): this needs text, not a int
 ok
 --
 Error on line 1: cannot find module 'nothing.here'
-  Hint: looked for nothing/here.nn next to the main program
+  Hint: looked for nothing/here.nn next to the program and in the folder above it
 --
 Error on line 2: an image has no field 'depth'
   Hint: fields: width, height, channels, mode

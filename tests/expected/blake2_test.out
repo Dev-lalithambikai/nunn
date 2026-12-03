@@ -1,0 +1,13 @@
+ok   BLAKE2b-512 of abc, RFC 7693 appendix A
+ok   BLAKE2b-512 of 0 bytes
+ok   BLAKE2b-512 of 1 bytes
+ok   BLAKE2b-512 of 127 bytes
+ok   BLAKE2b-512 of 128 bytes
+ok   BLAKE2b-512 of 129 bytes
+ok   BLAKE2b-512 of 256 bytes
+ok   BLAKE2b-512 of 300 bytes
+ok   BLAKE2b-512 keyed (64-byte key, 0 bytes)
+ok   BLAKE2b-256 keyed (32-byte key, 3 bytes)
+ok   BLAKE2b-128 keyed (1-byte key, 200 bytes)
+ok   BLAKE2b-384 keyed (64-byte key, 128 bytes)
+0 failed

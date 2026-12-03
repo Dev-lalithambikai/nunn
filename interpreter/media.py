@@ -6,7 +6,7 @@ standard library), so these formats need no outside package. Other image
 formats (JPEG, GIF, WebP, BMP) use Pillow when it is installed.
 Images and audio are immutable values: every operation returns a new one.
 """
-import os, re, struct, unicodedata, wave, zlib
+import os, re, struct, time, unicodedata, wave, zlib
 
 import numpy as np
 
@@ -324,7 +324,8 @@ def read(p, quantize=None):
             return W.read_gguf(path, p, int(quantize) if quantize is not None else None)
         except W.WeightsError as e:
             raise MediaError(e.msg, e.hint)
-    with open(path, encoding="utf-8") as f:
+    # bytes that are not UTF-8 become "\ufffd", as receive() and from_utf8 do
+    with open(path, encoding="utf-8", errors="replace") as f:
         return f.read()
 
 def exists(p):
@@ -336,14 +337,17 @@ def files(p):
     path = _path(p)
     if not os.path.isdir(path):
         raise MediaError(f"folder not found: {p}", "paths start from the program's folder")
-    return sorted(n for n in os.listdir(path) if os.path.isfile(os.path.join(path, n)))
+    # symbolic links are left out, so a program walking a folder is never led outside it
+    return sorted(n for n in os.listdir(path)
+                  if os.path.isfile(os.path.join(path, n)) and not os.path.islink(os.path.join(path, n)))
 
 def folders(p):
     """folders("models"): the names of the folders in a folder, in order (files left out)."""
     path = _path(p)
     if not os.path.isdir(path):
         raise MediaError(f"folder not found: {p}", "paths start from the program's folder")
-    return sorted(n for n in os.listdir(path) if os.path.isdir(os.path.join(path, n)))
+    return sorted(n for n in os.listdir(path)
+                  if os.path.isdir(os.path.join(path, n)) and not os.path.islink(os.path.join(path, n)))
 
 def delete(p):
     """delete("inbox/1.txt"): remove a file."""
@@ -354,11 +358,35 @@ def delete(p):
         raise MediaError(f"file not found: {p}", "paths start from the program's folder")
     os.remove(path)
 
+def _fresh_temp(path):
+    """A new, empty file next to path that nobody else made (O_EXCL refuses a name that
+    exists, symbolic links included)."""
+    folder, name = os.path.split(path)
+    k = 0
+    while True:
+        tmp = os.path.join(folder, f".{name}.{os.getpid()}-{k}-{time.time_ns() % 10**9}.tmp")
+        try:
+            os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+            return tmp
+        except FileExistsError:
+            k += 1
+
 def write(p, value):
+    """Written whole to a new file next to it, then renamed over the old one: never through
+    a symbolic link planted at the name, and readers never see half a file."""
     path = _path(p)
-    ext = os.path.splitext(p)[1].lower()
     folder = os.path.dirname(path)
     if folder: os.makedirs(folder, exist_ok=True)
+    tmp = _fresh_temp(path)
+    try:
+        _write(p, tmp, value)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp): os.remove(tmp)
+        raise
+
+def _write(p, path, value):
+    ext = os.path.splitext(p)[1].lower()
     if isinstance(value, Image):
         if ext != ".png":
             raise MediaError("images are written as PNG", 'use a name ending in .png')

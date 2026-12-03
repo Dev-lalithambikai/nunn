@@ -144,8 +144,11 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    item) gives the new name its own copy; nothing is ever shared by accident.
 7. **Records and modules.** `Point(1, y: 2)` builds a record (positional values
    first, then named; missing fields take their default). A module runs once, the
-   first time it is imported; its names starting with `_` are private. Module paths
-   start from the main program's folder, and circular imports are an error.
+   first time it is imported; its names starting with `_` are private. `import a.b`
+   finds a/b.nn next to the file that imports it, else next to the main program, else
+   in the folder above the main program (so aios/ai/ programs import aios/lotus/ as
+   `lotus.signing`, and a library's modules import each other by their plain names).
+   Circular imports are an error.
 8. **Maps** keep the order entries were added; keys are text or numbers; looping
    over a map goes through its keys. `has(m, k)`, `keys(m)`, `values(m)`, and
    `remove(m, k)` (which needs a `var` map, like `push`).
@@ -174,10 +177,17 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     come in at the top, so it is a logical shift), `wrap_add(a, b)` and `wrap_mul(a, b)`
     (sums and products modulo 2^64, where `+` and `*` stop with an overflow mistake). A
     shift must be 0 to 63. They exist for cryptography and binary formats (aios/lotus/).
+    `random_bytes(n)` gives n bytes (0-255) from the operating system's random source,
+    for keys and nonces (`rand()` is for simulations, not secrets); `file_sha512(path)`
+    gives the SHA-512 of a file's bytes as hexadecimal text, at machine speed.
+    `read(path)` turns bytes that are not UTF-8 into "�"; `write(path, value)` writes a
+    new file and renames it over the old one (never through a symbolic link at that
+    name); `files(folder)` and `folders(folder)` leave symbolic links out.
     Local (Unix) sockets let programs on one machine talk: `listen(path)` gives a
     server, `connect(path)` and `accept(server)` give a connection (each a whole
     number counting up from 1), `send(c, line)` writes one line (it may not hold a
-    newline), `receive(c)` reads one (`""` once the other side has closed),
+    newline) and says true, or false when the other side has gone, `receive(c)` reads one
+    (`""` once the other side has closed; a line longer than 1 MiB comes in 1 MiB pieces),
     `waiting(server)` says whether a connection is waiting to be accepted (and
     `waiting(c)` whether a whole line has come, so `receive(c)` will not wait), and
     `close(s)` closes either (a server's socket file is removed).

@@ -879,3 +879,48 @@ fn show_program(src: text) -> text {
     for s in prog { push(out, sx(s)) }
     return join(out, "\n")
 }
+
+// ------------------------------------------------------------ finding modules
+// (used by checker.nn and lower.nn, as compiler/src/lower.rs find_module)
+
+// a path with "." and "folder/.." parts taken out
+fn norm_path(p: text) -> text {
+    var out = []
+    let absolute = len(p) > 0 and p[0] == "/"
+    for part in split(p, "/") {
+        if part == "" or part == "." {
+            // nothing
+        } else if part == ".." and len(out) > 0 and out[len(out) - 1] != ".." {
+            var kept = []
+            for i in 0..len(out) - 2 { push(kept, out[i]) }
+            out = kept
+        } else if not (part == ".." and absolute and len(out) == 0) {
+            push(out, part)
+        }
+    }
+    let joined = join(out, "/")
+    if absolute { return "/" + joined }
+    if joined == "" { return "." }
+    return joined
+}
+
+fn folder_of(path: text) -> text {
+    let parts = split(path, "/")
+    if len(parts) == 1 { return "." }
+    var kept = []
+    for i in 0..len(parts) - 2 { push(kept, parts[i]) }
+    let j = join(kept, "/")
+    if j == "" { return "/" }
+    return j
+}
+
+// Where `import a.b` finds a/b.nn (rel): next to the file that imports it (here), next
+// to the main program (root), or in the folder above it; the first that exists, else
+// the main program's (for the "cannot find module" message).
+fn find_module(root: text, here: text, rel: text) -> text {
+    for folder in [here, root, root + "/.."] {
+        let full = norm_path(folder + "/" + rel)
+        if exists(full) { return full }
+    }
+    return norm_path(root + "/" + rel)
+}

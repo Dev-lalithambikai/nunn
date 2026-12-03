@@ -1,0 +1,22 @@
+ok   the S-box, FIPS 197 figure 7
+ok   AES-256, FIPS 197 C.3
+ok   AES-256-GCM test case 13
+ok   AES-256-GCM test case 13, open
+ok   AES-256-GCM test case 14
+ok   AES-256-GCM test case 14, open
+ok   AES-256-GCM test case 15
+ok   AES-256-GCM test case 15, open
+ok   AES-256-GCM test case 16
+ok   AES-256-GCM test case 16, open
+ok   AES-256-GCM test case 17
+ok   AES-256-GCM test case 17, open
+ok   AES-256-GCM test case 18
+ok   AES-256-GCM test case 18, open
+ok   AES-256-GCM of 1 bytes
+ok   AES-256-GCM of 15 bytes
+ok   AES-256-GCM of 17 bytes
+ok   AES-256-GCM of 64 bytes
+ok   AES-256-GCM of 65 bytes
+ok   AES-256-GCM of 100 bytes
+12 of 12 changed messages refused
+0 failed

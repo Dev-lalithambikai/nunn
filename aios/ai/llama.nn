@@ -373,8 +373,8 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         var vals = []
         var c = 0
         while c < M[0].layers * M[0].kv_heads {
-            push(keys, zeros(ctx, hd, "f32"))
-            push(vals, zeros(ctx, hd, "f32"))
+            push(keys, cache_matrix(ctx, hd, KV_BITS[0]))
+            push(vals, cache_matrix(ctx, hd, KV_BITS[1]))
             c = c + 1
         }
         push(KEYS, keys)
@@ -442,6 +442,11 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         push(res, [outs[b], logits[b]])
         b = b + 1
     }
+    // the caches belong to these requests only: nothing of them is left for the next
+    // (each app's KV cache lives in its own petal, never shared; spec, the Lotus)
+    KEYS = []
+    VALS = []
+    HIDES = []
     return res
 }
 
@@ -450,6 +455,36 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
 var KEYS = []
 var VALS = []
 var HIDES = []
+
+// The precision of the key and the value cache: 0 keeps f32; 8 or 4 keeps each token's
+// row in that many bits with its own scale (quantize per row, rounded as quantize()
+// rounds), written a token at a time. Keys are the more sensitive, so the two are set
+// separately (ideas: KIVI, ik_llama.cpp). Changes the scores slightly; 0, 0 is exact.
+var KV_BITS = [0, 0]
+
+fn kv_bits(k: int, v: int) {
+    KV_BITS = [k, v]
+}
+
+fn cache_matrix(ctx: int, hd: int, bits: int) -> Tensor {
+    if bits == 8 or bits == 4 { return quantize(zeros(ctx, hd, "f32"), bits, per_row: true) }
+    return zeros(ctx, hd, "f32")
+}
+
+// Bytes of key and value cache one token of one prompt takes with these settings.
+fn kv_bytes_per_token(m: Llama, k: int, v: int) -> int {
+    var per = 0
+    for bits in [k, v] {
+        if bits == 8 {
+            per = per + m.head_dim + 4
+        } else if bits == 4 {
+            per = per + floor((m.head_dim + 1) / 2) + 4
+        } else {
+            per = per + 4 * m.head_dim
+        }
+    }
+    return per * m.layers * m.kv_heads
+}
 
 // The rows ([prompt, position, token id], a prompt's rows in order) through every layer:
 // row r of the result is that token's vector after the last layer.

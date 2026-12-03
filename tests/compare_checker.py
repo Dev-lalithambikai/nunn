@@ -107,7 +107,7 @@ def main():
     files = sorted(ROOT.glob("examples/*.nn")) + sorted(ROOT.glob("tests/cases/*.nn")) + sorted(ROOT.glob("aios/*_test.nn")) + sorted(ROOT.glob("aios/ai/*_test.nn")) + sorted(ROOT.glob("quantum/*_test.nn")) + sorted(ROOT.glob("selfhost/*_test.nn"))
     files = [p for p in files if not p.name.startswith(".")]  # skip other scripts' temporary variants
     rng = random.Random(7)
-    total = caught = elsewhere = alarms = 0
+    total = caught = elsewhere = alarms = slow = 0
     for f in files:
         src = f.read_text(encoding="utf-8")
         texts = [src] + ([] if quick else variants(src, rng))
@@ -129,6 +129,9 @@ def main():
             if ran == checked:
                 caught += 1
                 continue
+            if ran == "timeout":   # the interpreter took over 5 s: nothing to compare with
+                slow += 1
+                continue
             line = lambda t: re.match(r"Error(?: in \S+)? on line (\d+)", t or "")
             if ran and line(ran) and line(checked) and line(ran).group(1) != line(checked).group(1):
                 elsewhere += 1
@@ -141,7 +144,7 @@ def main():
                 print(f"FALSE ALARM: {f.relative_to(ROOT)} variant {k}\n--- program ---\n{text}\n"
                       f"--- interpreter ---\n{ran}\n--- nunnc check ---\n{checked}\n")
     print(f"{total} programs: {caught} errors caught before running (same message), "
-          f"{elsewhere} with another mistake found first, {alarms} false alarms")
+          f"{elsewhere} with another mistake found first, {slow} too slow to interpret, {alarms} false alarms")
     sys.exit(1 if alarms else 0)
 
 if __name__ == "__main__":

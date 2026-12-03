@@ -1,0 +1,97 @@
+// aios/lotus/signing.nn - signed model weights (the AI engine's first security binding:
+// "model files are signed (ML-DSA); the signature is checked before mapping").
+//
+// A model (one file, or a folder of files) is described by a manifest: the SHA-512 of
+// every file's bytes and its name. The manifest is signed with ML-DSA-87 under the
+// context "aios-model-v1"; the signature sits next to the model (model.sig inside a
+// folder, or name.sig next to a single file). The AI service loads a model only when the
+// signature is valid for one of the owner's trusted public keys (/etc/aios/keys/*.pub);
+// a changed, added or removed file breaks it. Files are hashed by the built-in
+// file_sha512() (machine speed; the same SHA-512 as sha2.nn); the signature by mldsa.nn.
+// Symbolic links are not part of a model (files() leaves them out).
+import bytes as by
+import sha3
+import mldsa
+
+let CTX = by.utf8("aios-model-v1")
+
+fn is_folder(path: text) -> bool {
+    return exists(path + "/.")
+}
+
+fn last_part(path: text) -> text {
+    let parts = split(path, "/")
+    return parts[len(parts) - 1]
+}
+
+// Where a model's signature is kept.
+fn sig_path(path: text) -> text {
+    if is_folder(path) { return path + "/model.sig" }
+    return path + ".sig"
+}
+
+// The manifest of a model: a line per file, "sha512 name", in name order.
+fn manifest(path: text) -> text {
+    var out = "aios model manifest v1\n"
+    if is_folder(path) {
+        for name in files(path) {
+            if name != "model.sig" {
+                out = out + file_sha512(path + "/" + name) + " " + name + "\n"
+            }
+        }
+    } else {
+        out = out + file_sha512(path) + " " + last_part(path) + "\n"
+    }
+    return out
+}
+
+// A short name for a public key: the first 16 bytes of its SHA3-256, in hexadecimal.
+fn key_id(pk: list) -> text {
+    return by.hex(by.part(sha3.sha3_256(pk), 0, 16))
+}
+
+// [public key, private key] from a 32-byte seed (keep the seed secret: it is the key).
+fn keys_from_seed(seed: list) -> list {
+    return mldsa.keygen(seed)
+}
+
+// Signs a model with the key pair from `seed`; writes and gives the signature file's text.
+fn sign_model(path: text, seed: list) -> text {
+    let kp = mldsa.keygen(seed)
+    let sig = mldsa.sign(kp[1], by.utf8(manifest(path)), CTX, random_bytes(32))
+    let body = "aios model signature v1\nkey " + key_id(kp[0]) + "\nsig " + by.hex(sig) + "\n"
+    write(sig_path(path), body)
+    return body
+}
+
+// The public keys in a folder of .pub files (each the key in hexadecimal).
+fn trusted_keys(folder: text) -> list {
+    var keys = []
+    if not is_folder(folder) { return keys }
+    for name in files(folder) {
+        if len(name) > 4 and find(name, ".pub") == len(name) - 4 {
+            let pk = by.from_hex(trim(read(folder + "/" + name)))
+            if len(pk) == 2592 { push(keys, pk) }
+        }
+    }
+    return keys
+}
+
+// "" when the model's signature is valid for one of the keys; otherwise why not.
+fn check_model(path: text, keys: list) -> text {
+    if not exists(path) { return "no such model" }
+    if not exists(sig_path(path)) { return "it is not signed (no " + last_part(sig_path(path)) + ")" }
+    var key = ""
+    var sig = []
+    for line in lines(read(sig_path(path))) {
+        if find(line, "key ") == 0 { key = trim(replace(line, "key ", "")) }
+        if find(line, "sig ") == 0 { sig = by.from_hex(replace(line, "sig ", "")) }
+    }
+    for pk in keys {
+        if key_id(pk) == key {
+            if mldsa.verify(pk, by.utf8(manifest(path)), CTX, sig) { return "" }
+            return "its signature does not match its files (changed after signing?)"
+        }
+    }
+    return "it is signed by a key that is not trusted (" + key + ")"
+}

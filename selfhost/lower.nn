@@ -27,7 +27,7 @@ let BUILTINS = ["print", "len", "abs", "min", "max", "sum", "sqrt", "round", "fl
     "transpose", "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip",
     "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors",
     "search", "embed", "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
-    "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul"]
+    "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes"]
 
 // Built-ins that make a new tensor, image or audio, which a running task's budget pays for.
 let TENSOR_MAKERS = ["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose",
@@ -94,6 +94,7 @@ var RECORDS = []         // [name, fields [[name, type, default function or -1]]
 var MODULES = []         // namespaces of the modules lowered so far
 var MODULE_PATHS = {}    // path -> [namespace number, init function]
 var ROOT = "."
+var DIRS = []             // folders of the modules being lowered (innermost last)
 var TASKS = false        // the program has tasks: allocations are counted (charge)
 var TASK_CONTRACTS = {}  // function number (as text) -> the task's contracts
 var FN_DECLS = []        // names each function being lowered declares, outermost first
@@ -463,6 +464,7 @@ fn reset(root: text) {
     MODULES = []
     MODULE_PATHS = {}
     ROOT = root
+    DIRS = []
     TASKS = has(FORCED, TASKS_KEY)
     TASK_CONTRACTS = {}
     FN_DECLS = []
@@ -797,7 +799,9 @@ fn file_name(path: text) -> text {
 // import lib.geometry as geo: lowers the module once and runs its top level here.
 fn import_module(line: int, path: text, alias: text) {
     let rel = join(split(path, "."), "/") + ".nn"
-    let key = ROOT + "/" + rel
+    var here = ROOT
+    if len(DIRS) > 0 { here = DIRS[len(DIRS) - 1] }
+    let key = ps.find_module(ROOT, here, rel)
     var found = []
     if has(MODULE_PATHS, key) {
         found = MODULE_PATHS[key]
@@ -828,7 +832,11 @@ fn import_module(line: int, path: text, alias: text) {
         new_builder("", "_", "val", false)
         let outer_decls = FN_DECLS
         FN_DECLS = []
+        push(DIRS, ps.folder_of(key))
         lower_file(prog, init)
+        var left = []
+        for i in 0..len(DIRS) - 2 { push(left, DIRS[i]) }
+        DIRS = left
         restore_builder(outer_b)
         FN_DECLS = outer_decls
         let done = save_ns()

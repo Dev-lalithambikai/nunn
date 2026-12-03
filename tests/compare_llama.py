@@ -25,6 +25,7 @@ PROMPTS = ["The Sun is a star.", "Water boils at 100 degrees", "  two  spaces\na
            "<|im_start|>user\nWhen does water boil?<|im_end|>\n<|im_start|>assistant\n", "a<|endoftext|>b<|im_end|>"]
 SPECIAL = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
 N = 12
+KV_SETTINGS = [(8, 8), (8, 4), (4, 4)]
 
 # ------------------------------------------------------------------ reference tokenizer
 
@@ -268,10 +269,11 @@ def save_gguf(path, cfg, w, vocab, merges):
     out += b"\0" * (-len(out) % 32)
     path.write_bytes(out + b"".join(blobs))
 
-def forward(cfg, w, ids):
+def forward(cfg, w, ids, kv=(0, 0)):
     """The logits after the last id, the whole sequence at once, as transformers'
     LlamaForCausalLM computes them (and Gemma's and Gemma 2's models, as
-    GemmaForCausalLM and Gemma2ForCausalLM do in float32)."""
+    GemmaForCausalLM and Gemma2ForCausalLM do in float32). kv = (key bits, value bits):
+    each token's key and value rows kept in 8 or 4 bits as llama.kv_bits() keeps them."""
     d, H, KV = cfg["hidden_size"], cfg["num_attention_heads"], cfg["num_key_value_heads"]
     hd, T, eps = cfg.get("head_dim", d // H), len(ids), cfg["rms_norm_eps"]
     gemma = cfg.get("model_type") in ("gemma", "gemma2")
@@ -299,6 +301,10 @@ def forward(cfg, w, ids):
         k = (a @ w[p + "self_attn.k_proj.weight"].T + bias("k")).reshape(T, KV, hd).transpose(1, 0, 2)
         v = (a @ w[p + "self_attn.v_proj.weight"].T + bias("v")).reshape(T, KV, hd).transpose(1, 0, 2)
         q, k = q * cos + rot(q) * sin, k * cos + rot(k) * sin
+        if kv[0]:
+            k = quantize_rows(k.reshape(-1, hd), kv[0]).reshape(KV, T, hd)
+        if kv[1]:
+            v = quantize_rows(v.reshape(-1, hd), kv[1]).reshape(KV, T, hd)
         k, v = np.repeat(k, H // KV, 0), np.repeat(v, H // KV, 0)
         att = cap(q @ k.transpose(0, 2, 1) * scale, cfg.get("attn_logit_softcapping")) + np.triu(np.full((T, T), -np.inf), 1)
         att = np.exp(att - att.max(-1, keepdims=True))
@@ -423,6 +429,16 @@ def main():
                     lines += ["out = []",
                               f"for x in llama.next_scores(q{bits}_{name}, llama.encode(t_{name}, {lit})) {{ push(out, text(x)) }}",
                               'print(join(out, " "))']
+        # the key and value caches in fewer bits (llama.kv_bits)
+        for kb, vb in KV_SETTINGS:
+            lines.append(f"llama.kv_bits({kb}, {vb})")
+            for name in models:
+                for p in PROMPTS:
+                    lit = json.dumps(p, ensure_ascii=False)
+                    lines += ["out = []",
+                              f"for x in llama.next_scores(m_{name}, llama.encode(t_{name}, {lit})) {{ push(out, text(x)) }}",
+                              'print(join(out, " "))']
+        lines.append("llama.kv_bits(0, 0)")
         # the same models from GGUF files, as llama.cpp's converter writes them
         for name in models:
             lines.append(f'let gg_{name} = llama.load_gguf("{tmp / name}.gguf", 0)')
@@ -450,7 +466,7 @@ def main():
                       f"  {k}: {o.splitlines()[first:first + 2]}\n  interpreter: {outs['interpreter'].splitlines()[first:first + 2]}")
                 bad += 1
         got = outs["interpreter"].splitlines()
-        if len(got) != (9 * len(PROMPTS) + 4) * len(models):
+        if len(got) != ((9 + len(KV_SETTINGS)) * len(PROMPTS) + 4) * len(models):
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at = 0
@@ -522,6 +538,24 @@ def main():
                 at += 1
             print(f"ok   {name} {bits}-bit per-row weights: scores match numpy's; they move {moved:.1%} of the largest score "
                   f"from the full-width model's")
+        # KV caches in 8 or 4 bits: numpy with each token's key and value rows quantized
+        # the same way, and how far the scores move from the full-width cache's
+        for kb, vb in KV_SETTINGS:
+            moved = 0.0
+            for name, (cfg, w) in models.items():
+                for p in PROMPTS:
+                    ids = encode(p, vocab, ranks)
+                    scores = np.array([float(x) for x in got[at].split()])
+                    err = float(np.abs(scores - forward(cfg, w, ids, (kb, vb))).max())
+                    full = forward(cfg, w, ids)
+                    moved = max(moved, float(np.abs(scores - full).max() / np.abs(full).max()))
+                    ok = err < 1e-4
+                    bad += not ok
+                    if not ok:
+                        print(f"DIFF {name} KV {kb}/{vb} bits {p!r}: scores differ from numpy's by {err:.1e}")
+                    at += 1
+            print(f"ok   KV cache with {kb}-bit keys and {vb}-bit values: scores match numpy's; they move {moved:.2%} "
+                  f"of the largest score from the f32 cache's")
         # GGUF: the same token ids, and scores within 1e-4 of numpy's (the attention adds
         # q's values in llama.cpp's order, so the last bits may differ)
         for name, (cfg, w) in models.items():

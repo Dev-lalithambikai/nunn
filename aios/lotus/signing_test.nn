@@ -1,0 +1,19 @@
+// aios/lotus/signing_test.nn - signed models: a model signed with a trusted key passes;
+// a changed model, an unsigned one and one signed by an untrusted key are refused.
+// testdata/model.txt was signed with `aios-sign model` (its key's secret half is not
+// kept); testdata/keys/ holds the trusted public key.
+import signing as sg
+
+let keys = sg.trusted_keys("testdata/keys")
+print(len(keys), "trusted key")
+let why = sg.check_model("testdata/model.txt", keys)
+if why == "" { print("ok: the signed model passes") } else { print("FAIL:", why) }
+
+// a changed copy, with the same signature
+write("out/changed.txt", read("testdata/model.txt") + "one more line\n")
+write("out/changed.txt.sig", read("testdata/model.txt.sig"))
+print("changed:", sg.check_model("out/changed.txt", keys))
+delete("out/changed.txt.sig")
+print("unsigned:", sg.check_model("out/changed.txt", keys))
+print("no trusted keys:", sg.check_model("testdata/model.txt", []) != "")
+print("manifest:", split(sg.manifest("testdata/model.txt"), "\n")[1])

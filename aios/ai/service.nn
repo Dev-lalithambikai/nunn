@@ -44,6 +44,16 @@ fn use_model_bits(path: text, bits: int) -> text {
     return "tiny model, " + text(TINY[0].layers) + " layers, " + text(len(TINY[0].vocab)) + " characters"
 }
 
+// Keeps a Llama-family model's key and value caches in k and v bits (0 = f32, 8 or 4;
+// llama.kv_bits). Each request has its own caches, wiped when it is answered.
+fn use_kv_bits(k: int, v: int) -> text {
+    llama.kv_bits(k, v)
+    if KIND != "llama" or (k == 0 and v == 0) { return "" }
+    let per = llama.kv_bytes_per_token(llama.M[0], k, v)
+    let full = llama.kv_bytes_per_token(llama.M[0], 0, 0)
+    return "key/value cache in " + text(k) + "/" + text(v) + " bits: " + text(per) + " bytes a token (f32: " + text(full) + ")"
+}
+
 // Notes are found with the vectors of the embedding model in `folder` (bert.nn) from
 // now on; call before use_notes(). Gives a line saying what was loaded.
 fn use_embedder(folder: text) -> text {
@@ -93,6 +103,11 @@ fn complete(prompt: text) -> text {
 // ["line", prompt, before] / ["turn", prompt, before]: the model's line (or chat turn)
 // after prompt, put after `before`, or trimmed when `before` is "".
 fn plan(request: text) -> list {
+    // a request longer than this is refused unread, so one app cannot keep the model
+    // busy for every other app (tests/attack/fuzz_service.py)
+    if len(request) > MAX_REQUEST {
+        return ["text", "(request too long: the most is " + text(MAX_REQUEST) + " characters)"]
+    }
     if find(request, "complete:") == 0 {
         let prompt = trim(replace(request, "complete:", ""))
         return ["line", prompt, prompt]
@@ -113,6 +128,9 @@ fn finish(p: list, made: text) -> text {
     if p[2] == "" { return trim(made) }
     return p[2] + made
 }
+
+// The longest request answered, in characters.
+let MAX_REQUEST = 4000
 
 // The longest a chat turn may be, in tokens.
 let TURN_TOKENS = 200
@@ -200,6 +218,7 @@ fn pack(t: text) -> text {
 
 // The text a packed line stands for.
 fn unpack(line: text) -> text {
+    if find(line, "\\") < 0 { return line }
     var out = ""
     var i = 0
     let n = len(line)
@@ -245,7 +264,13 @@ fn serve(folder: text, server: int) -> int {
         for p in PENDING {
             if waiting(p[0]) {
                 push(conns, p[0])
-                push(requests, trim(unpack(receive(p[0]))))
+                let got = receive(p[0])
+                // too long to be answered: not even unpacked (see plan)
+                if len(got) > 2 * MAX_REQUEST {
+                    push(requests, got)
+                } else {
+                    push(requests, trim(unpack(got)))
+                }
             } else if p[1] + 1 >= PATIENCE {
                 close(p[0])
             } else {

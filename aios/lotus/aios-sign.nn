@@ -1,0 +1,27 @@
+// aios/lotus/aios-sign.nn - make signing keys, sign models, check signatures.
+//
+//     aios-sign keygen <name>                 writes name.key (secret) and name.pub
+//     aios-sign model <model> <name.key>      signs a model file or folder
+//     aios-sign check <model> <keys folder>   ok, or why the AI service would refuse it
+//
+// Install a public key for the AI service by copying name.pub into /etc/aios/keys/.
+// Keep name.key secret and off the device: whoever has it can sign models.
+import bytes as by
+import signing as sg
+
+let a = args()
+if len(a) >= 2 and a[0] == "keygen" {
+    let seed = random_bytes(32)
+    let kp = sg.keys_from_seed(seed)
+    write(a[1] + ".key", by.hex(seed) + "\n")
+    write(a[1] + ".pub", by.hex(kp[0]) + "\n")
+    print("wrote", a[1] + ".key (secret) and", a[1] + ".pub, key", sg.key_id(kp[0]))
+} else if len(a) >= 3 and a[0] == "model" {
+    sg.sign_model(a[1], by.from_hex(trim(read(a[2]))))
+    print("signed", a[1], "->", sg.sig_path(a[1]))
+} else if len(a) >= 3 and a[0] == "check" {
+    let why = sg.check_model(a[1], sg.trusted_keys(a[2]))
+    if why == "" { print("ok:", a[1], "is signed by a trusted key") } else { print("refused:", a[1] + ":", why) }
+} else {
+    print("usage: aios-sign keygen <name> | model <model> <name.key> | check <model> <keys folder>")
+}

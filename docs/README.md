@@ -948,6 +948,74 @@ Key decisions so far:
     175 ms, ML-KEM-1024 key pair 69 ms, encapsulation 69 ms, decapsulation 76 ms. Slow
     because every bit operation is a runtime call (77); correct and constant time first.
 
+79. The AI service under attack (3 Dec 2026). tests/attack/fuzz_service.py builds
+    aios-ai and attacks it as a hostile app on the same machine could, asking an honest
+    question after each attack. Findings: (a) an app that hung up before its answer
+    stopped the service for every app (send() to a closed connection was a mistake that
+    ends the program); (b) a 1 MB request kept it busy unpacking text character by
+    character; (c) a file in ask/ that was not UTF-8 stopped it; (d) an app could plant
+    a symbolic link in answers/ and make the service overwrite any file it may write;
+    (e) a link in ask/ made it read any file it may read. Decisions, since a Nunn program
+    cannot catch a mistake yet: send() gives true, or false when the other side has gone;
+    receive() gives a line longer than 1 MiB in 1 MiB pieces (MAX_LINE), so no connection
+    can make a program hold an endless line; read() turns bytes that are not UTF-8 into
+    "�" (as receive() and from_utf8 already did); write() writes a fresh file (created
+    with O_EXCL, so not even a planted link at the temporary name is followed) and renames
+    it over the target, so it never writes through a link and readers never see half a
+    file; files() and folders() leave symbolic links out. The service refuses requests
+    over 4000 characters without running the model, and does not unpack longer lines.
+    All nine attacks now pass. tests/cases/robust_io.nn.
+80. Where imports are found (3 Dec 2026): `import a.b` looks next to the file that has the
+    import, then next to the main program (as before), then in the folder above the main
+    program. Before, only the main program's folder counted, so a library could not live
+    in its own folder (aios/lotus/ could not be used from aios/ai/). The same rule in the
+    interpreter, compiler/src/check.rs and lower.rs (find_module) and selfhost/checker.nn
+    and lower.nn (parser.nn find_module, with paths normalised as text). One folder up,
+    not every folder up to /, so what a program can import stays predictable.
+81. Signed models, AI engine step 1 (3 Dec 2026): aios/lotus/signing.nn. A model (a file
+    or a folder of files) has a manifest, the SHA-512 and name of every file; the manifest
+    is signed with ML-DSA-87 (context "aios-model-v1") and the signature kept next to the
+    model (name.sig, or model.sig in a folder). aios/lotus/aios-sign.nn makes key pairs
+    (from random_bytes(32); the 32-byte seed is the secret key), signs models and checks
+    them. aios-ai checks the model and the embedder against the owner's public keys in
+    /etc/aios/keys (or --keys) before loading anything and refuses to start when a
+    signature is missing, wrong or from an untrusted key; with no keys installed it says
+    the model is unchecked (development machines and the current boot image). New
+    built-ins: file_sha512(path), so gigabytes are hashed at machine speed (a Rust
+    SHA-512 in compiler/src/sha512.rs, Python's hashlib in the interpreter; the Nunn
+    sha2.nn would take minutes per gigabyte), and random_bytes(n) from the operating
+    system. Measured (x86-64): checking the tiny model's signature 0.3 s (ML-DSA-87
+    verification and hashing), signing 1.5 s; file_sha512 hashes 330 MB/s (200 MB in
+    0.6 s; coreutils sha512sum: 470 MB/s), so a 1 GB model's check adds about 3 s.
+    Not done yet: memory-mapping the weights read-only (the service already holds the only
+    copy, and apps reach it only through its socket and folders); the window between
+    checking and reading a file is closed by keeping models in a folder only the service's
+    owner can write.
+
+82. KV cache precision and per-request caches, AI engine step 2 (3 Dec 2026). A matrix
+    quantized per row (quantize(t, 8 or 4, per_row: true)) may now have a row replaced:
+    `Q[i] = v` quantizes that row alone with its own scale, exactly as quantizing the
+    whole matrix would (interpreter and runtime; before, a quantized tensor could not be
+    changed at all). llama.nn keeps each request's key and value caches as such matrices
+    when llama.kv_bits(k, v) asks for 8 or 4 bits (0 = f32, the default and exact),
+    writing one token's row at a time; attention multiplies by them directly, so a cache
+    is never expanded back to f32. Keys and values are set separately because keys are
+    the more sensitive (idea: KIVI, ik_llama.cpp; rebuilt here, no code taken).
+    tests/compare_llama.py checks 8/8, 8/4 and 4/4 bits against numpy with each token's
+    rows quantized the same way (scores within 1e-4, interpreted and compiled); on its
+    tiny random models (head size 8, the hardest case) the scores move 2.9% (8/8), 20%
+    (8/4) and 42% (4/4) of the largest score from the f32 cache's.
+    Memory for a 4096-token context (exact bytes per token, kv_bytes_per_token):
+    SmolLM2-135M 180 MiB f32 -> 48 (8/8), 37 (8/4), 25 (4/4); Qwen2.5-0.5B 96 -> 26, 20,
+    14; Llama-3.2-1B 256 -> 68, 52, 36. aios-ai takes --kv-bits K,V and chooses 8/8 by
+    itself when the weights already run in 8 or 4 bits (memory is short). Speed on real
+    models was not measured in this session (no model downloads here); CI's real-model
+    jobs keep the f32 cache. Security binding: every request in a batch has its own
+    caches (one per prompt, never shared, not even between requests of one app), and
+    run_many() wipes them when the batch is answered, so nothing of one app's context is
+    left in memory for the next request. Not yet: an f32 window for the newest tokens,
+    and KIVI's per-channel key grouping.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

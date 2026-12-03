@@ -853,7 +853,8 @@ impl Checker {
     // -------------------------------------------------------------- modules
     fn load_module(&mut self, path: &str, line: usize) -> Ty {
         let rel: PathBuf = path.split('.').collect::<PathBuf>().with_extension("nn");
-        let full = self.root.join(&rel);
+        let here = self.loading.last().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| self.root.clone());
+        let full = crate::lower::find_module(&self.root, &here, &rel);
         let key = std::fs::canonicalize(&full).unwrap_or(full.clone());
         if self.loading.contains(&key) {
             let chain: Vec<String> = self
@@ -871,7 +872,7 @@ impl Checker {
         let Ok(src) = std::fs::read_to_string(&full) else {
             let shown = rel.to_string_lossy().into_owned();
             return self.err(NunnError::new(format!("cannot find module '{}'", path), line)
-                .hint(format!("looked for {} next to the main program", shown)));
+                .hint(format!("looked for {} next to the program and in the folder above it", shown)));
         };
         let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let in_module = |mut e: NunnError| {
@@ -1961,15 +1962,17 @@ impl Checker {
         }
         let all_num = !a.is_empty() && a.iter().all(|t| t.is_num());
         match name {
-            "print" | "seed" | "delete" | "sleep" | "send" | "close" => Ty::None,
+            "print" | "seed" | "delete" | "sleep" | "close" => Ty::None,
             "listen" | "connect" | "accept" | "threads" => Ty::Int,
             "receive" => Ty::Text,
-            "waiting" => Ty::Bool,
+            "waiting" | "send" => Ty::Bool,
             "len" | "find" | "code" => Ty::Int,
             "text" | "type" | "unit" | "join" | "lower" | "upper" | "replace" | "power_mode" | "char_kind" | "char" => Ty::Text,
             "has" | "exists" => Ty::Bool,
             "int" | "bits" => Ty::Int,
             "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shift_left" | "shift_right" | "wrap_add" | "wrap_mul" => Ty::Int,
+            "file_sha512" => Ty::Text,
+            "random_bytes" => Ty::List(Box::new(Ty::Int)),
             "float" | "from_bits" => Ty::F64,
             "sizeof" | "memory_used" => Ty::Qty(DATA),
             "floor" | "ceil" if all_num => Ty::Int,
