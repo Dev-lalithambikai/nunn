@@ -15,6 +15,7 @@ record Model {
     layers: int
     kv_dim: int          // n_kv_heads × head_dim (grouped-query attention aware)
     quality: int
+    ternary: bool = false  // published only in ternary packings (Bonsai)
 }
 
 record Quant {
@@ -52,6 +53,12 @@ let models = [
     Model("qwen2.5-14b", 14.8, 48, 1024, 8),
     Model("qwen2.5-32b", 32.8, 64, 1024, 9),
     Model("llama3-70b", 70.6, 80, 1024, 10),
+    // PrismML's ternary Bonsai models (Qwen3.5 / Qwen3.8 bases): only one layer in four
+    // keeps a KV cache, so kv_dim is that layer's (kv heads × 256) / 4
+    Model("bonsai2-2b", 1.88, 24, 128, 4, true),
+    Model("bonsai2-4b", 4.2, 32, 256, 6, true),
+    Model("bonsai2-9b", 8.9, 32, 256, 7, true),
+    Model("bonsai2.5-27b", 26.4, 64, 256, 9, true),
 ]
 
 // GGUF quantizations, best first
@@ -59,6 +66,10 @@ let quants = [
     Quant("Q8_0", 8.5, 0), Quant("Q6_K", 6.6, 1), Quant("Q5_K_M", 5.7, 2),
     Quant("Q4_K_M", 4.85, 3), Quant("Q3_K_M", 3.9, 8), Quant("Q2_K", 2.6, 25),
 ]
+
+// a ternary model's packings: the same weights, so no quality lost between them; Q2_0
+// first (stock llama.cpp runs it), then PrismML's PQ2_0 and the smallest, PTQ1_0
+let ternary_quants = [Quant("Q2_0", 2.33, 0), Quant("PQ2_0", 2.20, 0), Quant("PTQ1_0", 1.83, 0)]
 
 fn weights_bytes(m: Model, bpw: f64) -> f64 {
     return m.params * 1000000000.0 * bpw / 8
@@ -119,7 +130,9 @@ fn plan(hw: Hardware, model_name: text, mode: text) -> map {
     var found = false
     var best_score = 0
     for m in candidates(model_name) {
-        for q in quants {
+        var qs = quants
+        if m.ternary { qs = ternary_quants }
+        for q in qs {
             let w = weights_bytes(m, q.bpw) * 1.05               // +5% for graph and scratch buffers
             var fitted = false
             for ctx in [32768, 16384, 8192, 4096, 2048] {

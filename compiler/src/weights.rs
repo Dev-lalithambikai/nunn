@@ -425,7 +425,7 @@ fn ggml_name(t: u32) -> String {
                  (10, "Q2_K"), (11, "Q3_K"), (12, "Q4_K"), (13, "Q5_K"), (14, "Q6_K"), (15, "Q8_K"), (16, "IQ2_XXS"),
                  (17, "IQ2_XS"), (18, "IQ3_XXS"), (19, "IQ1_S"), (20, "IQ4_NL"), (21, "IQ3_S"), (22, "IQ2_S"),
                  (23, "IQ4_XS"), (24, "I8"), (25, "I16"), (26, "I32"), (27, "I64"), (28, "F64"), (29, "IQ1_M"),
-                 (30, "BF16")];
+                 (30, "BF16"), (42, "Q2_0"), (142, "PQ2_0"), (143, "PTQ1_0")];
     names.iter().find(|(k, _)| *k == t).map(|(_, n)| n.to_string()).unwrap_or_else(|| t.to_string())
 }
 
@@ -442,6 +442,9 @@ fn ggml_size(t: u32) -> Option<(usize, usize)> {
         12 => (144, 256),
         13 => (176, 256),
         14 => (210, 256),
+        42 => (18, 64),
+        142 => (34, 128),
+        143 => (28, 128),
         _ => return None,
     })
 }
@@ -562,10 +565,62 @@ fn k_quants(t: u32, raw: &[u8], out: &mut Vec<f32>) {
     }
 }
 
-/// The f32 values of a block-quantized tensor's bytes (Q8_0, Q4_0 or a K-quant).
+/// Q2_0 (type 42) is 64 values to an 18-byte block; PrismML's first Bonsai files used the
+/// same type for 128 values in 34 bytes (their PQ2_0). The 128-value layout is taken
+/// when the 64-value one does not fit in the room the tensor has and it does.
+fn q2_0_is_g128(ne: &[usize], room: u64) -> bool {
+    let count: usize = ne.iter().product();
+    if ne.is_empty() || ne[0] % 128 != 0 || count % 128 != 0 {
+        return false;
+    }
+    let (g64, g128) = ((count / 64 * 18) as u64, (count / 128 * 34) as u64);
+    g64 > room && room >= g128
+}
+
+/// The f32 values of ternary blocks (Bonsai models): Q2_0 (64 values) and PQ2_0 (128) are
+/// an f16 scale d and 2-bit codes, value j in bits 2*(j%4) of byte j/4, code q meaning
+/// (q - 1) * d. PTQ1_0 (128 values, 28 bytes) packs trits five to a byte (byte b of the
+/// first 16 holds values b, 16+b, .. 64+b; of the next 8, 80+b, 88+b, .. 112+b) and four
+/// to a byte in the last two (value 120 + 2n + h), then d; digit n of a byte x is
+/// ((x * 3^n mod 256) * 3) >> 8, and the value (digit - 1) * d.
+fn ternary_blocks(t: u32, raw: &[u8], out: &mut Vec<f32>) {
+    const POW3: [u8; 5] = [1, 3, 9, 27, 81];
+    let trit = |x: u8, n: usize| ((((x.wrapping_mul(POW3[n])) as u16) * 3) >> 8) as f32 - 1.0;
+    let size = ggml_size(t).unwrap().0;
+    for b in raw.chunks_exact(size) {
+        if t == 143 {
+            let d = f16_to_f64(u16::from_le_bytes([b[26], b[27]])) as f32;
+            let mut y = [0f32; 128];
+            for m in 0..16 {
+                for n in 0..5 {
+                    y[16 * n + m] = trit(b[m], n) * d;
+                }
+            }
+            for m in 0..8 {
+                for n in 0..5 {
+                    y[80 + 8 * n + m] = trit(b[16 + m], n) * d;
+                }
+            }
+            for h in 0..2 {
+                for n in 0..4 {
+                    y[120 + 2 * n + h] = trit(b[24 + h], n) * d;
+                }
+            }
+            out.extend_from_slice(&y);
+        } else {
+            let d = f16_to_f64(u16::from_le_bytes([b[0], b[1]])) as f32;
+            out.extend(b[2..].iter().flat_map(|q| (0..4).map(move |k| ((q >> (2 * k)) & 3) as f32 - 1.0)).map(|v| v * d));
+        }
+    }
+}
+
+/// The f32 values of a block-quantized tensor's bytes (Q8_0, Q4_0, a K-quant or ternary).
 fn gguf_blocks(t: u32, raw: &[u8], out: &mut Vec<f32>) {
     if matches!(t, 12 | 13 | 14) {
         return k_quants(t, raw, out);
+    }
+    if matches!(t, 42 | 142 | 143) {
+        return ternary_blocks(t, raw, out);
     }
     let size = if t == 8 { 34 } else { 18 };
     for blk in raw.chunks_exact(size) {
@@ -623,11 +678,22 @@ pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Re
     let start = r.at + (align - r.at % align) % align;
     let mut file = r.r.into_inner();
     let mut tensors = vec![];
+    // where each tensor's bytes must end: the next tensor's start (or the file's end)
+    let mut starts: Vec<u64> = infos.iter().map(|i| i.3).collect();
+    starts.sort();
+    starts.dedup();
+    let room = |off: u64| -> u64 {
+        match starts.iter().find(|s| **s > off) {
+            Some(next) => next - off,
+            None => size.saturating_sub(start + off),
+        }
+    };
     for (tname, ne, t, off) in infos {
+        let t = if t == 42 && q2_0_is_g128(&ne, room(off)) { 142 } else { t };
         let dims: Vec<usize> = ne.iter().rev().cloned().collect();
         let Some((bsize, per)) = ggml_size(t) else {
             return Err((format!("tensor '{}' in {} has GGUF type {}, which Nunn cannot load yet", tname, name, ggml_name(t)),
-                        Some("Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K tensors".into())));
+                        Some("Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors".into())));
         };
         let count: usize = ne.iter().product();
         let shape_err = |hint: &str| -> Result<Value, TErr> {

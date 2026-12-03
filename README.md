@@ -68,11 +68,13 @@ sh tools/bootstrap.sh                            # self-hosting: the Nunn compil
 python3 interpreter/nunn.py aios/ai/rag_test.nn  # the tiny model answers questions from notes it finds by meaning
 python3 tests/compare_llm.py --native            # the transformer in Nunn = a numpy transformer, in every way of running
 python3 tests/compare_llama.py --native          # Llama-family models and their BPE tokenizer: Nunn = numpy = Python's re
+python3 tests/compare_bonsai.py --native         # Bonsai (ternary Qwen3.5, Hadamard-rotated) GGUF models: Nunn = numpy
 python3 tests/compare_bert.py --native           # BERT sentence embeddings and WordPiece in Nunn = numpy = Hugging Face's rules
 python3 tests/compare_json.py                    # from_json: the runtime's JSON reader = Python's json
 python3 tests/compare_quantum.py --native        # the quantum simulator in Nunn = numpy, on random OpenQASM circuits
 python3 tests/check_real_model.py models/SmolLM-135M   # a real published model in Nunn = numpy (CI downloads it)
 python3 tests/check_real_embedder.py models/all-MiniLM-L6-v2   # a real embedding model in Nunn = numpy (CI too)
+python3 tests/check_real_bonsai.py Ternary-Bonsai-2-2B-Q2_0.gguf   # the real Bonsai 2 2B gives known answers (CI too)
 python3 tests/compare_crypto.py                  # the Lotus cryptography = Python's hashlib/hmac and OpenSSL, on random inputs
 python3 tests/attack/fuzz_lang.py --run          # attack lab: mutated programs must never crash the interpreter or nunnc
 python3 tests/attack/nesting.py                  # attack lab: code nested at and past the 256-level limit

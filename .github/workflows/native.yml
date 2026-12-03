@@ -52,6 +52,7 @@ jobs:
       - run: python3 tests/compare_json.py
       - run: python3 tests/compare_quantum.py --native
       - run: python3 tests/compare_gguf.py --native
+      - run: python3 tests/compare_bonsai.py --native
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
     runs-on: ubuntu-latest
@@ -202,3 +203,16 @@ jobs:
           curl -sSfL --retry 3 -o gguf/smollm2.gguf \
             https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf
           python3 tests/check_real_gguf.py gguf/smollm2.gguf models/SmolLM2-135M-Instruct
+      # PrismML's Ternary Bonsai 2 2B (Qwen3.5, ternary weights in a Hadamard-rotated basis),
+      # in the upstream Q2_0 packing and the smallest, PTQ1_0: known answers (gibberish if
+      # the rotation or the layers were wrong); informative until the first green run
+      - continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          mkdir -p bonsai
+          for k in Q2_0 PTQ1_0; do
+            curl -sSfL --retry 3 -o bonsai/b2-$k.gguf \
+              https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-$k.gguf
+            python3 tests/check_real_bonsai.py bonsai/b2-$k.gguf
+            rm bonsai/b2-$k.gguf
+          done

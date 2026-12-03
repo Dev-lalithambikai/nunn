@@ -33,6 +33,12 @@ MODELS = {
     "qwen2.5-14b":  dict(params=14.8, layers=48, kv_dim=1024, quality=8),
     "qwen2.5-32b":  dict(params=32.8, layers=64, kv_dim=1024, quality=9),
     "llama3-70b":   dict(params=70.6, layers=80, kv_dim=1024, quality=10),
+    # PrismML's ternary Bonsai models (Qwen3.5 / Qwen3.8 bases): only one layer in four
+    # keeps a KV cache, so kv_dim is that layer's (kv heads x 256) / 4
+    "bonsai2-2b":    dict(params=1.88, layers=24, kv_dim=128, quality=4, ternary=True),
+    "bonsai2-4b":    dict(params=4.2,  layers=32, kv_dim=256, quality=6, ternary=True),
+    "bonsai2-9b":    dict(params=8.9,  layers=32, kv_dim=256, quality=7, ternary=True),
+    "bonsai2.5-27b": dict(params=26.4, layers=64, kv_dim=256, quality=9, ternary=True),
 }
 
 # GGUF quantizations: effective bits per weight, quality penalty (lower = better)
@@ -40,6 +46,9 @@ QUANTS = [  # best first
     ("Q8_0",   8.5, 0), ("Q6_K", 6.6, 1), ("Q5_K_M", 5.7, 2),
     ("Q4_K_M", 4.85, 3), ("Q3_K_M", 3.9, 8), ("Q2_K", 2.6, 25),
 ]
+# a ternary model's packings: the same weights, so no quality lost between them; Q2_0
+# first (stock llama.cpp runs it), then PrismML's PQ2_0 and the smallest, PTQ1_0
+TERNARY_QUANTS = [("Q2_0", 2.33, 0), ("PQ2_0", 2.20, 0), ("PTQ1_0", 1.83, 0)]
 
 # ---------------------------------------------------------------- hardware probe
 def _run(cmd):
@@ -182,7 +191,7 @@ def plan(hw, model_name=None, mode="balanced", min_ctx=2048):
     best = None
     for name in candidates:
         m = MODELS[name]
-        for qname, bpw, penalty in QUANTS:
+        for qname, bpw, penalty in (TERNARY_QUANTS if m.get("ternary") else QUANTS):
             w = weights_bytes(m, bpw) * 1.05  # +5% for graph / scratch buffers
             # pick the biggest context (power of 2) that still fits
             for ctx in (32768, 16384, 8192, 4096, 2048):

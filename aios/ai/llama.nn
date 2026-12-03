@@ -20,6 +20,8 @@
 //
 // load_gguf("model.gguf", bits) runs a model from llama.cpp's GGUF file instead (the
 // settings and tokenizer come from its metadata); use_bits() takes a .gguf path too.
+// GGUF files of Qwen3.5 models ("qwen35") run too, PrismML's ternary Bonsai models
+// among them, whose weights are stored Hadamard-rotated (see the end of this file).
 //
 // load_bits(folder, 8) (or use_bits) keeps every weight matrix in 8 bits with one scale
 // per row (read(file, quantize: 8)): a quarter of the memory, the matrices quantized as
@@ -45,6 +47,17 @@ record Llama {
     query_scale: f64 = 0.0  // what attention scores are multiplied by; 0: 1/sqrt(head_dim)
     attn_cap: f64 = 0.0     // attention scores soft-capped to (-cap, cap) (Gemma 2); 0: none
     final_cap: f64 = 0.0    // the same for the output scores
+    // Qwen3.5 / Qwen3.8 (family "qwen35", Bonsai's base): every full_every-th layer is
+    // gated attention (rotary positions on the first rot_dims values of each head only),
+    // the others gated delta-net linear attention with ssm = [key heads, value heads,
+    // key size, value size, conv kernel]
+    full_every: int = 0
+    rot_dims: int = 0
+    ssm: list = []
+    // a model stored in a Hadamard-rotated basis (Bonsai): [block size, the normalized
+    // Hadamard matrix of that size, signs (input width as text -> ±1 vector), the rotated
+    // weights (name -> true), embeddings stored rotated (true/false)]; empty: none
+    had: list = []
 }
 
 fn cfg_or(cfg: map, key: text, default) {
@@ -167,31 +180,142 @@ fn load_gguf(path: text, bits: int) -> list {
     let heads = meta[a + "attention.head_count"]
     let dim = meta[a + "embedding_length"]
     var w = {}
+    for k in keys(g["tensors"]) {
+        let name = gguf_name(k)
+        if name != "" { w[name] = g["tensors"][k] }
+    }
+    var eos = -1
+    if has(meta, "tokenizer.ggml.eos_token_id") { eos = meta["tokenizer.ggml.eos_token_id"] }
+    let tied = not has(g["tensors"], "output.weight")
+    let eps = float(cfg_or(meta, a + "attention.layer_norm_rms_epsilon", 0.000001))
+    let theta = float(cfg_or(meta, a + "rope.freq_base", 10000.0))
+    let kv = cfg_or(meta, a + "attention.head_count_kv", heads)
+    if arch == "qwen35" {
+        // the norms' weights are stored with Qwen's +1 already added (llama.cpp's
+        // converter does), ssm_a as -exp(A_log); a head is key_length values, of which
+        // the first rope.dimension_count turn
+        let hd = meta[a + "attention.key_length"]
+        let dk = meta[a + "ssm.state_size"]
+        let vh = meta[a + "ssm.time_step_rank"]
+        let dv = floor(meta[a + "ssm.inner_size"] / vh)
+        // (every Qwen3.5 has key size = value size (128); delta_net() cuts q, k and v
+        // out of one vector by that size, so another model stops there on a shape)
+        let ssm = [cfg_or(meta, a + "ssm.group_count", vh), vh, dk, dv, cfg_or(meta, a + "ssm.conv_kernel", 4)]
+        let m = Llama(w, meta[a + "block_count"], heads, kv, hd, dim, eps, theta, tied, eos, false, [], "qwen35",
+                      "silu", 0.0, 0.0, 0.0, cfg_or(meta, a + "full_attention_interval", 4),
+                      cfg_or(meta, a + "rope.dimension_count", hd), ssm, hadamard_of(meta))
+        return [m, tokenizer_from_gguf(meta)]
+    }
+    let m = Llama(w, meta[a + "block_count"], heads, kv, cfg_or(meta, a + "rope.dimension_count", floor(dim / heads)),
+                  dim, eps, theta, tied, eos, arch == "llama")
+    return [m, tokenizer_from_gguf(meta)]
+}
+
+// The Hugging Face name of a GGUF tensor ("" for one not used here).
+fn gguf_name(k: text) -> text {
     let names = {"token_embd.weight": "model.embed_tokens.weight", "output_norm.weight": "model.norm.weight",
                  "output.weight": "lm_head.weight"}
     let parts = {"attn_norm.weight": "input_layernorm.weight", "attn_q.weight": "self_attn.q_proj.weight",
                  "attn_k.weight": "self_attn.k_proj.weight", "attn_v.weight": "self_attn.v_proj.weight",
                  "attn_output.weight": "self_attn.o_proj.weight", "ffn_norm.weight": "post_attention_layernorm.weight",
                  "ffn_gate.weight": "mlp.gate_proj.weight", "ffn_up.weight": "mlp.up_proj.weight",
-                 "ffn_down.weight": "mlp.down_proj.weight"}
-    for k in keys(g["tensors"]) {
-        if has(names, k) {
-            w[names[k]] = g["tensors"][k]
-        } else if find(k, "blk.") == 0 {
-            let rest = substring(k, 4, len(k))
-            let dot = find(rest, ".")
-            let part = substring(rest, dot + 1, len(rest))
-            if has(parts, part) { w["model.layers." + substring(rest, 0, dot) + "." + parts[part]] = g["tensors"][k] }
+                 "ffn_down.weight": "mlp.down_proj.weight",
+                 // Qwen3.5
+                 "post_attention_norm.weight": "post_attention_layernorm.weight",
+                 "attn_q_norm.weight": "self_attn.q_norm.weight", "attn_k_norm.weight": "self_attn.k_norm.weight",
+                 "attn_qkv.weight": "linear_attn.in_proj_qkv.weight", "attn_gate.weight": "linear_attn.in_proj_z.weight",
+                 "ssm_beta.weight": "linear_attn.in_proj_b.weight", "ssm_alpha.weight": "linear_attn.in_proj_a.weight",
+                 "ssm_conv1d.weight": "linear_attn.conv1d.weight", "ssm_dt.bias": "linear_attn.dt_bias",
+                 "ssm_dt": "linear_attn.dt_bias", "ssm_a": "linear_attn.A", "ssm_norm.weight": "linear_attn.norm.weight",
+                 "ssm_out.weight": "linear_attn.out_proj.weight"}
+    if has(names, k) { return names[k] }
+    if find(k, "blk.") != 0 { return "" }
+    let rest = substring(k, 4, len(k))
+    let dot = find(rest, ".")
+    let part = substring(rest, dot + 1, len(rest))
+    if has(parts, part) { return "model.layers." + substring(rest, 0, dot) + "." + parts[part] }
+    return ""
+}
+
+// Bonsai's rotation from the GGUF metadata (prism.hadamard.*): the weights named in
+// weight_names were stored as W · (1/sqrt(n)) S H (H the Sylvester Hadamard matrix of
+// the block size n, S the ±1 signs of the input width, block by block along each row),
+// so x goes in as (1/sqrt(n)) H S x; a matrix in inverse_weight_names (the token
+// embedding) was stored the same way and its rows are turned back as they are read.
+// Empty when the model has no rotation.
+fn hadamard_of(meta: map) -> list {
+    let a = "prism.hadamard."
+    if not has(meta, a + "block_size") { return [] }
+    let n = meta[a + "block_size"]
+    let widths = meta[a + "sign_widths"]
+    let values = meta[a + "sign_values"]
+    var signs = {}
+    var at = 0
+    for wd in widths {
+        var s = zeros(wd, "f32")
+        var i = 0
+        while i < wd {
+            if values[at + i] < 0 { s[i] = -1.0 } else { s[i] = 1.0 }
+            i = i + 1
         }
+        signs[text(wd)] = s
+        at = at + wd
     }
-    var eos = -1
-    if has(meta, "tokenizer.ggml.eos_token_id") { eos = meta["tokenizer.ggml.eos_token_id"] }
-    let m = Llama(w, meta[a + "block_count"], heads, cfg_or(meta, a + "attention.head_count_kv", heads),
-                  cfg_or(meta, a + "rope.dimension_count", floor(dim / heads)), dim,
-                  float(cfg_or(meta, a + "attention.layer_norm_rms_epsilon", 0.000001)),
-                  float(cfg_or(meta, a + "rope.freq_base", 10000.0)), not has(g["tensors"], "output.weight"), eos,
-                  arch == "llama")
-    return [m, tokenizer_from_gguf(meta)]
+    var rotated = {}
+    for k in cfg_or(meta, a + "weight_names", []) { rotated[gguf_name(k)] = true }
+    var embedded = false
+    for k in cfg_or(meta, a + "inverse_weight_names", []) {
+        if k == "token_embd.weight" { embedded = true } else { rotated[gguf_name(k)] = true }
+    }
+    return [n, hadamard_matrix(n), signs, rotated, embedded]
+}
+
+// The n x n Sylvester Hadamard matrix divided by sqrt(n): entry (i, j) is
+// (-1)^(the number of bits i and j share) / sqrt(n). n must be a power of two (else the
+// matrix comes out larger than n and had_rows() stops on its shape).
+fn hadamard_matrix(n: int) -> Tensor {
+    var h = zeros(n, n, "f32")
+    let v = 1 / sqrt(n)
+    h[0][0] = v
+    var size = 1
+    while size < n {
+        var i = 0
+        while i < size {
+            var j = 0
+            while j < size {
+                let x = h[i][j]
+                h[i][j + size] = x
+                h[i + size][j] = x
+                h[i + size][j + size] = 0 - x
+                j = j + 1
+            }
+            i = i + 1
+        }
+        size = size * 2
+    }
+    return h
+}
+
+// Each row x of A as (1/sqrt(n)) H S x, for the rotated weights (A itself when the
+// model has no rotation).
+fn had_rows(A: Tensor) -> Tensor {
+    if len(M[0].had) == 0 { return A }
+    let n = M[0].had[0]
+    let wd = len(A[0])
+    return reshape(reshape(A * M[0].had[2][text(wd)], [floor(len(A) * wd / n), n]) · M[0].had[1], [len(A), wd])
+}
+
+// A rotated embedding row turned back: S (1/sqrt(n)) H e.
+fn unhad(e: Tensor) -> Tensor {
+    let n = M[0].had[0]
+    let wd = len(e)
+    return reshape(reshape(e, [floor(wd / n), n]) · M[0].had[1], [wd]) * M[0].had[2][text(wd)]
+}
+
+// The rows of A (or, for a rotated weight, of its rotation Ah) through weight `name`.
+fn lin(name: text, A: Tensor, Ah: Tensor) -> Tensor {
+    if len(M[0].had) > 0 and has(M[0].had[3], name) { return transpose(M[0].w[name] · transpose(Ah)) }
+    return transpose(M[0].w[name] · transpose(A))
 }
 
 fn tokenizer_from_gguf(meta: map) -> Tokenizer {
@@ -232,7 +356,9 @@ fn tokenizer_from_gguf(meta: map) -> Tokenizer {
         steps = ["llama3"]
         whole = true
     }
-    if pre == "qwen2" { steps = ["qwen2"] }
+    // Qwen3.5's pattern also keeps combining marks with letters; for text without them
+    // it cuts as Qwen2's does (shortcut: Qwen2's is used until marks matter)
+    if pre == "qwen2" or pre == "qwen35" { steps = ["qwen2"] }
     var start = []
     if cfg_or(meta, "tokenizer.ggml.add_bos_token", false) and has(meta, "tokenizer.ggml.bos_token_id") {
         push(start, meta["tokenizer.ggml.bos_token_id"])
@@ -380,10 +506,12 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         push(KEYS, keys)
         push(VALS, vals)
         push(HIDES, zeros(ctx, "f32") - 1000000000.0)
+        if M[0].family == "qwen35" { push(STATES, delta_states()) }
         // the start this prompt shares with an earlier one of the same app: its key and
         // value rows are copied, not worked out again (REUSE, below)
         var t = 0
-        if b < len(REUSE) and len(REUSE[b]) == 3 {
+        // (a Qwen3.5 model's linear layers keep a state, not rows: nothing is reused)
+        if b < len(REUSE) and len(REUSE[b]) == 3 and M[0].family != "qwen35" {
             t = min(REUSE[b][0], len(prompts[b]) - 1)
             c = 0
             while c < M[0].layers * M[0].kv_heads {
@@ -434,6 +562,11 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         // the output matrix: lm_head, or the embedding again (read in place: a function
         // giving it back would copy it)
         var L = F
+        if len(M[0].had) > 0 {
+            // a rotated output matrix (or the rotated embedding again) takes F rotated
+            let embedded = M[0].tied or not has(M[0].w, "lm_head.weight")
+            if (embedded and M[0].had[4]) or (not embedded and has(M[0].had[3], "lm_head.weight")) { F = had_rows(F) }
+        }
         if M[0].tied or not has(M[0].w, "lm_head.weight") {
             L = transpose(M[0].w["model.embed_tokens.weight"] · transpose(F))
         } else {
@@ -477,6 +610,7 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     KEYS = []
     VALS = []
     HIDES = []
+    STATES = []
     return res
 }
 
@@ -512,6 +646,10 @@ fn take_kept() -> list {
 var KEYS = []
 var VALS = []
 var HIDES = []
+// Qwen3.5: each prompt's linear-attention state per layer, [the conv inputs of the last
+// kernel - 1 tokens (a matrix, oldest first), [one key x value matrix per value head]]
+// ([] for a full-attention layer); like the caches, they belong to one request only
+var STATES = []
 
 // The precision of the key and the value cache: 0 keeps f32; 8 or 4 keeps each token's
 // row in that many bits with its own scale (quantize per row, rounded as quantize()
@@ -560,6 +698,24 @@ fn forward_rows(rows: list) -> Tensor {
     while r < n {
         X[r] = M[0].w["model.embed_tokens.weight"][rows[r][2]]
         r = r + 1
+    }
+    if M[0].family == "qwen35" {
+        if len(M[0].had) > 0 and M[0].had[4] {
+            r = 0
+            while r < n {
+                X[r] = unhad(X[r])
+                r = r + 1
+            }
+        }
+        ropes = []
+        for row in rows { push(ropes, rope_partial(row[1], hd, M[0].rot_dims, M[0].theta)) }
+        let prot = partial_rotate_matrix(hd, M[0].rot_dims)
+        var ql = 0
+        while ql < M[0].layers {
+            X = qwen_layer(rows, X, ql, ropes, prot)
+            ql = ql + 1
+        }
+        return X
     }
     if M[0].family != "" { X = X * sqrt(M[0].dim) }
     let gemma2 = M[0].family == "gemma2"
@@ -1537,4 +1693,218 @@ fn from_utf8(bytes: list) -> text {
         }
     }
     return out
+}
+
+
+// ---- Qwen3.5 / Qwen3.8 (Bonsai models) ----
+// As transformers' Qwen3.5 text model computes it, from llama.cpp's GGUF layout. Every
+// layer: x + mixer(norm(x)), then x + MLP(norm(x)) (SwiGLU). The mixer of every
+// full_every-th layer is gated attention: q (with a per-head output gate beside it in
+// attn_q), k and v; q and k RMS-normed per head, then rotary positions on their first
+// rot_dims values (halves); softmax attention over the cache; times sigmoid(gate). The
+// other layers are a gated delta net: q, k, v through a causal depthwise convolution
+// (conv kernel taps) and SiLU, q and k L2-normed (q also / sqrt(key size)); per value
+// head a key x value state S decays by exp(A * softplus(alpha + dt_bias)), learns
+// S += k (beta (v - k S)) (beta = sigmoid(b)), and gives q S, RMS-normed and times
+// SiLU(z). A value head h reads key head h mod (key heads): llama.cpp's converter
+// orders the value heads that way (tiled) so that it can repeat q and k.
+
+fn sigmoid(x: Tensor) -> Tensor {
+    return 1 / (exp(0 - x) + 1)
+}
+
+// log(1 + exp(x)) without overflow for large x.
+fn softplus(x: Tensor) -> Tensor {
+    return relu(x) + log(exp(0 - abs(x)) + 1)
+}
+
+// rope_for() on the first `rot` of n values only (halves of rot): cos 1, sin 0 beyond.
+fn rope_partial(t: int, n: int, rot: int, theta: f64) -> list {
+    let cs = rope_scaled(t, rot, theta, false, [])
+    var c = zeros(n, "f32") + 1
+    var s = zeros(n, "f32")
+    var k = 0
+    while k < rot {
+        c[k] = cs[0][k]
+        s[k] = cs[1][k]
+        k = k + 1
+    }
+    return [c, s]
+}
+
+// rotate_half_matrix(rot) in the top left corner of an n x n matrix of zeros.
+fn partial_rotate_matrix(n: int, rot: int) -> Tensor {
+    let small = rotate_half_matrix(rot)
+    var r = zeros(n, n, "f32")
+    var i = 0
+    while i < rot {
+        r[i] = reshape(tensor_join(small[i], zeros(n - rot, "f32")), [n])
+        i = i + 1
+    }
+    return r
+}
+
+// Two vectors one after the other.
+fn tensor_join(a: Tensor, b: Tensor) -> Tensor {
+    var out = zeros(len(a) + len(b), "f32")
+    var i = 0
+    while i < len(a) {
+        out[i] = a[i]
+        i = i + 1
+    }
+    while i < len(a) + len(b) {
+        out[i] = b[i - len(a)]
+        i = i + 1
+    }
+    return out
+}
+
+// A new prompt's states for every layer (zeros).
+fn delta_states() -> list {
+    let kh = M[0].ssm[0]
+    let vh = M[0].ssm[1]
+    let dk = M[0].ssm[2]
+    let dv = M[0].ssm[3]
+    var out = []
+    var l = 0
+    while l < M[0].layers {
+        if (l + 1) % M[0].full_every == 0 {
+            push(out, [])
+        } else {
+            var heads = []
+            var h = 0
+            while h < vh {
+                push(heads, zeros(dk, dv, "f32"))
+                h = h + 1
+            }
+            push(out, [zeros(M[0].ssm[4] - 1, 2 * kh * dk + vh * dv, "f32"), heads])
+        }
+        l = l + 1
+    }
+    return out
+}
+
+fn qwen_layer(rows: list, X: Tensor, l: int, ropes: list, prot: Tensor) -> Tensor {
+    let p = "model.layers." + text(l) + "."
+    let A = norm_rows(X, M[0].w[p + "input_layernorm.weight"], M[0].eps)
+    let Ah = had_rows(A)
+    var mix = A
+    if (l + 1) % M[0].full_every == 0 {
+        mix = gated_attention(rows, A, Ah, l, ropes, prot)
+    } else {
+        mix = delta_net(rows, A, Ah, l)
+    }
+    let Y = X + mix
+    let B = norm_rows(Y, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps)
+    let Bh = had_rows(B)
+    let H = silu(lin(p + "mlp.gate_proj.weight", B, Bh)) * lin(p + "mlp.up_proj.weight", B, Bh)
+    return Y + lin(p + "mlp.down_proj.weight", H, had_rows(H))
+}
+
+fn gated_attention(rows: list, A: Tensor, Ah: Tensor, l: int, ropes: list, prot: Tensor) -> Tensor {
+    let p = "model.layers." + text(l) + "."
+    let hd = M[0].head_dim
+    let heads = M[0].heads
+    let group = floor(heads / M[0].kv_heads)
+    let scale = 1 / sqrt(hd)
+    let QG = lin(p + "self_attn.q_proj.weight", A, Ah)
+    let K = lin(p + "self_attn.k_proj.weight", A, Ah)
+    let V = lin(p + "self_attn.v_proj.weight", A, Ah)
+    let n = len(rows)
+    var O = zeros(n, heads * hd, "f32")
+    for row in rows { HIDES[row[0]][row[1]] = -1000000000.0 }
+    var r = 0
+    while r < n {
+        let b = rows[r][0]
+        let t = rows[r][1]
+        HIDES[b][t] = 0
+        let cs = ropes[r]
+        // attn_q holds each head's query and then its gate
+        let qg = reshape(QG[r], [2 * heads, hd])
+        var q = zeros(heads, hd, "f32")
+        var gate = zeros(heads, hd, "f32")
+        var h = 0
+        while h < heads {
+            q[h] = qg[2 * h]
+            gate[h] = qg[2 * h + 1]
+            h = h + 1
+        }
+        q = norm_rows(q, M[0].w[p + "self_attn.q_norm.weight"], M[0].eps)
+        var k = norm_rows(reshape(K[r], [M[0].kv_heads, hd]), M[0].w[p + "self_attn.k_norm.weight"], M[0].eps)
+        let v = reshape(V[r], [M[0].kv_heads, hd])
+        q = q * cs[0] + (q · prot) * cs[1]
+        k = k * cs[0] + (k · prot) * cs[1]
+        h = 0
+        while h < M[0].kv_heads {
+            KEYS[b][l * M[0].kv_heads + h][t] = k[h]
+            VALS[b][l * M[0].kv_heads + h][t] = v[h]
+            h = h + 1
+        }
+        var o = zeros(heads, hd, "f32")
+        h = 0
+        while h < heads {
+            let kv = l * M[0].kv_heads + floor(h / group)
+            let att = softmax(KEYS[b][kv] · q[h] * scale + HIDES[b])
+            o[h] = (att · VALS[b][kv]) * sigmoid(gate[h])
+            h = h + 1
+        }
+        O[r] = reshape(o, [heads * hd])
+        r = r + 1
+    }
+    return lin(p + "self_attn.o_proj.weight", O, had_rows(O))
+}
+
+fn delta_net(rows: list, A: Tensor, Ah: Tensor, l: int) -> Tensor {
+    let p = "model.layers." + text(l) + ".linear_attn."
+    let kh = M[0].ssm[0]
+    let vh = M[0].ssm[1]
+    let dk = M[0].ssm[2]
+    let taps = M[0].ssm[4]
+    let QKV = lin(p + "in_proj_qkv.weight", A, Ah)
+    let Z = lin(p + "in_proj_z.weight", A, Ah)
+    let Bb = lin(p + "in_proj_b.weight", A, Ah)
+    let Al = lin(p + "in_proj_a.weight", A, Ah)
+    let conv = transpose(M[0].w[p + "conv1d.weight"])   // [taps, channels]
+    let qscale = 1 / sqrt(dk)
+    let n = len(rows)
+    var O = zeros(n, vh * dk, "f32")
+    var r = 0
+    while r < n {
+        let b = rows[r][0]
+        let x = QKV[r]
+        var y = x * conv[taps - 1]
+        var k = 0
+        while k < taps - 1 {
+            y = y + STATES[b][l][0][k] * conv[k]
+            k = k + 1
+        }
+        k = 0
+        while k < taps - 2 {
+            STATES[b][l][0][k] = STATES[b][l][0][k + 1]
+            k = k + 1
+        }
+        if taps > 1 { STATES[b][l][0][taps - 2] = x }
+        let parts = reshape(silu(y), [2 * kh + vh, dk])
+        let beta = sigmoid(Bb[r])
+        let decay = exp(M[0].w[p + "A"] * softplus(Al[r] + M[0].w[p + "dt_bias"]))
+        let z = reshape(Z[r], [vh, dk])
+        var o = zeros(vh, dk, "f32")
+        var h = 0
+        while h < vh {
+            let kq = h % kh
+            let qv = parts[kq]
+            let kv = parts[kh + kq]
+            let q = qv / sqrt(sum(qv * qv) + 0.000001) * qscale
+            let kk = kv / sqrt(sum(kv * kv) + 0.000001)
+            let S = STATES[b][l][1][h] * decay[h]
+            let delta = (parts[2 * kh + h] - kk · S) * beta[h]
+            let S2 = S + reshape(kk, [dk, 1]) · reshape(delta, [1, dk])
+            STATES[b][l][1][h] = S2
+            o[h] = rms_norm(q · S2, M[0].w[p + "norm.weight"], M[0].eps) * silu(z[h])
+            h = h + 1
+        }
+        O[r] = reshape(o, [vh * dk])
+        r = r + 1
+    }
+    return lin(p + "out_proj.weight", O, had_rows(O))
 }

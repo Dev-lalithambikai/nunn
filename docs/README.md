@@ -1160,6 +1160,62 @@ Key decisions so far:
     commands as code. The learned compression (LLMLingua) stays later and optional, as
     the spec says. aios/ai/savers_test.nn checks all three; interpreter and nunnc agree.
 
+87. Bonsai models, version 1 (4 Dec 2026; founder request of 3 Dec, tracker row 36):
+    PrismML's ternary Bonsai 2 (2B, 4B, 9B; Qwen3.5 base) and Bonsai 2.5 27B (Qwen3.8)
+    run from their GGUF files in aios/ai/llama.nn. What was learned and decided:
+    (a) Formats, read by read("x.gguf") (interpreter and runtime): Q2_0 (type 42, 64
+    values: f16 scale d, then 2-bit codes, value j in bits 2*(j%4) of byte j/4, code q
+    meaning (q-1)*d; from ggml-quants.c's dequantize_row_q2_0 as described in public
+    ports), PQ2_0 (type 142, the same with 128 values, 34 bytes) and PTQ1_0 (type 143,
+    128 values in 28 bytes: five trits a byte in base 3 scaled into 0..255, the way
+    ggml's TQ1_0 packs them, in the order of a public byte-level analysis of the 27B
+    file, github.com/ELRdn/bonsai-ternary-REA). PrismML's earliest files declare type 42
+    with the 128-value layout (their llama.cpp issue #167); the readers take that layout
+    when the 64-value one cannot fit in the room the tensor has in the file and the
+    128-value one can (real tensors are thousands of values, so the two never both fit).
+    Ternary weights are turned into f32 as they are read, or with read(..., quantize: 8)
+    into 8 bits per row; a ternary type in the runtime (1.6-2 bits in memory, the 27B in
+    under 6 GB) is the next step. (b) The rotation: the prism.hadamard.* metadata gives
+    the block size (512 for 2B/4B, 4096 for 9B, 1024 for 27B), the ±1 signs of each input
+    width (sign_widths, sign_values), the rotated weights (weight_names) and the token
+    embedding (inverse_weight_names). A rotated weight is stored as W (1/sqrt(n)) S H
+    block by block along its rows (signs first, then Sylvester's Hadamard matrix; the
+    analysis above found 87.6% agreement for this order against 33.3% for the other), so
+    each input row x goes in as (1/sqrt(n)) H S x; an embedding row is turned back with
+    S (1/sqrt(n)) H; a tied output matrix (the rotated embedding) takes the rotated
+    input. Version 1 multiplies by the dense n x n Hadamard matrix block by block (as
+    llama.cpp falls back to; a fast Walsh-Hadamard transform is later). (c) Qwen3.5
+    (general.architecture "qwen35", used by every Bonsai): every full_attention_interval-th
+    layer is gated attention (attn_q holds each head's query and then its output gate;
+    q and k RMS-normed per head; rotary positions on the first rope.dimension_count
+    values only; the output times sigmoid(gate)); the others are a gated delta net
+    (causal depthwise convolution and SiLU over q, k, v; L2-normed q and k; per value head
+    a key x value state that decays by exp(ssm_a * softplus(alpha + dt_bias)) and learns
+    k (beta (v - k S)); out q S, RMS-normed, times SiLU(z)). Assumptions, from llama.cpp's
+    converter as far as known: norm weights stored with Qwen's +1 already added (but not
+    ssm_norm), ssm_a stored as -exp(A_log), value heads ordered so that head h reads key
+    head h mod (key heads) (tiled), Qwen3.5's pre-tokenizer cut as Qwen2's (they differ
+    only for combining marks). The states and the caches belong to one request; prefix
+    reuse is off for these models (the linear layers keep a state, not rows); several
+    prompts at once each give what they give alone. Vision, MTP draft heads and
+    Qwen3.5's mixture-of-experts sizes are not run. (d) The planner catalogue (Python and
+    Nunn) has bonsai2-2b/4b/9b and bonsai2.5-27b with their own packings (Q2_0, PQ2_0,
+    PTQ1_0, no quality lost between them) and a KV width for one layer in four; on CPU
+    machines the planner now picks them (memory-bandwidth bound: an 8 GB machine in max
+    mode gets the 27B in PTQ1_0). The quality ranks (2B 4, 4B 6, 9B 7, 27B 9) are a
+    judgement until measured. (e) Tests: tests/compare_bonsai.py writes small Qwen3.5
+    files in each packing, rotated (signs as int8 or f32), tied and with a separate
+    output, one ternary weight left unrotated, and one plain F32 model; numpy turns every
+    matrix back to the plain basis once and runs the model without any rotation:
+    scores within 5e-6 (relative), the same greedy text, interpreter, nunnc and native;
+    breaking the sign step or the head order makes it fail. tests/check_real_bonsai.py
+    is the known-answer test on the real Ternary-Bonsai-2-2B (Q2_0 and PTQ1_0; "Paris",
+    "6", "100"); CI downloads the model (informative until its first green run, since
+    the layouts above come from descriptions, not from running PrismML's code). Nothing
+    from llama.cpp or PrismML is used or copied: the formats were written from their
+    descriptions. Models are signed like every model (decision 81) before the AI
+    service loads them.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

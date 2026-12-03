@@ -117,10 +117,42 @@ GGUF_BAD = ("this is not a GGUF file", "a .gguf file starts with GGUF, its versi
 GGML_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1",
               10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K", 16: "IQ2_XXS",
               17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS",
-              24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16"}
+              24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16",
+              42: "Q2_0", 142: "PQ2_0", 143: "PTQ1_0"}
 # type -> (bytes per block, values per block)
 GGML_SIZES = {0: (4, 1), 1: (2, 1), 30: (2, 1), 28: (8, 1), 24: (1, 1), 25: (2, 1), 26: (4, 1), 27: (8, 1),
-              8: (34, 32), 2: (18, 32), 12: (144, 256), 13: (176, 256), 14: (210, 256)}
+              8: (34, 32), 2: (18, 32), 12: (144, 256), 13: (176, 256), 14: (210, 256),
+              42: (18, 64), 142: (34, 128), 143: (28, 128)}
+
+
+def _q2_0_is_g128(ne, room):
+    """Q2_0 (type 42) is 64 values to an 18-byte block; PrismML's first Bonsai files used
+    the same type for 128 values in 34 bytes (their PQ2_0). The 128-value layout is
+    taken when the 64-value one does not fit in the room the tensor has and it does."""
+    count = 1
+    for d in ne:
+        count *= d
+    if not ne or ne[0] % 128 or count % 128:
+        return False
+    return count // 64 * 18 > room >= count // 128 * 34
+
+
+def _ternary(t, raw):
+    """Bonsai's ternary blocks (Q2_0, PQ2_0, PTQ1_0) as f32: see ternary_blocks in
+    compiler/src/weights.rs for the layouts."""
+    size, per = GGML_SIZES[t]
+    b = np.frombuffer(raw, dtype="u1").reshape(-1, size)
+    if t == 143:
+        d = b[:, 26:28].copy().view("<f2").astype("float32")
+        pow3 = np.array([1, 3, 9, 27, 81], dtype="u1")
+        def trits(x, n):   # (blocks, bytes) -> (blocks, n, bytes)
+            return (((x[:, None, :] * pow3[None, :n, None]).astype("u1").astype("u2") * 3) >> 8).astype("float32") - 1
+        q = np.concatenate([trits(b[:, :16], 5).reshape(-1, 80), trits(b[:, 16:24], 5).reshape(-1, 40),
+                            trits(b[:, 24:26], 4).reshape(-1, 8)], axis=1)
+    else:
+        d = b[:, 0:2].copy().view("<f2").astype("float32")
+        q = ((b[:, 2:, None] >> np.array([0, 2, 4, 6], dtype="u1")) & 3).reshape(-1, per).astype("float32") - 1
+    return (q * d).reshape(-1)
 
 def _scale_min_k4(j, q):
     """The 6-bit scale and min of sub-block j (0..7) from a K-quant block's 12 bytes."""
@@ -231,10 +263,15 @@ def read_gguf(path, name, quantize=None):
         align = 32
     start = r.i + (-r.i % align)
     tensors = {}
+    # where each tensor's bytes must end: the next tensor's start (or the file's end)
+    starts = sorted({off for _, _, _, off in infos})
+    room = {o: (starts[i + 1] if i + 1 < len(starts) else len(data) - start) - o for i, o in enumerate(starts)}
     for tname, ne, t, off in infos:
+        if t == 42 and _q2_0_is_g128(ne, room[off]):
+            t = 142   # an early Bonsai file: type 42 written in PrismML's 128-value layout
         if t not in GGML_SIZES:
             raise WeightsError(f"tensor '{tname}' in {name} has GGUF type {GGML_NAMES.get(t, str(t))}, which Nunn cannot load yet",
-                               "Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K tensors")
+                               "Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors")
         count = 1
         for d in ne:
             count *= d
@@ -257,6 +294,8 @@ def read_gguf(path, name, quantize=None):
             arr = (blocks["d"].astype("float32")[:, None] * q).reshape(-1)
         elif t in (12, 13, 14):
             arr = _k_quants(t, raw)
+        elif t in (42, 142, 143):
+            arr = _ternary(t, raw)
         elif t == 30:
             arr = (np.frombuffer(raw, dtype="<u2").astype("uint32") << 16).view("<f4").astype("float32")
         else:

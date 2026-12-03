@@ -4,7 +4,8 @@ independently, value by value in plain Python.
 
 Random GGUF files are made here (every metadata type, arrays of arrays, F32, F16, BF16,
 F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K tensors (the K-quants against
-a decoder written here the way ggml-quants.c walks a block), alignments of 32 and 64, versions 2 and
+a decoder written here the way ggml-quants.c walks a block), and Bonsai's ternary Q2_0,
+PQ2_0 and PTQ1_0 (packed here from chosen values, the way their quantizers pack), alignments of 32 and 64, versions 2 and
 3), plus broken ones. The interpreter's values must be the reference's bit for bit;
 the interpreter, `nunnc run` and (with --native) a native build must print the same.
 
@@ -20,7 +21,25 @@ sys.path.insert(0, str(ROOT / "interpreter"))
 import weights  # noqa: E402
 
 TYPES = {"F32": 0, "F16": 1, "Q4_0": 2, "Q8_0": 8, "I8": 24, "I16": 25, "I32": 26, "I64": 27, "F64": 28, "BF16": 30,
-         "Q4_K": 12, "Q5_K": 13, "Q6_K": 14}
+         "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "Q2_0": 42, "PQ2_0": 142, "PTQ1_0": 143,
+         "Q2_0_g128": 42}   # early Bonsai files: type 42 in PrismML's 128-value layout
+TERNARY = {"Q2_0": 64, "PQ2_0": 128, "PTQ1_0": 128, "Q2_0_g128": 128}
+
+
+def pack_ternary(kind, codes, d):
+    """One block from its codes (0..3 for the 2-bit kinds, trits 0..2 for PTQ1_0)."""
+    draw = struct.pack("<e", float(d))
+    if kind != "PTQ1_0":   # Q2_0, PQ2_0 and Q2_0_g128 differ only in values per block
+        return draw + bytes(sum(codes[4 * i + k] << (2 * k) for k in range(4)) for i in range(len(codes) // 4))
+    def byte(digits):   # most significant digit first, padded to five, scaled into 0..255
+        q = 0
+        for t in digits + [0] * (5 - len(digits)):
+            q = q * 3 + t
+        return (q * 256 + 242) // 243
+    qs = [byte([codes[16 * n + m] for n in range(5)]) for m in range(16)]
+    qs += [byte([codes[80 + 8 * n + m] for n in range(5)]) for m in range(8)]
+    qh = [byte([codes[120 + 2 * n + h] for n in range(4)]) for h in range(2)]
+    return bytes(qs + qh) + draw
 KSIZE = {"Q4_K": 144, "Q5_K": 176, "Q6_K": 210}
 
 
@@ -147,6 +166,15 @@ def tensor_bytes(rng, kind, ne):
             raw += blk
             vals += ref_k_quant(kind, blk)
         return raw, vals, "f32"
+    if kind in TERNARY:
+        raw, vals = b"", []
+        per = TERNARY[kind]
+        for _ in range(count // per):
+            d = np.float16(rng.uniform(-0.1, 0.1))
+            codes = [rng.randint(0, 3 if kind != "PTQ1_0" else 2) for _ in range(per)]
+            raw += pack_ternary(kind, codes, d)
+            vals += [float(np.float32(c - 1) * np.float32(d)) for c in codes]
+        return raw, vals, "f32"
     if kind in ("Q8_0", "Q4_0"):
         raw, vals = b"", []
         for _ in range(count // 32):
@@ -205,6 +233,10 @@ def make(rng, path):
         kind = rng.choice(list(TYPES))
         if kind in KSIZE:
             ne = [256] + ([rng.randint(1, 2)] if rng.random() < 0.5 else [])
+        elif kind == "Q2_0_g128":   # large enough that the 64-value layout cannot fit its room
+            ne = [128 * rng.randint(1, 2), 32]
+        elif kind in TERNARY:
+            ne = [TERNARY[kind] * rng.randint(1, 2)] + ([rng.randint(1, 3)] if rng.random() < 0.6 else [])
         elif kind in ("Q8_0", "Q4_0"):
             ne = [32 * rng.randint(1, 3)] + ([rng.randint(1, 3)] if rng.random() < 0.7 else [])
         else:
