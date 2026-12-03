@@ -183,6 +183,12 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     `read(path)` turns bytes that are not UTF-8 into "�"; `write(path, value)` writes a
     new file and renames it over the old one (never through a symbolic link at that
     name); `files(folder)` and `folders(folder)` leave symbolic links out.
+    `write(path, value, key: k)` seals the file (AES-256-GCM, or ChaCha20-Poly1305 on
+    chips without AES instructions) with a key of 32 bytes (`random_bytes(32)`), and
+    `read(path, key: k)` opens it: text, PNG, WAV and .safetensors files (with
+    `quantize:` too). A sealed file that was changed, renamed, or sealed with another key
+    is the mistake "this file cannot be opened with this key"; `read(path)` of a sealed
+    file is the mistake "this file is sealed". The plain bytes never reach the disk.
     Local (Unix) sockets let programs on one machine talk: `listen(path)` gives a
     server, `connect(path)` and `accept(server)` give a connection (each a whole
     number counting up from 1), `send(c, line)` writes one line (it may not hold a

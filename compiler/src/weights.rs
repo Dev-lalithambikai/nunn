@@ -223,10 +223,18 @@ fn load_type(dt: &str) -> Option<(usize, DType)> {
 /// model never needs its full-width weights in memory. Tensors are read from the file
 /// one at a time, not the whole file at once.
 pub fn read(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Result<Value, TErr> {
-    use std::io::{Read, Seek, SeekFrom};
     let ioerr = |e: std::io::Error| (format!("could not read {} ({})", name, e), None);
     let mut file = std::fs::File::open(path).map_err(ioerr)?;
     let size = file.metadata().map_err(ioerr)?.len();
+    read_from(&mut file, size, name, quantize)
+}
+
+/// A .safetensors file from anything that reads and seeks (a file, or the bytes of a
+/// sealed file in memory).
+pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &str, quantize: Option<u8>)
+                                                   -> Result<Value, TErr> {
+    use std::io::SeekFrom;
+    let ioerr = |e: std::io::Error| (format!("could not read {} ({})", name, e), None);
     if size < 8 {
         return bad();
     }
@@ -347,8 +355,9 @@ fn json_text(s: &str, out: &mut String) {
     out.push('"');
 }
 
-pub fn write(path: &std::path::Path, v: &Value) -> Result<(), TErr> {
-    let not_map = || -> Result<(), TErr> {
+/// The bytes of a .safetensors file holding a map of tensors.
+pub fn to_bytes(v: &Value) -> Result<Vec<u8>, TErr> {
+    let not_map = || -> Result<Vec<u8>, TErr> {
         Err(("a .safetensors file holds a map of tensors".into(),
              Some("e.g. write(\"model.safetensors\", {\"w\": w, \"b\": b})".into())))
     };
@@ -392,7 +401,7 @@ pub fn write(path: &std::path::Path, v: &Value) -> Result<(), TErr> {
     let mut file = (header.len() as u64).to_le_bytes().to_vec();
     file.extend_from_slice(header.as_bytes());
     file.extend_from_slice(&body);
-    std::fs::write(path, file).map_err(|e| (format!("could not write the file ({})", e), None))
+    Ok(file)
 }
 
 // ------------------------------------------------------------------ GGUF (llama.cpp's format)

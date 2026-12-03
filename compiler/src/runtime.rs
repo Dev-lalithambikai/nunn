@@ -1287,6 +1287,72 @@ fn fresh_temp(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     }
 }
 
+/// The 32 bytes of a key for sealed files (a list of whole numbers 0 to 255).
+fn seal_key(name: &str, ext: &str, k: &Value, line: usize) -> RtResult<[u8; 32]> {
+    if ["gguf", "ppm", "pgm", "jpg", "jpeg", "gif", "bmp", "webp"].contains(&ext) {
+        return Err(err(format!("{}(): a key seals text, PNG images, WAV audio and .safetensors files", name), line)
+            .hint("models are signed, not sealed"));
+    }
+    let bad = || err(format!("{}(): a key is a list of 32 bytes (whole numbers 0 to 255)", name), line)
+        .hint("make one with random_bytes(32) and keep it secret");
+    let Value::List(l) = k else { return Err(bad()) };
+    let items = l.borrow();
+    if items.len() != 32 {
+        return Err(bad());
+    }
+    let mut key = [0u8; 32];
+    for (i, v) in items.iter().enumerate() {
+        match v {
+            Value::Int(b) if (0..=255).contains(b) => key[i] = *b as u8,
+            _ => return Err(bad()),
+        }
+    }
+    Ok(key)
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+fn urandom(b: &mut [u8]) -> std::io::Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(b))
+}
+
+fn is_sealed_file(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && crate::aead::is_sealed(&head)
+}
+
+/// read(path, key: k): the whole file is checked before anything of it is used, so a
+/// program never sees part of a file, or a file that was changed, renamed or sealed with
+/// another key.
+fn read_sealed(p: &Value, path: &std::path::Path, ext: &str, key: &[u8; 32], quantize: Option<u8>, line: usize)
+               -> RtResult<Value> {
+    if path.is_dir() {
+        return Err(err(format!("read(): {} is a folder", show(p)), line));
+    }
+    let data = std::fs::read(path).map_err(|e| err(format!("read() could not use those values ({})", e), line))?;
+    let plain = match crate::aead::open(&file_name(path), key, &data) {
+        Ok(b) => b,
+        Err(crate::aead::OpenError::NotSealed) => return Err(err("read(): this file is not sealed", line)
+            .hint("it was written without a key; read it without one")),
+        Err(crate::aead::OpenError::UnknownCipher) => return Err(err("read(): this file is sealed with a cipher this version does not know", line)),
+        Err(crate::aead::OpenError::Refused) => return Err(err("read(): this file cannot be opened with this key", line)
+            .hint("the key is wrong, or the file was changed or renamed since it was sealed")),
+    };
+    let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
+    let fail = |e: crate::media::MErr| terr((format!("read(): {}", e.0), e.1), line);
+    Ok(match ext {
+        "safetensors" => crate::weights::read_from(&mut std::io::Cursor::new(&plain), plain.len() as u64, &shown, quantize)
+            .map_err(fail)?,
+        "wav" => Value::Audio(Rc::new(crate::media::read_wav(&plain).map_err(fail)?)),
+        "png" => Value::Image(Rc::new(crate::media::read_png(&plain).map_err(fail)?)),
+        _ => Value::text(&String::from_utf8_lossy(&plain)),
+    })
+}
+
 /// The longest line receive() gives at once (1 MiB); a longer one comes in pieces, so one
 /// connection cannot make a program hold an endless line in memory.
 const MAX_LINE: usize = 1 << 20;
@@ -1695,32 +1761,47 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             _ => return Err(err("sleep(): this needs a time, e.g. sleep(200 ms)", line)),
         },
         "write" => {
-            let [p, v] = args else { return Err(bad()) };
+            // write(path, value) or write(path, value, key: k), which seals the file
+            let (p, v, key) = match args {
+                [p, v] | [p, v, Value::None] => (p, v, None),
+                [p, v, k] => (p, v, Some(k)),
+                _ => return Err(bad()),
+            };
             let path = file_path(name, p, line)?;
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let key = match key {
+                Some(k) => Some(seal_key(name, &ext, k, line)?),
+                None => None,
+            };
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             let fail = |e: crate::media::MErr| terr((format!("write(): {}", e.0), e.1), line);
-            // written whole to a new file next to it, then renamed over the old one: never
-            // through a symbolic link planted at the name, and readers never see half a file
-            let tmp = fresh_temp(&path).map_err(|e| err(format!("write() could not use those values ({})", e), line))?;
-            let done = if ext == "safetensors" {
-                crate::weights::write(&tmp, v).map_err(fail)
+            // the file's bytes are made in memory, so a sealed file's plain bytes never
+            // reach the disk
+            let mut data = if ext == "safetensors" {
+                crate::weights::to_bytes(v).map_err(fail)?
             } else {
-                match crate::media::write_media(&tmp, &ext, v) {
-                    Some(r) => r.map_err(fail),
+                match crate::media::media_bytes(&ext, v) {
+                    Some(r) => r.map_err(fail)?,
                     None => match v {
-                        Value::Text(t) => std::fs::write(&tmp, t.as_bytes())
-                            .map_err(|e| err(format!("write() could not use those values ({})", e), line)),
-                        _ => Err(fail(("write() saves text, images or audio".into(),
-                                       Some("turn other values into text first with text(value)".into())))),
+                        Value::Text(t) => t.as_bytes().to_vec(),
+                        _ => return Err(fail(("write() saves text, images or audio".into(),
+                                              Some("turn other values into text first with text(value)".into())))),
                     },
                 }
             };
-            if let Err(e) = done {
+            if let Some(key) = key {
+                let mut nonce = [0u8; 12];
+                urandom(&mut nonce).map_err(|e| err(format!("write() could not use those values ({})", e), line))?;
+                data = crate::aead::seal(&file_name(&path), &key, &nonce, &data);
+            }
+            // written whole to a new file next to it, then renamed over the old one: never
+            // through a symbolic link planted at the name, and readers never see half a file
+            let tmp = fresh_temp(&path).map_err(|e| err(format!("write() could not use those values ({})", e), line))?;
+            if let Err(e) = std::fs::write(&tmp, &data) {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(e);
+                return Err(err(format!("write(): cannot write this file ({})", e), line));
             }
             std::fs::rename(&tmp, &path).map_err(|e| {
                 let _ = std::fs::remove_file(&tmp);
@@ -1729,7 +1810,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::None
         }
         "read" => {
-            // read(path) or read(path, quantize: 8)
+            // read(path), read(path, quantize: 8), read(path, key: k)
+            let (args, key) = match args {
+                [p, q, Value::None] => (&[p.clone(), q.clone()][..], None),
+                [p, q, k] => (&[p.clone(), q.clone()][..], Some(k)),
+                _ => (args, None),
+            };
             let (p, quantize) = match args {
                 [p] => (p, None),
                 [p, Value::None] => (p, None),
@@ -1737,14 +1823,29 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 [p, Value::Float(b)] if *b == 8.0 || *b == 4.0 => (p, Some(*b as u8)),
                 [_, _] => return Err(err("read(): quantize must be 8 or 4 bits", line)
                     .hint("read(\"model.safetensors\", quantize: 8) keeps each weight in 1 byte")),
-                _ => (one()?, None),
+                _ => return Err(bad()),
             };
             let path = file_path(name, p, line)?;
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let key = match key {
+                Some(k) => Some(seal_key(name, &ext, k, line)?),
+                None => None,
+            };
             if !path.exists() {
                 return Err(err(format!("read(): file not found: {}", show(p)), line)
                     .hint("paths start from the program's folder"));
             }
-            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if quantize.is_some() && ext != "safetensors" && ext != "gguf" {
+                return Err(err("read(): quantize works only on .safetensors and .gguf files", line)
+                    .hint("other files are read as they are"));
+            }
+            if let Some(key) = key {
+                return read_sealed(p, &path, &ext, &key, quantize, line);
+            }
+            if path.is_file() && is_sealed_file(&path) {
+                return Err(err("read(): this file is sealed", line)
+                    .hint(format!("read it with its key: read(\"{}\", key: k)", match p { Value::Text(t) => t.to_string(), _ => show(p) })));
+            }
             if ext == "safetensors" {
                 let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
                 return crate::weights::read(&path, &shown, quantize).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));

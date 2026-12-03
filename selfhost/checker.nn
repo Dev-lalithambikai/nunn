@@ -2182,7 +2182,9 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
     } else if name == "quantize" {
         options = ["t", "bits", "per_row"]
     } else if name == "read" {
-        options = ["p", "quantize"]
+        options = ["p", "quantize", "key"]
+    } else if name == "write" {
+        options = ["p", "value", "key"]
     } else {
         takes_options = false
     }

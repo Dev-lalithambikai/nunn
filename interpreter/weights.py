@@ -37,6 +37,9 @@ def read(path, name, quantize=None):
     quantized per row as it is read: quantize(t, bits, per_row: true)."""
     with open(path, "rb") as f:
         data = f.read()
+    return read_bytes(data, name, quantize)
+
+def read_bytes(data, name, quantize=None):
     if len(data) < 8:
         raise WeightsError(*BAD)
     n = struct.unpack("<Q", data[:8])[0]
@@ -79,7 +82,7 @@ def read(path, name, quantize=None):
             out[key] = Tensor(arr) if arr.ndim else arr.item()
     return out
 
-def write(path, value):
+def to_bytes(value):
     if not isinstance(value, dict) or not all(isinstance(v, Tensor) for v in value.values()):
         raise WeightsError("a .safetensors file holds a map of tensors",
                            'e.g. write("model.safetensors", {"w": w, "b": b})')
@@ -96,8 +99,7 @@ def write(path, value):
         at += len(raw)
     h = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     h += b" " * (-len(h) % 8)
-    with open(path, "wb") as f:
-        f.write(struct.pack("<Q", len(h)) + h + b"".join(chunks))
+    return struct.pack("<Q", len(h)) + h + b"".join(chunks)
 
 # ================================================================ GGUF (llama.cpp's format)
 # read("model.gguf") gives {"metadata": {...}, "tensors": {...}}: the file's metadata (the

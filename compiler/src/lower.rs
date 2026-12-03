@@ -301,7 +301,8 @@ const OPTIONS: &[(&str, &[(&str, Opt)])] = &[
     ("tensor", &[("v", Opt::Required), ("dtype", Opt::None)]),
     ("round", &[("x", Opt::Required), ("n", Opt::Int(0))]),
     ("quantize", &[("t", Opt::Required), ("bits", Opt::Required), ("per_row", Opt::None)]),
-    ("read", &[("p", Opt::Required), ("quantize", Opt::None)]),
+    ("read", &[("p", Opt::Required), ("quantize", Opt::None), ("key", Opt::None)]),
+    ("write", &[("p", Opt::Required), ("value", Opt::Required), ("key", Opt::None)]),
 ];
 
 /// Built-ins that make a new tensor, image or audio, which a running task's budget pays for.

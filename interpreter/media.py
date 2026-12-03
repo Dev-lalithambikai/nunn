@@ -6,12 +6,13 @@ standard library), so these formats need no outside package. Other image
 formats (JPEG, GIF, WebP, BMP) use Pillow when it is installed.
 Images and audio are immutable values: every operation returns a new one.
 """
-import os, re, struct, time, unicodedata, wave, zlib
+import io, os, re, struct, time, unicodedata, wave, zlib
 
 import numpy as np
 
 from tensors import Tensor
 import weights as W
+import seal as SEAL
 from units import Quantity, UNITS
 
 ROOT = "."          # the program's folder: relative paths start here
@@ -47,7 +48,7 @@ class Image:
 def _png_chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
-def write_png(img, path):
+def png_bytes(img):
     h, w, c = img.px.shape
     colour = {1: 0, 2: 4, 3: 2, 4: 6}[c]
     rows = img.px.reshape(h, w * c).astype(np.int16)
@@ -59,8 +60,7 @@ def write_png(img, path):
            + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, colour, 0, 0, 0))
            + _png_chunk(b"IDAT", zlib.compress(raw, 6))
            + _png_chunk(b"IEND", b""))
-    with open(path, "wb") as f:
-        f.write(png)
+    return png
 
 def read_png(data):
     if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -103,9 +103,10 @@ def read_png(data):
         out[y] = cur
     return Image(out.reshape(h, w, channels).astype(np.uint8))
 
-def read_image(path, ext):
-    with open(path, "rb") as f:
-        data = f.read()
+def read_image(path, ext, data=None):
+    if data is None:
+        with open(path, "rb") as f:
+            data = f.read()
     if ext == ".png":
         return read_png(data)
     if ext in (".ppm", ".pgm"):
@@ -119,7 +120,7 @@ def read_image(path, ext):
     except ImportError:
         raise MediaError(f"reading {ext} images needs the Pillow package",
                          "PNG works without it; or install Pillow: pip install pillow")
-    with PILImage.open(path) as im:
+    with PILImage.open(io.BytesIO(data)) as im:
         return Image(np.array(im.convert("RGBA" if "A" in im.mode else "RGB")))
 
 def image_from(t):
@@ -214,10 +215,12 @@ def read_wav(path):
         raise MediaError(f"{width * 8}-bit WAV files are not supported yet", "use 16-bit PCM")
     return Audio(s.reshape(-1, ch), rate)
 
-def write_wav(a, path):
+def wav_bytes(a):
     data = (np.clip(a.s, -1, 1) * 32767).round().astype("<i2").tobytes()
-    with wave.open(path, "wb") as w:
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
         w.setnchannels(a.channels); w.setsampwidth(2); w.setframerate(a.rate); w.writeframes(data)
+    return out.getvalue()
 
 def tone(freq, duration, rate=16000):
     f, d = _hz(freq, "the pitch"), _seconds(duration, "the duration")
@@ -298,18 +301,70 @@ def _path(p):
 
 TEXT_EXT = {".txt", ".md", ".csv", ".json", ".nn", ".html", ".xml", ".log", ""}
 
-def read(p, quantize=None):
+KEY_BAD = ("a key is a list of 32 bytes (whole numbers 0 to 255)",
+           "make one with random_bytes(32) and keep it secret")
+
+def _key(k):
+    if (not isinstance(k, list) or len(k) != 32
+            or not all(isinstance(b, int) and not isinstance(b, bool) and 0 <= b <= 255 for b in k)):
+        raise MediaError(*KEY_BAD)
+    return bytes(k)
+
+NOT_SEALABLE = {".gguf", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
+SEALABLE = ("a key seals text, PNG images, WAV audio and .safetensors files",
+            "models are signed, not sealed")
+
+def _sealed_bytes(p, path, key):
+    """The plain bytes of a sealed file, or a mistake: never part of a file, and never a
+    file that was changed, renamed or sealed with another key."""
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        return SEAL.open_sealed(os.path.basename(p), key, data)
+    except SEAL.NotSealed:
+        raise MediaError("this file is not sealed", "it was written without a key; read it without one")
+    except SEAL.UnknownCipher:
+        raise MediaError("this file is sealed with a cipher this version does not know")
+    except SEAL.Refused:
+        raise MediaError("this file cannot be opened with this key",
+                         "the key is wrong, or the file was changed or renamed since it was sealed")
+
+def _is_sealed_file(path):
+    with open(path, "rb") as f:
+        return SEAL.is_sealed(f.read(8))
+
+def read(p, quantize=None, key=None):
     """read(path); read("model.safetensors", quantize: 8) quantizes every decimal matrix
-    per row as it is read (weights.py)."""
+    per row as it is read (weights.py); read(path, key: k) opens a sealed file (seal.py)."""
     if quantize is not None and (isinstance(quantize, bool) or quantize not in (8, 4)):
         raise MediaError("quantize must be 8 or 4 bits",
                          'read("model.safetensors", quantize: 8) keeps each weight in 1 byte')
     path = _path(p)
+    ext = os.path.splitext(p)[1].lower()
+    if key is not None:
+        if ext in NOT_SEALABLE:
+            raise MediaError(*SEALABLE)
+        key = _key(key)
     if not os.path.exists(path):
         raise MediaError(f"file not found: {p}", "paths start from the program's folder")
-    ext = os.path.splitext(p)[1].lower()
     if quantize is not None and ext not in (".safetensors", ".gguf"):
         raise MediaError("quantize works only on .safetensors and .gguf files", "other files are read as they are")
+    if key is not None:
+        if os.path.isdir(path):
+            raise MediaError(f"{p} is a folder")
+        data = _sealed_bytes(p, path, key)
+        if ext == ".wav":
+            return read_wav(io.BytesIO(data))
+        if ext == ".png":
+            return read_png(data)
+        if ext == ".safetensors":
+            try:
+                return W.read_bytes(data, p, int(quantize) if quantize is not None else None)
+            except W.WeightsError as e:
+                raise MediaError(e.msg, e.hint)
+        return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
+    if os.path.isfile(path) and _is_sealed_file(path):
+        raise MediaError("this file is sealed", f'read it with its key: read("{p}", key: k)')
     if ext == ".wav":
         return read_wav(path)
     if ext in (".png", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
@@ -371,38 +426,48 @@ def _fresh_temp(path):
         except FileExistsError:
             k += 1
 
-def write(p, value):
+def write(p, value, key=None):
     """Written whole to a new file next to it, then renamed over the old one: never through
-    a symbolic link planted at the name, and readers never see half a file."""
+    a symbolic link planted at the name, and readers never see half a file. With a key the
+    file is sealed (seal.py): its plain bytes never reach the disk."""
     path = _path(p)
+    if key is not None:
+        ext = os.path.splitext(p)[1].lower()
+        if ext in NOT_SEALABLE:
+            raise MediaError(*SEALABLE)
+        key = _key(key)
     folder = os.path.dirname(path)
     if folder: os.makedirs(folder, exist_ok=True)
+    data = _encode(p, value)
+    if key is not None:
+        data = SEAL.seal(os.path.basename(p), key, data)
     tmp = _fresh_temp(path)
     try:
-        _write(p, tmp, value)
+        with open(tmp, "wb") as f:
+            f.write(data)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp): os.remove(tmp)
         raise
 
-def _write(p, path, value):
+def _encode(p, value):
+    """The bytes write() puts in the file."""
     ext = os.path.splitext(p)[1].lower()
     if isinstance(value, Image):
         if ext != ".png":
             raise MediaError("images are written as PNG", 'use a name ending in .png')
-        write_png(value, path)
+        return png_bytes(value)
     elif isinstance(value, Audio):
         if ext != ".wav":
             raise MediaError("audio is written as WAV", 'use a name ending in .wav')
-        write_wav(value, path)
+        return wav_bytes(value)
     elif ext == ".safetensors":
         try:
-            W.write(path, value)
+            return W.to_bytes(value)
         except W.WeightsError as e:
             raise MediaError(e.msg, e.hint)
     elif isinstance(value, str):
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(value)
+        return value.encode("utf-8", errors="surrogatepass")
     else:
         raise MediaError("write() saves text, images or audio",
                          "turn other values into text first with text(value)")

@@ -1707,7 +1707,8 @@ impl Checker {
             "embed" => Some(&["v", "dim"]),
             "round" => Some(&["x", "n"]),
             "quantize" => Some(&["t", "bits", "per_row"]),
-            "read" => Some(&["p", "quantize"]),
+            "read" => Some(&["p", "quantize", "key"]),
+            "write" => Some(&["p", "value", "key"]),
             _ => None,
         };
         if !named.is_empty() {

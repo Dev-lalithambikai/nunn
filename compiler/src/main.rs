@@ -39,6 +39,7 @@ mod ziggurat;
 mod types;
 mod units;
 mod sha512;
+mod aead;
 
 use std::process::ExitCode;
 

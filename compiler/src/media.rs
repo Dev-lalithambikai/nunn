@@ -359,7 +359,7 @@ fn write_png(img: &Image) -> Vec<u8> {
     png
 }
 
-fn read_png(data: &[u8]) -> MRes<Image> {
+pub fn read_png(data: &[u8]) -> MRes<Image> {
     if data.len() < 8 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
         return merr("this is not a PNG file");
     }
@@ -458,7 +458,7 @@ fn read_ppm(data: &[u8], ext: &str) -> MRes<Image> {
     Ok(Image { w, h, c, px })
 }
 
-fn read_wav(data: &[u8]) -> MRes<Audio> {
+pub fn read_wav(data: &[u8]) -> MRes<Audio> {
     let fail = |why: &str| -> MErr {
         (format!("cannot read this WAV file ({})", why), Some("16-bit or 8-bit PCM WAV is supported".into()))
     };
@@ -543,8 +543,8 @@ pub fn read_media(path: &std::path::Path, ext: &str) -> Option<MRes<Value>> {
     })
 }
 
-/// write(path, value) for images and audio; None for other values.
-pub fn write_media(path: &std::path::Path, ext: &str, v: &Value) -> Option<MRes<()>> {
+/// The bytes write(path, value) puts in the file for images and audio; None for other values.
+pub fn media_bytes(ext: &str, v: &Value) -> Option<MRes<Vec<u8>>> {
     let bytes = match v {
         Value::Image(i) => {
             if ext != "png" {
@@ -560,7 +560,7 @@ pub fn write_media(path: &std::path::Path, ext: &str, v: &Value) -> Option<MRes<
         }
         _ => return None,
     };
-    Some(std::fs::write(path, bytes).map_err(|e| (format!("cannot write this file ({})", e), None)))
+    Some(Ok(bytes))
 }
 
 // ================================================================= built-ins

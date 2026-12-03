@@ -1016,6 +1016,48 @@ Key decisions so far:
     left in memory for the next request. Not yet: an f32 window for the newest tokens,
     and KIVI's per-channel key grouping.
 
+83. Sealed files, AI engine step 3 begins (3 Dec 2026). `write(path, value, key: k)` and
+    `read(path, key: k)`, in the interpreter (interpreter/seal.py), the runtime
+    (compiler/src/aead.rs) and both checkers and lowerings. A sealed file is "NNSEAL",
+    version 1, the cipher (1 = AES-256-GCM, 2 = ChaCha20-Poly1305), a 12-byte random
+    nonce, the ciphertext and the 16-byte tag; the associated data is the 20-byte header
+    and the file's own name, so a sealed file renamed or swapped for another sealed with
+    the same key is refused. Keys are 32 bytes (lists of 0-255, random_bytes(32)).
+    Decisions: (a) the spec's rule picks the cipher: AES-256-GCM on chips with AES
+    instructions, ChaCha20-Poly1305 on the others (NUNN_SEAL=aes or chacha chooses; the
+    tests run both), and every build opens both. (b) The bulk ciphers live in the
+    runtime, as file_sha512 does (decision 81): KV cache pages are megabytes and the
+    Nunn library (aios/lotus/aes.nn) does AES-GCM at about 10 KB/s natively. They are
+    written from the standards, no crate: on x86-64 with AES-NI and PCLMULQDQ the
+    instructions do the rounds (eight blocks in flight) and GHASH (the carry-less
+    product and reduction of Intel's GCM white paper); elsewhere the table-free S-box of
+    aes.nn (x^254 on bit planes) and a masked bit-by-bit GHASH, so nothing anywhere reads
+    a table at a secret position. ChaCha20-Poly1305 uses 26-bit limbs and a masked final
+    reduction. Tags are compared by looking at every byte. The interpreter's versions
+    (numpy over all blocks at once, GHASH by tables of H's multiples) are correct, not
+    constant time, as the interpreter never is. (c) The whole file is checked before any
+    of it is used: read() never gives part of a sealed file. (d) write() makes the
+    file's bytes in memory, seals them, and writes them through the fresh-file-and-rename
+    path, so plain bytes never touch the disk. (e) GGUF and other model files cannot be
+    sealed: models are signed (decision 81), keys are for an app's own data. (f) No key
+    is ever stored by the runtime; where keys live and how they rotate is the AI
+    service's and the Owner Gates' business (rows 36, 43).
+    Checked: FIPS 197 C.3, the GCM specification's AES-256 test cases 14-16, RFC 8439
+    2.8.2 and the Poly1305 edge cases of A.3 (cargo test aead), hardware and software AES
+    agree on random inputs; the interpreter's ciphers equal OpenSSL's on random inputs;
+    tests/cases/sealed_files.nn and six error cases. Attack lab:
+    tests/attack/fuzz_sealed.py (314 checks): OpenSSL opens our files and we open
+    OpenSSL's, interpreter and native code open each other's, with both ciphers; every
+    flipped bit of a small file and of a large file's header, nonce, tag and a sample
+    of its body, cut files, added bytes, renamed and swapped files, a key one bit away
+    and an unknown cipher number are all refused; 500 seals never repeat a nonce; no
+    temporary file is left. All pass.
+    Speed (x86-64, this machine, 64 MiB KV page as .safetensors): AES-256-GCM with the
+    instructions 0.7 GB/s (counter mode 47 ms, GHASH 42 ms), ChaCha20-Poly1305 0.2 GB/s,
+    software AES-GCM 5.5 MB/s (only for opening AES files on chips without AES
+    instructions). write() of the page 0.44 s plain, 0.61 s sealed; read() 0.10 s plain,
+    0.23 s sealed.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

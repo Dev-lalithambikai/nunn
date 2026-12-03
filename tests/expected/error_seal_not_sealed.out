@@ -1,0 +1,3 @@
+Error on line 2: read(): this file is not sealed
+    2 | print(read("out/sealed/plain.txt", key: random_bytes(32)))
+  Hint: it was written without a key; read it without one

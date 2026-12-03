@@ -36,7 +36,8 @@ let TENSOR_MAKERS = ["tensor", "zeros", "ones", "eye", "rand", "reshape", "quant
 
 // The built-ins that take named options: their parameters in order, with defaults
 // (["req"] required, ["none"], ["int", n], ["text", t]).
-let OPTION_NAMES = ["store", "vectors", "search", "embed", "tone", "silence", "tensor", "round", "quantize", "read"]
+let OPTION_NAMES = ["store", "vectors", "search", "embed", "tone", "silence", "tensor", "round", "quantize", "read",
+    "write"]
 let OPTION_PARAMS = [
     [["dim", ["int", 256]]],
     [["folder", ["req"]], ["words", ["int", 64]], ["piece", ["none"]], ["dim", ["int", 256]]],
@@ -48,7 +49,8 @@ let OPTION_PARAMS = [
     [["v", ["req"]], ["dtype", ["none"]]],
     [["x", ["req"]], ["n", ["int", 0]]],
     [["t", ["req"]], ["bits", ["req"]], ["per_row", ["none"]]],
-    [["p", ["req"]], ["quantize", ["none"]]]]
+    [["p", ["req"]], ["quantize", ["none"]], ["key", ["none"]]],
+    [["p", ["req"]], ["value", ["req"]], ["key", ["none"]]]]
 
 let TASKS_KEY = "@tasks"
 

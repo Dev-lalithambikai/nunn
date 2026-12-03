@@ -77,6 +77,7 @@ python3 tests/compare_crypto.py                  # the Lotus cryptography = Pyth
 python3 tests/attack/fuzz_lang.py --run          # attack lab: mutated programs must never crash the interpreter or nunnc
 python3 tests/attack/nesting.py                  # attack lab: code nested at and past the 256-level limit
 python3 tests/attack/timing.py                   # attack lab: the compiled cryptography is constant time (dudect-style t-test)
+python3 tests/attack/fuzz_sealed.py              # attack lab: sealed files: OpenSSL agrees, every flipped bit, swap and wrong key refused
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024
 ```
 

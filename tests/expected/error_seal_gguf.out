@@ -1,0 +1,3 @@
+Error on line 1: read(): a key seals text, PNG images, WAV audio and .safetensors files
+    1 | print(read("model.gguf", key: random_bytes(32)))
+  Hint: models are signed, not sealed

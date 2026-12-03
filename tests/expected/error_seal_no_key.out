@@ -1,0 +1,3 @@
+Error on line 2: read(): this file is sealed
+    2 | print(read("out/sealed/n.txt"))
+  Hint: read it with its key: read("out/sealed/n.txt", key: k)

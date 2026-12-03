@@ -1,0 +1,1 @@
+write("out/sealed/s.txt", "x", key: random_bytes(31))
