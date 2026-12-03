@@ -3,6 +3,7 @@
 // app's prefix caches and keys apart by it). clock(): seconds since the program
 // started, from a clock that never goes back (key rotation every 15 min).
 write("out/peer/keep.txt", "")
+write("out/peer/old.txt", "")
 for f in files("out/peer") {
     if f != "keep.txt" { delete("out/peer/" + f) }
 }
