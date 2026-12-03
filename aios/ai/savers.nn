@@ -1,0 +1,292 @@
+// aios/ai/savers.nn - token savers for the compression petal (spec, "Tokens: the
+// compression petal"; docs/README.md, decision 86). Fewer tokens for the model to read,
+// with the spec's bindings:
+//   - table(): a compact table format (column names once, values below; idea: TOON). It
+//     is lossless: untable() gives back exactly the rows, so nothing is hidden from the
+//     owner's audit log;
+//   - filter_output(): deterministic filters for noisy command and build output (idea:
+//     rtk). They never drop a line about an error, a warning, a refusal or security;
+//   - less_filler(): lexical filler removal for prose (idea: less-tokens). Never applied
+//     to code (fenced blocks and `inline code`), commands, identifiers or numbers: only
+//     whole filler words and phrases between them are removed.
+
+// ------------------------------------------------------------------ compact tables
+
+// Rows (maps with the same keys, in the same order) as text: the keys once, then one
+// line per row, values separated by "|". A value is written plain when that reads back
+// as the same value; otherwise quoted, with \ " | and new lines escaped.
+fn table(rows: list) -> text {
+    if len(rows) == 0 { return "" }
+    let names = keys(rows[0])
+    var out = [join_cells(names)]
+    for r in rows {
+        var cells = []
+        for k in names { push(cells, cell(r[k])) }
+        push(out, join(cells, "|"))
+    }
+    return join(out, "\n")
+}
+
+fn join_cells(names: list) -> text {
+    var cells = []
+    for n in names { push(cells, cell(n)) }
+    return join(cells, "|")
+}
+
+fn cell(v) -> text {
+    let t = type(v)
+    if t == "int" or t == "bool" { return text(v) }
+    if t == "f64" {
+        let s = text(v)
+        // a decimal that prints like a whole number is quoted with its kind
+        if find(s, ".") < 0 and find(s, "e") < 0 and find(s, "inf") < 0 and find(s, "nan") < 0 { return "~f" + s }
+        return s
+    }
+    if t == "none" { return "none" }
+    if t != "text" { return quote(text(v)) }
+    if v == "" or v == "none" or v == "true" or v == "false" or looks_number(v) or needs_quotes(v) { return quote(v) }
+    return v
+}
+
+fn needs_quotes(s: text) -> bool {
+    if s[0] == "\"" or s[0] == "~" or s[0] == " " or s[len(s) - 1] == " " { return true }
+    return find(s, "|") >= 0 or find(s, "\n") >= 0 or find(s, "\r") >= 0 or find(s, "\\") >= 0
+}
+
+fn quote(s: text) -> text {
+    return "\"" + replace(replace(replace(replace(replace(s, "\\", "\\\\"), "\"", "\\\""), "|", "\\p"), "\n", "\\n"), "\r", "\\r") + "\""
+}
+
+fn looks_number(s: text) -> bool {
+    var i = 0
+    if s[0] == "-" or s[0] == "+" { i = 1 }
+    if i >= len(s) { return false }
+    var digits = 0
+    while i < len(s) {
+        let c = s[i]
+        let k = code(c)
+        if k >= 48 and k <= 57 {
+            digits = digits + 1
+        } else if c != "." and c != "e" and c != "E" and c != "-" and c != "+" and c != "_" {
+            return false
+        }
+        i = i + 1
+    }
+    return digits > 0
+}
+
+// The rows a table() text holds.
+fn untable(t: text) -> list {
+    if t == "" { return [] }
+    let ls = split(t, "\n")
+    let names = split_cells(ls[0])
+    var rows = []
+    var i = 1
+    while i < len(ls) {
+        let cells = split_cells(ls[i])
+        var r = {}
+        var j = 0
+        while j < len(names) {
+            r[value_of(names[j])] = value_of(cells[j])
+            j = j + 1
+        }
+        push(rows, r)
+        i = i + 1
+    }
+    return rows
+}
+
+// Cells of a line, split at "|" (a "|" inside a quoted cell is written \p).
+fn split_cells(line: text) -> list {
+    return split(line, "|")
+}
+
+fn value_of(c: text) {
+    if len(c) >= 2 and c[0] == "\"" { return unquote(c) }
+    if len(c) > 2 and c[0] == "~" and c[1] == "f" { return float(sub(c, 2, len(c))) }
+    if c == "none" { return none }
+    if c == "true" { return true }
+    if c == "false" { return false }
+    if looks_number(c) {
+        if find(c, ".") >= 0 or find(c, "e") >= 0 or find(c, "E") >= 0 { return float(c) }
+        return int(c)
+    }
+    return c
+}
+
+fn unquote(c: text) -> text {
+    var out = ""
+    var i = 1
+    while i < len(c) - 1 {
+        let ch = c[i]
+        if ch == "\\" and i + 1 < len(c) - 1 {
+            let d = c[i + 1]
+            if d == "n" {
+                out = out + "\n"
+            } else if d == "r" {
+                out = out + "\r"
+            } else if d == "p" {
+                out = out + "|"
+            } else {
+                out = out + d
+            }
+            i = i + 2
+        } else {
+            out = out + ch
+            i = i + 1
+        }
+    }
+    return out
+}
+
+fn sub(s: text, a: int, b: int) -> text {
+    var out = ""
+    var i = a
+    while i < b {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ command output
+
+// Words that keep a line whatever else happens to it.
+let KEEP_WORDS = ["error", "warning", "warn", "fail", "failed", "failure", "fatal", "panic", "traceback",
+                  "exception", "denied", "refused", "permission", "forbidden", "unauthorized", "security",
+                  "insecure", "vulnerab", "cve-", "abort", "segmentation", "killed", "timeout", "timed out",
+                  "invalid", "mistake"]
+
+fn must_keep(line: text) -> bool {
+    let l = lower(line)
+    for w in KEEP_WORDS {
+        if find(l, w) >= 0 { return true }
+    }
+    return false
+}
+
+// A line that only shows progress: a bar or a percentage with no words, or a download
+// counter.
+fn is_progress(line: text) -> bool {
+    let t = trim(line)
+    if t == "" { return false }
+    var letters = 0
+    var marks = 0
+    var i = 0
+    while i < len(t) {
+        let c = t[i]
+        if char_kind(c) == "letter" { letters = letters + 1 }
+        if c == "#" or c == "=" or c == "█" or c == "░" or c == "▌" or c == ">" or c == "-" or c == "." { marks = marks + 1 }
+        i = i + 1
+    }
+    if letters == 0 and (find(t, "%") >= 0 or marks >= 6) { return true }
+    return find(t, "%") >= 0 and find(lower(t), "download") >= 0 and len(split(t, " ")) <= 6
+}
+
+// Command or build output with the noise taken out: progress lines dropped, a line
+// repeated many times in a row kept once with how many, runs of blank lines kept as one.
+// A line about an error, warning, refusal or security is always kept, as it is.
+fn filter_output(out: text) -> text {
+    let ls = split(out, "\n")
+    var kept = []
+    var i = 0
+    while i < len(ls) {
+        let l = ls[i]
+        if must_keep(l) {
+            push(kept, l)
+            i = i + 1
+        } else if is_progress(l) {
+            i = i + 1
+        } else {
+            var j = i + 1
+            while j < len(ls) and ls[j] == l { j = j + 1 }
+            if trim(l) == "" {
+                if len(kept) == 0 or trim(kept[len(kept) - 1]) != "" { push(kept, "") }
+            } else if j - i > 2 {
+                push(kept, l + "  (" + text(j - i) + " times)")
+            } else {
+                var k = i
+                while k < j {
+                    push(kept, l)
+                    k = k + 1
+                }
+            }
+            i = j
+        }
+    }
+    return join(kept, "\n")
+}
+
+// ------------------------------------------------------------------ filler in prose
+
+// Phrases and words that add nothing to prose, and what they become.
+let FILLER = [["in order to", "to"], ["please note that ", ""], ["it is important to note that ", ""],
+              ["as a matter of fact, ", ""], ["at the end of the day, ", ""], ["due to the fact that", "because"],
+              ["basically, ", ""], ["basically ", ""], ["actually, ", ""], ["actually ", ""], ["really ", ""], ["very ", ""], ["just ", ""],
+              ["quite ", ""], ["simply ", ""], ["literally ", ""], ["totally ", ""]]
+
+// Prose with filler words and phrases removed. Code (``` fenced blocks and `inline
+// code`) is left exactly as it is; outside code only whole words are removed, at word
+// boundaries, so names and numbers are never touched.
+fn less_filler(t: text) -> text {
+    let parts = split(t, "```")
+    var out = []
+    var i = 0
+    while i < len(parts) {
+        if i % 2 == 1 {
+            push(out, parts[i])
+        } else {
+            push(out, prose_part(parts[i]))
+        }
+        i = i + 1
+    }
+    return join(out, "```")
+}
+
+fn prose_part(t: text) -> text {
+    let parts = split(t, "`")
+    var out = []
+    var i = 0
+    while i < len(parts) {
+        if i % 2 == 1 {
+            push(out, parts[i])
+        } else {
+            var p = parts[i]
+            for f in FILLER { p = drop_phrase(p, f[0], f[1]) }
+            push(out, p)
+        }
+        i = i + 1
+    }
+    return join(out, "`")
+}
+
+// Replaces whole-word occurrences of `phrase` (any case of its first letter) by `with`.
+fn drop_phrase(t: text, phrase: text, with: text) -> text {
+    var out = ""
+    var i = 0
+    let n = len(phrase)
+    while i < len(t) {
+        if i + n <= len(t) and lower(sub(t, i, i + n)) == phrase and (i == 0 or not word_char(t[i - 1]))
+            and (i + n == len(t) or not word_char(t[i + n]) or phrase[n - 1] == " ") {
+            var w = with
+            if w != "" and t[i] != lower(t[i]) { w = upper(w[0]) + sub(w, 1, len(w)) }
+            out = out + w
+            // the next word takes the capital the removed one had
+            if w == "" and t[i] != lower(t[i]) and i + n < len(t) {
+                out = out + upper(t[i + n])
+                i = i + n + 1
+            } else {
+                i = i + n
+            }
+        } else {
+            out = out + t[i]
+            i = i + 1
+        }
+    }
+    return out
+}
+
+fn word_char(c: text) -> bool {
+    let k = char_kind(c)
+    return k == "letter" or k == "number" or k == "mark" or c == "_"
+}

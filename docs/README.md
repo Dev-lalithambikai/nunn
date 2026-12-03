@@ -1142,6 +1142,24 @@ Key decisions so far:
     and silent connections leave it answering; a changed line, a removed rule, a forged
     rule and swapped lines on disk each stop it from starting. 23 checks, 0 findings.
 
+86. Token savers, version 1 (3 Dec 2026): aios/ai/savers.nn, the compression petal's
+    deterministic part. (a) table(rows) writes rows of the same keys as the column names
+    once and one "|"-separated line per row (idea: TOON); untable() gives back exactly
+    the same rows, types included (a value is written plain only when it reads back as
+    itself; otherwise quoted with \ " | and new lines escaped; a decimal that prints
+    like a whole number is marked ~f), so it is lossless, as the spec asks, and nothing
+    is hidden from the audit log. The test's four rows: 327 characters as Nunn prints
+    them, 161 as a table. (b) filter_output() drops progress bars and percentages, keeps
+    a line repeated in a row once with how many times, and keeps one blank line of a
+    run; a line with an error, warning, failure, refusal, permission, security, panic,
+    traceback or timeout word is always kept as it is (idea: rtk). (c) less_filler()
+    removes filler words and phrases ("basically", "just", "very", "in order to" -> "to",
+    "due to the fact that" -> "because") only as whole words in prose: fenced ```code```
+    and `inline code` are left byte for byte, and names and numbers are never touched
+    (idea: less-tokens). Commands not marked as code are prose to it, so callers pass
+    commands as code. The learned compression (LLMLingua) stays later and optional, as
+    the spec says. aios/ai/savers_test.nn checks all three; interpreter and nunnc agree.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

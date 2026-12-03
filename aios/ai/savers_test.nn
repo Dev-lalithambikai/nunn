@@ -1,0 +1,44 @@
+// aios/ai/savers_test.nn - the token savers (savers.nn): the compact table format is
+// lossless, the output filter keeps every error and security line, and filler removal
+// never touches code, names or numbers.
+import savers as sv
+
+let rows = [{"name": "Anna", "age": 34, "city": "Chennai", "score": 9.5, "admin": true},
+            {"name": "Ben | Jr.", "age": -2, "city": "", "score": 3.0, "admin": false},
+            {"name": "42", "age": 0, "city": "line one\nline two", "score": -0.25, "admin": none},
+            {"name": "\"quoted\" \\ back", "age": 7, "city": "none", "score": 0.0000001, "admin": "true"}]
+let t = sv.table(rows)
+print(t)
+let back = sv.untable(t)
+print(back == rows)
+var same_types = true
+var i = 0
+while i < len(rows) {
+    for k in keys(rows[i]) {
+        if type(back[i][k]) != type(rows[i][k]) { same_types = false }
+    }
+    i = i + 1
+}
+print("types kept:", same_types)
+print("as text:", len(text(rows)), "characters; as a table:", len(t))
+
+let log = "Compiling nunnc v0.1.0\n[=====>        ] 40%\n[============> ] 90%\nDownloading 12.5 MB 34%\n" +
+    "note: running 2 tests\nnote: running 2 tests\nnote: running 2 tests\nnote: running 2 tests\n\n\n\n" +
+    "error[E0308]: mismatched types\nwarning: unused variable `x`\n==========\nPermission denied (publickey)\n" +
+    "test ok\ntest ok\nsecurity: certificate not trusted\nDone"
+let f = sv.filter_output(log)
+print(f)
+var kept_all = true
+for l in split(log, "\n") {
+    if sv.must_keep(l) and find(f, l) < 0 { kept_all = false }
+}
+print("every error and security line kept:", kept_all)
+
+let prose = "Basically, the service just answers. Please note that in order to save memory it really uses " +
+    "`just_in_time` and the very large cache of 4096 tokens.\n```\nlet just = 1 // basically very\n```\n" +
+    "It is actually everyone's choice: justice, every, quite."
+let p = sv.less_filler(prose)
+print(p)
+print("code kept:", find(p, "`just_in_time`") >= 0 and find(p, "let just = 1 // basically very") >= 0)
+print("numbers kept:", find(p, "4096") >= 0)
+print("shorter by", len(prose) - len(p), "characters")

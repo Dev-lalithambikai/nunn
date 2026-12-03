@@ -1,0 +1,27 @@
+name|age|city|score|admin
+Anna|34|Chennai|9.5|true
+"Ben \p Jr."|-2|""|~f3|false
+"42"|0|"line one\nline two"|-0.25|none
+"\"quoted\" \\ back"|7|"none"|1e-07|"true"
+true
+types kept: true
+as text: 327 characters; as a table: 161
+Compiling nunnc v0.1.0
+note: running 2 tests  (4 times)
+
+error[E0308]: mismatched types
+warning: unused variable `x`
+Permission denied (publickey)
+test ok
+test ok
+security: certificate not trusted
+Done
+every error and security line kept: true
+The service answers. To save memory it uses `just_in_time` and the large cache of 4096 tokens.
+```
+let just = 1 // basically very
+```
+It is everyone's choice: justice, every, quite.
+code kept: true
+numbers kept: true
+shorter by 63 characters
