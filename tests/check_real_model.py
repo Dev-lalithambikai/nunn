@@ -163,10 +163,10 @@ def decode(ids, vocab):
     return bytes(bc.index(c) for i in ids if i in inv for c in inv[i] if c in bc).decode("utf-8", errors="replace")
 
 
-def forward(cfg, w, ids):
+def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
     cfg = dict(cfg)
     cfg.setdefault("head_dim", cfg["hidden_size"] // cfg["num_attention_heads"])
-    return ref.forward(cfg, w, ids)
+    return ref.forward(cfg, w, ids, kv)
 
 
 def main():
@@ -250,6 +250,18 @@ def main():
                 print(f"{'ok  ' if ok else 'DIFF'} {way} 8-bit {p!r}: scores within {err:.1e} of numpy's 8-bit model, "
                       f"best token {'the same as' if int(np.argmax(scores)) == int(np.argmax(full)) else 'not'} "
                       f"the full model's, continues {decode(cont, vocab)!r}")
+    # informative: how far fewer-bit KV caches move the scores on real weights, rows kept
+    # as they are vs around their midpoints (llama.kv_mid, decision 97; numpy only, the
+    # Nunn side is checked against the same numpy in compare_llama.py)
+    for kb, vb in ((8, 8), (4, 4)):
+        drift = [0.0, 0.0]
+        for p in PROMPTS:
+            ids = encode(p, vocab, ranks, how)
+            full = forward(cfg, w, ids)
+            for i in (0, 1):
+                drift[i] += float(np.abs(forward(cfg, w, ids, (kb, vb, 0, i)) - full).max() / np.abs(full).max()) / len(PROMPTS)
+        print(f"info KV cache {kb}/{vb} bits on {folder.name}: scores move {drift[0]:.2%} (rows as they are), "
+              f"{drift[1]:.2%} (rows around their midpoints), mean over the prompts")
     print(f"{len(PROMPTS)} prompts on {folder.name}: {bad} differ")
     sys.exit(1 if bad else 0)
 

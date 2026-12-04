@@ -1467,6 +1467,36 @@ Key decisions so far:
     ms, too many registers); the 2B-shaped file 1.24 s -> 0.71 s a token (another test
     was running on the second core, so both numbers carry some noise).
 
+97. Fewer-bit KV rows kept around their midpoints (4 Dec 2026; tracker row 35). KIVI's
+    observation is that keys have a few channels far larger than the rest, often with a
+    steady sign, so one symmetric scale per token row spends most of its codes on values
+    the row never takes. KIVI's answer (per-channel scales over groups of tokens, with
+    zero points) needs a new kind of quantized storage in all four implementations.
+    Measured first in numpy on keys with outlier channels and offsets (head 64, 512
+    tokens, 4-bit, softmax output error): rows as they are 0.12-0.53, KIVI 0.04-0.19,
+    each row kept around its midpoint 0.09-0.24 - most of KIVI's gain with the storage
+    Nunn has. So llama.kv_mid(true), the default: a row of an 8- or 4-bit cache is kept
+    as row - m, m = (largest + smallest) / 2 in f32 beside it; attention adds back
+    m * sum(q) to each score and att · m to each value element. The half-range is never
+    larger than the row's largest size, so the rounding step is never coarser. Each
+    prompt's midpoints are one extra matrix after its key (and value) caches, so prefix
+    caches and their sealed pages carry them; a kept cache is reused only under the same
+    setting. Cost: 4 bytes a token per head and layer for each fewer-bit cache (8-bit
+    64-wide rows 68 -> 72 bytes, 4-bit 36 -> 40). Tried and dropped: dividing each key
+    channel by a scale taken from the f32 window (the query multiplied back) - it moved
+    random models' scores more (47% vs 31%) and was worse with large outliers, because
+    it moves the error onto the channels the query weighs most.
+    Checked: compare_llama.py matches numpy in every setting (with and without window
+    and midpoints; f32 caches unchanged to the bit), compare_prefix.py (8-bit reuse =
+    whole answers), fuzz_prefix.py. On the random test models (head 8) the worst-case
+    drift moves 2.91% -> 2.36% (8/8), 19.6% -> 17.5% (8/4), 14.4% -> 14.0% (8/4, window
+    5), but 41.9% -> 46.4% (4/4): random weights have no outlier channels and 8-wide
+    heads leave little room, so these numbers are noise around equal. Mean drift over
+    random models with key biases (head 64): 8/8 1.45% -> 1.24%, 4/4 17.2% -> 15.5%
+    (bias 2) but 22.5% -> 23.8% with no bias. The real test is real weights:
+    check_real_model.py now reports both, in numpy, on SmolLM-135M in CI ("info KV
+    cache" lines). If those show no gain, turn the default off (one line).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

@@ -232,9 +232,10 @@ fn page_out(owner: text, at: int) {
     let e = OWNERS[owner][at]
     var m = {}
     var c = 0
-    while c < len(e[1]) {
-        m["k" + text(c)] = plain(e[1][c])
-        m["v" + text(c)] = plain(e[2][c])
+    // (keys and values may each have one matrix more: their rows' midpoints, llama.kv_mid)
+    while c < max(len(e[1]), len(e[2])) {
+        if c < len(e[1]) { m["k" + text(c)] = plain(e[1][c]) }
+        if c < len(e[2]) { m["v" + text(c)] = plain(e[2][c]) }
         c = c + 1
     }
     PAGES[0] = PAGES[0] + 1
@@ -275,9 +276,9 @@ fn page_in(owner: text, at: int) -> bool {
     var keys = []
     var vals = []
     var c = 0
-    while has(m, "k" + text(c)) {
-        push(keys, m["k" + text(c)])
-        push(vals, m["v" + text(c)])
+    while has(m, "k" + text(c)) or has(m, "v" + text(c)) {
+        if has(m, "k" + text(c)) { push(keys, m["k" + text(c)]) }
+        if has(m, "v" + text(c)) { push(vals, m["v" + text(c)]) }
         c = c + 1
     }
     delete(e[3])

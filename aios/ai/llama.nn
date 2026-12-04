@@ -476,6 +476,9 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
             push(vals, cache_matrix(ctx, hd, KV_BITS[1]))
             c = c + 1
         }
+        let n = M[0].layers * M[0].kv_heads
+        if mids(KV_BITS[0]) { push(keys, zeros(n, ctx, "f32")) }
+        if mids(KV_BITS[1]) { push(vals, zeros(n, ctx, "f32")) }
         push(KEYS, keys)
         push(VALS, vals)
         push(HIDES, zeros(ctx, "f32") - 1000000000.0)
@@ -485,14 +488,18 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         // value rows are copied, not worked out again (REUSE, below)
         var t = 0
         // (a Qwen3.5 model's linear layers keep a state, not rows: nothing is reused)
-        if b < len(REUSE) and len(REUSE[b]) == 3 and M[0].family != "qwen35" {
+        // (rows kept around their midpoints are only of use with the same setting)
+        let same = len(REUSE) > b and len(REUSE[b]) == 3 and (len(REUSE[b][1]) > n) == mids(KV_BITS[0]) and (len(REUSE[b][2]) > n) == mids(KV_BITS[1])
+        if same and M[0].family != "qwen35" {
             t = min(REUSE[b][0], len(prompts[b]) - 1)
             c = 0
-            while c < M[0].layers * M[0].kv_heads {
+            while c < n {
                 var i = 0
                 while i < t {
                     KEYS[b][c][i] = REUSE[b][1][c][i]
                     VALS[b][c][i] = REUSE[b][2][c][i]
+                    if mids(KV_BITS[0]) { KEYS[b][n][c][i] = REUSE[b][1][n][c][i] }
+                    if mids(KV_BITS[1]) { VALS[b][n][c][i] = REUSE[b][2][n][c][i] }
                     i = i + 1
                 }
                 c = c + 1
@@ -677,6 +684,44 @@ fn windowed() -> bool {
     return KV_WINDOW[0] > 0 and (KV_BITS[0] > 0 or KV_BITS[1] > 0)
 }
 
+// Rows around their midpoint (decision 97): keys carry a large offset in some channels
+// (KIVI's observation), and one symmetric scale per row spends half its codes on values
+// the row never takes. With kv_mid(true) (the default) a row of a fewer-bit cache is kept
+// as row - m, m = (its largest + its smallest value) / 2, with m in f32 beside it; that
+// half-range is never larger than the row's largest size, so the rounding is never
+// coarser. Attention adds m back: q · k = q · (k - m) + m * sum(q), and a value's m
+// adds att · m to every element. The m of a prompt's cache c, row t, is KEYS[b][n][c][t]
+// (VALS likewise; n = layers x key/value heads): one matrix after the caches, so a kept
+// prefix cache carries it. f32 caches are kept as they are.
+var KV_MID = [true]
+
+fn kv_mid(on: bool) {
+    KV_MID = [on]
+}
+
+fn mids(bits: int) -> bool {
+    return KV_MID[0] and (bits == 8 or bits == 4)
+}
+
+// Token t's key and value rows of cache c of prompt b into the caches.
+fn put_row(b: int, c: int, t: int, k: Tensor, v: Tensor) {
+    let n = M[0].layers * M[0].kv_heads
+    if mids(KV_BITS[0]) {
+        let m = (max(k) + min(k)) / 2
+        KEYS[b][c][t] = k - m
+        KEYS[b][n][c][t] = m
+    } else {
+        KEYS[b][c][t] = k
+    }
+    if mids(KV_BITS[1]) {
+        let m = (max(v) + min(v)) / 2
+        VALS[b][c][t] = v - m
+        VALS[b][n][c][t] = m
+    } else {
+        VALS[b][c][t] = v
+    }
+}
+
 // A new prompt's (the next in KEYS) empty windows, for a context of ctx tokens.
 fn new_window(ctx: int) {
     let w = KV_WINDOW[0]
@@ -719,8 +764,7 @@ fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
     var h = 0
     if not windowed() {
         while h < nk {
-            KEYS[b][l * nk + h][t] = k[h]
-            VALS[b][l * nk + h][t] = v[h]
+            put_row(b, l * nk + h, t, k[h], v[h])
             h = h + 1
         }
         return
@@ -729,10 +773,7 @@ fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
     let old = RPOS[b][l][s]
     while h < nk {
         let c = l * nk + h
-        if old >= 0 {
-            KEYS[b][c][old] = RKEYS[b][c][s]
-            VALS[b][c][old] = RVALS[b][c][s]
-        }
+        if old >= 0 { put_row(b, c, old, RKEYS[b][c][s], RVALS[b][c][s]) }
         RKEYS[b][c][s] = k[h]
         RVALS[b][c][s] = v[h]
         h = h + 1
@@ -745,16 +786,21 @@ fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
 // Attention of query q over cache c (of layer l) of prompt b: the softmax of the scores
 // (q · each key, times scale), times the values.
 fn kv_attend(b: int, l: int, c: int, q: Tensor, scale: f64) -> Tensor {
+    let n = M[0].layers * M[0].kv_heads
+    var sc = KEYS[b][c] · q
+    if mids(KV_BITS[0]) { sc = sc + KEYS[b][n][c] * sum(q) }
     if not windowed() {
-        let att = softmax(soft_cap(KEYS[b][c] · q * scale, M[0].attn_cap) + HIDES[b])
+        let att = softmax(soft_cap(sc * scale, M[0].attn_cap) + HIDES[b])
+        if mids(KV_BITS[1]) { return att · VALS[b][c] + att · VALS[b][n][c] }
         return att · VALS[b][c]
     }
     // one softmax over the fewer-bit positions and the window's together
-    let s1 = soft_cap(KEYS[b][c] · q * scale, M[0].attn_cap) + QHIDE[b][l]
+    let s1 = soft_cap(sc * scale, M[0].attn_cap) + QHIDE[b][l]
     let s2 = soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l]
     let top = max(max(s1), max(s2))
     let e1 = exp(s1 - top)
     let e2 = exp(s2 - top)
+    if mids(KV_BITS[1]) { return (e1 · VALS[b][c] + e2 · RVALS[b][c] + e1 · VALS[b][n][c]) / (sum(e1) + sum(e2)) }
     return (e1 · VALS[b][c] + e2 · RVALS[b][c]) / (sum(e1) + sum(e2))
 }
 
@@ -771,8 +817,7 @@ fn flush_windows() {
                     var h = 0
                     while h < M[0].kv_heads {
                         let c = l * M[0].kv_heads + h
-                        KEYS[b][c][t] = RKEYS[b][c][s]
-                        VALS[b][c][t] = RVALS[b][c][s]
+                        put_row(b, c, t, RKEYS[b][c][s], RVALS[b][c][s])
                         h = h + 1
                     }
                 }
@@ -800,6 +845,7 @@ fn kv_bytes_per_token(m: Llama, k: int, v: int) -> int {
         } else {
             per = per + 4 * m.head_dim
         }
+        if mids(bits) { per = per + 4 }
     }
     return per * m.layers * m.kv_heads
 }
