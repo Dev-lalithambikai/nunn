@@ -303,10 +303,10 @@ pub unsafe extern "C" fn gn_v_remove(m: V, k: V, line: i64) {
     let Value::Map(entries) = map else {
         fail(NunnError::new(format!("remove() needs a map, not a {}", map.type_name()), line));
     };
-    let pos = entries.borrow().iter().position(|(x, _)| x == key);
+    let pos = entries.borrow().pos(key);
     match pos {
         Some(p) => {
-            runtime::map_mut(entries).remove(p);
+            runtime::map_mut(entries).remove_at(p);
         }
         None => fail(NunnError::new(format!("{} is not in the map", runtime::show_inner(key)), line)),
     }
@@ -432,7 +432,7 @@ pub unsafe extern "C" fn gn_v_newkey(m: V, k: V) -> i64 {
     match get(m) {
         Value::Map(e) => {
             let key = get(k);
-            (!e.borrow().iter().any(|(x, _)| x == key)) as i64
+            (!e.borrow().contains(key)) as i64
         }
         _ => 0,
     }

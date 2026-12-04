@@ -215,10 +215,10 @@ impl<'a> Vm<'a> {
                 let Value::Map(entries) = &map else {
                     return Err(err(format!("remove() needs a map, not a {}", map.type_name()), *line));
                 };
-                let pos = entries.borrow().iter().position(|(x, _)| *x == key);
+                let pos = entries.borrow().pos(&key);
                 match pos {
                     Some(p) => {
-                        runtime::map_mut(entries).remove(p);
+                        runtime::map_mut(entries).remove_at(p);
                     }
                     None => return Err(err(format!("{} is not in the map", runtime::show_inner(&key)), *line)),
                 }
@@ -352,7 +352,7 @@ impl<'a> Vm<'a> {
             NewKey(d, m, k) => {
                 let key = Self::val(regs, *k);
                 regs[*d] = R::B(match Self::val(regs, *m) {
-                    Value::Map(e) => !e.borrow().iter().any(|(x, _)| *x == key),
+                    Value::Map(e) => !e.borrow().contains(&key),
                     _ => false,
                 });
             }

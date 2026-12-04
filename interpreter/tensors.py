@@ -35,7 +35,9 @@ def shape_text(shape):
 class Tensor:
     """`a` holds the numbers. A quantized tensor also has `bits` and `scale`:
     real value = stored integer × scale. `scale` is one number, or (quantize(t, 8,
-    per_row: true)) a float32 array with one scale per row, shaped to broadcast."""
+    per_row: true)) a float32 array with one scale per row, shaped to broadcast, or
+    (ternary weights read with quantize: 2, bits 2) a float32 array [rows, groups, 1]
+    with one scale for each group of a row's values."""
     __slots__ = ("a", "bits", "scale")
 
     def __init__(self, a, bits=None, scale=None):
@@ -46,17 +48,21 @@ class Tensor:
     @property
     def dtype(self):
         if self.bits == 4: return "i4"
+        if self.bits == 2: return "i2"
         return NAME_OF.get(str(self.a.dtype), str(self.a.dtype))
     @property
     def nbytes(self):
         if self.bits:
             # packed values + the scale (4 bytes a row when each row has its own)
-            extra = 4 * self.a.shape[0] if isinstance(self.scale, np.ndarray) else 8
+            extra = 4 * (self.scale.size if self.bits == 2 else self.a.shape[0]) \
+                if isinstance(self.scale, np.ndarray) else 8
             return math.ceil(self.a.size * self.bits / 8) + extra
         return self.a.nbytes
 
     def real(self):
         """The values as ordinary numbers (undoes quantization)."""
+        if self.bits == 2:
+            return grouped(self.a, self.scale)
         if self.scale is not None:
             return self.a.astype("float32") * self.scale
         return self.a
@@ -253,12 +259,21 @@ def index(t, i):
     if t.scale is None:
         return wrap(t.a[i])
     # only this row's values, as real() gives them
+    if t.bits == 2:
+        return wrap(grouped(t.a[i], t.scale[i]))
     scale = t.scale[i] if isinstance(t.scale, np.ndarray) else t.scale
     return wrap(t.a[i].astype("float32") * scale)
+
+def grouped(a, scale):
+    """Values a (the last size made of groups) times one scale a group (scale [..., groups, 1])."""
+    g = scale.shape[-2]
+    return (a.reshape(a.shape[:-1] + (g, a.shape[-1] // g)).astype("float32") * scale).reshape(a.shape)
 
 def set_index(t, i, v):
     if t.scale is not None:
         index(t, i)  # a wrong position is the first mistake, as the checker reports it
+        if t.bits == 2:   # ternary weights keep the values they were published with
+            raise TensorError("a quantized tensor cannot be changed in place", "dequantize() it first")
         if not isinstance(t.scale, np.ndarray) or len(t.shape) < 2:
             raise TensorError("a quantized tensor cannot be changed in place", "dequantize() it first")
         # a row of a matrix quantized per row: that row alone is quantized again, with

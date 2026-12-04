@@ -1,6 +1,6 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
-//     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4]
+//     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--prefix-tokens N] [--kv-pages folder]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
@@ -9,7 +9,9 @@
 // runs the largest one that fits in this machine's memory (models.nn), leaving room
 // for the system and apps by the power mode (--mode, else /etc/aios/power-mode, else
 // balanced), in 8 bits when it fits only that way. --bits 8 (or 4) keeps a model's
-// matrices in that many bits whatever the memory. Defaults: /run/aios/ai, and the tiny
+// matrices in that many bits whatever the memory; --bits 2 (the default for a .gguf
+// file) keeps ternary matrices (Bonsai models) in their 2 bits with one scale a block,
+// exactly as published, and every other tensor as it is. Defaults: /run/aios/ai, and the tiny
 // model and notes next to this program's source.
 // Notes are found by meaning with the vector store's built-in embedder, or with an
 // embedding model (a BERT-family model such as all-MiniLM-L6-v2, bert.nn): the one
@@ -103,10 +105,10 @@ while i < len(given) {
         embedder = given[i + 1]
         i = i + 1
     } else if given[i] == "--bits" and i + 1 < len(given) {
-        if given[i + 1] == "8" or given[i + 1] == "4" {
+        if given[i + 1] == "8" or given[i + 1] == "4" or given[i + 1] == "2" {
             bits = int(given[i + 1])
         } else {
-            print("--bits takes 8 or 4: keeping the weights as they are")
+            print("--bits takes 8, 4 or 2: keeping the weights as they are")
         }
         i = i + 1
     } else {
@@ -128,6 +130,8 @@ let is_file = (find(model, ".safetensors") >= 0 and find(model, ".safetensors") 
     (find(model, ".gguf") >= 0 and find(model, ".gguf") == len(model) - 5)
 let is_folder = exists(model) and not is_file and not exists(model + "/config.json")
 if is_folder and embedder == "" { embedder = models.embedder(model) }
+// a .gguf file: ternary matrices (Bonsai) stay in their 2 bits; nothing else changes
+if is_file and find(model, ".gguf") >= 0 and bits == 0 { bits = 2 }
 if is_folder and len(models.installed(model)) > 0 {
     let budget = models.budget(mode)
     let pick = models.choose(model, budget)

@@ -1216,6 +1216,40 @@ Key decisions so far:
     descriptions. Models are signed like every model (decision 81) before the AI
     service loads them.
 
+88. Ternary weights in 2 bits, and maps with an index (4 Dec 2026; tracker row 36).
+    (a) read("x.gguf", quantize: 2) keeps a GGUF file's ternary matrices (Q2_0, PQ2_0,
+    PTQ1_0) in memory as they are published: 2-bit codes four to a byte (code c meaning
+    c - 1, Q2_0's own layout, so Q2_0 and PQ2_0 bytes are copied as they are and PTQ1_0's
+    trits are recoded) with one f32 scale a block of 64 or 128 values, a new storage
+    kind (dtype "i2"; Python: int8 values with scales [rows, groups, 1]). Every other
+    tensor is read as it is, so nothing changes for files without ternary matrices and
+    the answers are the same to the last bit as with the f32 weights (compare_bonsai.py
+    checks it; the f32 path itself is checked against numpy). A product with such a
+    matrix reads the codes straight from their bytes with a four-entry table of
+    code x scale per block (the same products real() makes). Quantized tensors with one
+    scale a group of a row (rows holding size/group scales) work wherever per-row ones
+    did; such a matrix cannot be changed in place. llama.load_gguf(path, 2), aios-ai
+    --bits 2, and aios-ai uses 2 for a .gguf file by default. quantize: 2 is accepted by
+    both checkers ("quantize must be 8, 4 or 2 bits"); quantize(t, 2) is not offered (a
+    general 2-bit quantizer loses too much; ternary models are trained for it).
+    (b) Maps in compiled code (runtime, IR machine and native) were a list of pairs
+    searched entry by entry: putting a key or reading one took time proportional to the
+    map's size, so building a tokenizer of 248,320 tokens (Qwen3.5) took 210 s. A map now
+    keeps its entries in order as before plus, beyond 8 entries, a hash index from each
+    key to its place; keys equal under == (1, 1.0 and true) share an index entry, and a
+    found place is confirmed with == itself. remove() rebuilds the index. 100,000 new
+    keys: 19.5 s before, 0.05 s now; the 248K tokenizer: 210 s -> 0.3 s. The interpreter
+    (Python dicts) needed no change.
+    (c) Measured (4 Dec 2026, this sandbox: x86-64, one thread, a synthetic Q2_0 file with
+    Ternary-Bonsai-2-2B's shapes: 24 layers, hidden 2048, 248,320 tokens, 541 MB on
+    disk, random ternary weights, so the speed and memory are real but not the text):
+    load 5.1 s (222 s before the map index), weights in memory 594 MB with quantize: 2
+    (in f32 they would be 7.5 GB, in 8 bits about 1.9 GB plus a 2 GB f32 embedding
+    while reading, which did not fit this 7 GB machine), peak memory 1.2 GB, a
+    24-token prompt in 15.5 s (0.64 s a token), then 1.2 s a token. Next for speed:
+    a fast Walsh-Hadamard transform instead of the dense matrix, the delta net's
+    per-head loop as tensor operations, more threads.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

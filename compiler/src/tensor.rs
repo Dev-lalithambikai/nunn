@@ -202,6 +202,24 @@ pub enum Data {
     /// 4-bit values (a tensor quantized to 4 bits), two to a byte: value k is the low
     /// half of byte k / 2 when k is even, the high half when odd, from -8 to 7.
     I4(Vec<u8>),
+    /// 2-bit codes (ternary weights, Bonsai's Q2_0 layout), four to a byte: value k is
+    /// bits 2*(k%4) of byte k / 4, code c meaning c - 1 (from -1 to 2).
+    I2(Vec<u8>),
+}
+
+/// Value k of packed 2-bit storage.
+#[inline(always)]
+fn two(v: &[u8], k: usize) -> i8 {
+    ((v[k >> 2] >> (2 * (k & 3))) & 3) as i8 - 1
+}
+
+/// 2-bit values (each from -1 to 2) packed four to a byte.
+pub fn pack2(vals: &[i8]) -> Vec<u8> {
+    let mut out = vec![0u8; vals.len().div_ceil(4)];
+    for (k, v) in vals.iter().enumerate() {
+        out[k >> 2] |= (((*v + 1) as u8) & 3) << (2 * (k & 3));
+    }
+    out
 }
 
 /// Value k of packed 4-bit storage.
@@ -248,6 +266,7 @@ fn unpack4(q: &[u8], first: usize, len: usize, buf: &mut Vec<i8>) {
 enum QSrc<'a> {
     B8(std::cell::Ref<'a, [i8]>),
     B4(std::cell::Ref<'a, [u8]>, usize),
+    B2(std::cell::Ref<'a, [u8]>, usize),
 }
 
 impl QSrc<'_> {
@@ -256,6 +275,7 @@ impl QSrc<'_> {
         match self {
             QSrc::B8(q) => QView::B8(q),
             QSrc::B4(q, o) => QView::B4(q, *o),
+            QSrc::B2(q, o) => QView::B2(q, *o),
         }
     }
     #[inline(always)]
@@ -269,6 +289,7 @@ impl QSrc<'_> {
 enum QView<'a> {
     B8(&'a [i8]),
     B4(&'a [u8], usize),
+    B2(&'a [u8], usize),
 }
 
 impl<'a> QView<'a> {
@@ -277,6 +298,7 @@ impl<'a> QView<'a> {
         match self {
             QView::B8(q) => q[i],
             QView::B4(q, o) => nib(q, o + i),
+            QView::B2(q, o) => two(q, o + i),
         }
     }
     /// Values start..start + len as packed bytes, when they are 4-bit values that fill
@@ -299,6 +321,11 @@ impl<'a> QView<'a> {
             QView::B8(q) => &q[start..start + len],
             QView::B4(q, o) => {
                 unpack4(q, o + start, len, buf);
+                &buf[..]
+            }
+            QView::B2(q, o) => {
+                buf.clear();
+                buf.extend((o + start..o + start + len).map(|k| two(q, k)));
                 &buf[..]
             }
         }
@@ -353,6 +380,7 @@ impl Tensor {
             Data::I32(v) => Num::I(v[k] as i64),
             Data::I8(v) => Num::I(v[k] as i64),
             Data::I4(v) => Num::I(nib(v, k) as i64),
+            Data::I2(v) => Num::I(two(v, k) as i64),
         }
     }
     /// A tensor straight from its storage (the values already of dtype's width).
@@ -377,6 +405,7 @@ impl Tensor {
             Data::I32(v) => Data::I32(v[a..b].to_vec()),
             Data::I8(v) => Data::I8(v[a..b].to_vec()),
             Data::I4(v) => Data::I4(pack4(&(a..b).map(|k| nib(v, k)).collect::<Vec<_>>())),
+            Data::I2(v) => Data::I2(pack2(&(a..b).map(|k| two(v, k)).collect::<Vec<_>>())),
         };
         let mut t = Tensor::from_data(self.dtype, self.shape.clone(), data);
         t.bits = self.bits;
@@ -402,7 +431,11 @@ impl Tensor {
         if self.scale.is_some() { F32 } else { self.dtype }
     }
     pub fn dtype_name(&self) -> &'static str {
-        if self.bits == Some(4) { "i4" } else { self.dtype.name() }
+        match self.bits {
+            Some(4) => "i4",
+            Some(2) => "i2",
+            _ => self.dtype.name(),
+        }
     }
     /// The values as ordinary numbers (undoes quantization).
     pub fn real(&self) -> Tensor {
@@ -431,11 +464,16 @@ impl Tensor {
         if let Some(s) = self.scale {
             // only this row's values, as real() gives them (an embedding table is read
             // one row a token)
-            let sc = match &self.rows {
-                Some(rows) => rows[i],
+            // one scale a row, or (2-bit ternary weights) one a group of `per` values
+            let per = match &self.rows {
+                Some(rows) => (self.size() / rows.len().max(1)).max(1),
+                None => usize::MAX,
+            };
+            let sc = |k: usize| match &self.rows {
+                Some(rows) => rows[k / per],
                 None => s as f32,
             };
-            let vals = (i * n..(i + 1) * n).map(|k| Num::F((self.get(k).f() as f32 * sc) as f64)).collect();
+            let vals = (i * n..(i + 1) * n).map(|k| Num::F((self.get(k).f() as f32 * sc(k)) as f64)).collect();
             return wrap(Tensor::new(F32, inner, vals));
         }
         wrap(Tensor { dtype: self.dtype, shape: inner, store: self.store.clone(), offset: self.offset + i * n,
@@ -519,6 +557,11 @@ fn f32_src(t: &Tensor) -> F32Src<'_> {
                 _ => None,
             }) {
                 Some(QSrc::B4(r, from))
+            } else if let Ok(r) = std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
+                Data::I2(v) => Some(&v[..]),
+                _ => None,
+            }) {
+                Some(QSrc::B2(r, from))
             } else {
                 None
             };
@@ -965,9 +1008,58 @@ where
     })
 }
 
-/// Rows lo..hi of W · x for W quantized per row (k values a row, `rows` its scales).
-fn quant_times_vector(q: QView, rows: &[f32], k: usize, rb: &[f32], lo: usize, hi: usize) -> Vec<f32> {
+/// Rows lo..hi of W · x for W quantized per row (k values a row, `rows` its scales), or
+/// with one scale for each group of g values (g divides k; g = k: one a row).
+fn quant_times_vector(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], lo: usize, hi: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(hi - lo);
+    if let QView::B2(bytes, o) = q {
+        if g % 4 == 0 && k % g == 0 && o % 4 == 0 {
+            // 2-bit codes straight from their bytes: per group, code c's value (c - 1) ×
+            // scale from a table of four (the same products real() makes), four rows'
+            // sums side by side, each still in order
+            let (nb, gb) = (k / 4, g / 4);
+            let row_bytes = |i: usize| &bytes[(o + i * k) / 4..(o + i * k) / 4 + nb];
+            let table = |sc: f32| [-1.0f32 * sc, 0.0 * sc, 1.0 * sc, 2.0 * sc];
+            let mut i = lo;
+            while i < hi {
+                let n = (hi - i).min(4);
+                let mut s = [0f32; 4];
+                for gi in 0..k / g {
+                    for r in 0..n {
+                        let t = table(rows[(i + r) * (k / g) + gi]);
+                        let b = &row_bytes(i + r)[gi * gb..(gi + 1) * gb];
+                        let x = &rb[gi * g..(gi + 1) * g];
+                        let mut acc = s[r];
+                        for (j, c) in b.iter().enumerate() {
+                            acc = acc + t[(c & 3) as usize] * x[4 * j];
+                            acc = acc + t[((c >> 2) & 3) as usize] * x[4 * j + 1];
+                            acc = acc + t[((c >> 4) & 3) as usize] * x[4 * j + 2];
+                            acc = acc + t[(c >> 6) as usize] * x[4 * j + 3];
+                        }
+                        s[r] = acc;
+                    }
+                }
+                out.extend_from_slice(&s[..n]);
+                i += n;
+            }
+            return out;
+        }
+    }
+    if g != k {
+        let mut buf = Vec::with_capacity(k);
+        for i in lo..hi {
+            let row = q.row(i * k, k, &mut buf);
+            let mut s = 0.0f32;
+            for (gi, (vals, xs)) in row.chunks_exact(g).zip(rb[..k].chunks_exact(g)).enumerate() {
+                let sc = rows[i * (k / g) + gi];
+                for (v, x) in vals.iter().zip(xs) {
+                    s = s + (*v as f32 * sc) * x;
+                }
+            }
+            out.push(s);
+        }
+        return out;
+    }
     // (four rows at a time, as for f32, measured slower for 8-bit rows)
     let mut buf = Vec::with_capacity(k);
     let mut i = lo;
@@ -1011,16 +1103,17 @@ fn quant_times_vector(q: QView, rows: &[f32], k: usize, rb: &[f32], lo: usize, h
 
 /// Rows lo..hi of W · B for W quantized per row and B [k, m] (a whole prompt at once):
 /// each result row adds up its sums side by side, every sum still over p in order.
-fn quant_times_matrix(q: QView, rows: &[f32], k: usize, rb: &[f32], m: usize, lo: usize, hi: usize) -> Vec<f32> {
+fn quant_times_matrix(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usize, lo: usize, hi: usize)
+    -> Vec<f32> {
     let mut out = Vec::with_capacity((hi - lo) * m);
     let mut acc = vec![0f32; m];
     let mut wrow = vec![0f32; k];
     let mut buf = Vec::with_capacity(k);
     for i in lo..hi {
-        let (row, sc) = (q.row(i * k, k, &mut buf), rows[i]);
+        let row = q.row(i * k, k, &mut buf);
         // the row's real values (q × its scale), once for all m columns
         for p in 0..k {
-            wrow[p] = row[p] as f32 * sc;
+            wrow[p] = row[p] as f32 * rows[(i * k + p) / g];
         }
         row_times(&wrow, rb, &mut acc);
         out.extend_from_slice(&acc);
@@ -1098,11 +1191,13 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
             // a matrix quantized per row (model weights) times f32 values: each row's
             // values are q × its scale, as real() gives them
             let (q, rows, rb): (QView, &[f32], &[f32]) = (qa.view(), rows, rb);
-            if *cols == k && m == 1 {
-                vals.extend(par_rows(n, k, |lo, hi| quant_times_vector(q, rows, k, rb, lo, hi)).into_iter()
+            // cols: values a scale covers (k: one a row; less: one a group of a row)
+            let g = *cols;
+            if k % g == 0 && m == 1 {
+                vals.extend(par_rows(n, k, |lo, hi| quant_times_vector(q, rows, k, g, rb, lo, hi)).into_iter()
                     .map(|v| Num::F(v as f64)));
-            } else if *cols == k {
-                vals.extend(par_rows(n, k * m, |lo, hi| quant_times_matrix(q, rows, k, rb, m, lo, hi)).into_iter()
+            } else if k % g == 0 {
+                vals.extend(par_rows(n, k * m, |lo, hi| quant_times_matrix(q, rows, k, g, rb, m, lo, hi)).into_iter()
                     .map(|v| Num::F(v as f64)));
             } else {
                 for i in 0..n {
@@ -1591,6 +1686,10 @@ pub fn quantize_rows_with<E>(shape: Vec<usize>, bits: u8, mut fill: impl FnMut(u
 /// bits is written a token at a time this way).
 fn set_quantized_row(t: &mut Tensor, i: &Value, v: &Value) -> TRes<()> {
     index(t, i)?;
+    if t.bits == Some(2) {
+        // ternary weights keep the values they were published with
+        return terr_h("a quantized tensor cannot be changed in place", "dequantize() it first");
+    }
     let Value::Int(i) = i else { unreachable!() };
     let n = t.shape[0] as i64;
     let i = if *i < 0 { (*i + n) as usize } else { *i as usize };

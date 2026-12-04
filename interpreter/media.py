@@ -336,8 +336,8 @@ def _is_sealed_file(path):
 def read(p, quantize=None, key=None):
     """read(path); read("model.safetensors", quantize: 8) quantizes every decimal matrix
     per row as it is read (weights.py); read(path, key: k) opens a sealed file (seal.py)."""
-    if quantize is not None and (isinstance(quantize, bool) or quantize not in (8, 4)):
-        raise MediaError("quantize must be 8 or 4 bits",
+    if quantize is not None and (isinstance(quantize, bool) or quantize not in (8, 4, 2)):
+        raise MediaError("quantize must be 8, 4 or 2 bits",
                          'read("model.safetensors", quantize: 8) keeps each weight in 1 byte')
     path = _path(p)
     ext = os.path.splitext(p)[1].lower()

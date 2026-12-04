@@ -218,6 +218,8 @@ fn load_type(dt: &str) -> Option<(usize, DType)> {
 
 // ------------------------------------------------------------------ read and write
 
+/// (quantize: 2 keeps a GGUF file's ternary matrices in their 2 bits and reads every other
+/// tensor as it is.)
 /// read("model.safetensors"), or with `quantize` (8 or 4) read(path, quantize: 8): every
 /// decimal tensor with two or more dimensions is quantized per row as it is read, so a
 /// model never needs its full-width weights in memory. Tensors are read from the file
@@ -293,7 +295,7 @@ pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name
                                 crate::tensor::shape_text(&dims)), Some("its data_offsets must hold exactly as many values as its shape".into())));
         }
         file.seek(SeekFrom::Start(8 + n as u64 + start as u64)).map_err(ioerr)?;
-        if let (Some(bits), true, true) = (quantize, dims.len() >= 2, ntype.is_float()) {
+        if let (Some(bits @ (8 | 4)), true, true) = (quantize, dims.len() >= 2, ntype.is_float()) {
             // quantized as it is read, one row at a time: the full-width values are never
             // all in memory
             let cols: usize = dims[1..].iter().product();
@@ -577,6 +579,35 @@ fn q2_0_is_g128(ne: &[usize], room: u64) -> bool {
     g64 > room && room >= g128
 }
 
+/// Ternary blocks kept in 2 bits (read(path, quantize: 2)): each value's code c (value
+/// c - 1, as in Q2_0) four to a byte, and one f32 scale a block in `rows`; real() gives
+/// exactly what ternary_blocks() gives.
+fn ternary_tensor(t: u32, raw: &[u8], dims: Vec<usize>) -> crate::tensor::Tensor {
+    let (size, per) = ggml_size(t).unwrap();
+    let mut codes = Vec::with_capacity(raw.len() / size * per / 4);
+    let mut scales = Vec::with_capacity(raw.len() / size);
+    let mut vals = vec![0f32; per];
+    for b in raw.chunks_exact(size) {
+        if t == 143 {
+            // trits to 2-bit codes, through their values with a scale of 1
+            let mut one = b.to_vec();
+            one[26..28].copy_from_slice(&0x3c00u16.to_le_bytes());
+            vals.clear();
+            ternary_blocks(t, &one, &mut vals);
+            codes.extend(crate::tensor::pack2(&vals.iter().map(|v| *v as i8).collect::<Vec<_>>()));
+            scales.push(f16_to_f64(u16::from_le_bytes([b[26], b[27]])) as f32);
+        } else {
+            codes.extend_from_slice(&b[2..]);
+            scales.push(f16_to_f64(u16::from_le_bytes([b[0], b[1]])) as f32);
+        }
+    }
+    let mut q = crate::tensor::Tensor::from_data(crate::tensor::DType::I8, dims, Data::I2(codes));
+    q.bits = Some(2);
+    q.scale = Some(1.0);
+    q.rows = Some(std::rc::Rc::new(scales));
+    q
+}
+
 /// The f32 values of ternary blocks (Bonsai models): Q2_0 (64 values) and PQ2_0 (128) are
 /// an f16 scale d and 2-bit codes, value j in bits 2*(j%4) of byte j/4, code q meaning
 /// (q - 1) * d. PTQ1_0 (128 values, 28 bytes) packs trits five to a byte (byte b of the
@@ -711,6 +742,11 @@ pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Re
         file.seek(SeekFrom::Start(start + off)).map_err(ioerr)?;
         let mut raw = vec![0u8; nbytes];
         file.read_exact(&mut raw).map_err(ioerr)?;
+        if quantize == Some(2) && matches!(t, 42 | 142 | 143) && dims.len() >= 2 {
+            // ternary weights stay as they are: 2-bit codes and one scale a block
+            tensors.push((Value::text(&tname), wrap(ternary_tensor(t, &raw, dims))));
+            continue;
+        }
         let u16_at = |i: usize| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]);
         let (ntype, data) = match t {
             0 => (DType::F32, Data::F32(raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect())),
@@ -729,7 +765,7 @@ pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Re
         };
         drop(raw);
         let tensor = Tensor::from_data(ntype, dims.clone(), data);
-        if let (Some(bits), true, true) = (quantize, dims.len() >= 2, ntype.is_float()) {
+        if let (Some(bits @ (8 | 4)), true, true) = (quantize, dims.len() >= 2, ntype.is_float()) {
             let cols: usize = dims[1..].iter().product();
             let vals = tensor.floats();
             let q = crate::tensor::quantize_rows_with(dims, bits, |r, row: &mut [f32]| -> Result<(), TErr> {

@@ -34,7 +34,9 @@ BAD = ("this is not a safetensors file", "a .safetensors file starts with its he
 
 def read(path, name, quantize=None):
     """With quantize (8 or 4), every decimal tensor with two or more dimensions is
-    quantized per row as it is read: quantize(t, bits, per_row: true)."""
+    quantized per row as it is read: quantize(t, bits, per_row: true). With 2, a GGUF
+    file's ternary matrices (Q2_0, PQ2_0, PTQ1_0) stay in their 2 bits with one scale a
+    block, and every other tensor is read as it is."""
     with open(path, "rb") as f:
         data = f.read()
     return read_bytes(data, name, quantize)
@@ -76,7 +78,7 @@ def read_bytes(data, name, quantize=None):
         else:
             arr = np.frombuffer(body[start:end], dtype=LOAD[dt][0]).astype(LOAD[dt][1])
         arr = arr.reshape(shape).copy()
-        if quantize and arr.ndim >= 2 and arr.dtype.kind == "f":
+        if quantize in (8, 4) and arr.ndim >= 2 and arr.dtype.kind == "f":
             out[key] = T.quantize(Tensor(arr), quantize, per_row=True)
         else:
             out[key] = Tensor(arr) if arr.ndim else arr.item()
@@ -137,9 +139,17 @@ def _q2_0_is_g128(ne, room):
     return count // 64 * 18 > room >= count // 128 * 34
 
 
-def _ternary(t, raw):
-    """Bonsai's ternary blocks (Q2_0, PQ2_0, PTQ1_0) as f32: see ternary_blocks in
-    compiler/src/weights.rs for the layouts."""
+def _ternary_tensor(t, raw, shape):
+    """Ternary blocks kept in 2 bits (read(path, quantize: 2)): the values -1..2 and one
+    float32 scale a block; real() gives exactly what _ternary() gives."""
+    q, d = _ternary_parts(t, raw)
+    return Tensor(q.astype("int8").reshape(shape), 2, d.reshape(shape[0], -1, 1))
+
+
+def _ternary_parts(t, raw):
+    """Bonsai's ternary blocks (Q2_0, PQ2_0, PTQ1_0): the values -1..2 (float32, a row a
+    block) and the blocks' scales; see ternary_blocks in compiler/src/weights.rs for the
+    layouts."""
     size, per = GGML_SIZES[t]
     b = np.frombuffer(raw, dtype="u1").reshape(-1, size)
     if t == 143:
@@ -152,6 +162,12 @@ def _ternary(t, raw):
     else:
         d = b[:, 0:2].copy().view("<f2").astype("float32")
         q = ((b[:, 2:, None] >> np.array([0, 2, 4, 6], dtype="u1")) & 3).reshape(-1, per).astype("float32") - 1
+    return q, d
+
+
+def _ternary(t, raw):
+    """Bonsai's ternary blocks as f32."""
+    q, d = _ternary_parts(t, raw)
     return (q * d).reshape(-1)
 
 def _scale_min_k4(j, q):
@@ -285,6 +301,9 @@ def read_gguf(path, name, quantize=None):
             raise WeightsError(f"tensor '{tname}' in {name} does not fit its shape {list(reversed(ne))}",
                                "the file ends before the tensor's values do")
         raw = data[a:a + nbytes]
+        if quantize == 2 and t in (42, 142, 143) and len(ne) >= 2:
+            tensors[tname] = _ternary_tensor(t, raw, list(reversed(ne)))
+            continue
         if t == 8:
             blocks = np.frombuffer(raw, dtype=np.dtype([("d", "<f2"), ("q", "i1", (32,))]))
             arr = (blocks["d"].astype("float32")[:, None] * blocks["q"].astype("float32")).reshape(-1)
@@ -303,7 +322,7 @@ def read_gguf(path, name, quantize=None):
                    25: ("<i2", "int32"), 26: ("<i4", "int32"), 27: ("<i8", "int64")}[t]
             arr = np.frombuffer(raw, dtype=fmt[0]).astype(fmt[1])
         arr = arr.reshape(list(reversed(ne))).copy()
-        if quantize and arr.ndim >= 2 and arr.dtype.kind == "f":
+        if quantize in (8, 4) and arr.ndim >= 2 and arr.dtype.kind == "f":
             tensors[tname] = T.quantize(Tensor(arr), quantize, per_row=True)
         else:
             tensors[tname] = Tensor(arr) if arr.ndim else arr.item()

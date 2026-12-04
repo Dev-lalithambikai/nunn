@@ -16,8 +16,107 @@ pub static STORES_MADE: AtomicBool = AtomicBool::new(false);
 pub fn list_mut(l: &RefCell<Rc<Vec<Value>>>) -> std::cell::RefMut<'_, Vec<Value>> {
     std::cell::RefMut::map(l.borrow_mut(), Rc::make_mut)
 }
-pub fn map_mut(m: &RefCell<Rc<Vec<(Value, Value)>>>) -> std::cell::RefMut<'_, Vec<(Value, Value)>> {
+pub fn map_mut(m: &RefCell<Rc<MapData>>) -> std::cell::RefMut<'_, MapData> {
     std::cell::RefMut::map(m.borrow_mut(), Rc::make_mut)
+}
+
+/// A map's entries in the order they were added (as Python's dict keeps them), with a
+/// hash index from each key to its place, so finding a key does not walk the entries
+/// (a tokenizer's vocabulary has a quarter of a million). Reading the entries goes
+/// through Deref; changes go through set() and remove_at(), which keep the index.
+#[derive(Clone, Debug, Default)]
+pub struct MapData {
+    items: Vec<(Value, Value)>,
+    index: std::collections::HashMap<MapKey, usize>,
+}
+
+/// Maps of up to this many entries are searched entry by entry (no index to build).
+const SMALL_MAP: usize = 8;
+
+/// A key as the index knows it: equal keys (as Python's == sees them: 1, 1.0 and true
+/// are one key) give the same MapKey.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum MapKey {
+    Text(Rc<str>),
+    Int(i64),
+    Float(u64),
+}
+
+fn map_key(k: &Value) -> Option<MapKey> {
+    match k {
+        Value::Text(t) => Some(MapKey::Text(Rc::from(&**t))),
+        Value::Int(i) => Some(MapKey::Int(*i)),
+        Value::Bool(b) => Some(MapKey::Int(*b as i64)),
+        Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.2e18 => Some(MapKey::Int(*f as i64)),
+        Value::Float(f) => Some(MapKey::Float(f.to_bits())),
+        _ => None,
+    }
+}
+
+impl MapData {
+    pub fn new(items: Vec<(Value, Value)>) -> MapData {
+        let mut m = MapData { items, index: Default::default() };
+        m.reindex();
+        m
+    }
+    fn reindex(&mut self) {
+        self.index.clear();
+        if self.items.len() <= SMALL_MAP {
+            return;
+        }
+        for (i, (k, _)) in self.items.iter().enumerate() {
+            if let Some(key) = map_key(k) {
+                self.index.entry(key).or_insert(i);   // the first of equal keys, as a search finds
+            }
+        }
+    }
+    /// Where key k is (None: not in the map).
+    pub fn pos(&self, k: &Value) -> Option<usize> {
+        if self.items.len() <= SMALL_MAP {
+            return self.items.iter().position(|(x, _)| x == k);
+        }
+        match map_key(k) {
+            Some(key) => self.index.get(&key).copied().filter(|p| self.items[*p].0 == *k),
+            None => self.items.iter().position(|(x, _)| x == k),
+        }
+    }
+    pub fn get(&self, k: &Value) -> Option<&Value> {
+        self.pos(k).map(|p| &self.items[p].1)
+    }
+    pub fn get_mut(&mut self, k: &Value) -> Option<&mut Value> {
+        self.pos(k).map(|p| &mut self.items[p].1)
+    }
+    pub fn contains(&self, k: &Value) -> bool {
+        self.pos(k).is_some()
+    }
+    /// m[k] = v: replaces k's value, or adds k at the end.
+    pub fn set(&mut self, k: Value, v: Value) {
+        match self.pos(&k) {
+            Some(p) => self.items[p].1 = v,
+            None => {
+                self.items.push((k, v));
+                if self.items.len() == SMALL_MAP + 1 {
+                    self.reindex();
+                } else if self.items.len() > SMALL_MAP + 1 {
+                    let (k, _) = self.items.last().unwrap();
+                    if let Some(key) = map_key(k) {
+                        self.index.insert(key, self.items.len() - 1);
+                    }
+                }
+            }
+        }
+    }
+    pub fn remove_at(&mut self, p: usize) {
+        self.items.remove(p);
+        self.reindex();
+    }
+}
+
+impl std::ops::Deref for MapData {
+    type Target = Vec<(Value, Value)>;
+    fn deref(&self) -> &Vec<(Value, Value)> {
+        &self.items
+    }
 }
 pub fn fields_mut(r: &RecVal) -> std::cell::RefMut<'_, Vec<(Rc<str>, Value)>> {
     std::cell::RefMut::map(r.fields.borrow_mut(), Rc::make_mut)
@@ -48,7 +147,7 @@ pub enum Value {
     Builtin(&'static str),
     Qty(Rc<Qty>),
     /// Keys in the order they were added, like the interpreter's dict.
-    Map(Rc<RefCell<Rc<Vec<(Value, Value)>>>>),
+    Map(Rc<RefCell<Rc<MapData>>>),
     Rec(Rc<RecVal>),
     /// Tensors are shared while passed along and copied on binding, like lists.
     Tensor(Rc<RefCell<crate::tensor::Tensor>>),
@@ -85,7 +184,7 @@ impl Value {
         Value::List(Rc::new(RefCell::new(Rc::new(items))))
     }
     pub fn map(items: Vec<(Value, Value)>) -> Value {
-        Value::Map(Rc::new(RefCell::new(Rc::new(items))))
+        Value::Map(Rc::new(RefCell::new(Rc::new(MapData::new(items)))))
     }
 
     /// The interpreter's type_name().
@@ -209,7 +308,7 @@ impl PartialEq for Value {
             // dicts are equal whatever the order; records need the same type
             (Map(a), Map(b)) => {
                 let (a, b) = (a.borrow(), b.borrow());
-                a.len() == b.len() && a.iter().all(|(k, v)| b.iter().any(|(k2, v2)| k == k2 && v == v2))
+                a.len() == b.len() && a.iter().all(|(k, v)| b.get(k) == Some(v))
             }
             (Rec(a), Rec(b)) => {
                 a.rtype == b.rtype && {
@@ -774,8 +873,8 @@ pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
         Value::Tensor(t) => crate::tensor::index(&t.borrow(), idx).map_err(|e| terr(e, line)),
         Value::Map(m) => {
             let m = m.borrow();
-            match m.iter().find(|(k, _)| k == idx) {
-                Some((_, x)) => Ok(x.clone()),
+            match m.get(idx) {
+                Some(x) => Ok(x.clone()),
                 None => Err(missing_key(&m, idx, line)),
             }
         }
@@ -818,11 +917,7 @@ pub fn set_index(v: &Value, idx: &Value, item: Value, line: usize) -> RtResult<(
         }
         Value::Map(m) => {
             check_key(idx, line)?;
-            let mut m = map_mut(m);
-            match m.iter_mut().find(|(k, _)| k == idx) {
-                Some(slot) => slot.1 = item,
-                None => m.push((idx.clone(), item)),
-            }
+            map_mut(m).set(idx.clone(), item);
             Ok(())
         }
         Value::List(l) => {
@@ -860,10 +955,10 @@ pub fn index_mut(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
         Value::Map(m) => {
             drop(item);
             let mut entries = map_mut(m);
-            match entries.iter_mut().find(|(k, _)| k == idx) {
+            match entries.get_mut(idx) {
                 Some(slot) => {
-                    unshare(&mut slot.1);
-                    Ok(slot.1.clone())
+                    unshare(slot);
+                    Ok(slot.clone())
                 }
                 None => Err(err("a key read a moment ago is missing", line)),
             }
@@ -1655,7 +1750,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             _ => return Err(bad()),
         },
         "has" => match args {
-            [Value::Map(m), k] => Value::Bool(m.borrow().iter().any(|(x, _)| x == k)),
+            [Value::Map(m), k] => Value::Bool(m.borrow().contains(k)),
             [Value::List(l), k] => Value::Bool(l.borrow().iter().any(|x| x == k)),
             [Value::Text(t), Value::Text(k)] => Value::Bool(t.contains(&**k)),
             _ => return Err(bad()),
@@ -1845,9 +1940,9 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             let (p, quantize) = match args {
                 [p] => (p, None),
                 [p, Value::None] => (p, None),
-                [p, Value::Int(b @ (8 | 4))] => (p, Some(*b as u8)),
-                [p, Value::Float(b)] if *b == 8.0 || *b == 4.0 => (p, Some(*b as u8)),
-                [_, _] => return Err(err("read(): quantize must be 8 or 4 bits", line)
+                [p, Value::Int(b @ (8 | 4 | 2))] => (p, Some(*b as u8)),
+                [p, Value::Float(b)] if *b == 8.0 || *b == 4.0 || *b == 2.0 => (p, Some(*b as u8)),
+                [_, _] => return Err(err("read(): quantize must be 8, 4 or 2 bits", line)
                     .hint("read(\"model.safetensors\", quantize: 8) keeps each weight in 1 byte")),
                 _ => return Err(bad()),
             };

@@ -2360,9 +2360,9 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         if len(qv) > 0 {
             let b = literal_number(qv[1])
             var bad = qv[0] == ["bool"] or qv[0] == ["text"]
-            if len(b) == 1 { bad = b[0] != 8.0 and b[0] != 4.0 }
+            if len(b) == 1 { bad = b[0] != 8.0 and b[0] != 4.0 and b[0] != 2.0 }
             if bad {
-                return bfail(name, "quantize must be 8 or 4 bits",
+                return bfail(name, "quantize must be 8, 4 or 2 bits",
                              "read(\"model.safetensors\", quantize: 8) keeps each weight in 1 byte", line)
             }
         }

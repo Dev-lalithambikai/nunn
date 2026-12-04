@@ -311,8 +311,11 @@ def main():
                      f'print(g{k}["metadata"])',
                      f'for name in keys(g{k}["tensors"]) {{ print(name, values(g{k}["tensors"][name])) }}']
             if k % 4 == 0:
-                prog += [f'let q{k} = read("m{k}.gguf", quantize: {rng.choice([8, 4])})["tensors"]',
+                bits = rng.choice([8, 4, 2, 2])
+                prog += [f'let q{k} = read("m{k}.gguf", quantize: {bits})["tensors"]',
                          f'for name in keys(q{k}) {{ print(name, values(q{k}[name])) }}']
+                if bits == 2:   # ternary matrices kept in 2 bits: the very values of a plain read
+                    prog += [f'for name in keys(q{k}) {{ print("same", name, dequantize(q{k}[name]) == g{k}["tensors"][name]) }}']
         for k in range(max(4, count // 5)):
             p = tmp / f"b{k}.gguf"
             broken(rng, made[k % len(made)][0], p)
@@ -347,10 +350,18 @@ def main():
                     i = next((i for i, (x, y) in enumerate(zip(a + [""], b + [""])) if x != y), 0)
                     print(f"DIFFER {name}: {k} prints something else than the interpreter, from line {i + 1}:\n"
                           f"  {k}: {a[i:i + 1]}\n  interpreter: {b[i:i + 1]}")
+            if name == "check.nn":
+                same_count = sum(line.startswith("same ") for line in outs["interpreter"].splitlines())
+            if name == "check.nn" and any(line.startswith("same ") and line.endswith(" false")
+                                          for line in outs["interpreter"].splitlines()):
+                bad += 1
+                print("read(..., quantize: 2) changed a value:\n" + "\n".join(
+                    line for line in outs["interpreter"].splitlines() if line.endswith(" false")))
             if name == "check.nn" and "Error" in outs["interpreter"]:
                 bad += 1
                 print("the Nunn program failed:\n" + outs["interpreter"][-2000:])
-    print(f"{count} GGUF files and {max(4, count // 5)} broken ones: {bad} differ")
+    print(f"{count} GGUF files and {max(4, count // 5)} broken ones ({same_count} tensors read with quantize: 2 "
+          f"equal to a plain read): {bad} differ")
     sys.exit(1 if bad else 0)
 
 

@@ -290,6 +290,13 @@ def main():
             lines.append(f"for r in llama.run_all(g_{name}[0], [{ids}], [{', '.join([str(N)] * len(PROMPTS))}], "
                          f"[{', '.join(['{}'] * len(PROMPTS))}]) {{ push(many_{name}, r[0]) }}")
             lines.append(f"print(many_{name} == [{alone}])")
+            # ternary weights kept in their 2 bits (read(..., quantize: 2); other tensors as
+            # they are): the same scores to the last bit, in a fraction of the memory
+            lines.append(f'let h_{name} = llama.load_gguf("{tmp / name}.gguf", 2)')
+            same = " and ".join(f"llama.next_scores(h_{name}[0], llama.encode(g_{name}[1], {json.dumps(p)})) == "
+                                f"llama.next_scores(g_{name}[0], llama.encode(g_{name}[1], {json.dumps(p)}))" for p in PROMPTS)
+            lines.append(f"print({same})")
+            lines.append(f"print(sizeof(g_{name}[0].w), sizeof(h_{name}[0].w))")
         prog = tmp / "bonsai_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -308,7 +315,7 @@ def main():
                       f"  {k}: {a[first:first + 2]}\n  interpreter: {b[first:first + 2]}")
                 bad += 1
         got = outs["interpreter"].splitlines()
-        if len(got) != (3 * len(PROMPTS) + 1) * len(models):
+        if len(got) != (3 * len(PROMPTS) + 3) * len(models):
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at = 0
@@ -329,11 +336,15 @@ def main():
                           f"greedy {got[at + 2]} want {cont}")
                 at += 3
             ok = got[at] == "true"
-            bad += not ok
-            at += 1
-            print(f"{'ok  ' if ok and worst < 1e-4 else 'DIFF'} {name} ({kind}{', rotated' if not plain else ''}"
+            two = got[at + 1] == "true"
+            sizes = got[at + 2]
+            bad += (not ok) + (not two)
+            at += 3
+            print(f"{'ok  ' if ok and two and worst < 1e-4 else 'DIFF'} {name} ({kind}{', rotated' if not plain else ''}"
                   f"{', tied' if tied else ''}): scores within {worst:.1e} of numpy's (relative), greedy text the same, "
-                  f"{'several prompts at once each the same as alone' if ok else 'PROMPTS AT ONCE DIFFER FROM ALONE'}")
+                  f"{'several prompts at once each the same as alone' if ok else 'PROMPTS AT ONCE DIFFER FROM ALONE'}, "
+                  f"{'weights in 2 bits give the same scores' if two else 'WEIGHTS IN 2 BITS DIFFER'} "
+                  f"(weights {' '.join(sizes.split()[:2])} -> {' '.join(sizes.split()[2:])})")
     print(f"{len(PROMPTS)} prompts on {len(models)} Qwen3.5 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
 

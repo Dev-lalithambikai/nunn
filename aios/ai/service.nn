@@ -31,13 +31,15 @@ fn use_model(path: text) -> text {
 }
 
 // use_model() with a Llama-family model's matrices kept in `bits` (8 or 4) per row, or
-// 0 for the published width (llama.use_bits). The tiny model is always kept as it is.
+// 0 for the published width (llama.use_bits); 2 keeps a GGUF file's ternary matrices
+// in 2 bits and the rest as published. The tiny model is always kept as it is.
 fn use_model_bits(path: text, bits: int) -> text {
     if exists(path + "/config.json") or llama.is_gguf(path) {
         llama.use_bits(path, bits)
         KIND = "llama"
         var width = ""
-        if bits > 0 { width = ", " + text(bits) + "-bit weights" }
+        if bits == 8 or bits == 4 { width = ", " + text(bits) + "-bit weights" }
+        if bits == 2 { width = ", ternary matrices in 2 bits" }
         return "Llama-family model, " + text(llama.M[0].layers) + " layers, " + text(len(llama.T[0].tokens)) + " tokens" + width
     }
     TINY = [llm.load(path)]

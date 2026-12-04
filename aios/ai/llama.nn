@@ -21,7 +21,8 @@
 // load_gguf("model.gguf", bits) runs a model from llama.cpp's GGUF file instead (the
 // settings and tokenizer come from its metadata); use_bits() takes a .gguf path too.
 // GGUF files of Qwen3.5 models ("qwen35") run too, PrismML's ternary Bonsai models
-// among them, whose weights are stored Hadamard-rotated (see the end of this file).
+// among them, whose weights are stored Hadamard-rotated (see the end of this file);
+// load_gguf(path, 2) keeps their ternary matrices in 2 bits (exactly the same answers).
 //
 // load_bits(folder, 8) (or use_bits) keeps every weight matrix in 8 bits with one scale
 // per row (read(file, quantize: 8)): a quarter of the memory, the matrices quantized as

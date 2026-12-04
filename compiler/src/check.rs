@@ -1876,11 +1876,11 @@ impl Checker {
             "read" if args.len() + named.len() == 2 => {
                 if let Some((t, e)) = arg(1, "quantize") {
                     let bad = match literal_number(e) {
-                        Some(b) => b != 8.0 && b != 4.0,
+                        Some(b) => b != 8.0 && b != 4.0 && b != 2.0,
                         None => matches!(t, Ty::Bool | Ty::Text),
                     };
                     if bad {
-                        return fail(self, "quantize must be 8 or 4 bits".into(),
+                        return fail(self, "quantize must be 8, 4 or 2 bits".into(),
                                     Some("read(\"model.safetensors\", quantize: 8) keeps each weight in 1 byte"));
                     }
                 }
