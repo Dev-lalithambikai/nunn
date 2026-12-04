@@ -1,5 +1,5 @@
 done | Friday at 10.
-   LIST out/agent/docs -> 4 lines, 39 characters (output dropped after use)
+   LIST out/agent/docs -> 3 lines, 30 characters (output dropped after use)
    READ out/agent/docs/notes.txt -> 2 lines, 59 characters (output dropped after use)
    WRITE out/agent/work/answer.txt Friday at 10 -> 1 lines, 19 characters (output dropped after use)
    ANSWER -> done
