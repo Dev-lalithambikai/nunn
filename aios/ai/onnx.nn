@@ -1,0 +1,139 @@
+// aios/ai/onnx.nn - runs an ONNX model that read("x.onnx") gave (tracker row 37: the
+// ONNX models OCRia-nano-1 is made of; docs/README.md, decisions 102 and 103).
+//
+// Version 1 runs graphs of dense layers: Constant, Identity, MatMul, Gemm, Add, Sub, Mul,
+// Div, Neg, Relu, Sigmoid, Tanh, Exp, Sqrt, Softmax (last axis), Reshape, Flatten and
+// Transpose (two sizes). The nodes run in the file's order (ONNX keeps them sorted so
+// that every input is made before it is used). An op not in the list, or an input
+// nothing made, is a clear mistake, never a guess. What a model gives back is data for
+// whoever asks for it: the AI service labels it untrusted, like every tool output.
+//
+//     let m = read("model.onnx")
+//     let r = onnx.run(m, {"input": x})   // [outputs by name, ""], or [{}, why it stopped]
+
+// The value of each name while a graph runs: its initializers, the inputs given, and
+// what each node made.
+fn run(model: map, feeds: map) -> list {
+    WHY = [""]
+    var env = {}
+    for k in keys(model["tensors"]) { env[k] = model["tensors"][k] }
+    for k in keys(feeds) { env[k] = feeds[k] }
+    for node in model["nodes"] {
+        let r = step(node, env)
+        if WHY[0] != "" { return [{}, WHY[0]] }
+        var i = 0
+        while i < len(node["outputs"]) and i < len(r) {
+            if node["outputs"][i] != "" { env[node["outputs"][i]] = r[i] }
+            i = i + 1
+        }
+    }
+    var out = {}
+    for o in model["outputs"] {
+        if not has(env, o["name"]) { return [{}, "the graph's output '" + o["name"] + "' is made by no node"] }
+        out[o["name"]] = env[o["name"]]
+    }
+    return [out, ""]
+}
+
+// Why the graph stopped ("" while it runs): a model is data, so a mistake in one is
+// reported to the caller, not a crash.
+var WHY = [""]
+
+fn fail(why: text) -> list {
+    WHY = [why]
+    return []
+}
+
+// Input i of a node ("" or missing: none).
+fn arg(node: map, env: map, i: int) {
+    if i >= len(node["inputs"]) or node["inputs"][i] == "" { return none }
+    let name = node["inputs"][i]
+    if not has(env, name) {
+        WHY = [node["op"] + " node '" + node["name"] + "': no value named '" + name + "'"]
+        return none
+    }
+    return env[name]
+}
+
+fn attr(node: map, name: text, default) {
+    if has(node["attributes"], name) { return node["attributes"][name] }
+    return default
+}
+
+fn sigmoid(x) {
+    return 1 / (1 + exp(0 - x))
+}
+
+// One node's outputs, as a list.
+fn step(node: map, env: map) -> list {
+    let op = node["op"]
+    if node["domain"] != "" and node["domain"] != "ai.onnx" { return fail("op " + node["domain"] + "." + op + " is not run yet") }
+    if op == "Constant" { return [attr(node, "value", none)] }
+    let a = arg(node, env, 0)
+    if WHY[0] != "" { return [] }
+    if op == "Identity" { return [a] }
+    if op == "Relu" { return [relu(a)] }
+    if op == "Sigmoid" { return [sigmoid(a)] }
+    // tanh(x) = 2 sigmoid(2x) - 1: no overflow at either end
+    if op == "Tanh" { return [2 * sigmoid(2 * a) - 1] }
+    if op == "Exp" { return [exp(a)] }
+    if op == "Sqrt" { return [sqrt(a)] }
+    if op == "Neg" { return [0 - a] }
+    if op == "Softmax" {
+        let axis = attr(node, "axis", -1)
+        if axis != -1 and axis != len(a.shape) - 1 { return fail("Softmax over axis " + text(axis) + " is not run yet (only the last)") }
+        return [softmax(a)]
+    }
+    if op == "Flatten" {
+        let axis = attr(node, "axis", 1)
+        var outer = 1
+        var inner = 1
+        var i = 0
+        while i < len(a.shape) {
+            if i < axis { outer = outer * a.shape[i] } else { inner = inner * a.shape[i] }
+            i = i + 1
+        }
+        return [reshape(a, [outer, inner])]
+    }
+    if op == "Transpose" {
+        if len(a.shape) != 2 { return fail("Transpose of " + text(len(a.shape)) + " sizes is not run yet (only 2)") }
+        let perm = attr(node, "perm", [1, 0])
+        if perm == [0, 1] { return [a] }
+        return [transpose(a)]
+    }
+    let b = arg(node, env, 1)
+    if WHY[0] != "" { return [] }
+    if op == "Add" { return [a + b] }
+    if op == "Sub" { return [a - b] }
+    if op == "Mul" { return [a * b] }
+    if op == "Div" { return [a / b] }
+    if op == "MatMul" { return [a · b] }
+    if op == "Gemm" {
+        var x = a
+        var w = b
+        if attr(node, "transA", 0) != 0 { x = transpose(x) }
+        if attr(node, "transB", 0) != 0 { w = transpose(w) }
+        var y = (x · w) * attr(node, "alpha", 1.0)
+        let c = arg(node, env, 2)
+        if WHY[0] != "" { return [] }
+        if c != none { y = y + c * attr(node, "beta", 1.0) }
+        return [y]
+    }
+    if op == "Reshape" {
+        // 0 keeps that size of the input, -1 takes what is left
+        var shape = []
+        var known = 1
+        var free = -1
+        var i = 0
+        for x in b {
+            var d = x
+            if d == 0 and attr(node, "allowzero", 0) == 0 { d = a.shape[i] }
+            if d == -1 { free = i } else { known = known * d }
+            push(shape, d)
+            i = i + 1
+        }
+        if free >= 0 { shape[free] = floor(a.size / known) }
+        return [reshape(a, shape)]
+    }
+    return fail("op " + op + " is not run yet (node '" + node["name"] + "')")
+}

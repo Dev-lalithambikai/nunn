@@ -1615,6 +1615,22 @@ Key decisions so far:
     differ). Running the models (Conv, LSTM, ... in Nunn) is the next step of row 37;
     the licence rules for OCRia's weights stand (optional download, never in the image).
 
+103. Running ONNX graphs, version 1 (4 Dec 2026; tracker row 37): aios/ai/onnx.nn.
+    onnx.run(model, inputs) runs the nodes in the file's order (ONNX keeps them sorted)
+    over the initializers and the inputs given, and gives [outputs by name, ""] or
+    [{}, why]: an op it does not run, a domain other than the standard one, an input
+    nothing made, or a graph output no node makes is reported, never guessed at (a
+    model is data). Version 1 runs dense graphs: Constant, Identity, MatMul, Gemm
+    (alpha, beta, transA, transB), Add, Sub, Mul, Div, Neg, Relu, Sigmoid, Tanh
+    (2 sigmoid(2x) - 1: no overflow at either end), Exp, Sqrt, Softmax (last axis),
+    Reshape (0 and -1), Flatten and Transpose of two sizes, in plain Nunn over the
+    language's tensors. tests/compare_onnx_run.py: random graphs of those ops (encoded
+    by Google's protobuf library) against numpy following each op's ONNX definition:
+    within 4.4e-7 relative, interpreter = nunnc run, the graphs to refuse refused. Next
+    for OCRia: Conv, pooling, normalization, LSTM/GRU or attention, Concat, Gather,
+    Squeeze/Unsqueeze and tensors of more than two sizes, chosen by what its seven
+    models actually use (founder: the licence and the download).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
