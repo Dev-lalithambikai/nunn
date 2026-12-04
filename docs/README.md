@@ -1569,7 +1569,10 @@ Key decisions so far:
     same bits (tensor.rs few_kernel; f32 and per-row quantized matrices). 2048 x 768
     times 2 columns 1.85 -> 0.85 ms, 4 columns 2.5 -> 1.0 ms; a pass over 2 rows of a
     768-wide 6-layer model 76 -> 40 ms (as fast as 1 row), 3 rows 95 -> 47 ms. Batches
-    of requests gain the same way.
+    of requests gain the same way. Wider products (prompts) go in blocks of 8 columns,
+    the last few columns now in registers too (they had been summed through memory):
+    best of 30 runs, 2048 x 768 times 9 columns 5.3 -> 2.3 ms, 17 columns 6.6 -> 3.4
+    ms; 8, 16 and 64 columns unchanged (two rows side by side measured slower there).
     Measured (native, one core free, random 768-wide model): 64 tokens alone 2.7-2.9 s.
     Random models almost never agree, so no draft here keeps its guesses (the tiny
     model 0 of 125, the model's own 4-bit copy 3 of 119): with a near-free draft, k = 2
