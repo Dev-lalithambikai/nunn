@@ -270,6 +270,9 @@ def grouped(a, scale):
     return (a.reshape(a.shape[:-1] + (g, a.shape[-1] // g)).astype("float32") * scale).reshape(a.shape)
 
 def set_index(t, i, v):
+    if not isinstance(v, (Tensor, int, float, bool)):
+        index(t, i)  # a wrong position is the first mistake, as compiled code reports it
+        raise TensorError("a tensor can only hold numbers")
     if t.scale is not None:
         index(t, i)  # a wrong position is the first mistake, as the checker reports it
         if t.bits == 2:   # ternary weights keep the values they were published with
@@ -347,6 +350,24 @@ def apply(name, t):
     if name == "softmax":
         e = _libm(math.exp, A - A.max(axis=-1, keepdims=True), _float_type(A))
         return wrap(e / e.sum(axis=-1, keepdims=True))
+
+def hadamard(t, n):
+    """hadamard(t, n): each run of n values along t's last size (n a power of two) through
+    the normalized Walsh-Hadamard transform, stage by stage in float32 as compiled code
+    does it (pairs (x, y) -> (x + y, x - y), 1 apart, then 2, 4...), then times 1/sqrt(n)."""
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1 or n & (n - 1):
+        raise TensorError("the block size must be a power of two, e.g. hadamard(t, 128)")
+    if not t.shape or t.shape[-1] % n:
+        raise TensorError(f"the last size of {shape_text(t.shape)} is not a whole number of blocks of {n}")
+    a = t.real().astype("float32").reshape(-1, n).copy()
+    h = 1
+    while h < n:
+        b = a.reshape(-1, n // (2 * h), 2, h)
+        x, y = b[:, :, 0, :].copy(), b[:, :, 1, :].copy()
+        b[:, :, 0, :] = x + y
+        b[:, :, 1, :] = x - y
+        h *= 2
+    return Tensor((a * np.float32(1 / math.sqrt(n))).reshape(t.shape))
 
 def reshape(t, shape):
     if not isinstance(shape, list) or any(isinstance(d, bool) or not isinstance(d, int) for d in shape):

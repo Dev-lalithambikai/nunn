@@ -59,49 +59,83 @@ fn compress(h: &mut [u64; 8], block: &[u8]) {
     }
 }
 
-/// SHA-512 of everything `r` gives, read a piece at a time.
-pub fn of_reader(r: &mut impl std::io::Read) -> std::io::Result<[u8; 64]> {
-    let mut h = IV;
-    let mut buf = vec![0u8; 1 << 16];
-    let mut pending: Vec<u8> = Vec::with_capacity(128);
-    let mut total: u128 = 0;
-    loop {
-        let n = match r.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        total += n as u128;
-        let mut data = &buf[..n];
-        if !pending.is_empty() {
-            let take = (128 - pending.len()).min(data.len());
-            pending.extend_from_slice(&data[..take]);
+/// SHA-512 of bytes given a piece at a time (update), then finish().
+pub struct Hasher {
+    h: [u64; 8],
+    pending: Vec<u8>,
+    total: u128,
+}
+
+impl Default for Hasher {
+    fn default() -> Self {
+        Hasher { h: IV, pending: Vec::with_capacity(128), total: 0 }
+    }
+}
+
+impl Hasher {
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total += data.len() as u128;
+        if !self.pending.is_empty() {
+            let take = (128 - self.pending.len()).min(data.len());
+            self.pending.extend_from_slice(&data[..take]);
             data = &data[take..];
-            if pending.len() == 128 {
-                compress(&mut h, &pending);
-                pending.clear();
+            if self.pending.len() == 128 {
+                compress(&mut self.h, &self.pending);
+                self.pending.clear();
             }
         }
         while data.len() >= 128 {
-            compress(&mut h, &data[..128]);
+            compress(&mut self.h, &data[..128]);
             data = &data[128..];
         }
-        pending.extend_from_slice(data);
+        self.pending.extend_from_slice(data);
     }
-    pending.push(0x80);
-    while pending.len() % 128 != 112 {
-        pending.push(0);
+    pub fn finish(mut self) -> [u8; 64] {
+        let total = self.total;
+        self.pending.push(0x80);
+        while self.pending.len() % 128 != 112 {
+            self.pending.push(0);
+        }
+        self.pending.extend_from_slice(&(total * 8).to_be_bytes());
+        let pending = std::mem::take(&mut self.pending);
+        for block in pending.chunks(128) {
+            compress(&mut self.h, block);
+        }
+        let mut out = [0u8; 64];
+        for (i, w) in self.h.iter().enumerate() {
+            out[8 * i..8 * i + 8].copy_from_slice(&w.to_be_bytes());
+        }
+        out
     }
-    pending.extend_from_slice(&(total * 8).to_be_bytes());
-    for block in pending.chunks(128) {
-        compress(&mut h, block);
+}
+
+/// SHA-512 of everything `r` gives, read a piece at a time.
+pub fn of_reader(r: &mut impl std::io::Read) -> std::io::Result<[u8; 64]> {
+    let mut h = Hasher::default();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => h.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
     }
+    Ok(h.finish())
+}
+
+/// The 64 bytes of a SHA-512 written as 128 hexadecimal digits (either case).
+pub fn from_hex(t: &str) -> Option<[u8; 64]> {
+    let b = t.as_bytes();
+    if b.len() != 128 {
+        return None;
+    }
+    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let mut out = [0u8; 64];
-    for (i, w) in h.iter().enumerate() {
-        out[8 * i..8 * i + 8].copy_from_slice(&w.to_be_bytes());
+    for i in 0..64 {
+        out[i] = digit(b[2 * i])? * 16 + digit(b[2 * i + 1])?;
     }
-    Ok(out)
+    Some(out)
 }
 
 #[cfg(test)]
@@ -113,5 +147,17 @@ mod tests {
                    "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
         assert_eq!(hex(&super::of_reader(&mut &b""[..]).unwrap()),
                    "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
+        // pieces of every size give the same hash as one piece
+        let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 + 3) as u8).collect();
+        let whole = super::of_reader(&mut &data[..]).unwrap();
+        for step in [1, 7, 127, 128, 129, 300] {
+            let mut h = super::Hasher::default();
+            for piece in data.chunks(step) {
+                h.update(piece);
+            }
+            assert_eq!(h.finish(), whole);
+        }
+        assert_eq!(super::from_hex(&hex(&whole)), Some(whole));
+        assert_eq!(super::from_hex("ab"), None);
     }
 }

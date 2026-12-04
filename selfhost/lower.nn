@@ -24,14 +24,14 @@ let BUILTINS = ["print", "len", "abs", "min", "max", "sum", "sqrt", "round", "fl
     "type", "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
     "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize",
-    "transpose", "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip",
+    "transpose", "hadamard", "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip",
     "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors",
     "search", "embed", "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
     "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes",
     "peer", "clock"]
 
 // Built-ins that make a new tensor, image or audio, which a running task's budget pays for.
-let TENSOR_MAKERS = ["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose",
+let TENSOR_MAKERS = ["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose", "hadamard",
     "relu", "softmax", "sqrt", "exp", "log", "abs", "read", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "samples", "trim"]
 
@@ -50,7 +50,7 @@ let OPTION_PARAMS = [
     [["v", ["req"]], ["dtype", ["none"]]],
     [["x", ["req"]], ["n", ["int", 0]]],
     [["t", ["req"]], ["bits", ["req"]], ["per_row", ["none"]]],
-    [["p", ["req"]], ["quantize", ["none"]], ["key", ["none"]]],
+    [["p", ["req"]], ["quantize", ["none"]], ["key", ["none"]], ["sha512", ["none"]]],
     [["p", ["req"]], ["value", ["req"]], ["key", ["none"]]]]
 
 let TASKS_KEY = "@tasks"

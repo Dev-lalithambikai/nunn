@@ -26,6 +26,7 @@
 // U+2000 only, and decomposed text is not composed first (NFC), which only matters for
 // cased models.
 import bert_unicode as uni
+import checked
 
 record Bert {
     w: map
@@ -60,10 +61,10 @@ fn cfg_or(cfg: map, key: text, default) {
 }
 
 fn load(folder: text) -> Bert {
-    let cfg = from_json(read(folder + "/config.json"))
+    let cfg = from_json(checked.file(folder + "/config.json"))
     var max_len = cfg_or(cfg, "max_position_embeddings", 512)
     if exists(folder + "/sentence_bert_config.json") {
-        let st = from_json(read(folder + "/sentence_bert_config.json"))
+        let st = from_json(checked.file(folder + "/sentence_bert_config.json"))
         max_len = min(max_len, cfg_or(st, "max_seq_length", max_len))
     }
     // how the token vectors become one: mean unless 1_Pooling says [CLS]; length 1 when
@@ -73,16 +74,16 @@ fn load(folder: text) -> Bert {
     var normalize = true
     if exists(folder + "/modules.json") {
         normalize = false
-        for mod in from_json(read(folder + "/modules.json")) {
+        for mod in from_json(checked.file(folder + "/modules.json")) {
             let kind = cfg_or(mod, "type", "")
             if find(kind, "Normalize") >= 0 { normalize = true }
             if find(kind, "Pooling") >= 0 and exists(folder + "/" + mod["path"] + "/config.json") {
-                let pc = from_json(read(folder + "/" + mod["path"] + "/config.json"))
+                let pc = from_json(checked.file(folder + "/" + mod["path"] + "/config.json"))
                 if cfg_or(pc, "pooling_mode_cls_token", false) { pool = "cls" }
             }
         }
     }
-    let w = read(folder + "/model.safetensors")
+    let w = checked.file(folder + "/model.safetensors")
     var prefix = ""
     if has(w, "bert.embeddings.word_embeddings.weight") { prefix = "bert." }
     return Bert(w, prefix, cfg["num_hidden_layers"], cfg["num_attention_heads"], cfg["hidden_size"],
@@ -103,7 +104,7 @@ fn tokenizer(folder: text) -> WordPiece {
     var clean = true
     var special = []
     if exists(folder + "/tokenizer.json") {
-        let spec = from_json(read(folder + "/tokenizer.json"))
+        let spec = from_json(checked.file(folder + "/tokenizer.json"))
         let model = spec["model"]
         vocab = model["vocab"]
         unk = cfg_or(model, "unk_token", unk)
@@ -135,14 +136,14 @@ fn tokenizer(folder: text) -> WordPiece {
         }
     } else {
         var id = 0
-        for line in split(read(folder + "/vocab.txt"), "\n") {
+        for line in split(checked.file(folder + "/vocab.txt"), "\n") {
             var t = line
             if len(t) > 0 and t[len(t) - 1] == "\r" { t = substring(t, 0, len(t) - 1) }
             if not (t == "" and id > 0 and has(vocab, "")) { vocab[t] = id }
             id = id + 1
         }
         if exists(folder + "/tokenizer_config.json") {
-            let tc = from_json(read(folder + "/tokenizer_config.json"))
+            let tc = from_json(checked.file(folder + "/tokenizer_config.json"))
             lower = cfg_or(tc, "do_lower_case", true)
             chinese = cfg_or(tc, "tokenize_chinese_chars", true)
             if has(tc, "strip_accents") and type(tc["strip_accents"]) == "bool" {

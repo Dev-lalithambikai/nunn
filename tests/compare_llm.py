@@ -82,6 +82,7 @@ def nunn_program(tmp):
         lines.append('print(join(out, " "))')
     prog = pathlib.Path(tmp) / "llm_check.nn"
     (pathlib.Path(tmp) / "llm.nn").write_text((ROOT / "aios" / "ai" / "llm.nn").read_text())
+    (pathlib.Path(tmp) / "checked.nn").write_text((ROOT / "aios" / "ai" / "checked.nn").read_text())
     prog.write_text("\n".join(lines) + "\n")
     return prog
 

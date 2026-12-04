@@ -274,6 +274,7 @@ def main():
             write_gguf(tmp / f"{name}.gguf", t, signs, rotated, remb, vocab, merges, eos, st)
             refs[name] = plain_weights(t, signs, rotated, remb)
         (tmp / "llama.nn").write_text((ROOT / "aios" / "ai" / "llama.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "checked.nn").write_text((ROOT / "aios" / "ai" / "checked.nn").read_text(encoding="utf-8"), encoding="utf-8")
         lines = ["import llama", "var out = []"]
         for name in models:
             lines.append(f'let g_{name} = llama.load_gguf("{tmp / name}.gguf", 0)')

@@ -38,6 +38,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         (tmp / "llama.nn").write_text((ROOT / "aios" / "ai" / "llama.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "checked.nn").write_text((ROOT / "aios" / "ai" / "checked.nn").read_text(encoding="utf-8"), encoding="utf-8")
         lines = ["import llama", "let t0 = clock()", f'let g = llama.load_gguf("{path}", {bits})',
                  'print("loaded in", round(value(clock() - t0), 1), "s")']
         for i, (p, _) in enumerate(KNOWN):

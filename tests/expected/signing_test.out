@@ -4,3 +4,5 @@ changed: its signature does not match its files (changed after signing?)
 unsigned: it is not signed (no changed.txt.sig)
 no trusted keys: true
 manifest: 3a497290151b774e6a52c703e7a9521aaef85d37ab6548076fd115b5c2331388c441c8b7065f01170a949fe98943b823aaf5bbec5c3a9dec3d3c143b406f54c0 model.txt
+verified: 1 true
+read as signed: true

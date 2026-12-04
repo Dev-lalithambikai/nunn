@@ -28,6 +28,8 @@
 // per row (read(file, quantize: 8)): a quarter of the memory, the matrices quantized as
 // they are read, so the full-width weights are never all in memory at once.
 
+import checked
+
 record Llama {
     w: map
     layers: int
@@ -55,8 +57,8 @@ record Llama {
     full_every: int = 0
     rot_dims: int = 0
     ssm: list = []
-    // a model stored in a Hadamard-rotated basis (Bonsai): [block size, the normalized
-    // Hadamard matrix of that size, signs (input width as text -> ±1 vector), the rotated
+    // a model stored in a Hadamard-rotated basis (Bonsai): [block size, 0 (was the dense
+    // Hadamard matrix; hadamard() needs none), signs (input width as text -> ±1 vector), the rotated
     // weights (name -> true), embeddings stored rotated (true/false)]; empty: none
     had: list = []
 }
@@ -73,7 +75,7 @@ fn load(folder: text) -> Llama {
 // load() with the weight matrices quantized to `bits` (8 or 4) per row; 0 keeps them as
 // they are published.
 fn load_bits(folder: text, bits: int) -> Llama {
-    let cfg = from_json(read(folder + "/config.json"))
+    let cfg = from_json(checked.file(folder + "/config.json"))
     let heads = cfg["num_attention_heads"]
     let dim = cfg["hidden_size"]
     var eos = cfg_or(cfg, "eos_token_id", -1)
@@ -174,7 +176,7 @@ fn rope_freqs(cfg: map, n: int) -> list {
 // original's, in another order).
 fn load_gguf(path: text, bits: int) -> list {
     var g = {}
-    if bits == 0 { g = read(path) } else { g = read(path, quantize: bits) }
+    g = checked.weights(path, bits)
     let meta = g["metadata"]
     let arch = meta["general.architecture"]
     let a = arch + "."
@@ -268,49 +270,20 @@ fn hadamard_of(meta: map) -> list {
     for k in cfg_or(meta, a + "inverse_weight_names", []) {
         if k == "token_embd.weight" { embedded = true } else { rotated[gguf_name(k)] = true }
     }
-    return [n, hadamard_matrix(n), signs, rotated, embedded]
-}
-
-// The n x n Sylvester Hadamard matrix divided by sqrt(n): entry (i, j) is
-// (-1)^(the number of bits i and j share) / sqrt(n). n must be a power of two (else the
-// matrix comes out larger than n and had_rows() stops on its shape).
-fn hadamard_matrix(n: int) -> Tensor {
-    var h = zeros(n, n, "f32")
-    let v = 1 / sqrt(n)
-    h[0][0] = v
-    var size = 1
-    while size < n {
-        var i = 0
-        while i < size {
-            var j = 0
-            while j < size {
-                let x = h[i][j]
-                h[i][j + size] = x
-                h[i + size][j] = x
-                h[i + size][j + size] = 0 - x
-                j = j + 1
-            }
-            i = i + 1
-        }
-        size = size * 2
-    }
-    return h
+    return [n, 0, signs, rotated, embedded]
 }
 
 // Each row x of A as (1/sqrt(n)) H S x, for the rotated weights (A itself when the
-// model has no rotation).
+// model has no rotation). hadamard() is the fast Walsh-Hadamard transform (n log n
+// steps a block instead of the n x n product with the dense matrix).
 fn had_rows(A: Tensor) -> Tensor {
     if len(M[0].had) == 0 { return A }
-    let n = M[0].had[0]
-    let wd = len(A[0])
-    return reshape(reshape(A * M[0].had[2][text(wd)], [floor(len(A) * wd / n), n]) · M[0].had[1], [len(A), wd])
+    return hadamard(A * M[0].had[2][text(len(A[0]))], M[0].had[0])
 }
 
 // A rotated embedding row turned back: S (1/sqrt(n)) H e.
 fn unhad(e: Tensor) -> Tensor {
-    let n = M[0].had[0]
-    let wd = len(e)
-    return reshape(reshape(e, [floor(wd / n), n]) · M[0].had[1], [wd]) * M[0].had[2][text(wd)]
+    return hadamard(e, M[0].had[0]) * M[0].had[2][text(len(e))]
 }
 
 // The rows of A (or, for a rotated weight, of its rotation Ah) through weight `name`.
@@ -372,7 +345,7 @@ fn tokenizer_from_gguf(meta: map) -> Tokenizer {
 // when a large model is split into several.
 fn weights(folder: text, bits: int) -> map {
     if exists(folder + "/model.safetensors") { return read_weights(folder + "/model.safetensors", bits) }
-    let index = from_json(read(folder + "/model.safetensors.index.json"))["weight_map"]
+    let index = from_json(checked.file(folder + "/model.safetensors.index.json"))["weight_map"]
     var w = {}
     var done = []
     for name in keys(index) {
@@ -451,8 +424,7 @@ fn rope_scaled(t: int, n: int, theta: f64, interleaved: bool, freqs: list) -> li
 // The model in use: run_on() reads it from here, so a large model is not copied for
 // each call (passing a value to a function gives the function its own copy).
 fn read_weights(path: text, bits: int) -> map {
-    if bits == 0 { return read(path) }
-    return read(path, quantize: bits)
+    return checked.weights(path, bits)
 }
 
 var M = []
@@ -507,6 +479,7 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         push(KEYS, keys)
         push(VALS, vals)
         push(HIDES, zeros(ctx, "f32") - 1000000000.0)
+        if windowed() { new_window(ctx) }
         if M[0].family == "qwen35" { push(STATES, delta_states()) }
         // the start this prompt shares with an earlier one of the same app: its key and
         // value rows are copied, not worked out again (REUSE, below)
@@ -528,6 +501,18 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
             while i < t {
                 HIDES[b][i] = 0
                 i = i + 1
+            }
+            if windowed() {
+                // the copied rows are all in the fewer-bit caches; the window starts empty
+                var l = 0
+                while l < M[0].layers {
+                    i = 0
+                    while i < t {
+                        QHIDE[b][l][i] = 0
+                        i = i + 1
+                    }
+                    l = l + 1
+                }
             }
         }
         while t < len(prompts[b]) {
@@ -601,6 +586,7 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     // KEEP asks for them, they go to the caller (prefix.nn keeps them for the same app).
     KEPT = []
     if KEEP[0] {
+        if windowed() { flush_windows() }
         b = 0
         while b < len(prompts) {
             push(KEPT, [prompts[b], KEYS[b], VALS[b]])
@@ -612,6 +598,11 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     VALS = []
     HIDES = []
     STATES = []
+    RKEYS = []
+    RVALS = []
+    RPOS = []
+    RHIDE = []
+    QHIDE = []
     return res
 }
 
@@ -660,6 +651,137 @@ var KV_BITS = [0, 0]
 
 fn kv_bits(k: int, v: int) {
     KV_BITS = [k, v]
+}
+
+// KIVI's f32 window: kv_window(n) keeps each prompt's newest n tokens' key and value
+// rows in f32 while the older ones are in the fewer bits kv_bits() sets (0: no window;
+// nothing changes when both caches are f32). A row goes into the fewer-bit cache when it
+// leaves the window, quantized as it would have been when written, so only the
+// newest tokens - those attention weighs most - read exactly. Per prompt and cache,
+// RKEYS/RVALS hold the window's rows (slot t % n for position t); per prompt and layer,
+// RPOS the position in each slot (-1: none), RHIDE which slots attention may see and
+// QHIDE which positions of the fewer-bit caches it may see. They belong to one request
+// only, like the caches.
+var KV_WINDOW = [0]
+var RKEYS = []
+var RVALS = []
+var RPOS = []
+var RHIDE = []
+var QHIDE = []
+
+fn kv_window(n: int) {
+    KV_WINDOW = [max(n, 0)]
+}
+
+fn windowed() -> bool {
+    return KV_WINDOW[0] > 0 and (KV_BITS[0] > 0 or KV_BITS[1] > 0)
+}
+
+// A new prompt's (the next in KEYS) empty windows, for a context of ctx tokens.
+fn new_window(ctx: int) {
+    let w = KV_WINDOW[0]
+    let hd = M[0].head_dim
+    var ks = []
+    var vs = []
+    var c = 0
+    while c < M[0].layers * M[0].kv_heads {
+        push(ks, zeros(w, hd, "f32"))
+        push(vs, zeros(w, hd, "f32"))
+        c = c + 1
+    }
+    var pos = []
+    var rh = []
+    var qh = []
+    var l = 0
+    while l < M[0].layers {
+        var slots = []
+        var i = 0
+        while i < w {
+            push(slots, -1)
+            i = i + 1
+        }
+        push(pos, slots)
+        push(rh, zeros(w, "f32") - 1000000000.0)
+        push(qh, zeros(ctx, "f32") - 1000000000.0)
+        l = l + 1
+    }
+    push(RKEYS, ks)
+    push(RVALS, vs)
+    push(RPOS, pos)
+    push(RHIDE, rh)
+    push(QHIDE, qh)
+}
+
+// Token t's key and value rows (one per key/value head) of layer l of prompt b, into
+// the caches (or the window, whose oldest row then moves into the caches).
+fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
+    let nk = M[0].kv_heads
+    var h = 0
+    if not windowed() {
+        while h < nk {
+            KEYS[b][l * nk + h][t] = k[h]
+            VALS[b][l * nk + h][t] = v[h]
+            h = h + 1
+        }
+        return
+    }
+    let s = t % KV_WINDOW[0]
+    let old = RPOS[b][l][s]
+    while h < nk {
+        let c = l * nk + h
+        if old >= 0 {
+            KEYS[b][c][old] = RKEYS[b][c][s]
+            VALS[b][c][old] = RVALS[b][c][s]
+        }
+        RKEYS[b][c][s] = k[h]
+        RVALS[b][c][s] = v[h]
+        h = h + 1
+    }
+    if old >= 0 { QHIDE[b][l][old] = 0 }
+    RPOS[b][l][s] = t
+    RHIDE[b][l][s] = 0
+}
+
+// Attention of query q over cache c (of layer l) of prompt b: the softmax of the scores
+// (q · each key, times scale), times the values.
+fn kv_attend(b: int, l: int, c: int, q: Tensor, scale: f64) -> Tensor {
+    if not windowed() {
+        let att = softmax(soft_cap(KEYS[b][c] · q * scale, M[0].attn_cap) + HIDES[b])
+        return att · VALS[b][c]
+    }
+    // one softmax over the fewer-bit positions and the window's together
+    let s1 = soft_cap(KEYS[b][c] · q * scale, M[0].attn_cap) + QHIDE[b][l]
+    let s2 = soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l]
+    let top = max(max(s1), max(s2))
+    let e1 = exp(s1 - top)
+    let e2 = exp(s2 - top)
+    return (e1 · VALS[b][c] + e2 · RVALS[b][c]) / (sum(e1) + sum(e2))
+}
+
+// Every window's rows into the caches (before the caches are handed to prefix.nn).
+fn flush_windows() {
+    var b = 0
+    while b < len(KEYS) {
+        var l = 0
+        while l < M[0].layers {
+            var s = 0
+            while s < KV_WINDOW[0] {
+                let t = RPOS[b][l][s]
+                if t >= 0 {
+                    var h = 0
+                    while h < M[0].kv_heads {
+                        let c = l * M[0].kv_heads + h
+                        KEYS[b][c][t] = RKEYS[b][c][s]
+                        VALS[b][c][t] = RVALS[b][c][s]
+                        h = h + 1
+                    }
+                }
+                s = s + 1
+            }
+            l = l + 1
+        }
+        b = b + 1
+    }
 }
 
 fn cache_matrix(ctx: int, hd: int, bits: int) -> Tensor {
@@ -767,18 +889,11 @@ fn forward_rows(rows: list) -> Tensor {
             }
             q = q * cs[0] + (q · rot) * cs[1]
             k = k * cs[0] + (k · rot) * cs[1]
-            var h = 0
-            while h < M[0].kv_heads {
-                KEYS[b][l * M[0].kv_heads + h][t] = k[h]
-                VALS[b][l * M[0].kv_heads + h][t] = v[h]
-                h = h + 1
-            }
+            kv_put(b, l, t, k, v)
             var o = zeros(M[0].heads, hd, "f32")
-            h = 0
+            var h = 0
             while h < M[0].heads {
-                let kv = l * M[0].kv_heads + floor(h / group)
-                let att = softmax(soft_cap(KEYS[b][kv] · q[h] * scale, M[0].attn_cap) + HIDES[b])
-                o[h] = att · VALS[b][kv]
+                o[h] = kv_attend(b, l, l * M[0].kv_heads + floor(h / group), q[h], scale)
                 h = h + 1
             }
             O[r] = reshape(o, [M[0].heads * hd])
@@ -1077,7 +1192,7 @@ fn byte_chars() -> list {
 }
 
 fn tokenizer(folder: text) -> Tokenizer {
-    let spec = from_json(read(folder + "/tokenizer.json"))
+    let spec = from_json(checked.file(folder + "/tokenizer.json"))
     let model = spec["model"]
     var vocab = model["vocab"]
     var tokens = {}
@@ -1193,7 +1308,7 @@ fn uses_metaspace(x) -> bool {
 fn chat_form(folder: text, special: list) -> text {
     var template = ""
     if exists(folder + "/tokenizer_config.json") {
-        template = cfg_or(from_json(read(folder + "/tokenizer_config.json")), "chat_template", "")
+        template = cfg_or(from_json(checked.file(folder + "/tokenizer_config.json")), "chat_template", "")
     }
     return chat_from(special, template)
 }
@@ -1835,18 +1950,11 @@ fn gated_attention(rows: list, A: Tensor, Ah: Tensor, l: int, ropes: list, prot:
         let v = reshape(V[r], [M[0].kv_heads, hd])
         q = q * cs[0] + (q · prot) * cs[1]
         k = k * cs[0] + (k · prot) * cs[1]
-        h = 0
-        while h < M[0].kv_heads {
-            KEYS[b][l * M[0].kv_heads + h][t] = k[h]
-            VALS[b][l * M[0].kv_heads + h][t] = v[h]
-            h = h + 1
-        }
+        kv_put(b, l, t, k, v)
         var o = zeros(heads, hd, "f32")
         h = 0
         while h < heads {
-            let kv = l * M[0].kv_heads + floor(h / group)
-            let att = softmax(KEYS[b][kv] · q[h] * scale + HIDES[b])
-            o[h] = (att · VALS[b][kv]) * sigmoid(gate[h])
+            o[h] = kv_attend(b, l, l * M[0].kv_heads + floor(h / group), q[h], scale) * sigmoid(gate[h])
             h = h + 1
         }
         O[r] = reshape(o, [heads * hd])

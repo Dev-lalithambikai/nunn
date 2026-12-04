@@ -25,6 +25,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         (tmp / "llama.nn").write_text((ROOT / "aios" / "ai" / "llama.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "checked.nn").write_text((ROOT / "aios" / "ai" / "checked.nn").read_text(encoding="utf-8"), encoding="utf-8")
         lines = ["import llama",
                  f"let g = llama.load_gguf({json.dumps(str(pathlib.Path(gguf).resolve()))}, 0)",
                  f"let m = llama.load({json.dumps(str(pathlib.Path(folder).resolve()))})",

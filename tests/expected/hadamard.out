@@ -1,0 +1,9 @@
+[0.5, 0.5, 0.5, 0.5]
+[2.121320248, -0.7071067691, 4.949747562, -0.7071067691]
+[[2, 0, 0, 0], [0, 2, 0, 0]]
+true
+true
+[5, 64] f32
+[5, 64]
+Error on line 38: hadamard(): the last size of [5, 64] is not a whole number of blocks of 128
+    38 | print(hadamard(x, 128))

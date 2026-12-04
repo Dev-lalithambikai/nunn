@@ -15,6 +15,8 @@
 // every machine and in every way of running Nunn. Each position keeps its keys and
 // values (the KV cache), so a new character costs one pass, not a pass per position.
 
+import checked
+
 record Model {
     w: map              // name -> tensor
     vocab: list         // the characters, in id order
@@ -25,7 +27,7 @@ record Model {
 }
 
 fn load(path: text) -> Model {
-    let w = read(path)
+    let w = checked.file(path)
     var vocab = []
     for c in w["vocab"] { push(vocab, char(c)) }
     var layers = 0

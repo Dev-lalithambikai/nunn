@@ -1,0 +1,70 @@
+// aios/ai/memory_test.nn - the memory petal (memory.nn): sealed notes per app,
+// observations with data-kind labels, keyword recall, tree retrieval, sharing.
+import memory
+
+// a fixed master key, so the test prints the same every time (the service uses
+// random_bytes(32) or the owner's key file)
+var master = []
+var i = 0
+while i < 32 {
+    push(master, (i * 37 + 11) % 256)
+    i = i + 1
+}
+for app in ["uid-1", "uid-2"] {
+    if exists("out/memory/" + app + "/.") {
+        for f in files("out/memory/" + app) { delete("out/memory/" + app + "/" + f) }
+    }
+}
+var m = memory.open_memory("out/memory", master)
+
+// observations: structured, labelled with the kinds of personal data in them
+var r = memory.observe(m, "uid-1", "work.md", "decision", "release", "ship Nunn 0.2 on Friday", "meeting notes")
+m = r[0]
+print(r[1])
+r = memory.observe(m, "uid-1", "work.md", "warning", "build", "the ARM64 runner is slow on Mondays", "CI log")
+m = r[0]
+r = memory.observe(m, "uid-1", "work.md", "fact", "Ravi", "reach him at ravi@example.com", "e-mail")
+m = r[0]
+print(r[1])
+r = memory.observe(m, "uid-1", "work.md", "gossip", "x", "y", "z")
+print("unknown kind written:", r[1] != "")
+print(memory.note(m, "uid-1", "work.md"))
+
+// sealed at rest: the file on disk opens only with the app's key
+print("on disk:", exists("out/memory/uid-1/work.md"))
+let key1 = memory.key_of(m, "uid-1")
+let key2 = memory.key_of(m, "uid-2")
+print("keys differ:", key1 != key2, len(key1))
+
+// recall: lines sharing words with the question, from this app's notes only
+print(memory.recall(m, "uid-1", "When do we ship the release?", 2))
+print(memory.recall(m, "uid-2", "When do we ship the release?", 2))
+
+// a long document: tree retrieval follows the headings down to one section
+let doc = "# Handbook\n\nIntro text.\n\n## Travel\n\nBook trains early.\n\n### Visas\n\nA visa takes three weeks; apply online.\n\n### Hotels\n\nStay near the station.\n\n## Money\n\n### Expenses\n\nKeep every receipt; claims close on the 25th.\n\n### Salary\n\nPaid on the last working day.\n"
+m = memory.put(m, "uid-1", "handbook.md", doc)
+for q in ["How long does a visa take?", "When do expense claims close?", "salary day", "quantum chromodynamics"] {
+    let s = memory.section(m, "uid-1", "handbook.md", q)
+    print(q, "->", s[0], "|", replace(s[1], "\n", " / "))
+}
+
+// the index is rebuilt from the notes when a memory is opened again (same master key)
+var m2 = memory.open_memory("out/memory", master)
+m2 = memory.reindex(m2, "uid-1")
+print(memory.recall(m2, "uid-1", "Which runner is slow?", 1))
+
+// another app cannot open them: its key differs; the owner can share one note
+m2 = memory.reindex(m2, "uid-2")
+print("uid-2 sees:", len(memory.recall(m2, "uid-2", "visa", 3)))
+m2 = memory.share(m2, "uid-1", "handbook.md", "uid-2")
+print(files("out/memory/uid-2"))
+print("after sharing:", memory.section(m2, "uid-2", "shared-uid_1-handbook.md", "visa")[0])
+
+// names that are not plain are refused (no paths out of the memory folder)
+print(memory.note(m2, "../uid-1", "work.md") == "", memory.note(m2, "uid-1", "../uid-2/x.md") == "")
+m2 = memory.put(m2, "uid-1", "../../escape.md", "x")
+print("escape written:", exists("out/escape.md"))
+
+// another master key opens nothing
+let wrong = memory.open_memory("out/memory", memory.key_of(m, "someone"))
+print(read("out/memory/uid-1/work.md", key: memory.key_of(wrong, "uid-1")))

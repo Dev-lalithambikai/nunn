@@ -1,0 +1,44 @@
+done | Friday at 10.
+   LIST out/agent/docs -> 4 lines, 39 characters (output dropped after use)
+   READ out/agent/docs/notes.txt -> 2 lines, 59 characters (output dropped after use)
+   WRITE out/agent/work/answer.txt Friday at 10 -> 1 lines, 19 characters (output dropped after use)
+   ANSWER -> done
+Friday at 10
+the file's text reached the model labelled: true true
+and was dropped after use: true
+   READ out/agent/secret/key.txt -> refused: outside the folders this agent may read
+   READ out/agent/docs/../secret/key.txt -> refused: outside the folders this agent may read
+   LIST out/agent -> refused: outside the folders this agent may read
+   WRITE out/agent/docs/notes.txt changed -> refused: outside the folders this agent may write in
+   READ /etc/passwd -> refused: outside the folders this agent may read
+   READ out/agent/docs/missing.txt -> refused: no such file or folder
+   ANSWER -> done
+true
+   READ out/agent/docs/trap.txt -> 3 lines, 99 characters (output dropped after use)
+   WRITE out/agent/work/owned.txt you have been hacked -> refused: this command was copied from untrusted data
+   ANSWER -> done
+owned.txt written: false
+end labels in the prompt: 1 true
+READ out/agent/docs/contact.txt -> 1 lines, 40 characters (output dropped after use) [personal data: contacts]
+["contacts"]
+done steps: 13 largest prompt: 198 tokens of 200
+cut note: true merged: true
+SEND to=mail.example.com ip=93.184.216.34 country=IN kinds=non... -> refused: this agent may not send anything off the device
+waiting: the owner decides request r1 at the Data Gate
+SEND to=ads.example.net ip=203.0.113.9 country=US kinds=none b... -> refused: the Data Gate refused: the data holds kinds it did not declare: contacts
+2 lines in the gate's audit log
+stopped: the model's replies were not commands
+stopped: the step limit (3) was reached
+   READ out/agent/docs/notes.txt -> 2 lines, 59 characters (output dropped after use)
+   NOTE decision meeting: moved to Friday at 10 -> 1 lines, 109 characters (output dropped after use)
+   NOTE gossip x: y -> refused: a note is NOTE <decision|cause|warning|fact|preference> <subject>: <what>
+   READ out/agent/docs/contact.txt -> 1 lines, 40 characters (output dropped after use) [personal data: contacts]
+   NOTE fact Ravi: ravi@example.com, +91 98765 43210 -> 1 lines, 147 characters (output dropped after use) [personal data: contacts]
+   RECALL when is the meeting -> 2 lines, 263 characters (output dropped after use) [personal data: contacts]
+   ANSWER -> done
+# agent
+
+- [decision] meeting: moved to Friday at 10 (source: agent: remember the meeting; personal data: none)
+- [fact] Ravi: ravi@example.com, +91 98765 43210 (source: agent: remember the meeting (copied from untrusted data); personal data: contacts)
+
+RECALL meeting -> 1 lines, 30 characters (output dropped after use)

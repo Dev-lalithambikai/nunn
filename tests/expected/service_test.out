@@ -28,3 +28,11 @@ Rice is rinsed twice before cooking. It cooks in two cups of water for each cup 
 Tomatoes need six hours of sun a day. Water them at the roots in the morning, not on the leaves. (garden/tomatoes.md)
 40 notes
 Water boils at 100 degrees Celsius at sea level.
+agent policy: line not understood, left out: bad line
+agent policy: 4 rules for 2 apps
+[["out/agent_docs"], ["out/agent_work"], true] [["out/agent_docs"], [], false]
+(agents run only for an app on a socket connection: the kernel names the app)
+agent: uid-7 - 2 steps, stopped: the model's replies were not commands
+1 true
+agent memory: out/service_memory, sealed with the owner's key
+agent memory: out/service_memory, sealed with a new key in memory only: notes last until the service stops

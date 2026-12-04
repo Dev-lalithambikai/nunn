@@ -1,0 +1,3 @@
+Error on line 2: read(): sha512 must be the 128 hexadecimal digits of a SHA-512
+    2 | print(read("out/checked/note2.txt", sha512: "abc"))
+  Hint: file_sha512(path) gives them

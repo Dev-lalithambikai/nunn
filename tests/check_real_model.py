@@ -180,6 +180,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         (tmp / "llama.nn").write_text((ROOT / "aios" / "ai" / "llama.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "checked.nn").write_text((ROOT / "aios" / "ai" / "checked.nn").read_text(encoding="utf-8"), encoding="utf-8")
         lines = ["import llama", f'let m = llama.load("{folder}")', f'let t = llama.tokenizer("{folder}")']
         for k, p in enumerate(PROMPTS):
             lines += [f"let ids{k} = llama.encode(t, {json.dumps(p)})", f"print(ids{k})", f"var out{k} = []",

@@ -1,0 +1,4 @@
+write("out/checked/note.txt", "first")
+let h = file_sha512("out/checked/note.txt")
+write("out/checked/note.txt", "changed")
+print(read("out/checked/note.txt", sha512: h))

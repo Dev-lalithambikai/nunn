@@ -1,0 +1,317 @@
+// aios/ai/memory.nn - the memory petal, version 1 (spec, "Memory: the memory petal (ring
+// 3)"; tracker row 43; docs/README.md, decision 93).
+//
+// Each app's memory is a folder of Markdown notes, the source of truth, sealed at rest
+// (write(path, text, key: k): AES-256-GCM, or ChaCha20-Poly1305 without AES
+// instructions). The key of each app is derived from the memory master key with
+// HKDF-SHA-512 (info "aios-memory-v1|<app>"), so an app's notes open only with its own
+// key: another app's notes are refused, never mixed in. Only the owner's share() puts a
+// copy of a note into another app's memory, sealed with that app's key.
+//
+//   - observe(): agents write short structured observations (decision, cause, warning,
+//     fact, preference: "- [decision] subject: what (source: ..., personal data: ...)"),
+//     not raw logs; each carries the kinds of personal data in it (the Data Gate's
+//     scanner), so it stays marked wherever it goes;
+//   - a keyword index is rebuilt from the notes when a memory is opened (it is never
+//     written to disk, so there is nothing else to encrypt or to fall out of date);
+//   - recall(): the notes' lines that share the most words with a question;
+//   - section(): tree (table-of-contents) retrieval in a long Markdown note, with no
+//     embeddings: from the top, the heading whose part of the note shares the most words
+//     with the question is followed down to a section, which comes back with its path.
+//
+// The master key: 32 bytes the AI service holds (from the owner's key file, or new and
+// kept in memory only, when notes do not outlive the service). Everything given back is
+// untrusted data for whoever reads it (agent.nn labels it).
+import lotus.sha2 as sha2
+import lotus.bytes as by
+import lotus.gate as gt
+
+record Memory {
+    root: text          // the folder holding one folder per app
+    master: list        // the master key (32 bytes)
+    index: map = {}     // app -> word -> names of the notes holding it
+}
+
+let KINDS = ["decision", "cause", "warning", "fact", "preference"]
+
+fn open_memory(root: text, master: list) -> Memory {
+    return Memory(root: root, master: master)
+}
+
+// The app's key: HKDF-SHA-512 of the master key, 32 bytes.
+fn key_of(m: Memory, app: text) -> list {
+    return sha2.hkdf("sha512", m.master, by.utf8("aios-memory"), by.utf8("aios-memory-v1|" + app), 32)
+}
+
+// An app name that can be a folder name: letters, digits and "-" only ("uid-1000").
+fn good_app(app: text) -> bool {
+    if len(app) == 0 or len(app) > 64 { return false }
+    for c in split_chars(app) {
+        let k = code(c)
+        let ok = (k >= 48 and k <= 57) or (k >= 97 and k <= 122) or (k >= 65 and k <= 90) or c == "-"
+        if not ok { return false }
+    }
+    return true
+}
+
+// A note name: letters, digits, "-" and "_", then ".md".
+fn good_note(name: text) -> bool {
+    if len(name) < 4 or len(name) > 100 or find(name, ".md") != len(name) - 3 { return false }
+    return good_app(replace(replace(name, ".md", ""), "_", "-"))
+}
+
+fn folder(m: Memory, app: text) -> text {
+    return m.root + "/" + app
+}
+
+// The text of an app's note ("" when it has none of that name).
+fn note(m: Memory, app: text, name: text) -> text {
+    if not good_app(app) or not good_note(name) { return "" }
+    let p = folder(m, app) + "/" + name
+    if not exists(p) { return "" }
+    return read(p, key: key_of(m, app))
+}
+
+// Writes an app's whole note, sealed, and indexes it.
+fn put(m: Memory, app: text, name: text, body: text) -> Memory {
+    var s = m
+    if not good_app(app) or not good_note(name) { return s }
+    write(folder(s, app) + "/" + name, body, key: key_of(s, app))
+    s = index_note(s, app, name, body)
+    return s
+}
+
+// Adds a structured observation to the app's note `name` (made when missing). Gives
+// [the memory, the line written, or "" when the kind is not one of KINDS].
+fn observe(m: Memory, app: text, name: text, kind: text, subject: text, what: text, source: text) -> list {
+    if not has(KINDS, kind) { return [m, ""] }
+    let found = gt.scan(subject + " " + what)
+    var labels = "none"
+    if len(found) > 0 { labels = join(found, ",") }
+    let line = "- [" + kind + "] " + one_line(subject) + ": " + one_line(what) + " (source: " + one_line(source) +
+        "; personal data: " + labels + ")"
+    var body = note(m, app, name)
+    if body == "" { body = "# " + replace(name, ".md", "") + "\n\n" }
+    if body[len(body) - 1] != "\n" { body = body + "\n" }
+    return [put(m, app, name, body + line + "\n"), line]
+}
+
+fn one_line(t: text) -> text {
+    return trim(replace(replace(t, "\n", " "), "\r", " "))
+}
+
+// Reads every note of an app again and rebuilds its keyword index (an app's notes open
+// only with its key, so a note that does not is left out and reported).
+fn reindex(m: Memory, app: text) -> Memory {
+    var s = m
+    s.index[app] = {}
+    if not good_app(app) or not exists(folder(s, app) + "/.") { return s }
+    for name in files(folder(s, app)) {
+        if good_note(name) {
+            s = index_note(s, app, name, note(s, app, name))
+        }
+    }
+    return s
+}
+
+fn index_note(m: Memory, app: text, name: text, body: text) -> Memory {
+    var s = m
+    if not has(s.index, app) { s.index[app] = {} }
+    var idx = s.index[app]
+    for w in words_of(body) {
+        if not has(idx, w) { idx[w] = [] }
+        var names = idx[w]
+        if not has(names, name) {
+            push(names, name)
+            idx[w] = names
+        }
+    }
+    s.index[app] = idx
+    return s
+}
+
+// The words of a text, lower case, letters and digits only, each once.
+fn words_of(t: text) -> list {
+    var out = []
+    var seen = {}
+    var w = []
+    for c in split_chars(lower(t) + " ") {
+        let k = char_kind(c)
+        if k == "letter" or k == "number" {
+            push(w, c)
+        } else {
+            if len(w) > 1 {
+                let x = join(w, "")
+                if not has(seen, x) {
+                    seen[x] = true
+                    push(out, x)
+                }
+            }
+            w = []
+        }
+    }
+    return out
+}
+
+// The lines of the app's notes that share the most words with the question, best first
+// (at most n), each "note: line". Only the app's own notes are looked at.
+fn recall(m: Memory, app: text, question: text, n: int) -> list {
+    if not has(m.index, app) { return [] }
+    let idx = m.index[app]
+    let q = words_of(question)
+    var notes = []
+    for w in q {
+        if has(idx, w) {
+            for name in idx[w] {
+                if not has(notes, name) { push(notes, name) }
+            }
+        }
+    }
+    var scored = []
+    for name in notes {
+        for line in lines(note(m, app, name)) {
+            let score = overlap(q, words_of(line))
+            if score > 0 and find(line, "#") != 0 { push(scored, [score, name + ": " + trim(line)]) }
+        }
+    }
+    var out = []
+    while len(out) < n and len(scored) > 0 {
+        var best = 0
+        var i = 1
+        while i < len(scored) {
+            if scored[i][0] > scored[best][0] { best = i }
+            i = i + 1
+        }
+        push(out, scored[best][1])
+        scored = without(scored, best)
+    }
+    return out
+}
+
+fn overlap(q: list, ws: list) -> int {
+    var n = 0
+    for w in q {
+        if has(ws, w) { n = n + 1 }
+    }
+    return n
+}
+
+fn without(xs: list, k: int) -> list {
+    var out = []
+    var i = 0
+    while i < len(xs) {
+        if i != k { push(out, xs[i]) }
+        i = i + 1
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ tree retrieval
+
+// The headings of a Markdown text as [level, title, first line, end line] (the end is
+// where the next heading of the same or a higher level starts).
+fn outline(body: text) -> list {
+    let ls = lines(body)
+    var heads = []
+    var i = 0
+    while i < len(ls) {
+        let l = ls[i]
+        if find(l, "#") == 0 {
+            var level = 0
+            while level < len(l) and l[level] == "#" { level = level + 1 }
+            if level < len(l) and l[level] == " " { push(heads, [level, trim(replace(l, "#", "")), i, len(ls)]) }
+        }
+        i = i + 1
+    }
+    var j = 0
+    while j < len(heads) {
+        var k = j + 1
+        while k < len(heads) {
+            if heads[k][0] <= heads[j][0] {
+                var h = heads[j]
+                h[3] = heads[k][2]
+                heads[j] = h
+                break
+            }
+            k = k + 1
+        }
+        j = j + 1
+    }
+    return heads
+}
+
+// Section retrieval in the app's note `name`: from the top level down, the heading whose
+// part of the note shares the most words with the question is followed (title words
+// count twice) until it has no sub-headings. Gives [path ("A > B > C"), its text], or
+// ["", ""] when no heading shares a word.
+fn section(m: Memory, app: text, name: text, question: text) -> list {
+    let body = note(m, app, name)
+    let ls = lines(body)
+    let heads = outline(body)
+    let q = words_of(question)
+    var path = []
+    var lo = 0
+    var hi = len(ls)
+    var level = 0
+    var chosen = -1
+    while true {
+        // the headings just below the current one: the smallest level inside lo..hi
+        var top = 1000
+        for h in heads {
+            if h[2] >= lo and h[2] < hi and h[0] > level and h[0] < top { top = h[0] }
+        }
+        if top == 1000 { break }
+        var best = -1
+        var best_score = 0
+        var i = 0
+        while i < len(heads) {
+            let h = heads[i]
+            if h[2] >= lo and h[2] < hi and h[0] == top {
+                let score = 2 * overlap(q, words_of(h[1])) + overlap(q, words_of(join(slice(ls, h[2], h[3]), "\n")))
+                if score > best_score {
+                    best = i
+                    best_score = score
+                }
+            }
+            i = i + 1
+        }
+        if best < 0 { break }
+        chosen = best
+        push(path, heads[best][1])
+        lo = heads[best][2] + 1
+        hi = heads[best][3]
+        level = top
+    }
+    if chosen < 0 { return ["", ""] }
+    return [join(path, " > "), trim(join(slice(ls, heads[chosen][2], heads[chosen][3]), "\n"))]
+}
+
+fn slice(xs: list, a: int, b: int) -> list {
+    var out = []
+    var i = a
+    while i < b and i < len(xs) {
+        push(out, xs[i])
+        i = i + 1
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ sharing
+
+// The owner shares one note of app `from` with app `to`: a copy, sealed with to's key.
+// (Only the owner may call this: the AI service never runs it for an app's request.)
+fn share(m: Memory, from: text, name: text, to: text) -> Memory {
+    let body = note(m, from, name)
+    if body == "" { return m }
+    return put(m, to, "shared-" + replace(from, "-", "_") + "-" + name, body)
+}
+
+fn split_chars(t: text) -> list {
+    var out = []
+    var i = 0
+    while i < len(t) {
+        push(out, t[i])
+        i = i + 1
+    }
+    return out
+}

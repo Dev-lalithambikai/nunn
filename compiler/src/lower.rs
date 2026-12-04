@@ -301,12 +301,12 @@ const OPTIONS: &[(&str, &[(&str, Opt)])] = &[
     ("tensor", &[("v", Opt::Required), ("dtype", Opt::None)]),
     ("round", &[("x", Opt::Required), ("n", Opt::Int(0))]),
     ("quantize", &[("t", Opt::Required), ("bits", Opt::Required), ("per_row", Opt::None)]),
-    ("read", &[("p", Opt::Required), ("quantize", Opt::None), ("key", Opt::None)]),
+    ("read", &[("p", Opt::Required), ("quantize", Opt::None), ("key", Opt::None), ("sha512", Opt::None)]),
     ("write", &[("p", Opt::Required), ("value", Opt::Required), ("key", Opt::None)]),
 ];
 
 /// Built-ins that make a new tensor, image or audio, which a running task's budget pays for.
-const TENSOR_MAKERS: &[&str] = &["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose",
+const TENSOR_MAKERS: &[&str] = &["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose", "hadamard",
                                  "relu", "softmax", "sqrt", "exp", "log", "abs", "read", "image", "gray", "resize",
                                  "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "samples", "trim"];
 

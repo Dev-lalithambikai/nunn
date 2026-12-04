@@ -1707,7 +1707,7 @@ impl Checker {
             "embed" => Some(&["v", "dim"]),
             "round" => Some(&["x", "n"]),
             "quantize" => Some(&["t", "bits", "per_row"]),
-            "read" => Some(&["p", "quantize", "key"]),
+            "read" => Some(&["p", "quantize", "key", "sha512"]),
             "write" => Some(&["p", "value", "key"]),
             _ => None,
         };
@@ -2012,6 +2012,10 @@ impl Checker {
             },
             "tensor" | "zeros" | "ones" | "eye" | "rand" | "reshape" | "quantize" | "dequantize" | "transpose"
             | "embed" => Ty::Tensor(None),
+            "hadamard" if first.is_tensor() => match first {
+                Ty::Tensor(Some(sh)) => Ty::Tensor(Some(sh)),
+                _ => Ty::Tensor(None),
+            },
             "relu" | "softmax" if first.is_tensor() => first,
             "image" | "gray" | "resize" | "crop" | "flip" => Ty::Image,
             "tone" | "silence" | "volume" | "mix" => Ty::Audio,

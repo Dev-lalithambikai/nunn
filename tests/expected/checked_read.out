@@ -1,0 +1,8 @@
+["b", "a"] true true
+tensor
+[1.5, -2]
+{"layers": 2}
+true
+Error on line 20: read(): this file is not the one that was checked (its SHA-512 differs)
+    20 | print(read("out/checked/other.safetensors", sha512: h))
+  Hint: it changed after its hash was taken: check its signature again

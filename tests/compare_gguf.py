@@ -310,6 +310,9 @@ def main():
             prog += [f'let g{k} = read("m{k}.gguf")',
                      f'print(g{k}["metadata"])',
                      f'for name in keys(g{k}["tensors"]) {{ print(name, values(g{k}["tensors"][name])) }}']
+            if k % 3 == 0:   # read(path, sha512: h): the same tensors, in the same order
+                prog += [f'print("checked", {k}, read("m{k}.gguf", sha512: file_sha512("m{k}.gguf")) == g{k}, '
+                         f'keys(read("m{k}.gguf", sha512: file_sha512("m{k}.gguf"))["tensors"]) == keys(g{k}["tensors"]))']
             if k % 4 == 0:
                 bits = rng.choice([8, 4, 2, 2])
                 prog += [f'let q{k} = read("m{k}.gguf", quantize: {bits})["tensors"]',
@@ -321,6 +324,9 @@ def main():
             broken(rng, made[k % len(made)][0], p)
             prog_b = [f'print(read("b{k}.gguf"))']
             (tmp / f"b{k}.nn").write_text("\n".join(prog_b) + "\n", encoding="utf-8")
+            # with its own hash a broken file gives the same mistake; with another, the hash one
+            (tmp / f"c{k}.nn").write_text(f'print(read("b{k}.gguf", sha512: file_sha512("b{k}.gguf")))\n', encoding="utf-8")
+            (tmp / f"d{k}.nn").write_text(f'print(read("b{k}.gguf", sha512: file_sha512("m0.gguf")))\n', encoding="utf-8")
         # every value exactly: decimals as their 64 bits, whole numbers as they are
         prog = ['fn values(t) -> text {',
                 '    var out = [text(t.shape), t.dtype]',
@@ -331,7 +337,8 @@ def main():
                 '    return join(out, " ")',
                 '}'] + prog
         (tmp / "check.nn").write_text("\n".join(prog) + "\n", encoding="utf-8")
-        progs = ["check.nn"] + [f"b{k}.nn" for k in range(max(4, count // 5))]
+        progs = ["check.nn"] + [f"{x}{k}.nn" for k in range(max(4, count // 5)) for x in "bcd"]
+        open_b = {}
         for name in progs:
             p = tmp / name
             runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(p)],
@@ -357,6 +364,19 @@ def main():
                 bad += 1
                 print("read(..., quantize: 2) changed a value:\n" + "\n".join(
                     line for line in outs["interpreter"].splitlines() if line.endswith(" false")))
+            if name == "check.nn" and any(line.startswith("checked ") and "false" in line
+                                          for line in outs["interpreter"].splitlines()):
+                bad += 1
+                print("read(..., sha512: h) gave other tensors than a plain read")
+            first_line = lambda o: o.splitlines()[0] if o else ""
+            if name[0] == "c" and first_line(outs["interpreter"]) != first_line(open_b.get(name[1:], outs["interpreter"])):
+                bad += 1
+                print(f"{name}: a broken file read with its own hash gives another mistake")
+            if name[0] == "b":
+                open_b[name[1:]] = outs["interpreter"]
+            if name[0] == "d" and "not the one that was checked" not in outs["interpreter"]:
+                bad += 1
+                print(f"{name}: a file read with another file's hash was not refused")
             if name == "check.nn" and "Error" in outs["interpreter"]:
                 bad += 1
                 print("the Nunn program failed:\n" + outs["interpreter"][-2000:])

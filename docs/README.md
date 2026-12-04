@@ -1250,6 +1250,165 @@ Key decisions so far:
     a fast Walsh-Hadamard transform instead of the dense matrix, the delta net's
     per-head loop as tensor operations, more threads.
 
+89. KIVI's f32 window for the newest tokens (4 Dec 2026; tracker row 35). With
+    llama.kv_window(n) and a key or value cache in fewer bits (kv_bits), each prompt's
+    newest n tokens keep their key and value rows in f32; a row moves into the 8- or
+    4-bit cache (quantized exactly as it would have been when written) when it leaves
+    the window. Attention is one softmax over both: the fewer-bit positions and the
+    window's slots (slot t mod n), each with its own visibility mask per layer, and the
+    values summed as e_old · V_old + e_new · V_new over the same denominator. Nothing
+    changes when both caches are f32 (the old path runs, to the last bit). The window
+    belongs to the request like the caches (wiped with them); before caches are kept
+    for an app's prefix reuse the window is written into them, so a reused start reads
+    entirely from the fewer-bit cache (answers may then differ slightly from working
+    the prompt out whole; with no window they are still identical). aios-ai --kv-window N
+    (default 32, KIVI's usual residual; only used when --kv-bits or 8/4-bit weights turn
+    the fewer-bit caches on). tests/compare_llama.py checks it against numpy (a query
+    reads key j in f32 when j > i - n): scores within 1e-4 interpreted, nunnc and native;
+    on the tiny random models (head size 8) the largest move from the f32 cache's
+    scores falls from 41.9% to 31.3% (4/4 bits, window 3) and from 19.6% to 14.4% (8/4,
+    window 5), and a window longer than the prompt gives the f32 scores (0.00%). Memory:
+    n x head size x 8 bytes per cache (32 tokens, head size 64: 16 KiB per layer and
+    key/value head). compare_prefix.py checks reuse still works with a window. Not yet:
+    KIVI's per-channel key grouping (needs a tensor kind with one scale per channel and
+    group of tokens).
+
+90. hadamard(t, n), the fast Walsh-Hadamard transform (4 Dec 2026; tracker row 36). A
+    new built-in (interpreter, runtime, both checkers, both lowerings): each block of n
+    values along t's last size through (1/sqrt(n)) H x, in log2(n) stages of
+    (x, y) -> (x + y, x - y) in f32 then times 1/sqrt(n) (f32), so the interpreter and
+    compiled code agree to the last bit; n must be a power of two dividing the last
+    size. llama.nn's Bonsai rotation uses it instead of multiplying by the dense n x n
+    Hadamard matrix, which is no longer built (the 9B's 4096 x 4096 matrix was 64 MB).
+    Measured (this sandbox, native, one thread, 20 runs each): one 2048-wide row in
+    blocks of 512 (2B): 4.9 ms -> 0.018 ms; 5120 wide in 1024s (27B): 66 ms -> 0.056 ms;
+    4096 in one block (9B): 271 ms -> 0.028 ms; 24 rows of each: 120 ms -> 0.35 ms,
+    1165 ms -> 0.9 ms, 4360 ms -> 0.7 ms (results within 6e-7 of the dense product). On
+    the synthetic file with Ternary-Bonsai-2-2B's shapes (decision 88): 1.37 s a token ->
+    0.93 s a token (one thread, same tokens out), load 4.4 s, peak 1.2 GB; a 24-token
+    prompt took 13.7 s before and 15.4 s after while another test ran on the second
+    core, so prompt speed is dominated by the ternary products, not the rotation
+    (next: a faster 2-bit product for many rows). On the 27B the dense rotation alone
+    would have cost about 17 s a token (64 layers, ~4 rotated inputs each); now about
+    15 ms. compare_bonsai.py (all packings against numpy, scores within 5e-6) passes
+    unchanged; tests/cases/hadamard.nn checks it against the dense matrix and that it is
+    its own inverse.
+
+91. Model files read exactly as signed (4 Dec 2026; tracker row 34). Decision 81
+    checked a model's signature, then loaded its files with plain read(): a file
+    swapped or changed between the two (a time-of-check to time-of-use gap) would have
+    been loaded. Now: (a) `read(path, sha512: h)` (interpreter, runtime, both checkers
+    and lowerings) reads the file only when its bytes have that SHA-512 (128 hexadecimal
+    digits, either case), and the bytes it uses are exactly the bytes it hashed. For
+    .safetensors and .gguf files the runtime streams: every byte the reader takes goes
+    through SHA-512 in order, the tensors are read in the order of their bytes (one pass;
+    they are given back in the file's own order, as before), the rest of the file is
+    hashed at the end, and a mismatch refuses the whole read, so a 6 GB model is never
+    held twice in memory. Other files (text, .json, .png, .wav) are read once into
+    memory, hashed and parsed from those bytes. A mismatch is the mistake "this file is
+    not the one that was checked (its SHA-512 differs)"; a file whose hash matches but
+    which is broken gives its usual mistake; sha512: with key: is a mistake (a sealed
+    file is checked by its key). The interpreter reads the whole file, checks the hash,
+    then parses. Reading tensors in byte order also made plain reads one pass through
+    the file. (b) signing.check_model() keeps the hashes of the manifest its valid
+    signature covers (signing.VERIFIED, full path -> hash); aios-ai hands them to the new
+    aios/ai/checked.nn, and llama.nn, bert.nn and llm.nn read every model file through
+    it (config.json, tokenizer files, weights): with a verified hash, read(path,
+    sha512: h); without (no keys installed, tests) as before. (c) Tests:
+    tests/cases/checked_read.nn and two error cases, aios/ai/checked_test.nn (a model
+    changed after the check is refused), signing_test.nn (the hashes kept are the files'),
+    compare_gguf.py (every third random GGUF file read with its hash gives the same
+    tensors in the same order; a broken file with its own hash gives its usual mistake,
+    with another file's hash the hash mistake; interpreter, nunnc and native). Cost: one
+    SHA-512 pass while loading (about 330 MB/s here, 1.6 s for the 2B's 541 MB) on top of
+    the signature check's own pass. Not done: memory-mapping the weights read-only
+    (Nunn turns weights into its own layouts as it loads them, so the file's pages could
+    not be shared anyway; the one AI service holds the only copy, which apps reach
+    through its socket); a manifest of subfolders (files in a model's subfolders, such
+    as a sentence encoder's 1_Pooling/config.json, are not signed, and are read as they
+    are).
+
+92. The native agent loop, version 1 (4 Dec 2026; tracker row 41): aios/ai/agent.nn.
+    Plain code runs everything deterministic and asks the model only for the next step.
+    The protocol is one line per reply, made for small models: READ <file>, LIST
+    <folder>, WRITE <file> <text>, SEND <request> (a Data Gate request line) or ANSWER
+    <text>; two replies in a row that are not commands, or the step limit, stop the
+    agent. The model is any function from a prompt to a reply (the AI service's model,
+    or a script in tests). Security bindings, all in code: (a) permissions are checked
+    before a tool runs: an agent has folders it may read and folders it may write in;
+    a path with "..", "." or "//" is refused, and a path counts only when it is reached
+    from its folder through folders() and files(), which leave symbolic links out, so a
+    link cannot lead outside; (b) every tool output is untrusted data: it reaches the
+    model between "<<data from ..., untrusted, personal data: ...>>" and "<<end data>>",
+    and "<<" inside the data is written "< <", so a file cannot close its label and
+    speak as the loop; a WRITE or SEND whose text appears in any output the agent has
+    seen is refused as copied from untrusted data (a file that says "WRITE x pwned"
+    cannot get a model that obeys it to act); (c) SEND needs the agent's permission and
+    goes through lotus/gate.nn (the app named as the agent's app), whose audit log
+    records it; when the gate asks the owner, the agent stops "waiting" and nothing is
+    sent (sending itself belongs to the network edge, not built yet); (d) compaction:
+    each finished step becomes one line ("READ notes.txt -> 2 lines, 59 characters
+    (output dropped after use)") and its raw output is shown to the model once, then
+    dropped; each line keeps the kinds of personal data the output held (the gate's
+    scanner), and the agent keeps the kinds it met; (e) a fixed token budget (4
+    characters a token): the oldest step lines merge into "(n earlier steps)" until the
+    rest fits in three quarters of the budget, then the last output is cut, with a note
+    saying how many characters. Tested with scripted models (aios/ai/agent_test.nn,
+    interpreter, nunnc and native the same): read/write/answer, six permission
+    refusals (another folder, "..", the parent, writing where it may only read, /etc,
+    a missing file), an injected command refused and the label not forgeable, personal
+    data marked after compaction, 13 steps under a 200-token budget (largest prompt
+    198 tokens), SEND refused without permission, waiting for the owner, refused for an
+    undeclared e-mail address. tests/attack/fuzz_agent.py plays a model taken over by
+    a prompt injection: random hostile paths ("..", ".", "//", absolute, backslashes,
+    links planted in the readable and writable folders that lead to a secret folder,
+    the folder above and /etc, long and non-ASCII names) and commands copied from a
+    file; the secret never reaches a prompt, nothing outside work/ is written, every
+    copied command is refused, interpreter = native. It found that READ of a folder
+    crashed the interpreter with a Python traceback: read() of a folder is now the
+    mistake "read(): <path> is a folder" in the interpreter and the runtime alike
+    (tests/cases/error_read_folder.nn), and READ of a folder tells the model to LIST it.
+    The AI service runs "agent: <goal>" requests for the app
+    the kernel names on a socket connection (never for the ask folder, where no app is
+    named), with the folders the owner's policy file gives that app (aios-ai
+    --agent-policy, else /etc/aios/agents: "<app> read <folder>", "<app> write
+    <folder>", "<app> send"; lines not understood are reported and left out; an app not
+    named gets no folders); service_test.nn checks both. Not yet: tools that run commands (each in its own
+    sandbox, with savers.filter_output on what they print), running tools as tasks with
+    memory and latency contracts (a file's size cannot be known before reading it yet,
+    and a broken contract ends the program rather than the step), saved recipes.
+
+93. The memory petal, version 1 (4 Dec 2026; tracker row 43): aios/ai/memory.nn.
+    Each app's memory is a folder of Markdown notes, the source of truth, each note
+    sealed at rest with write(path, text, key: k) (decision 83). An app's key is
+    HKDF-SHA-512 of the memory master key (salt "aios-memory", info
+    "aios-memory-v1|<app>"), so an app's notes open only with its own key; another
+    app's are refused, never mixed in. App and note names are letters, digits and "-"
+    (notes "_" too, ending ".md"), so no name leads outside the memory folder. Agents
+    write structured observations, not raw logs: "- [decision|cause|warning|fact|
+    preference] subject: what (source: ...; personal data: <kinds>)", the kinds found by
+    the Data Gate's scanner. The keyword index is rebuilt from the notes whenever a
+    memory is opened (reindex) and never written, so there is nothing else to encrypt or
+    to fall out of date. recall() gives the lines sharing the most words with a
+    question; section() is tree (table-of-contents) retrieval with no embeddings: from
+    the top level down it follows the heading whose part of the note shares the most
+    words with the question (title words twice) to a section, given back with its path
+    ("Handbook > Money > Expenses"). Only the owner's share() copies a note into another
+    app's memory, sealed with that app's key. The agent loop gets RECALL <question>
+    (the app's own memory only) and NOTE <kind> <subject>: <what>; a note whose text the
+    agent copied from something it read is kept, with "(copied from untrusted data)" in
+    its source. The AI service keeps the memory under --memory (default
+    /var/lib/aios/memory) with the master key from the owner's key file (--memory-key,
+    default /etc/aios/memory.key, 64 hexadecimal digits), or a new key kept in memory
+    only, in which case notes do not outlive the service (keys that survive restarts
+    belong to ring 1, not built). Tested: aios/ai/memory_test.nn (labels, sealed files,
+    recall per app, three section look-ups and one with no match, reopening with the
+    same master key, another app seeing nothing, sharing, names with "..", a wrong
+    master key refused) and agent_test.nn (NOTE, RECALL, a bad note, another app's
+    RECALL finding nothing), interpreter = nunnc. Not yet: meaning (embedding) search
+    beside the keywords, the owner's tool for sharing and forgetting, the duress wipe of
+    the memory keys (row 46).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

@@ -806,6 +806,7 @@ TENSOR_BUILTINS = {
     "reshape": _need_tensor(T.reshape), "quantize": _need_tensor(T.quantize),
     "dequantize": _need_tensor(T.dequantize),
     "transpose": _need_tensor(lambda t: Tensor(T.np.ascontiguousarray(t.real().T))),
+    "hadamard": _need_tensor(T.hadamard),
     "relu": _tensor_aware("relu", None), "softmax": _tensor_aware("softmax", None),
     "argmax": _tensor_aware("argmax", lambda xs: max(range(len(xs)), key=lambda i: xs[i])),
 }

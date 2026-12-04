@@ -1,7 +1,8 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
-//             [--embedder folder] [--keys folder] [--kv-bits K,V] [--prefix-tokens N] [--kv-pages folder]
+//             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder]
+//             [--agent-policy file] [--memory folder] [--memory-key file]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -22,7 +23,14 @@
 // refuses to start otherwise. With no keys installed it says the model is unchecked.
 // --kv-bits 8,4 keeps a Llama-family model's key cache in 8 bits and its value cache in
 // 4 (0 = f32); by default the caches are f32, or 8/8 when the weights run in 8 or 4 bits
-// (the machine is short of memory).
+// (the machine is short of memory). --kv-window N keeps the newest N tokens' keys and
+// values in f32 while older ones are in those bits (KIVI's window; default 32, 0 = none).
+// Agents (agent.nn): "agent: <goal>" through the socket runs the agent loop for that
+// app, with the folders the owner's policy file gives it (--agent-policy, else
+// /etc/aios/agents: "<app> read <folder>", "<app> write <folder>", "<app> send").
+// Their notes (RECALL, NOTE) go to a sealed folder per app (--memory, else
+// /var/lib/aios/memory), keyed from the owner's key file (--memory-key, else
+// /etc/aios/memory.key: 64 hexadecimal digits) or from a key kept in memory only.
 // Prefix caches (prefix.nn): an app that asks through the socket again with the start of
 // an earlier prompt of its own (a system prompt, a document) reuses that start's key and
 // value rows; never another app's (the kernel says which app is on a connection).
@@ -42,6 +50,7 @@
 import service
 import models
 import lotus.signing as sg
+import checked
 
 // The characters of a text, one by one.
 fn split_chars(t: text) -> list {
@@ -62,7 +71,11 @@ var mode = "balanced"
 var bits = 0
 var embedder = ""
 var keys_folder = "/etc/aios/keys"
+var agent_policy = "/etc/aios/agents"
+var memory_folder = "/var/lib/aios/memory"
+var memory_key = "/etc/aios/memory.key"
 var kv = [-1, -1]
+var kv_window = 32
 var prefix_tokens = 2048
 var kv_pages = ""
 if exists("/etc/aios/power-mode") { mode = trim(read("/etc/aios/power-mode")) }
@@ -83,6 +96,18 @@ while i < len(given) {
             print("--kv-bits takes two of 0, 8 and 4, e.g. 8,4: keeping the caches in f32")
         }
         i = i + 1
+    } else if given[i] == "--kv-window" and i + 1 < len(given) {
+        let n = given[i + 1]
+        var digits = len(n) > 0 and len(n) <= 6
+        for ch in split_chars(n) {
+            if char_kind(ch) != "number" or code(ch) < 48 or code(ch) > 57 { digits = false }
+        }
+        if digits {
+            kv_window = int(n)
+        } else {
+            print("--kv-window takes a whole number of tokens: keeping 32")
+        }
+        i = i + 1
     } else if given[i] == "--prefix-tokens" and i + 1 < len(given) {
         let n = given[i + 1]
         var digits = len(n) > 0 and len(n) <= 9
@@ -97,6 +122,15 @@ while i < len(given) {
         i = i + 1
     } else if given[i] == "--kv-pages" and i + 1 < len(given) {
         kv_pages = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--memory" and i + 1 < len(given) {
+        memory_folder = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--memory-key" and i + 1 < len(given) {
+        memory_key = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--agent-policy" and i + 1 < len(given) {
+        agent_policy = given[i + 1]
         i = i + 1
     } else if given[i] == "--keys" and i + 1 < len(given) {
         keys_folder = given[i + 1]
@@ -157,7 +191,11 @@ if len(trusted) > 0 {
             if why != "" { refused = m + ": " + why }
         }
     }
-    if refused == "" { print("signatures checked: the model is signed by a trusted key") }
+    if refused == "" {
+        print("signatures checked: the model is signed by a trusted key")
+        // each file is then read only while it has the hash its signature covers
+        checked.expect(sg.VERIFIED)
+    }
 } else {
     print("no trusted keys in", keys_folder + ": the model's signature is not checked")
 }
@@ -175,6 +213,11 @@ if refused != "" {
     }
     let kv_line = service.use_kv_bits(kv[0], kv[1])
     if kv_line != "" { print(kv_line) }
+    let window_line = service.use_kv_window(kv_window)
+    if window_line != "" { print(window_line) }
+    let policy_line = service.use_agent_policy(agent_policy)
+    if policy_line != "" { print(policy_line) }
+    print(service.use_memory(memory_folder, memory_key))
     let prefix_line = service.use_prefix_cache(prefix_tokens, kv_pages)
     if prefix_line != "" { print(prefix_line) }
     if embedder != "" {

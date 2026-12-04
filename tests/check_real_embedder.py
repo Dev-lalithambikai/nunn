@@ -59,7 +59,7 @@ def main():
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        for f in ("bert.nn", "bert_unicode.nn", "rag.nn", "llm.nn", "notes.txt"):
+        for f in ("bert.nn", "bert_unicode.nn", "rag.nn", "llm.nn", "checked.nn", "notes.txt"):
             (tmp / f).write_bytes((ROOT / "aios" / "ai" / f).read_bytes())
         lines = ["import bert", "import rag", f'bert.use("{folder}")', "var out = []"]
         for s in TEXTS:

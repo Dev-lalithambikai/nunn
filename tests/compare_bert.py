@@ -241,7 +241,7 @@ def main():
             (folder / "1_Pooling").mkdir()
             (folder / "1_Pooling" / "config.json").write_text(json.dumps(pooling))
             models[name] = (cfg, w, vocab, lower, prefix, pool, normalize, max_len)
-        for f in ("bert.nn", "bert_unicode.nn", "rag.nn", "llm.nn", "models.nn"):
+        for f in ("bert.nn", "bert_unicode.nn", "rag.nn", "llm.nn", "models.nn", "checked.nn"):
             (tmp / f).write_text((ROOT / "aios" / "ai" / f).read_text(encoding="utf-8"), encoding="utf-8")
         lines = ["import bert", "var out = []"]
         for name in models:

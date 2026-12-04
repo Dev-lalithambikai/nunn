@@ -90,6 +90,14 @@ for q in qs {{ push(whole8, llama.complete_line(sys + q, {n})) }}
 let i8 = prefix.complete([sys + qs[0], sys + qs[1]], ["line", "line"], [{n}, {n}], ["uid-1", "uid-3"])
 let j8 = prefix.complete([sys + qs[1]], ["line"], [{n}], ["uid-1"])
 print("8-bit:", i8[0] == whole8[0], j8[0] == whole8[1])
+// with an f32 window for the newest tokens (llama.kv_window) the start is still
+// reused (its rows all from the 8-bit cache, so answers may differ slightly)
+llama.kv_window(4)
+let before = prefix.STATS["reused"]
+let w1 = prefix.complete([sys + qs[2]], ["line"], [{n}], ["uid-1"])
+let w2 = prefix.complete([sys + qs[3]], ["line"], [{n}], ["uid-1"])
+print("window:", len(w2) == 1, prefix.STATS["reused"] > before)
+llama.kv_window(0)
 
 // one page left on disk for the test to look at
 prefix.forget_all()
@@ -120,7 +128,7 @@ def main():
         cfg, w = CL.make_model(rng, len(vocab), True, eos)
         CL.save_model(folder, cfg, w)
         (folder / "tokenizer.json").write_text(json.dumps(tokenizer, ensure_ascii=False), encoding="utf-8")
-        for name in ("llama.nn", "prefix.nn"):
+        for name in ("llama.nn", "prefix.nn", "checked.nn"):
             (tmp / name).write_text((ROOT / "aios" / "ai" / name).read_text(encoding="utf-8"), encoding="utf-8")
         outs = {}
         for way in ["interp", "native"] if native else ["interp", "run"]:
@@ -153,7 +161,7 @@ def main():
             want = ["same answers: true true", "reused: 1 tokens: true", "app 2: true reused: 1",
                     "batch: true true true reused: 3", "paged out: 1 1", "paged in: 1 true reused: 4",
                     "changed page: true refused: 1 reused: 4", "rotated: true true reused: 4",
-                    "forgotten: 0 0", "8-bit: true true", "left: 1"]
+                    "forgotten: 0 0", "8-bit: true true", "window: true true", "left: 1"]
             for line in want:
                 if line not in outs[way].splitlines():
                     print(f"MISSING ({way}): {line}")

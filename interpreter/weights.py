@@ -257,6 +257,9 @@ class _GReader:
 def read_gguf(path, name, quantize=None):
     with open(path, "rb") as f:
         data = f.read()
+    return read_gguf_bytes(data, name, quantize)
+
+def read_gguf_bytes(data, name, quantize=None):
     r = _GReader(data)
     if r.take(4) != b"GGUF":
         raise WeightsError(*GGUF_BAD)

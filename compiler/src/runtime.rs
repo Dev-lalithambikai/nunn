@@ -1130,7 +1130,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose",
+    "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose", "hadamard",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
@@ -1288,6 +1288,14 @@ fn tensor_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             [t] => {
                 need(t)?;
                 return Err(bad());
+            }
+            _ => return Err(bad()),
+        },
+        "hadamard" => match args {
+            [t, n] => {
+                let t = need(t)?;
+                let t = t.borrow();
+                T::hadamard(&t, n).map_err(fail)?
             }
             _ => return Err(bad()),
         },
@@ -1931,7 +1939,18 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::None
         }
         "read" => {
-            // read(path), read(path, quantize: 8), read(path, key: k)
+            // read(path), read(path, quantize: 8), read(path, key: k), read(path, sha512: h)
+            let (args, expect) = match args {
+                [p, q, k, Value::None] => (&[p.clone(), q.clone(), k.clone()][..], None),
+                [p, q, k, Value::Text(h)] => match crate::sha512::from_hex(h) {
+                    Some(h) => (&[p.clone(), q.clone(), k.clone()][..], Some(h)),
+                    None => return Err(err("read(): sha512 must be the 128 hexadecimal digits of a SHA-512", line)
+                        .hint("file_sha512(path) gives them")),
+                },
+                [_, _, _, _] => return Err(err("read(): sha512 must be the 128 hexadecimal digits of a SHA-512", line)
+                    .hint("file_sha512(path) gives them")),
+                _ => (args, None),
+            };
             let (args, key) = match args {
                 [p, q, Value::None] => (&[p.clone(), q.clone()][..], None),
                 [p, q, k] => (&[p.clone(), q.clone()][..], Some(k)),
@@ -1961,6 +1980,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                     .hint("other files are read as they are"));
             }
             if let Some(key) = key {
+                if expect.is_some() {
+                    return Err(err("read(): a sealed file is checked by its key", line)
+                        .hint("sha512: is for files that are not sealed"));
+                }
                 return read_sealed(p, &path, &ext, &key, quantize, line);
             }
             if path.is_file() && is_sealed_file(&path) {
@@ -1969,18 +1992,42 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             if ext == "safetensors" {
                 let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
-                return crate::weights::read(&path, &shown, quantize).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
+                return crate::weights::read(&path, &shown, quantize, expect.as_ref()).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
             }
             if ext == "gguf" {
                 let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
-                return crate::weights::read_gguf(&path, &shown, quantize).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
+                return crate::weights::read_gguf(&path, &shown, quantize, expect.as_ref()).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
             }
             if quantize.is_some() {
                 return Err(err("read(): quantize works only on .safetensors and .gguf files", line)
                     .hint("other files are read as they are"));
             }
+            if let Some(want) = expect {
+                // the bytes are read once, hashed, and only those bytes are used
+                if path.is_dir() {
+                    return Err(err(format!("read(): {} is a folder", show(p)), line));
+                }
+                let data = std::fs::read(&path).map_err(|e| err(format!("read() could not use those values ({})", e), line))?;
+                let mut h = crate::sha512::Hasher::default();
+                h.update(&data);
+                if h.finish() != want {
+                    return Err(err(format!("read(): {}", crate::weights::NOT_CHECKED.0), line).hint(crate::weights::NOT_CHECKED.1));
+                }
+                let fail = |e: crate::media::MErr| terr((format!("read(): {}", e.0), e.1), line);
+                return Ok(match ext.as_str() {
+                    "wav" => Value::Audio(Rc::new(crate::media::read_wav(&data).map_err(fail)?)),
+                    "png" => Value::Image(Rc::new(crate::media::read_png(&data).map_err(fail)?)),
+                    "ppm" | "pgm" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" => {
+                        return Err(err("read(): sha512 works on .safetensors, .gguf, .png, .wav and text files", line))
+                    }
+                    _ => Value::text(&String::from_utf8_lossy(&data)),
+                });
+            }
             if let Some(r) = crate::media::read_media(&path, &ext) {
                 return r.map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
+            }
+            if path.is_dir() {
+                return Err(err(format!("read(): {} is a folder", show(p)), line));
             }
             // bytes that are not UTF-8 become "\u{FFFD}", as receive() and from_utf8 do, so a
             // broken file cannot stop a program that reads files it did not write

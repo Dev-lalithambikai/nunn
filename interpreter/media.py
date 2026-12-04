@@ -333,9 +333,23 @@ def _is_sealed_file(path):
     with open(path, "rb") as f:
         return SEAL.is_sealed(f.read(8))
 
-def read(p, quantize=None, key=None):
+NOT_CHECKED = ("this file is not the one that was checked (its SHA-512 differs)",
+               "it changed after its hash was taken: check its signature again")
+
+def _expect(h):
+    """The SHA-512 read(path, sha512: h) expects, from its 128 hexadecimal digits."""
+    if not isinstance(h, str) or len(h) != 128 or any(c not in "0123456789abcdefABCDEF" for c in h):
+        raise MediaError("sha512 must be the 128 hexadecimal digits of a SHA-512", "file_sha512(path) gives them")
+    return h.lower()
+
+def read(p, quantize=None, key=None, sha512=None):
     """read(path); read("model.safetensors", quantize: 8) quantizes every decimal matrix
-    per row as it is read (weights.py); read(path, key: k) opens a sealed file (seal.py)."""
+    per row as it is read (weights.py); read(path, key: k) opens a sealed file (seal.py);
+    read(path, sha512: h) reads the file only if its bytes have that SHA-512, and uses
+    exactly the bytes it hashed (so a file changed after its signature was checked is
+    refused, not loaded)."""
+    if sha512 is not None:
+        sha512 = _expect(sha512)
     if quantize is not None and (isinstance(quantize, bool) or quantize not in (8, 4, 2)):
         raise MediaError("quantize must be 8, 4 or 2 bits",
                          'read("model.safetensors", quantize: 8) keeps each weight in 1 byte')
@@ -350,6 +364,8 @@ def read(p, quantize=None, key=None):
     if quantize is not None and ext not in (".safetensors", ".gguf"):
         raise MediaError("quantize works only on .safetensors and .gguf files", "other files are read as they are")
     if key is not None:
+        if sha512 is not None:
+            raise MediaError("a sealed file is checked by its key", "sha512: is for files that are not sealed")
         if os.path.isdir(path):
             raise MediaError(f"{p} is a folder")
         data = _sealed_bytes(p, path, key)
@@ -365,6 +381,8 @@ def read(p, quantize=None, key=None):
         return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
     if os.path.isfile(path) and _is_sealed_file(path):
         raise MediaError("this file is sealed", f'read it with its key: read("{p}", key: k)')
+    if sha512 is not None:
+        return _read_checked(p, path, ext, quantize, sha512)
     if ext == ".wav":
         return read_wav(path)
     if ext in (".png", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
@@ -379,9 +397,38 @@ def read(p, quantize=None, key=None):
             return W.read_gguf(path, p, int(quantize) if quantize is not None else None)
         except W.WeightsError as e:
             raise MediaError(e.msg, e.hint)
+    if os.path.isdir(path):
+        raise MediaError(f"{p} is a folder")
     # bytes that are not UTF-8 become "\ufffd", as receive() and from_utf8 do
     with open(path, encoding="utf-8", errors="replace") as f:
         return f.read()
+
+def _read_checked(p, path, ext, quantize, want):
+    """read(path, sha512: h): the bytes are read once, hashed, and only they are used."""
+    import hashlib
+    q = int(quantize) if quantize is not None else None
+    if ext == ".safetensors" or ext == ".gguf":
+        with open(path, "rb") as f:
+            data = f.read()
+        if hashlib.sha512(data).hexdigest() != want:
+            raise MediaError(*NOT_CHECKED)
+        try:
+            return W.read_bytes(data, p, q) if ext == ".safetensors" else W.read_gguf_bytes(data, p, q)
+        except W.WeightsError as e:
+            raise MediaError(e.msg, e.hint)
+    if os.path.isdir(path):
+        raise MediaError(f"{p} is a folder")
+    with open(path, "rb") as f:
+        data = f.read()
+    if hashlib.sha512(data).hexdigest() != want:
+        raise MediaError(*NOT_CHECKED)
+    if ext == ".wav":
+        return read_wav(io.BytesIO(data))
+    if ext == ".png":
+        return read_png(data)
+    if ext in (".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
+        raise MediaError("sha512 works on .safetensors, .gguf, .png, .wav and text files")
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
 
 def exists(p):
     """exists("notes.txt"): is there a file or folder at this path?"""

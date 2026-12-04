@@ -1,0 +1,16 @@
+// aios/ai/checked_test.nn - model files read only while they have their verified hash.
+import checked
+
+write("out/checked_model/config.json", "{\"layers\": 2}")
+write("out/checked_model/w.safetensors", {"a": tensor([[1.0, 2.0], [3.0, 4.0]], dtype: "f32")})
+checked.expect({"out/checked_model/config.json": file_sha512("out/checked_model/config.json"),
+                "out/checked_model/w.safetensors": file_sha512("out/checked_model/w.safetensors")})
+print(from_json(checked.file("out/checked_model//config.json"))["layers"])
+print(checked.weights("out/checked_model/w.safetensors", 8)["a"].dtype)
+print(checked.weights("out/checked_model/w.safetensors", 0)["a"])
+// a file with no verified hash is read as it is
+write("out/checked_model/notes.txt", "free")
+print(checked.file("out/checked_model/notes.txt"))
+// the model changed after its signature was checked: refused
+write("out/checked_model/w.safetensors", {"a": tensor([[1.0, 2.0], [3.0, 5.0]], dtype: "f32")})
+print(checked.weights("out/checked_model/w.safetensors", 0)["a"])

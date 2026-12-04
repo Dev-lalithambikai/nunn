@@ -224,11 +224,89 @@ fn load_type(dt: &str) -> Option<(usize, DType)> {
 /// decimal tensor with two or more dimensions is quantized per row as it is read, so a
 /// model never needs its full-width weights in memory. Tensors are read from the file
 /// one at a time, not the whole file at once.
-pub fn read(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Result<Value, TErr> {
+/// A file read with read(path, sha512: h): every byte the reader is given goes through
+/// SHA-512 in order, and finish() reads the rest of the file and compares the hash, so
+/// what was loaded is exactly the bytes that were checked (a file changed between its
+/// signature check and its loading is refused). The readers go through a file's parts
+/// in order for this: a seek forward reads the bytes between (and hashes them), a seek
+/// back makes the check fail. Without a hash it is the file itself.
+pub struct Checked<R> {
+    r: R,
+    h: Option<crate::sha512::Hasher>,
+    pos: u64,
+    back: bool,
+}
+
+impl<R: std::io::Read + std::io::Seek> Checked<R> {
+    pub fn new(r: R, checked: bool) -> Self {
+        Checked { r, h: checked.then(crate::sha512::Hasher::default), pos: 0, back: false }
+    }
+    /// The SHA-512 of the whole file as it was read, or None when it was not read in order.
+    pub fn finish(mut self) -> std::io::Result<Option<[u8; 64]>> {
+        if self.h.is_none() {
+            return Ok(None);
+        }
+        std::io::copy(&mut self, &mut std::io::sink())?;
+        if self.back {
+            return Ok(None);
+        }
+        Ok(self.h.take().map(|h| h.finish()))
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for Checked<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.r.read(buf)?;
+        if let Some(h) = &mut self.h {
+            h.update(&buf[..n]);
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: std::io::Read + std::io::Seek> std::io::Seek for Checked<R> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        use std::io::Read;
+        match to {
+            std::io::SeekFrom::Start(p) if self.h.is_some() && p >= self.pos => {
+                let skip = p - self.pos;
+                std::io::copy(&mut self.by_ref().take(skip), &mut std::io::sink())?;
+                Ok(self.pos)
+            }
+            _ => {
+                if self.h.is_some() {
+                    self.back = true;
+                }
+                self.pos = self.r.seek(to)?;
+                Ok(self.pos)
+            }
+        }
+    }
+}
+
+pub const NOT_CHECKED: (&str, &str) = ("this file is not the one that was checked (its SHA-512 differs)",
+                                   "it changed after its hash was taken: check its signature again");
+
+/// The result of reading a Checked file, after the rest of it has been hashed.
+fn checked_result<R: std::io::Read + std::io::Seek>(file: Checked<R>, expect: Option<&[u8; 64]>, name: &str,
+                                                    v: Result<Value, TErr>) -> Result<Value, TErr> {
+    let Some(want) = expect else { return v };
+    let got = file.finish().map_err(|e| (format!("could not read {} ({})", name, e), None))?;
+    if got.as_ref() != Some(want) {
+        return Err((NOT_CHECKED.0.into(), Some(NOT_CHECKED.1.into())));
+    }
+    v
+}
+
+pub fn read(path: &std::path::Path, name: &str, quantize: Option<u8>, expect: Option<&[u8; 64]>)
+            -> Result<Value, TErr> {
     let ioerr = |e: std::io::Error| (format!("could not read {} ({})", name, e), None);
-    let mut file = std::fs::File::open(path).map_err(ioerr)?;
+    let file = std::fs::File::open(path).map_err(ioerr)?;
     let size = file.metadata().map_err(ioerr)?.len();
-    read_from(&mut file, size, name, quantize)
+    let mut file = Checked::new(std::io::BufReader::new(file), expect.is_some());
+    let v = read_from(&mut file, size, name, quantize);
+    checked_result(file, expect, name, v)
 }
 
 /// A .safetensors file from anything that reads and seeks (a file, or the bytes of a
@@ -262,7 +340,10 @@ pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name
     })() else {
         return bad();
     };
-    let mut out = vec![];
+    // first every entry is checked, in the header's order; then the tensors are read in
+    // the order of their bytes (one pass through the file, which read(path, sha512: h)
+    // needs), and given back in the header's order
+    let mut plan = vec![];
     for (key, info) in header {
         if key == "__metadata__" {
             continue;
@@ -294,7 +375,15 @@ pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name
             return Err((format!("tensor '{}' in {} does not fit its shape {}", key, name,
                                 crate::tensor::shape_text(&dims)), Some("its data_offsets must hold exactly as many values as its shape".into())));
         }
-        file.seek(SeekFrom::Start(8 + n as u64 + start as u64)).map_err(ioerr)?;
+        plan.push((plan.len(), key, dt.clone(), dims, width, ntype, start as u64));
+    }
+    let mut order: Vec<usize> = (0..plan.len()).collect();
+    order.sort_by_key(|&i| plan[i].6);
+    let mut out: Vec<(usize, (Value, Value))> = vec![];
+    for i in order {
+        let (slot, key, dt, dims, width, ntype, start) = plan[i].clone();
+        let count: usize = dims.iter().product();
+        file.seek(SeekFrom::Start(8 + n as u64 + start)).map_err(ioerr)?;
         if let (Some(bits @ (8 | 4)), true, true) = (quantize, dims.len() >= 2, ntype.is_float()) {
             // quantized as it is read, one row at a time: the full-width values are never
             // all in memory
@@ -314,7 +403,7 @@ pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name
                 }
                 Ok(())
             })?;
-            out.push((Value::text(&key), wrap(t)));
+            out.push((slot, (Value::text(&key), wrap(t))));
             continue;
         }
         let mut bytes = vec![0u8; count * width];
@@ -334,9 +423,10 @@ pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name
             _ => Data::I8((0..count).map(|i| at(i)[0] as i8).collect()),
         };
         drop(bytes);
-        out.push((Value::text(&key), wrap(Tensor::from_data(ntype, dims, data))));
+        out.push((slot, (Value::text(&key), wrap(Tensor::from_data(ntype, dims, data)))));
     }
-    Ok(Value::map(out))
+    out.sort_by_key(|x| x.0);
+    Ok(Value::map(out.into_iter().map(|x| x.1).collect()))
 }
 
 fn json_text(s: &str, out: &mut String) {
@@ -665,12 +755,21 @@ fn gguf_blocks(t: u32, raw: &[u8], out: &mut Vec<f32>) {
     }
 }
 
-pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Result<Value, TErr> {
-    use std::io::{Read, Seek, SeekFrom};
+pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>, expect: Option<&[u8; 64]>)
+                 -> Result<Value, TErr> {
     let ioerr = |e: std::io::Error| (format!("could not read {} ({})", name, e), None);
     let file = std::fs::File::open(path).map_err(ioerr)?;
     let size = file.metadata().map_err(ioerr)?.len();
-    let mut r = GReader { r: std::io::BufReader::new(file), at: 0 };
+    let mut file = Checked::new(std::io::BufReader::new(file), expect.is_some());
+    let v = gguf_from(&mut file, size, name, quantize);
+    checked_result(file, expect, name, v)
+}
+
+fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &str, quantize: Option<u8>)
+                                               -> Result<Value, TErr> {
+    use std::io::SeekFrom;
+    let ioerr = |e: std::io::Error| (format!("could not read {} ({})", name, e), None);
+    let mut r = GReader { r: &mut *file, at: 0 };
     if r.take(4)? != b"GGUF" {
         return gguf_bad();
     }
@@ -707,8 +806,7 @@ pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Re
         _ => 32,
     };
     let start = r.at + (align - r.at % align) % align;
-    let mut file = r.r.into_inner();
-    let mut tensors = vec![];
+    let mut tensors: Vec<(usize, (Value, Value))> = vec![];
     // where each tensor's bytes must end: the next tensor's start (or the file's end)
     let mut starts: Vec<u64> = infos.iter().map(|i| i.3).collect();
     starts.sort();
@@ -719,6 +817,9 @@ pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Re
             None => size.saturating_sub(start + off),
         }
     };
+    // every tensor is checked first, in the file's order; then they are read in the order
+    // of their bytes (one pass, as read(path, sha512: h) needs) and given back in order
+    let mut plan = vec![];
     for (tname, ne, t, off) in infos {
         let t = if t == 42 && q2_0_is_g128(&ne, room(off)) { 142 } else { t };
         let dims: Vec<usize> = ne.iter().rev().cloned().collect();
@@ -739,12 +840,18 @@ pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Re
         if start + off + nbytes as u64 > size {
             return shape_err("the file ends before the tensor's values do");
         }
+        plan.push((plan.len(), tname, ne, t, off, dims, count, nbytes));
+    }
+    let mut order: Vec<usize> = (0..plan.len()).collect();
+    order.sort_by_key(|&i| plan[i].4);
+    for i in order {
+        let (at, tname, _ne, t, off, dims, count, nbytes) = plan[i].clone();
         file.seek(SeekFrom::Start(start + off)).map_err(ioerr)?;
         let mut raw = vec![0u8; nbytes];
         file.read_exact(&mut raw).map_err(ioerr)?;
         if quantize == Some(2) && matches!(t, 42 | 142 | 143) && dims.len() >= 2 {
             // ternary weights stay as they are: 2-bit codes and one scale a block
-            tensors.push((Value::text(&tname), wrap(ternary_tensor(t, &raw, dims))));
+            tensors.push((at, (Value::text(&tname), wrap(ternary_tensor(t, &raw, dims)))));
             continue;
         }
         let u16_at = |i: usize| u16::from_le_bytes([raw[2 * i], raw[2 * i + 1]]);
@@ -774,10 +881,12 @@ pub fn read_gguf(path: &std::path::Path, name: &str, quantize: Option<u8>) -> Re
                 }
                 Ok(())
             })?;
-            tensors.push((Value::text(&tname), wrap(q)));
+            tensors.push((at, (Value::text(&tname), wrap(q))));
         } else {
-            tensors.push((Value::text(&tname), wrap(tensor)));
+            tensors.push((at, (Value::text(&tname), wrap(tensor))));
         }
     }
+    tensors.sort_by_key(|x| x.0);
+    let tensors = tensors.into_iter().map(|x| x.1).collect();
     Ok(Value::map(vec![(Value::text("metadata"), Value::map(meta)), (Value::text("tensors"), Value::map(tensors))]))
 }

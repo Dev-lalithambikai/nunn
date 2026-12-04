@@ -1,0 +1,2 @@
+Error on line 1: read(): ../cases is a folder
+    1 | print(read("../cases"))

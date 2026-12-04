@@ -1,0 +1,44 @@
+// aios/ai/checked.nn - model files read only as they were signed (tracker row 34).
+//
+// The AI service checks a model's ML-DSA-87 signature over the SHA-512 of each of its
+// files (aios/lotus/signing.nn) before loading it. expect() then gives this module those
+// verified hashes, and the loaders (llama.nn, bert.nn, llm.nn) read every listed file
+// with read(path, sha512: h): the bytes used are exactly the bytes hashed, so a file
+// swapped or changed between the signature check and the loading is refused, not
+// loaded. A file not listed (no keys installed, or a test) is read as it is.
+
+var HASHES = {}
+
+// Adds the verified hashes (full path -> 128 hexadecimal digits).
+fn expect(hashes: map) {
+    for k in keys(hashes) { HASHES[clean(k)] = hashes[k] }
+}
+
+fn forget() {
+    HASHES = {}
+}
+
+// A path with doubled slashes made single, so "models/x//config.json" is "models/x/config.json".
+fn clean(path: text) -> text {
+    var p = path
+    while find(p, "//") >= 0 { p = replace(p, "//", "/") }
+    return p
+}
+
+// read(path), checked when its hash is known.
+fn file(path: text) {
+    let p = clean(path)
+    if has(HASHES, p) { return read(p, sha512: HASHES[p]) }
+    return read(path)
+}
+
+// read(path, quantize: bits) (bits 0: as it is), checked when its hash is known.
+fn weights(path: text, bits: int) {
+    let p = clean(path)
+    if has(HASHES, p) {
+        if bits == 0 { return read(p, sha512: HASHES[p]) }
+        return read(p, quantize: bits, sha512: HASHES[p])
+    }
+    if bits == 0 { return read(path) }
+    return read(path, quantize: bits)
+}

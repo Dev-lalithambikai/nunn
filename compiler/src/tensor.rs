@@ -956,10 +956,27 @@ fn row_times(row: &[f32], b: &[f32], acc: &mut [f32]) {
         7 => fixed::<7>(row, b, acc),
         8 => fixed::<8>(row, b, acc),
         _ => {
-            acc.iter_mut().for_each(|x| *x = 0.0);
-            for (p, w) in row.iter().enumerate() {
-                for (x, bv) in acc.iter_mut().zip(&b[p * m..(p + 1) * m]) {
-                    *x = *x + *w * *bv;
+            // eight columns at a time, their sums kept in registers over the whole row
+            // (each sum still over p in order, so the same to the last bit)
+            let mut j0 = 0;
+            while j0 + 8 <= m {
+                let mut s = [0f32; 8];
+                for (p, w) in row.iter().enumerate() {
+                    let bp: &[f32; 8] = b[p * m + j0..p * m + j0 + 8].try_into().unwrap();
+                    for j in 0..8 {
+                        s[j] = s[j] + *w * bp[j];
+                    }
+                }
+                acc[j0..j0 + 8].copy_from_slice(&s);
+                j0 += 8;
+            }
+            if j0 < m {
+                let rest = &mut acc[j0..];
+                rest.iter_mut().for_each(|x| *x = 0.0);
+                for (p, w) in row.iter().enumerate() {
+                    for (x, bv) in rest.iter_mut().zip(&b[p * m + j0..(p + 1) * m]) {
+                        *x = *x + *w * *bv;
+                    }
                 }
             }
         }
@@ -1112,8 +1129,17 @@ fn quant_times_matrix(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m:
     for i in lo..hi {
         let row = q.row(i * k, k, &mut buf);
         // the row's real values (q × its scale), once for all m columns
-        for p in 0..k {
-            wrow[p] = row[p] as f32 * rows[(i * k + p) / g];
+        if k % g == 0 {
+            for (gi, (w, v)) in wrow.chunks_exact_mut(g).zip(row.chunks_exact(g)).enumerate() {
+                let sc = rows[i * (k / g) + gi];
+                for (w, v) in w.iter_mut().zip(v) {
+                    *w = *v as f32 * sc;
+                }
+            }
+        } else {
+            for p in 0..k {
+                wrow[p] = row[p] as f32 * rows[(i * k + p) / g];
+            }
         }
         row_times(&wrow, rb, &mut acc);
         out.extend_from_slice(&acc);
@@ -1771,6 +1797,44 @@ pub fn quantize(t: &Tensor, bits: &Value) -> TRes<Value> {
 
 pub fn dequantize(t: &Tensor) -> Value {
     wrap(if t.scale.is_some() { t.real().astype(F32) } else { t.real() })
+}
+
+/// hadamard(t, n): each run of n values along t's last size (n a power of two) through
+/// the normalized Walsh-Hadamard transform, (1/sqrt(n)) H x with H Sylvester's Hadamard
+/// matrix, in n log n steps: stage by stage (pairs 1 apart, then 2, 4...), each pair
+/// (x, y) becoming (x + y, x - y) in f32, then every value times 1/sqrt(n). f32 values.
+pub fn hadamard(t: &Tensor, n: &Value) -> TRes<Value> {
+    let n = match n {
+        Value::Int(i) if *i >= 1 && (*i as u64).is_power_of_two() => *i as usize,
+        _ => return terr("the block size must be a power of two, e.g. hadamard(t, 128)"),
+    };
+    let last = t.shape.last().copied().unwrap_or(0);
+    if t.shape.is_empty() || last % n != 0 {
+        return terr(format!("the last size of {} is not a whole number of blocks of {}",
+                            shape_text(&t.shape), n));
+    }
+    let mut v: Vec<f32> = match (&*t.store.borrow(), t.scale.is_none() && t.rows.is_none()) {
+        (Data::F32(d), true) => d[t.offset..t.offset + t.size()].to_vec(),
+        _ => t.real().floats().into_iter().map(|x| x as f32).collect(),
+    };
+    for b in v.chunks_mut(n) {
+        let mut h = 1;
+        while h < n {
+            for i in (0..n).step_by(2 * h) {
+                for j in i..i + h {
+                    let (x, y) = (b[j], b[j + h]);
+                    b[j] = x + y;
+                    b[j + h] = x - y;
+                }
+            }
+            h *= 2;
+        }
+    }
+    let s = (1.0 / (n as f64).sqrt()) as f32;
+    for x in v.iter_mut() {
+        *x *= s;
+    }
+    Ok(wrap(Tensor::from_data(F32, t.shape.clone(), Data::F32(v))))
 }
 
 pub fn transpose(t: &Tensor) -> Value {

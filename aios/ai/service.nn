@@ -7,7 +7,9 @@
 //
 // A request is a question, answered from the notes (the closest note is found by
 // meaning and the model answers from it, rag.nn), or "complete: <text>", which the
-// model continues for one line. Any program in any language can use the service: it
+// model continues for one line, or "agent: <goal>", which runs the agent loop (agent.nn)
+// for the app on a socket connection, with the folders the owner's policy gives that
+// app (use_agent_policy). Any program in any language can use the service: it
 // only writes and reads files. Requests are answered in name order; with a Llama-family
 // model, the requests waiting together are worked on at once (answer_all).
 //
@@ -18,6 +20,9 @@ import llm
 import llama
 import prefix
 import rag
+import agent
+import memory
+import lotus.bytes as by
 
 var KIND = ""        // "tiny" or "llama"
 var TINY = []        // the tiny model, when KIND is "tiny"
@@ -72,6 +77,14 @@ fn use_kv_bits(k: int, v: int) -> text {
     let per = llama.kv_bytes_per_token(llama.M[0], k, v)
     let full = llama.kv_bytes_per_token(llama.M[0], 0, 0)
     return "key/value cache in " + text(k) + "/" + text(v) + " bits: " + text(per) + " bytes a token (f32: " + text(full) + ")"
+}
+
+// Keeps the newest n tokens' key and value rows in f32 while older ones are in the bits
+// use_kv_bits() set (llama.kv_window; 0 = none).
+fn use_kv_window(n: int) -> text {
+    llama.kv_window(n)
+    if KIND != "llama" or not llama.windowed() { return "" }
+    return "newest " + text(n) + " tokens' keys and values kept in f32"
 }
 
 // Notes are found with the vectors of the embedding model in `folder` (bert.nn) from
@@ -132,6 +145,7 @@ fn plan(request: text) -> list {
         let prompt = trim(replace(request, "complete:", ""))
         return ["line", prompt, prompt]
     }
+    if find(request, "agent:") == 0 { return ["agent", trim(replace(request, "agent:", ""))] }
     if request == "" { return ["text", "(empty request)"] }
     if len(NOTES) == 0 { return ["line", "Question: " + request + "\nAnswer:", ""] }
     let hits = hits_for(request)
@@ -160,6 +174,7 @@ let BATCH = 8
 fn answer(request: text) -> text {
     let p = plan(request)
     if p[0] == "text" { return p[1] }
+    if p[0] == "agent" { return "(agents run only for an app on a socket connection: the kernel names the app)" }
     if p[0] == "turn" { return finish(p, llama.complete_turn(p[1], TURN_TOKENS)) }
     return finish(p, complete(p[1]))
 }
@@ -178,17 +193,26 @@ fn answer_all(requests: list) -> list {
 // app's requests reuse the starts of its own earlier prompts, never another app's.
 fn answer_all_for(requests: list, owners: list) -> list {
     var plans = []
-    for r in requests { push(plans, plan(r)) }
+    var k = 0
+    for r in requests {
+        var p = plan(r)
+        // an agent runs now, on its own (it asks the model once a step), for its app
+        if p[0] == "agent" { p = ["text", run_agent(p[1], owners[k])] }
+        push(plans, p)
+        k = k + 1
+    }
     var out = []
     if KIND != "llama" {
-        for r in requests { push(out, answer(r)) }
+        for p in plans {
+            if p[0] == "text" { push(out, p[1]) } else { push(out, finish(p, complete(p[1]))) }
+        }
         return out
     }
     var prompts = []
     var kinds = []
     var ns = []
     var whose = []
-    var k = 0
+    k = 0
     for p in plans {
         if p[0] != "text" {
             push(prompts, p[1])
@@ -238,6 +262,79 @@ fn answer_all_for(requests: list, owners: list) -> list {
         }
     }
     return out
+}
+
+// ---- agents (agent.nn)
+
+// The owner's policy: app ("uid-<n>") -> [folders it may read, folders it may write in,
+// whether it may send through the Data Gate]. An app not named gets none of them: its
+// agent can only answer from what the model knows.
+var POLICY = {}
+
+// Reads the policy file: one rule a line, "<app> read <folder>", "<app> write <folder>"
+// or "<app> send"; "#" starts a comment. Gives a line saying what was read.
+fn use_agent_policy(path: text) -> text {
+    POLICY = {}
+    if not exists(path) { return "" }
+    var rules = 0
+    for raw in lines(read(path)) {
+        let line = trim(raw)
+        if line != "" and find(line, "#") != 0 {
+            let w = split(line, " ")
+            let known = (len(w) == 3 and (w[1] == "read" or w[1] == "write")) or (len(w) == 2 and w[1] == "send")
+            if known {
+                if not has(POLICY, w[0]) { POLICY[w[0]] = [[], [], false] }
+                var r = POLICY[w[0]]
+                if w[1] == "read" { push(r[0], w[2]) }
+                if w[1] == "write" { push(r[1], w[2]) }
+                if w[1] == "send" { r[2] = true }
+                POLICY[w[0]] = r
+                rules = rules + 1
+            } else {
+                print("agent policy: line not understood, left out:", line)
+            }
+        }
+    }
+    return "agent policy: " + text(rules) + " rules for " + text(len(POLICY)) + " apps"
+}
+
+// The agents' memory petal (memory.nn): one sealed folder of notes per app under
+// `root`. The master key is the owner's key file (64 hexadecimal digits) when there is
+// one; otherwise a new key held in memory only, so the notes do not outlive the service.
+// Gives a line saying which.
+fn use_memory(root: text, key_file: text) -> text {
+    var master = []
+    var how = "a new key in memory only: notes last until the service stops"
+    if key_file != "" and exists(key_file) {
+        let hex = trim(read(key_file))
+        if len(hex) == 64 {
+            master = by.from_hex(hex)
+            how = "the owner's key"
+        }
+    }
+    if len(master) != 32 { master = random_bytes(32) }
+    agent.use_memory(memory.open_memory(root, master))
+    return "agent memory: " + root + ", sealed with " + how
+}
+
+// Runs an agent for `app` with this goal; gives its answer, or why it stopped.
+fn run_agent(goal: text, app: text) -> text {
+    if app == "" { return "(agents run only for an app on a socket connection: the kernel names the app)" }
+    var a = agent.new_agent(app, goal)
+    if has(POLICY, app) {
+        a.reads = POLICY[app][0]
+        a.writes = POLICY[app][1]
+        a.sends = POLICY[app][2]
+    }
+    fn model(p: text) -> text {
+        if KIND == "llama" { return llama.complete_line(p, 48) }
+        return llm.complete(TINY[0], p, 120, "\n")
+    }
+    if len(agent.MEM) > 0 { agent.use_memory(memory.reindex(agent.MEM[0], app)) }
+    a = agent.run(a, model)
+    print("agent:", app, "-", len(a.steps), "steps,", a.status)
+    if a.status == "done" { return a.answer }
+    return "(" + a.status + ")"
 }
 
 // Answers every request waiting in folder/ask; gives how many there were.

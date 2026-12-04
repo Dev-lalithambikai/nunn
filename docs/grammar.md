@@ -160,6 +160,9 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    runs. The value is stored as
    the declared number type `t`. `a · b` on tensors is matrix multiplication with the
    inner sizes checked; `+ - * / ^` work element by element.
+   `hadamard(t, n)` gives each block of n values along t's last size through the
+   normalized Walsh-Hadamard transform ((1/sqrt(n)) H x, n a power of two that divides
+   the last size; f32 values, n log n steps); it is its own inverse.
 10. **Text, images and audio** are values. `read(path)` picks the type from the file
     name (.txt and similar give text, .png/.jpg an image, .wav audio, .safetensors a
     map of tensors: model weights); `write(path, v)` saves text, PNG, WAV or a map of
@@ -189,6 +192,9 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     `quantize:` too). A sealed file that was changed, renamed, or sealed with another key
     is the mistake "this file cannot be opened with this key"; `read(path)` of a sealed
     file is the mistake "this file is sealed". The plain bytes never reach the disk.
+    `read(path, sha512: h)` reads a file only when its bytes have the SHA-512 `h` (128
+    hexadecimal digits, as `file_sha512(path)` gives them), and uses exactly the bytes it
+    hashed; otherwise it is the mistake "this file is not the one that was checked".
     Local (Unix) sockets let programs on one machine talk: `listen(path)` gives a
     server, `connect(path)` and `accept(server)` give a connection (each a whole
     number counting up from 1), `send(c, line)` writes one line (it may not hold a

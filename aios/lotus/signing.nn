@@ -77,6 +77,11 @@ fn trusted_keys(folder: text) -> list {
     return keys
 }
 
+// The SHA-512 of each file of the models check_model() found valid (full path -> hash,
+// from the very manifest the signature covers). The AI service hands them to
+// aios/ai/checked.nn, whose loaders read each file only while it still has that hash.
+var VERIFIED = {}
+
 // "" when the model's signature is valid for one of the keys; otherwise why not.
 fn check_model(path: text, keys: list) -> text {
     if not exists(path) { return "no such model" }
@@ -89,7 +94,17 @@ fn check_model(path: text, keys: list) -> text {
     }
     for pk in keys {
         if key_id(pk) == key {
-            if mldsa.verify(pk, by.utf8(manifest(path)), CTX, sig) { return "" }
+            let m = manifest(path)
+            if mldsa.verify(pk, by.utf8(m), CTX, sig) {
+                for line in lines(m) {
+                    let h = split(line, " ")[0]
+                    if len(h) == 128 {
+                        let name = replace(line, h + " ", "")
+                        if is_folder(path) { VERIFIED[path + "/" + name] = h } else { VERIFIED[path] = h }
+                    }
+                }
+                return ""
+            }
             return "its signature does not match its files (changed after signing?)"
         }
     }

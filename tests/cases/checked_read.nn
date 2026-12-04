@@ -1,0 +1,20 @@
+// read(path, sha512: h) (decision 91): the file is read only when its bytes have that
+// SHA-512, and the bytes used are exactly the bytes hashed, so a model changed between
+// its signature check and its loading is refused, not loaded.
+let w = {"b": tensor([1.5, -2.0], dtype: "f32"), "a": tensor([[1.0, 2.0], [3.0, 4.0]], dtype: "f32")}
+write("out/checked/w.safetensors", w)
+let h = file_sha512("out/checked/w.safetensors")
+let back = read("out/checked/w.safetensors", sha512: h)
+print(keys(back), back["a"] == w["a"], back["b"] == w["b"])
+print(type(read("out/checked/w.safetensors", sha512: h, quantize: 8)["a"]))
+print(read("out/checked/w.safetensors", sha512: upper(h))["b"])
+
+write("out/checked/config.json", "{\"layers\": 2}")
+print(read("out/checked/config.json", sha512: file_sha512("out/checked/config.json")))
+let img = image(tensor([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.5]]]))
+write("out/checked/pixel.png", img)
+print(pixels(read("out/checked/pixel.png", sha512: file_sha512("out/checked/pixel.png"))) == pixels(img))
+
+// another file's hash: refused
+write("out/checked/other.safetensors", {"a": tensor([[1.0, 2.0], [3.0, 5.0]], dtype: "f32"), "b": w["b"]})
+print(read("out/checked/other.safetensors", sha512: h))
