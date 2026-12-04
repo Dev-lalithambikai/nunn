@@ -1,0 +1,117 @@
+// aios/lotus/owner_test.nn - Owner Gates (owner.nn): RFC 6238's SHA-512 test vectors,
+// RFC 4648's base32 vectors, the five gates in order, locks, replays, the 120 s window,
+// and ring keys on their schedule.
+import owner
+import bytes as by
+
+// RFC 6238, Appendix B: the SHA-512 seed (64 bytes) and its 8-digit codes
+let seed = by.utf8("1234567890123456789012345678901234567890123456789012345678901234")
+for tc in [[59, "90693936"], [1111111109, "25091201"], [1111111111, "99943326"], [1234567890, "93441116"],
+           [2000000000, "38618901"], [20000000000, "47863826"]] {
+    print(tc[0], owner.totp(seed, tc[0]), owner.totp(seed, tc[0]) == tc[1])
+}
+// RFC 4648, section 10
+for tc in [["", ""], ["f", "MY======"], ["fo", "MZXQ===="], ["foo", "MZXW6==="], ["foob", "MZXW6YQ="],
+           ["fooba", "MZXW6YTB"], ["foobar", "MZXW6YTBOI======"]] {
+    print("base32", tc[0], owner.base32(by.utf8(tc[0])) == tc[1])
+}
+print(owner.otpauth(by.utf8("12345678901234567890"), 1))
+
+// five secrets, one per gate
+var secrets = []
+var n = 0
+while n < 5 {
+    push(secrets, by.utf8("gate secret number " + text(n + 1)))
+    n = n + 1
+}
+fn code_for(gate: int, t: int) -> text {
+    return owner.totp(secrets[gate], t)
+}
+
+// all five in order, within 120 s: open
+var g = owner.new_gates(secrets)
+var t = 1800000000
+var r = []
+n = 0
+while n < 5 {
+    r = owner.try_code(g, code_for(n, t), t)
+    g = r[0]
+    print(t, r[1])
+    t = t + 25
+    n = n + 1
+}
+print("rekeys:", g.rekeys, "alerts:", len(owner.alerts(g)))
+
+// a wrong code: locked 1 min, nothing checked while locked; then 5 min, then 1 h
+r = owner.try_code(g, "12345678", t)
+g = r[0]
+print(r[1])
+r = owner.try_code(g, code_for(0, t + 30), t + 30)
+g = r[0]
+print(r[1])
+t = t + 61
+r = owner.try_code(g, code_for(1, t), t)    // gate 2's code at gate 1
+g = r[0]
+print(r[1])
+t = t + 301
+r = owner.try_code(g, "", t)
+g = r[0]
+print(r[1])
+t = t + 3601
+r = owner.try_code(g, code_for(0, t), t)
+g = r[0]
+print(r[1])
+print("rekeys:", g.rekeys, "alerts:", len(owner.alerts(g)))
+
+// the code of a step is used once: the same code again at the same gate is refused
+var h = owner.new_gates(secrets)
+t = 1900000020
+r = owner.try_code(h, code_for(0, t), t)
+h = r[0]
+r = owner.try_code(h, code_for(1, t + 1), t + 1)
+h = r[0]
+print(r[1])
+var h2 = owner.new_gates(secrets)
+r = owner.try_code(h2, code_for(0, t), t)
+h2 = r[0]
+// a new attempt after a full open cannot use gate 1's code again in the same step
+h2.stage = 0
+r = owner.try_code(h2, code_for(0, t + 2), t + 2)
+print(r[1])
+
+// a code from the previous step is no longer good
+var k = owner.new_gates(secrets)
+r = owner.try_code(k, code_for(0, 1900000000 - 30), 1900000000)
+print(r[1])
+
+// the whole sequence must finish within 120 s
+var w = owner.new_gates(secrets)
+t = 1950000000
+n = 0
+while n < 4 {
+    r = owner.try_code(w, code_for(n, t), t)
+    w = r[0]
+    t = t + 31
+    n = n + 1
+}
+t = t + 20
+r = owner.try_code(w, code_for(4, t), t)
+print(r[1])
+
+// ring keys: each ring on its own schedule; a re-key changes the key at once
+var master = []
+n = 0
+while n < 32 {
+    push(master, n)
+    n = n + 1
+}
+let now = 1800000000
+for ring in [1, 2, 3, 4, 5] {
+    let a = owner.ring_key(master, ring, now, 0)
+    let b = owner.ring_key(master, ring, owner.next_rotation(ring, now) - 1, 0)
+    let c = owner.ring_key(master, ring, owner.next_rotation(ring, now), 0)
+    let d = owner.ring_key(master, ring, now, 1)
+    print("ring", ring, "rotates in", owner.next_rotation(ring, now) - now, "s:", a == b, a != c, a != d, len(a))
+}
+print(by.hex(owner.ring_key(master, 5, now, 0)))
+print("now is after 2026:", owner.unix_now() > 1767225600)

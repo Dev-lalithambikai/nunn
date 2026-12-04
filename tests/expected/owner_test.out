@@ -1,0 +1,37 @@
+59 90693936 true
+1111111109 25091201 true
+1111111111 99943326 true
+1234567890 93441116 true
+2000000000 38618901 true
+20000000000 47863826 true
+base32  true
+base32 f true
+base32 fo true
+base32 foo true
+base32 foob true
+base32 fooba true
+base32 foobar true
+otpauth://totp/AIOS:gate1?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=AIOS&algorithm=SHA512&digits=8&period=30
+1800000000 gate 1 passed
+1800000025 gate 2 passed
+1800000050 gate 3 passed
+1800000075 gate 4 passed
+1800000100 open
+rekeys: 0 alerts: 0
+refused: wrong code for gate 1 (locked for 60 s)
+locked: 30 s left
+refused: wrong code for gate 1 (locked for 300 s)
+refused: wrong code for gate 1 (locked for 3600 s)
+gate 1 passed
+rekeys: 3 alerts: 3
+gate 2 passed
+refused: this gate's code for this step was used already (locked for 60 s)
+refused: wrong code for gate 1 (locked for 60 s)
+refused: the 120 s for all five gates ran out (locked for 60 s)
+ring 1 rotates in 57600 s: true true true 32
+ring 2 rotates in 14400 s: true true true 32
+ring 3 rotates in 3600 s: true true true 32
+ring 4 rotates in 900 s: true true true 32
+ring 5 rotates in 120 s: true true true 32
+4f061e04b6a28e2b0bb6d724e265ac6829a1e4fb3d6ceac1745066625ed82ecf
+now is after 2026: true

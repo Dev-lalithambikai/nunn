@@ -1,0 +1,194 @@
+// aios/lotus/owner.nn - Owner Gates and ring key rotation (spec, the Lotus: "Owner Gates,
+// not backdoors"; tracker row 45; docs/README.md, decision 94).
+//
+// Privileged access (installing system software, changing security settings) passes
+// five gates in order. Each gate asks for a fresh one-time code from the owner's
+// authenticator: TOTP (RFC 6238) with HMAC-SHA-512, 8 digits, 30-second steps, one
+// secret per gate. A code is good only in its own 30 s step and only once; the five
+// must be given within 120 s of the first. A wrong code, a code out of order or a
+// timeout locks the gates (1 min, then 5 min, then 1 h for every failure after), alerts
+// the owner (the alert lines of the log) and re-keys the ring (rekeys counts up, and
+// ring_key() derives every key from it). There is no other way in: no master code, no
+// recovery code, nothing anyone but the owner holds.
+//
+// Ring keys rotate on a schedule: ring 1 every 24 h, ring 2 every 6 h, ring 3 every
+// 1 h, ring 4 every 15 min, ring 5 every 2 min. Each key is HKDF-SHA-512 of the
+// device's master key with the ring, the period number and the re-key count, so a key
+// of one period tells nothing about the next.
+import sha2
+import bytes as by
+
+let GATES = 5
+let STEP = 30          // seconds a code lives
+let WINDOW = 120       // seconds for all five gates
+let DIGITS = 8
+let LOCKS = [60, 300, 3600]
+let PERIODS = [86400, 21600, 3600, 900, 120]   // rings 1 to 5
+
+// ------------------------------------------------------------------ one-time codes
+
+// The TOTP code of `secret` (bytes) at Unix time `t` (seconds): RFC 6238 with
+// HMAC-SHA-512, DIGITS digits, STEP-second steps from time 0.
+fn totp(secret: list, t: int) -> text {
+    return hotp(secret, floor(t / STEP))
+}
+
+// RFC 4226's HOTP of counter c, with HMAC-SHA-512 (RFC 6238's choice of hash).
+fn hotp(secret: list, c: int) -> text {
+    let h = sha2.hmac("sha512", secret, by.be64(c))
+    let o = bit_and(h[len(h) - 1], 15)
+    let bin = bit_or(bit_or(shift_left(bit_and(h[o], 127), 24), shift_left(h[o + 1], 16)),
+                     bit_or(shift_left(h[o + 2], 8), h[o + 3]))
+    var code = text(bin % 100000000)
+    while len(code) < DIGITS { code = "0" + code }
+    return code
+}
+
+// Whether two codes are equal, looking at every character whatever they hold (no early
+// exit, so the time taken says nothing about how much of a guess was right).
+fn same_code(a: text, b: text) -> bool {
+    if len(a) != DIGITS or len(b) != DIGITS { return false }
+    var diff = 0
+    var i = 0
+    while i < DIGITS {
+        diff = bit_or(diff, bit_xor(code(a[i]), code(b[i])))
+        i = i + 1
+    }
+    return diff == 0
+}
+
+// ------------------------------------------------------------------ the gates
+
+record Gates {
+    secrets: list             // one secret (bytes) per gate
+    stage: int = 0            // gates passed in the attempt under way
+    started: int = -1         // when its first gate was passed (Unix seconds)
+    used: list = [-1, -1, -1, -1, -1]   // the last step each gate accepted
+    failures: int = 0         // failures since the gates last opened
+    locked_until: int = 0
+    rekeys: int = 0           // how many times the ring was re-keyed
+    log: list = []
+}
+
+fn new_gates(secrets: list) -> Gates {
+    return Gates(secrets: secrets)
+}
+
+// The owner gives `code` for the next gate at Unix time `now`. Gives [the gates, what
+// happened]: "gate n passed", "open" (all five passed: privileged access for this one
+// action), "locked: n s left" (nothing is checked while locked), or "refused: ..." (a
+// failure: the gates lock and the ring is re-keyed).
+fn try_code(g: Gates, given: text, now: int) -> list {
+    var s = g
+    if now < s.locked_until {
+        push(s.log, text(now) + " refused while locked")
+        return [s, "locked: " + text(s.locked_until - now) + " s left"]
+    }
+    if s.stage > 0 and now - s.started > WINDOW {
+        return fail(s, now, "the " + text(WINDOW) + " s for all five gates ran out")
+    }
+    let step = floor(now / STEP)
+    if step <= s.used[s.stage] {
+        return fail(s, now, "this gate's code for this step was used already")
+    }
+    if not same_code(given, totp(s.secrets[s.stage], now)) {
+        return fail(s, now, "wrong code for gate " + text(s.stage + 1))
+    }
+    s.used[s.stage] = step
+    if s.stage == 0 { s.started = now }
+    s.stage = s.stage + 1
+    push(s.log, text(now) + " gate " + text(s.stage) + " passed")
+    if s.stage == GATES {
+        s.stage = 0
+        s.started = -1
+        s.failures = 0
+        push(s.log, text(now) + " open")
+        return [s, "open"]
+    }
+    return [s, "gate " + text(s.stage) + " passed"]
+}
+
+fn fail(g: Gates, now: int, why: text) -> list {
+    var s = g
+    s.failures = s.failures + 1
+    let lock = LOCKS[min(s.failures, len(LOCKS)) - 1]
+    s.locked_until = now + lock
+    s.stage = 0
+    s.started = -1
+    s.rekeys = s.rekeys + 1
+    push(s.log, text(now) + " alert: " + why + "; locked for " + text(lock) + " s; ring re-keyed")
+    return [s, "refused: " + why + " (locked for " + text(lock) + " s)"]
+}
+
+// The alerts for the owner: the log's failure lines.
+fn alerts(g: Gates) -> list {
+    var out = []
+    for line in g.log {
+        if find(line, " alert: ") >= 0 { push(out, line) }
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ ring keys
+
+// Ring r's key (1..5) at Unix time `now`: HKDF-SHA-512 of the master key with the ring,
+// the period number and the re-key count (32 bytes).
+fn ring_key(master: list, r: int, now: int, rekeys: int) -> list {
+    let period = floor(now / PERIODS[r - 1])
+    let info = "aios-ring-v1|" + text(r) + "|" + text(period) + "|" + text(rekeys)
+    return sha2.hkdf("sha512", master, by.utf8("aios-ring"), by.utf8(info), 32)
+}
+
+// When ring r's key next changes (Unix seconds).
+fn next_rotation(r: int, now: int) -> int {
+    let p = PERIODS[r - 1]
+    return (floor(now / p) + 1) * p
+}
+
+// ------------------------------------------------------------------ setting up
+
+// Base32 (RFC 4648, with "=" padding), the form authenticator apps take secrets in.
+fn base32(b: list) -> text {
+    let abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    var out = ""
+    var i = 0
+    while i < len(b) {
+        var chunk = [0, 0, 0, 0, 0]
+        var n = 0
+        while n < 5 and i + n < len(b) {
+            chunk[n] = b[i + n]
+            n = n + 1
+        }
+        var bits = 0
+        for x in chunk { bits = bits * 256 + x }
+        let chars = [2, 4, 5, 7, 8][n - 1]
+        var k = 0
+        while k < 8 {
+            if k < chars {
+                out = out + abc[bit_and(shift_right(bits, 35 - 5 * k), 31)]
+            } else {
+                out = out + "="
+            }
+            k = k + 1
+        }
+        i = i + 5
+    }
+    return out
+}
+
+// The otpauth:// line an authenticator app reads (a QR code of it) for gate n.
+fn otpauth(secret: list, n: int) -> text {
+    return "otpauth://totp/AIOS:gate" + text(n) + "?secret=" + replace(base32(secret), "=", "") +
+        "&issuer=AIOS&algorithm=SHA512&digits=" + text(DIGITS) + "&period=" + text(STEP)
+}
+
+// The time now in Unix seconds, from the kernel: the boot time (btime in /proc/stat)
+// plus the time since boot (/proc/uptime).
+fn unix_now() -> int {
+    var boot = 0
+    for line in lines(read("/proc/stat")) {
+        if find(line, "btime ") == 0 { boot = int(trim(replace(line, "btime ", ""))) }
+    }
+    let up = float(split(read("/proc/uptime"), " ")[0])
+    return boot + floor(up)
+}

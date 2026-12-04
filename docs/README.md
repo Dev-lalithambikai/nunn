@@ -1409,6 +1409,33 @@ Key decisions so far:
     beside the keywords, the owner's tool for sharing and forgetting, the duress wipe of
     the memory keys (row 46).
 
+94. Owner Gates and ring key rotation, version 1 (4 Dec 2026; tracker row 45):
+    aios/lotus/owner.nn, as the spec describes them. Privileged access passes five
+    gates in order; each takes a one-time code from the owner's authenticator: TOTP
+    (RFC 6238) with HMAC-SHA-512, 8 digits, 30-second steps, one secret per gate (a
+    public, vetted algorithm; otpauth:// lines with base32 secrets, RFC 4648, set the
+    authenticator up). A code is good only in its own step (the previous step's code is
+    refused: "valid for 30 s") and only once per gate (the last accepted step of each
+    gate is kept); the five must come within 120 s of the first. A wrong code, a code
+    for another gate, a reused code or the 120 s running out is a failure: the gates
+    lock for 60 s, then 300 s, then 3600 s for each failure after (until the gates
+    next open), the failure is an alert line in the gates' log for the owner, and the
+    ring is re-keyed (rekeys counts up). While locked nothing is checked, so guessing
+    gives nothing and does not lengthen the lock. Codes are compared digit by digit
+    with no early exit. Ring keys: ring_key(master, ring, now, rekeys) is HKDF-SHA-512
+    of the device's master key with the ring, the period number and the re-key count;
+    rings 1-5 rotate every 24 h, 6 h, 1 h, 15 min and 2 min (next_rotation()). The time
+    comes from the kernel (/proc/stat's btime plus /proc/uptime), since Nunn has no
+    wall-clock built-in. Tests: aios/lotus/owner_test.nn (RFC 6238's six SHA-512
+    vectors, RFC 4648's seven base32 vectors, opening, the three lock lengths, nothing
+    checked while locked, a replayed code, an old code, the 120 s window, every ring's
+    schedule and re-key) and 30 random TOTP cases in tests/compare_crypto.py against
+    Python's hmac/hashlib, all agreeing. There is no master code, recovery code or other
+    way in. Not yet: where the gate secrets live (they belong in ring 1, sealed by the
+    hardware key core; for now the caller keeps them), the service's privileged
+    actions asking for the gates, alerts reaching the owner's phone, the timing test of
+    the code comparison in the attack lab.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

@@ -9,7 +9,7 @@ published test vectors in aios/lotus/*_test.nn still check them.
 
 The Nunn code runs as a native program by default (--interpreter: in nunn.py, slower).
 """
-import argparse, hashlib, hmac, os, pathlib, random, subprocess, sys, tempfile
+import argparse, hashlib, hmac, os, pathlib, random, struct, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_target import BUILD, EXEC  # noqa: E402
 
@@ -28,6 +28,7 @@ import kem
 import blake2
 import argon2
 import mldsa
+import owner
 for line in lines(read(args()[0])) {
     if line != "" {
         let f = split(line, " ")
@@ -46,6 +47,7 @@ for line in lines(read(args()[0])) {
             let r = cc.open(k, n, a, m)
             if r == none { print("refused") } else { print(by.hex(r)) }
         }
+        else if op == "totp" { print(owner.totp(k, by.get_be64(n, 0))) }
         else if op == "blake2b" { print(by.hex(blake2.blake2b_keyed(m, len(n), k))) }
         else if op == "argon2id" {
             // n holds t, m (KiB), p and the tag length, one byte each
@@ -144,6 +146,12 @@ def main():
         m, k, out = rb(rng.randrange(0, 300)), rb(rng.choice([0, 1, 32, 64])), rng.randrange(1, 65)
         cases.append(f"blake2b {k.hex() or '-'} {bytes(out).hex()} - {m.hex() or '-'}")
         want.append(hashlib.blake2b(m, digest_size=out, key=k).hexdigest())
+        # TOTP (RFC 6238, HMAC-SHA-512, 8 digits, 30 s) for the Owner Gates (owner.nn)
+        secret, t = rb(rng.choice([20, 32, 64, 100])), rng.randrange(0, 1 << 36)
+        h = hmac.new(secret, struct.pack(">Q", t // 30), hashlib.sha512).digest()
+        o = h[-1] & 15
+        cases.append(f"totp {secret.hex()} {struct.pack('>Q', t).hex()} - -")
+        want.append("%08d" % ((int.from_bytes(h[o:o + 4], "big") & 0x7fffffff) % 10 ** 8))
     try:
         from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
     except ImportError:
