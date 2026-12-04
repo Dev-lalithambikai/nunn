@@ -2,7 +2,7 @@
 //
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder]
-//             [--agent-policy file] [--memory folder] [--memory-key file]
+//             [--agent-policy file] [--memory folder] [--memory-key file] [--no-router] [--sure P]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -25,6 +25,10 @@
 // 4 (0 = f32); by default the caches are f32, or 8/8 when the weights run in 8 or 4 bits
 // (the machine is short of memory). --kv-window N keeps the newest N tokens' keys and
 // values in f32 while older ones are in those bits (KIVI's window; default 32, 0 = none).
+// The model router: with a folder of models, the smallest one of the same kind (base or
+// instruction-tuned) that fits in memory beside the chosen one is loaded too (signed like
+// it) and answers first; an answer it is less than P% sure of (default 50: the geometric
+// mean of its tokens' probabilities) is asked again of the larger. --no-router: only one.
 // Agents (agent.nn): "agent: <goal>" through the socket runs the agent loop for that
 // app, with the folders the owner's policy file gives it (--agent-policy, else
 // /etc/aios/agents: "<app> read <folder>", "<app> write <folder>", "<app> send").
@@ -78,6 +82,10 @@ var kv = [-1, -1]
 var kv_window = 32
 var prefix_tokens = 2048
 var kv_pages = ""
+var router = true
+var sure_pct = 50
+var first_path = ""
+var first_bits = 0
 if exists("/etc/aios/power-mode") { mode = trim(read("/etc/aios/power-mode")) }
 var plain = []
 let given = args()
@@ -85,6 +93,20 @@ var i = 0
 while i < len(given) {
     if given[i] == "--once" {
         once = true
+    } else if given[i] == "--no-router" {
+        router = false
+    } else if given[i] == "--sure" and i + 1 < len(given) {
+        let n = given[i + 1]
+        var digits = len(n) > 0 and len(n) <= 3
+        for ch in split_chars(n) {
+            if char_kind(ch) != "number" or code(ch) < 48 or code(ch) > 57 { digits = false }
+        }
+        if digits and int(n) <= 100 {
+            sure_pct = int(n)
+        } else {
+            print("--sure takes a percentage from 0 to 100: keeping 50")
+        }
+        i = i + 1
     } else if given[i] == "--mode" and i + 1 < len(given) {
         mode = given[i + 1]
         i = i + 1
@@ -176,6 +198,14 @@ if is_folder and len(models.installed(model)) > 0 {
         var how = ""
         if pick["bits"] > 0 { how = ", " + text(pick["bits"]) + "-bit weights" }
         print("chose", pick["name"], "(" + models.gb(pick["bytes"]) + how + ") for", models.gb(budget), "of memory (" + mode + " mode)")
+        // the model router: a smaller model that fits beside it answers first
+        if router {
+            let first = models.first_for(model, budget, pick)
+            if len(first) > 0 {
+                first_path = first["path"]
+                first_bits = first["bits"]
+            }
+        }
         model = pick["path"]
         if bits == 0 { bits = pick["bits"] }
     }
@@ -185,7 +215,7 @@ if is_folder and len(models.installed(model)) > 0 {
 let trusted = sg.trusted_keys(keys_folder)
 var refused = ""
 if len(trusted) > 0 {
-    for m in [model, embedder] {
+    for m in [model, embedder, first_path] {
         if m != "" and refused == "" {
             let why = sg.check_model(m, trusted)
             if why != "" { refused = m + ": " + why }
@@ -207,6 +237,7 @@ if refused != "" {
     if mode == "eco" { threads(max(1, floor(threads() / 2))) }
     service.prepare(folder)
     let loaded = service.use_model_bits(model, bits)
+    if first_path != "" { print(service.use_router(first_path, first_bits, sure_pct / 100.0)) }
     if kv[0] < 0 {
         kv = [0, 0]
         if bits == 8 or bits == 4 { kv = [8, 8] }

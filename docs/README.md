@@ -1510,6 +1510,28 @@ Key decisions so far:
     copied memory.nn next to agent.nn since the memory petal (decision 93), so every
     round failed to build; it copies the agent's modules now and passes.
 
+99. The model router, version 1 (4 Dec 2026; tracker row 44). With a folder of models,
+    aios-ai loads beside the largest model that fits (models.choose) the smallest one of
+    the same kind (base or instruction-tuned: a base model's line is no answer to a chat
+    question) that fits in the memory left (models.first_for), signed and checked like
+    the first. Every request goes to the small model; llama.SURE gives, for each prompt
+    of a run, the geometric mean of the probabilities of the tokens it wrote (worked out
+    from the same scores it chose by, after soft caps); an answer below the bar (aios-ai
+    --sure P, default 50%) is asked again of the larger model, whose answer stands. Each
+    model plans its own prompt (chat form and tokens), and only the small one uses the
+    apps' prefix caches, because kept key/value rows belong to the model that made them.
+    The agent loop runs on the small model. Nothing leaves the device: the spec allows a
+    cloud model only through the Data Gate, which would be one more rung once the network
+    edge exists. --no-router keeps one model. Cost: both models' weights in memory (the
+    small one is chosen to fit beside the large) and, for an answer that goes on, the
+    small model's time. Why the geometric mean: a single unsure token (a name, a number)
+    should not send every answer on, while a line written mostly in doubt should; the
+    bar is a setting because the right one differs per model pair (to be measured on
+    real pairs, e.g. SmolLM2-135M/360M, on the founder's machines).
+    tests/compare_router.py: two random models; Nunn's sureness = numpy's (within 3e-8,
+    interpreter, nunnc run, native) and every routed answer is exactly the right model's
+    own answer; a single request routes the same.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

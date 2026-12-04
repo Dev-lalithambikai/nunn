@@ -30,3 +30,16 @@ let GiB = models.GiB
 print(models.gb(models.budget_for(16 * GiB, 12 * GiB, "eco")), models.gb(models.budget_for(16 * GiB, 12 * GiB, "balanced")),
       models.gb(models.budget_for(16 * GiB, 12 * GiB, "max")), models.gb(models.budget_for(2 * GiB, 0.3 * GiB, "max")))
 print(len(models.installed("out/no-such-folder")))
+// the model router's first model: the smallest that fits beside the chosen one, of the
+// same kind (base or instruction-tuned)
+for b in [0.7, 4.0] {
+    let big = models.choose(root, b * models.GiB)
+    let first = models.first_for(root, b * models.GiB, big)
+    if len(first) == 0 {
+        print("budget", b, "GB: no first model beside", big["name"])
+    } else {
+        print("budget", b, "GB: router asks", first["name"], "in", first["bits"], "bits first, then", big["name"])
+    }
+}
+let tuned = {"name": "smollm-Instruct", "bytes": 0.2 * models.GiB, "weights": 134515008}
+print(len(models.first_for(root, models.GiB, tuned)), "smaller instruction-tuned models")

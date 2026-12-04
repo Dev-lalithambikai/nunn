@@ -82,6 +82,7 @@ python3 tests/attack/timing.py                   # attack lab: the compiled cryp
 python3 tests/attack/fuzz_sealed.py              # attack lab: sealed files: OpenSSL agrees, every flipped bit, swap and wrong key refused
 python3 tests/attack/fuzz_prefix.py              # attack lab: the AI service's prefix caches never cross apps; pages sealed, swaps refused
 python3 tests/compare_prefix.py --native         # prefix caches: reused starts give exactly the answers worked out whole
+python3 tests/compare_router.py --native         # the model router: sureness = numpy's; each answer from the right model
 python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: apps cannot decide, hide data, reuse "once"; a changed log stops it
 python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: hostile paths, links and injected commands never reach outside
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024

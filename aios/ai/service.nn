@@ -28,6 +28,7 @@ var KIND = ""        // "tiny" or "llama"
 var TINY = []        // the tiny model, when KIND is "tiny"
 var NOTES = []       // the store of notes
 var EMBEDDED = false // whether NOTES holds the embedding model's vectors (rag.nn)
+var MODEL_NAME = [""] // the Llama-family model's file or folder name
 
 // Loads the model: a folder with config.json is a Llama-family model, anything else a
 // tiny model file. Gives a line saying what was loaded.
@@ -39,8 +40,10 @@ fn use_model(path: text) -> text {
 // 0 for the published width (llama.use_bits); 2 keeps a GGUF file's ternary matrices
 // in 2 bits and the rest as published. The tiny model is always kept as it is.
 fn use_model_bits(path: text, bits: int) -> text {
+    RUNGS = []
     if exists(path + "/config.json") or llama.is_gguf(path) {
         llama.use_bits(path, bits)
+        MODEL_NAME[0] = last_part(path)
         KIND = "llama"
         var width = ""
         if bits == 8 or bits == 4 { width = ", " + text(bits) + "-bit weights" }
@@ -172,6 +175,7 @@ let TURN_TOKENS = 200
 let BATCH = 8
 
 fn answer(request: text) -> text {
+    if len(RUNGS) > 1 { return answer_all([request])[0] }
     let p = plan(request)
     if p[0] == "text" { return p[1] }
     if p[0] == "agent" { return "(agents run only for an app on a socket connection: the kernel names the app)" }
@@ -208,11 +212,28 @@ fn answer_all_for(requests: list, owners: list) -> list {
         }
         return out
     }
+    if len(RUNGS) > 1 { return routed(requests, plans, owners) }
+    let made = model_texts(plans, owners, PREFIXES[0])[0]
+    var j = 0
+    for p in plans {
+        if p[0] == "text" {
+            push(out, p[1])
+        } else {
+            push(out, finish(p, made[j]))
+            j = j + 1
+        }
+    }
+    return out
+}
+
+// The model in use's texts for the plans that need one (in order), and how sure it was
+// of each (llama.SURE): [texts, sureness]. With `cached`, apps' prefix caches are used.
+fn model_texts(plans: list, owners: list, cached: bool) -> list {
     var prompts = []
     var kinds = []
     var ns = []
     var whose = []
-    k = 0
+    var k = 0
     for p in plans {
         if p[0] != "text" {
             push(prompts, p[1])
@@ -223,6 +244,7 @@ fn answer_all_for(requests: list, owners: list) -> list {
         k = k + 1
     }
     var made = []
+    var sure = []
     var at = 0
     while at < len(prompts) {
         let end = min(at + BATCH, len(prompts))
@@ -239,7 +261,7 @@ fn answer_all_for(requests: list, owners: list) -> list {
             i = i + 1
         }
         var texts = []
-        if PREFIXES[0] {
+        if cached {
             texts = prefix.complete(ps, ks, nn, os)
             var r = 0
             while r < len(os) {
@@ -250,17 +272,80 @@ fn answer_all_for(requests: list, owners: list) -> list {
             texts = llama.complete_many(ps, ks, nn)
         }
         for t in texts { push(made, t) }
+        for x in llama.SURE { push(sure, x) }
         at = end
     }
-    var j = 0
-    for p in plans {
-        if p[0] == "text" {
-            push(out, p[1])
-        } else {
-            push(out, finish(p, made[j]))
-            j = j + 1
+    return [made, sure]
+}
+
+// ---- the model router (tracker row 44, decision 99)
+
+// The models the router may use, smallest first: [name, model, tokenizer] each. With
+// two or more, every request goes to the first; an answer it was less sure of than
+// SURE_MIN (llama.SURE) is asked again of the next, and the last model's answer stands.
+// Each model plans its own prompt (its own chat form and tokens). Only the first uses
+// the apps' prefix caches: kept rows belong to the model that made them. Nothing leaves
+// the device: a model in the cloud would be one more step, through the Data Gate.
+var RUNGS = []
+var SURE_MIN = [0.5]
+// how many answers each model gave (by the order of RUNGS)
+var ROUTED = []
+
+// Puts the model in `path` (bits as use_model_bits) before the model in use, as the
+// smaller one the router asks first. Gives a line saying what was loaded.
+fn use_router(path: text, bits: int, sure: f64) -> text {
+    if KIND != "llama" { return "the model router needs a Llama-family model in use: not used" }
+    let big = [llama.M[0], llama.T[0]]
+    llama.use_bits(path, bits)
+    RUNGS = [[last_part(path), llama.M[0], llama.T[0]], [MODEL_NAME[0], big[0], big[1]]]
+    ROUTED = [0, 0]
+    SURE_MIN = [sure]
+    return "model router: " + last_part(path) + " first, " + MODEL_NAME[0] + " when it is less than " + text(sure) + " sure"
+}
+
+fn last_part(path: text) -> text {
+    let parts = split(path, "/")
+    return parts[len(parts) - 1]
+}
+
+// answer_all_for() through the router.
+fn routed(requests: list, first: list, owners: list) -> list {
+    var out = []
+    var left = []                    // the requests a model still has to answer
+    var k = 0
+    for p in first {
+        if p[0] == "text" { push(out, p[1]) } else {
+            push(out, "")
+            push(left, k)
         }
+        k = k + 1
     }
+    var r = 0
+    while r < len(RUNGS) and len(left) > 0 {
+        llama.select(RUNGS[r][1], RUNGS[r][2])
+        var plans = []
+        var os = []
+        for at in left {
+            push(plans, plan(requests[at]))
+            push(os, owners[at])
+        }
+        let got = model_texts(plans, os, PREFIXES[0] and r == 0)
+        var again = []
+        var i = 0
+        while i < len(left) {
+            if r == len(RUNGS) - 1 or got[1][i] >= SURE_MIN[0] {
+                out[left[i]] = finish(plans[i], got[0][i])
+                ROUTED[r] = ROUTED[r] + 1
+            } else {
+                push(again, left[i])
+            }
+            i = i + 1
+        }
+        if len(again) > 0 { print("model router:", len(again), "of", len(left), "answers go on to", RUNGS[r + 1][0]) }
+        left = again
+        r = r + 1
+    }
+    llama.select(RUNGS[0][1], RUNGS[0][2])
     return out
 }
 

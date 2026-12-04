@@ -139,6 +139,26 @@ fn choose(models: text, budget: f64) -> map {
     return best
 }
 
+// The model the router asks first (service.use_router): the smallest installed model
+// (fewest weights) other than `big` that fits in `budget` beside it, as published or in
+// 8 bits, and is instruction-tuned exactly when `big` is (a base model's answer to a chat
+// question would be no answer); an empty map when none does.
+fn first_for(models: text, budget: f64, big: map) -> map {
+    var best = {}
+    let room = budget - big["bytes"]
+    for model in installed(models) {
+        var m = model
+        m["bits"] = 0
+        if m["bytes"] > room and m["bytes8"] <= room {
+            m["bits"] = 8
+            m["bytes"] = m["bytes8"]
+        }
+        let fits = m["bytes"] <= room and m["weights"] < big["weights"] and instructed(m["name"]) == instructed(big["name"])
+        if fits and (len(best) == 0 or m["weights"] < best["weights"]) { best = m }
+    }
+    return best
+}
+
 // A number of kB from a /proc/meminfo line like "MemTotal:  16318412 kB", in bytes.
 fn meminfo_bytes(info: text, key: text) -> f64 {
     for line in lines(info) {

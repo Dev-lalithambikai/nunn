@@ -430,6 +430,10 @@ fn read_weights(path: text, bits: int) -> map {
 var M = []
 var T = []
 var NEWLINES = {}
+// After run_many(): for each prompt, how sure the model was of the tokens it wrote, the
+// geometric mean of their probabilities (1 when it wrote none). The model router sends
+// an answer written with less sureness than it asks for to a larger model.
+var SURE = []
 
 // Runs the model over ids and continues for up to n tokens (greedy), stopping at the
 // end-of-text token. Gives the new ids, or with n = 0 the last logits as the one item.
@@ -531,10 +535,12 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     var outs = []
     var logits = []
     var done = []
+    var logp = []
     for p in prompts {
         push(outs, [])
         push(logits, zeros(1, "f32"))
         push(done, false)
+        push(logp, 0.0)
     }
     while len(rows) > 0 {
         let X = forward_rows(rows)
@@ -574,6 +580,9 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
             logits[b] = L[i]
             if len(outs[b]) < ns[b] {
                 let id = choose(L[i])
+                // how sure the model was of it: log of its probability
+                let top = max(L[i])
+                logp[b] = logp[b] + L[i][id] - top - log(sum(exp(L[i] - top)))
                 push(outs[b], id)
                 if id == M[0].eos or has(stops[b], id) { done[b] = true }
                 if not done[b] and len(outs[b]) < ns[b] { push(next, [b, row[1] + 1, id]) }
@@ -583,9 +592,11 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         rows = next
     }
     var res = []
+    SURE = []
     b = 0
     while b < len(prompts) {
         push(res, [outs[b], logits[b]])
+        if len(outs[b]) > 0 { push(SURE, exp(logp[b] / len(outs[b]))) } else { push(SURE, 1.0) }
         b = b + 1
     }
     // the caches belong to these requests only: nothing of them is left for the next
@@ -1103,6 +1114,14 @@ fn use_bits(folder: text, bits: int) {
         M = [load_bits(folder, bits)]
         T = [tokenizer(folder)]
     }
+    select(M[0], T[0])
+}
+
+// Makes a model and tokenizer already loaded the ones in use (the model router keeps
+// two loaded and switches between them).
+fn select(m: Llama, t: Tokenizer) {
+    M = [m]
+    T = [t]
     // the tokens that hold a line break (byte 10), where a line ends
     NEWLINES = {}
     var nl = T[0].byte_char[10]

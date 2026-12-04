@@ -10,3 +10,6 @@ budget 2 GB: qwen in 8 bits, 0.6 GB
 budget 4 GB: qwen in 0 bits, 2.1 GB
 9.1 GB 11.5 GB 11.5 GB 0.0 GB
 0
+budget 0.7 GB: router asks small in 0 bits first, then qwen
+budget 4 GB: router asks small in 0 bits first, then qwen
+0 smaller instruction-tuned models
