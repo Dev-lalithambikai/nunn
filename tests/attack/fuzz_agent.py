@@ -51,8 +51,8 @@ def program(tmp, lines_):
     for f in ["agent.nn", "memory.nn", "savers.nn"]:
         shutil.copy(ROOT / "aios/ai" / f, tmp / f)
     (tmp / "lotus").mkdir(exist_ok=True)
-    for f in ["gate.nn", "bytes.nn", "sha2.nn"]:
-        shutil.copy(ROOT / "aios/lotus" / f, tmp / "lotus" / f)
+    for f in (ROOT / "aios/lotus").glob("*.nn"):   # every Lotus module (recipes need signing too)
+        shutil.copy(f, tmp / "lotus" / f.name)
     script = ", ".join('"' + l.replace("\\", "\\\\").replace('"', '\\"') + '"' for l in lines_)
     (tmp / "run.nn").write_text(f"""import agent
 var SHOWN = []

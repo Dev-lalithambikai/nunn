@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""The model router (aios/ai/service.nn, decision 99) against numpy.
+"""The model router (aios/ai/service.nn and router.nn, decisions 99 and 104) against numpy.
 
 Two random Llama-family models, a small and a larger one (written as compare_llama.py
 writes them). For each request numpy works out how sure the small model is of the line
-it writes (the geometric mean of its greedy tokens' probabilities, as llama.SURE gives
-it); Nunn must give the same sureness, and the router must give the small model's own
-answer when that sureness reaches the bar and the larger model's own answer otherwise.
+it writes (the mean probability of its greedy tokens, as llama.CONF gives it); Nunn
+must give the same, and the router must give the small model's own answer when that
+reaches the bar and the larger model's own answer otherwise (every request here is
+easy, so each goes to the small model first). With speculative decoding the answers
+must not change.
 
     python3 tests/compare_router.py [--native]
 """
@@ -24,16 +26,16 @@ N = 64   # the service's line length
 
 def sureness(cfg, w, ids, eos, newlines):
     """The small model's greedy line after ids and how sure it was: [new ids, sureness]."""
-    ids, out, lp = list(ids), [], 0.0
+    ids, out, p = list(ids), [], 0.0
     while len(out) < N:
         s = cl.forward(cfg, w, ids).astype("float64")
         nxt = int(np.argmax(s))
-        lp += s[nxt] - s.max() - np.log(np.exp(s - s.max()).sum())
+        p += np.exp(s[nxt] - s.max()) / np.exp(s - s.max()).sum()
         out.append(nxt)
         ids.append(nxt)
         if nxt == eos or nxt in newlines:
             break
-    return out, float(np.exp(lp / len(out)))
+    return out, float(p / len(out))
 
 
 def make(rng, V, eos, d, L, ff):
@@ -96,26 +98,32 @@ let reqs = {reqs}
 print(service.use_model_bits("{tmp / 'small'}", 0))
 let a = service.answer_all(reqs)
 var sa = []
-for x in llama.SURE {{ push(sa, x) }}
+for x in service.LAST_CONF {{ push(sa, x) }}
 print(sa)
 print(service.use_model_bits("{tmp / 'large'}", 0))
 let b = service.answer_all(reqs)
-print(service.use_router("{tmp / 'small'}", 0, {bar!r}))
+// the router: every request is easy (difficulty below 11), so the small model answers first
+service.router_settings(11, {bar!r})
+print(service.use_models(["{tmp / 'small'}", "{tmp / 'large'}"], 0))
 let c = service.answer_all(reqs)
 var same = []
+var moved = 0
 var i = 0
 while i < len(reqs) {{
-    if sa[i] >= {bar!r} {{ push(same, c[i] == a[i]) }} else {{ push(same, c[i] == b[i]) }}
+    if sa[i] >= {bar!r} {{ push(same, c[i] == a[i]) }} else {{
+        push(same, c[i] == b[i])
+        moved = moved + 1
+    }}
     i = i + 1
 }}
 print(same)
-print(service.ROUTED)
+print([len(reqs) - moved, moved])
 print(service.answer(reqs[0]) == c[0])
 print(llama.M[0].layers)
 // the larger model writing with the smaller guessing ahead: the same answers
 let spec_line = service.use_speculation(2)
 let before = llama.SPEC["rounds"]
-print(service.answer_all(reqs) == c and llama.SPEC["rounds"] > before)
+print(service.answer_all(reqs) == c and (moved == 0 or llama.SPEC["rounds"] > before))
 """, encoding="utf-8")
         try:
             runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -131,7 +139,7 @@ print(service.answer_all(reqs) == c and llama.SPEC["rounds"] > before)
         want_routed = [sum(s >= bar for s in sure), sum(s < bar for s in sure)]
         for way, r in outs.items():
             got = (r.stdout + r.stderr).splitlines()
-            moved = [l for l in got if " answers go on to " in l]   # the router's log lines
+            moved = [l for l in got if " asked again of model " in l]   # the router's log lines
             got = [l for l in got if l not in moved]
             if r.returncode or len(got) < 9:
                 print(f"DIFF {way}: the Nunn program failed:\n" + "\n".join(got[-20:]))
@@ -142,7 +150,8 @@ print(service.answer_all(reqs) == c and llama.SPEC["rounds"] > before)
             checks = {"sureness = numpy's": err < 1e-4 and len(nunn_sure) == len(sure),
                       "each answer from the right model": got[4] == "[" + ", ".join(["true"] * len(PROMPTS)) + "]",
                       "answers counted per model": json.loads(got[5]) == want_routed,
-                      "the router logs what it moves": moved[:1] == [f"model router: {want_routed[1]} of {len(PROMPTS)} answers go on to large"],
+                      "the router logs each request it moves": len(moved) >= want_routed[1] and
+                          all(l.startswith("model router: request ") for l in moved),
                       "one request alone, the same": got[6] == "true",
                       "the small model in use after": got[7] == str(models["small"][0]["num_hidden_layers"]),
                       "the same answers with speculative decoding": got[8:9] == ["true"]}

@@ -1,0 +1,15 @@
+aios recipe v1
+goal copy the standup time to work
+step LIST out/recipe/docs
+step READ out/recipe/docs/notes.txt
+step WRITE out/recipe/work/standup.txt 9:30 on weekdays
+
+done 3 9:30 on weekdays
+stopped: the recipe's signature is not valid for a trusted key (changed after signing?)
+stopped: the recipe is not signed
+stopped: the recipe's signature is not valid for a trusted key (changed after signing?)
+file written: false
+stopped: a step of the recipe was refused
+   LIST out/recipe/docs -> 1 lines, 9 characters (output dropped after use)
+   READ out/recipe/docs/notes.txt -> 1 lines, 31 characters (output dropped after use)
+   WRITE out/recipe/work/standup.txt 9:30 on weekdays -> refused: outside the folders this agent may write in

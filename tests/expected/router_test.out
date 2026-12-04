@@ -1,0 +1,13 @@
+0 easy 30
+0 easy 3
+4 hard 46
+10 hard 68
+7 hard 73
+3 easy 1015
+1 2
+0 2 -1
+true false
+ask r1
+deny the data holds kinds it did not declare: contacts
+send to=a.example ip=1.2.3.4 country=IN kinds=none bytes=9 every=once data=two lines
+2 lines in the gate's log

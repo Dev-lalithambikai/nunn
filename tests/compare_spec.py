@@ -5,7 +5,7 @@ text the model writes alone.
 Two random Llama-family models as compare_router.py makes them. The larger one writes
 each prompt's continuation alone, then with a draft guessing 1, 2, 4 and 7 tokens ahead:
 the small model (few guesses kept), the larger model in 8 bits (most kept) and the
-larger model itself (all kept). Ids, lines and sureness must be the same to the last
+larger model itself (all kept). Ids, lines and llama.CONF must be the same to the last
 bit, in the interpreter, `nunnc run` and (with --native) a native build, which must also
 print the same as each other. How many guesses were kept is reported.
 
@@ -61,7 +61,7 @@ var sure = []
 for p in prompts {{
     let e = llama.encode(llama.T[0], p)
     push(ids, llama.run(large, e, {N}))
-    push(sure, llama.SURE[0])
+    push(sure, llama.CONF[0])
     push(lines, llama.complete_line(p, {N}))
 }}
 var bad = 0
@@ -74,7 +74,7 @@ for draft in [["small", small], ["8-bit", eight], ["itself", large]] {{
         for p in prompts {{
             let e = llama.encode(llama.T[0], p)
             let got = llama.run(large, e, {N})
-            let s = llama.SURE[0]
+            let s = llama.CONF[0]
                     let line = llama.complete_line(p, {N})
             if got == ids[i] and s == sure[i] and line == lines[i] {{ same = same + 1 }} else {{
                 bad = bad + 1

@@ -1517,7 +1517,8 @@ Key decisions so far:
     copied memory.nn next to agent.nn since the memory petal (decision 93), so every
     round failed to build; it copies the agent's modules now and passes.
 
-99. The model router, version 1 (4 Dec 2026; tracker row 44). With a folder of models,
+99. The model router, version 1 (4 Dec 2026; tracker row 44; merged into decision 104,
+    which says what changed). With a folder of models,
     aios-ai loads beside the largest model that fits (models.choose) the smallest one of
     the same kind (base or instruction-tuned: a base model's line is no answer to a chat
     question) that fits in the memory left (models.first_for), signed and checked like
@@ -1630,6 +1631,51 @@ Key decisions so far:
     for OCRia: Conv, pooling, normalization, LSTM/GRU or attention, Concat, Gather,
     Squeeze/Unsqueeze and tensors of more than two sizes, chosen by what its seven
     models actually use (founder: the licence and the download).
+
+104. The model router, version 1 (4 Dec 2026; tracker row 44): aios/ai/router.nn and
+    the AI service. Plain rules first: a request's difficulty (0-10) is scored from its
+    length, code, mathematical signs, words that ask for proof or working (prove,
+    derive, step by step, solve, integral, algorithm, debug...: +4 each) or reasoning
+    (why, explain, compare...: +2) and several questions; from 4 it goes to the
+    largest model loaded, else to the smallest. Then the model's own word: llama.CONF
+    holds, for each prompt of the last run, the mean probability the model's softmax
+    gave the tokens it chose (compare_llama.py checks it against numpy within 5e-8),
+    and an answer below `sure` (0.5 by default) is asked again of the next larger
+    model. Several models stay loaded at once (llama.keep_loaded()/select(k): the same
+    values, nothing copied; compare_llama.py checks that two switched models give what
+    each gives alone). aios-ai --router m1,m2 loads them (each signature-checked like
+    the main model); the service sends each request to its first model and re-asks
+    the unsure ones; prefix caches are not used with the router (a cache belongs to one
+    model). A cloud model is never chosen on its own: router.cloud() only builds the
+    Data Gate request that would send it, declaring no personal data, so the gate
+    refuses a request holding any and otherwise asks the owner, who sees the exact
+    data. Tested: aios/ai/router_test.nn (difficulties, choices, escalation, the gate's
+    answers) and by hand with two random models (an easy request re-asked of the larger
+    model when unsure; a hard one sent to it at once). Not yet: a confidence threshold
+    measured on real models, the planner choosing which pair to keep loaded.
+
+    Merged the same day with decision 99 (two sessions had each built a router on the
+    same base): one router, this one, with what 99 added: aios-ai picks the smaller
+    model itself from a folder of models when --router is not given (models.first_for:
+    the smallest of the same kind that fits beside the chosen one, signed like it;
+    --no-router), --sure P sets the bar, prefix caches stay on for the smallest model
+    (they had been off with the router: kept rows belong to the model that made them),
+    and --speculate K lets a larger model write with the smallest as its draft
+    (decision 101). llama.CONF (the mean probability of the chosen tokens) is the one
+    measure of sureness; decision 99's geometric mean (llama.SURE) was dropped for it,
+    and speculative decoding gives CONF the same bits as the model alone.
+
+105. Saved recipes (4 Dec 2026; tracker row 41, the spec's last agent technique). A
+    workflow that succeeded is kept so that it is not worked out again:
+    agent.recipe() gives its successful tool steps (READ, LIST, WRITE, NOTE; refused
+    steps and the answer left out) as text, sign_recipe() signs it with the owner's
+    device key (ML-DSA-87 over the exact text, context "aios-recipe-v1", the key's id
+    beside the signature), and replay() runs it with no model at all. Bindings: a recipe
+    changed after signing, an unsigned one, or one signed by a key that is not trusted
+    is refused before any step runs; every step is still checked against the agent's
+    own permissions, so a recipe grants nothing (an agent that may not write stops at
+    the WRITE). aios/ai/recipe_test.nn shows each (run compiled by run_tests.py: ML-DSA
+    is slow interpreted).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

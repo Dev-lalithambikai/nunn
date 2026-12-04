@@ -22,13 +22,13 @@ import prefix
 import rag
 import agent
 import memory
+import router
 import lotus.bytes as by
 
 var KIND = ""        // "tiny" or "llama"
 var TINY = []        // the tiny model, when KIND is "tiny"
 var NOTES = []       // the store of notes
 var EMBEDDED = false // whether NOTES holds the embedding model's vectors (rag.nn)
-var MODEL_NAME = [""] // the Llama-family model's file or folder name
 
 // Loads the model: a folder with config.json is a Llama-family model, anything else a
 // tiny model file. Gives a line saying what was loaded.
@@ -40,10 +40,9 @@ fn use_model(path: text) -> text {
 // 0 for the published width (llama.use_bits); 2 keeps a GGUF file's ternary matrices
 // in 2 bits and the rest as published. The tiny model is always kept as it is.
 fn use_model_bits(path: text, bits: int) -> text {
-    RUNGS = []
+    SIZES = []
     if exists(path + "/config.json") or llama.is_gguf(path) {
         llama.use_bits(path, bits)
-        MODEL_NAME[0] = last_part(path)
         KIND = "llama"
         var width = ""
         if bits == 8 or bits == 4 { width = ", " + text(bits) + "-bit weights" }
@@ -175,7 +174,7 @@ let TURN_TOKENS = 200
 let BATCH = 8
 
 fn answer(request: text) -> text {
-    if len(RUNGS) > 1 { return answer_all([request])[0] }
+    if len(SIZES) >= 2 { return answer_all([request])[0] }
     let p = plan(request)
     if p[0] == "text" { return p[1] }
     if p[0] == "agent" { return "(agents run only for an app on a socket connection: the kernel names the app)" }
@@ -189,6 +188,7 @@ fn answer(request: text) -> text {
 fn answer_all(requests: list) -> list {
     var owners = []
     for r in requests { push(owners, "") }
+    if len(SIZES) >= 2 { return answer_routed(requests, owners) }
     return answer_all_for(requests, owners)
 }
 
@@ -212,14 +212,16 @@ fn answer_all_for(requests: list, owners: list) -> list {
         }
         return out
     }
-    if len(RUNGS) > 1 { return routed(requests, plans, owners) }
-    let made = model_texts(plans, owners, PREFIXES[0])[0]
+    let got = model_texts(plans, owners, PREFIXES[0])
     var j = 0
+    LAST_CONF = []
     for p in plans {
         if p[0] == "text" {
             push(out, p[1])
+            push(LAST_CONF, 1.0)
         } else {
-            push(out, finish(p, made[j]))
+            push(out, finish(p, got[0][j]))
+            push(LAST_CONF, got[1][j])
             j = j + 1
         }
     }
@@ -227,7 +229,7 @@ fn answer_all_for(requests: list, owners: list) -> list {
 }
 
 // The model in use's texts for the plans that need one (in order), and how sure it was
-// of each (llama.SURE): [texts, sureness]. With `cached`, apps' prefix caches are used.
+// of each (llama.CONF): [texts, confidences]. With `cached`, apps' prefix caches are used.
 fn model_texts(plans: list, owners: list, cached: bool) -> list {
     var prompts = []
     var kinds = []
@@ -244,7 +246,7 @@ fn model_texts(plans: list, owners: list, cached: bool) -> list {
         k = k + 1
     }
     var made = []
-    var sure = []
+    var confs = []
     var at = 0
     while at < len(prompts) {
         let end = min(at + BATCH, len(prompts))
@@ -272,106 +274,141 @@ fn model_texts(plans: list, owners: list, cached: bool) -> list {
             texts = llama.complete_many(ps, ks, nn)
         }
         for t in texts { push(made, t) }
-        for x in llama.SURE { push(sure, x) }
+        for c in llama.CONF { push(confs, c) }
         at = end
     }
-    return [made, sure]
+    return [made, confs]
 }
 
-// ---- the model router (tracker row 44, decision 99)
+// How sure the model was of each answer of the last answer_all_for() (1.0 when no model
+// was asked).
+var LAST_CONF = []
 
-// The models the router may use, smallest first: [name, model, tokenizer] each. With
-// two or more, every request goes to the first; an answer it was less sure of than
-// SURE_MIN (llama.SURE) is asked again of the next, and the last model's answer stands.
-// Each model plans its own prompt (its own chat form and tokens). Only the first uses
-// the apps' prefix caches: kept rows belong to the model that made them. Nothing leaves
-// the device: a model in the cloud would be one more step, through the Data Gate.
-var RUNGS = []
-var SURE_MIN = [0.5]
-// speculative decoding (llama.speculate, decision 101): with SPECULATE[0] = k > 0 the
-// larger model runs with the smaller as its draft, guessing k tokens ahead (the same
-// text, sooner when the draft often guesses right; one request at a time)
+// ---- the model router (router.nn; tracker row 44, decisions 99 and 104)
+
+var SIZES = []      // bytes of the weights of each model loaded with use_models()
+var HARD = [4]      // difficulty from which a request goes to the largest model first
+var SURE = [0.5]    // an answer less sure than this is asked again of a larger model
+// speculative decoding (llama.speculate, decision 101): with SPECULATE[0] = k > 0 a larger
+// model writes with the smallest guessing k tokens ahead (the same text, sooner when the
+// draft often guesses right; one request at a time)
 var SPECULATE = [0]
-// how many answers each model gave (by the order of RUNGS)
-var ROUTED = []
 
-// Puts the model in `path` (bits as use_model_bits) before the model in use, as the
-// smaller one the router asks first. Gives a line saying what was loaded.
-fn use_router(path: text, bits: int, sure: f64) -> text {
-    if KIND != "llama" { return "the model router needs a Llama-family model in use: not used" }
-    let big = [llama.M[0], llama.T[0]]
-    llama.use_bits(path, bits)
-    RUNGS = [[last_part(path), llama.M[0], llama.T[0]], [MODEL_NAME[0], big[0], big[1]]]
-    ROUTED = [0, 0]
-    SURE_MIN = [sure]
-    return "model router: " + last_part(path) + " first, " + MODEL_NAME[0] + " when it is less than " + text(sure) + " sure"
+// The router's two settings: the difficulty from which a request goes to the largest
+// model first, and how sure an answer must be not to be asked again (0 to 1).
+fn router_settings(hard: int, sure: f64) {
+    HARD = [hard]
+    SURE = [sure]
 }
 
-fn last_part(path: text) -> text {
-    let parts = split(path, "/")
-    return parts[len(parts) - 1]
+// Loads several Llama-family models (folders or .gguf files) for the router, each with
+// its weights in `bits`. Gives a line saying what was loaded.
+fn use_models(paths: list, bits: int) -> text {
+    var each = []
+    for p in paths { push(each, bits) }
+    return use_models_bits(paths, each)
 }
 
-// answer_all_for() through the router.
-fn routed(requests: list, first: list, owners: list) -> list {
-    var out = []
-    var left = []                    // the requests a model still has to answer
-    var k = 0
-    for p in first {
-        if p[0] == "text" { push(out, p[1]) } else {
-            push(out, "")
-            push(left, k)
-        }
-        k = k + 1
+// use_models() with each model's own bits (aios-ai picks a smaller model that fits beside
+// the larger one, maybe in 8 bits). The first model stays the one in use.
+fn use_models_bits(paths: list, bits: list) -> text {
+    SIZES = []
+    var i = 0
+    while i < len(paths) {
+        llama.use_bits(paths[i], bits[i])
+        llama.keep_loaded()
+        push(SIZES, value(sizeof(llama.M[0].w) to B))
+        i = i + 1
     }
-    var r = 0
-    while r < len(RUNGS) and len(left) > 0 {
-        llama.select(RUNGS[r][1], RUNGS[r][2])
-        if r > 0 and SPECULATE[0] > 0 { llama.speculate(RUNGS[r - 1][1], SPECULATE[0]) } else { llama.no_speculation() }
-        var plans = []
-        var os = []
-        for at in left {
-            push(plans, plan(requests[at]))
-            push(os, owners[at])
-        }
-        var got = [[], []]
-        if r > 0 and SPECULATE[0] > 0 {
-            // speculative decoding works on one request at a time
-            var q = 0
-            while q < len(plans) {
-                let one = model_texts([plans[q]], [os[q]], false)
-                push(got[0], one[0][0])
-                push(got[1], one[1][0])
-                q = q + 1
-            }
-        } else {
-            got = model_texts(plans, os, PREFIXES[0] and r == 0)
-        }
-        var again = []
-        var i = 0
-        while i < len(left) {
-            if r == len(RUNGS) - 1 or got[1][i] >= SURE_MIN[0] {
-                out[left[i]] = finish(plans[i], got[0][i])
-                ROUTED[r] = ROUTED[r] + 1
-            } else {
-                push(again, left[i])
-            }
-            i = i + 1
-        }
-        if len(again) > 0 { print("model router:", len(again), "of", len(left), "answers go on to", RUNGS[r + 1][0]) }
-        left = again
-        r = r + 1
-    }
-    llama.no_speculation()
-    llama.select(RUNGS[0][1], RUNGS[0][2])
-    return out
+    llama.select(0)
+    KIND = "llama"
+    var sizes = []
+    for b in SIZES { push(sizes, text(round(b / 1048576, 1)) + " MB") }
+    return "model router: " + text(len(paths)) + " models (" + join(sizes, ", ") + "); hard from " +
+        text(HARD[0]) + ", asks a larger model below " + text(SURE[0]) + " sure"
 }
 
-// Lets the larger model of the router guess k tokens ahead with the smaller (0: not).
+// Lets a larger model of the router write with the smallest guessing k tokens ahead
+// (0: not). Gives a line saying so ("" when off).
 fn use_speculation(k: int) -> text {
     SPECULATE = [max(k, 0)]
-    if k <= 0 or len(RUNGS) < 2 { return "" }
-    return "speculative decoding: " + RUNGS[0][0] + " guesses " + text(k) + " tokens ahead for " + RUNGS[1][0]
+    if k <= 0 or len(SIZES) < 2 { return "" }
+    return "speculative decoding: the smallest model guesses " + text(k) + " tokens ahead for the larger"
+}
+
+// The smallest model loaded for the router.
+fn smallest() -> int {
+    var s = 0
+    var i = 0
+    while i < len(SIZES) {
+        if SIZES[i] < SIZES[s] { s = i }
+        i = i + 1
+    }
+    return s
+}
+
+// answer_all_for() with the router: each request first to the model its difficulty
+// picks; an answer the model was unsure of goes to the next larger model. Each model
+// plans its own prompt (its chat form and tokens). Prefix caches are used with the
+// smallest model only: kept key/value rows belong to the model that made them.
+fn answer_routed(requests: list, owners: list) -> list {
+    var out = []
+    var pending = []
+    var i = 0
+    while i < len(requests) {
+        push(out, "")
+        push(pending, [i, router.first_model(requests[i], SIZES, HARD[0])])
+        i = i + 1
+    }
+    let prefixes = PREFIXES[0]
+    let small = smallest()
+    while len(pending) > 0 {
+        let k = pending[0][1]
+        var idx = []
+        var rest = []
+        for p in pending {
+            if p[1] == k { push(idx, p[0]) } else { push(rest, p) }
+        }
+        var rs = []
+        var os = []
+        for n in idx {
+            push(rs, requests[n])
+            push(os, owners[n])
+        }
+        PREFIXES = [prefixes and k == small]
+        var texts = []
+        var confs = []
+        if k != small and SPECULATE[0] > 0 {
+            // speculative decoding works on one request at a time
+            llama.select(small)
+            let draft = llama.M[0]
+            llama.select(k)
+            llama.speculate(draft, SPECULATE[0])
+            for n in idx {
+                push(texts, answer_all_for([requests[n]], [owners[n]])[0])
+                push(confs, LAST_CONF[0])
+            }
+            llama.no_speculation()
+        } else {
+            llama.select(k)
+            texts = answer_all_for(rs, os)
+            confs = LAST_CONF
+        }
+        var m = 0
+        while m < len(idx) {
+            out[idx[m]] = texts[m]
+            let up = router.larger(SIZES, k)
+            if up >= 0 and router.escalate(confs[m], SURE[0]) {
+                print("model router: request", idx[m], "asked again of model", up, "(sure", round(confs[m], 2), ")")
+                push(rest, [idx[m], up])
+            }
+            m = m + 1
+        }
+        pending = rest
+    }
+    PREFIXES = [prefixes]
+    llama.select(small)
+    return out
 }
 
 // ---- agents (agent.nn)
@@ -542,7 +579,8 @@ fn serve(folder: text, server: int) -> int {
         push(owners, "")
     }
     if len(requests) == 0 { return 0 }
-    let answers = answer_all_for(requests, owners)
+    var answers = []
+    if len(SIZES) >= 2 { answers = answer_routed(requests, owners) } else { answers = answer_all_for(requests, owners) }
     var i = 0
     while i < len(conns) {
         send(conns[i], pack(answers[i]))
