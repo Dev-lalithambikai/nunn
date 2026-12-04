@@ -1532,6 +1532,21 @@ Key decisions so far:
     interpreter, nunnc run, native) and every routed answer is exactly the right model's
     own answer; a single request routes the same.
 
+100. Meaning search in the memory petal (4 Dec 2026; tracker row 43). recall() still gives
+    the lines sharing the most words with a question first; the places left go to lines
+    close to it in meaning. Each app has its own vector store of its notes' lines (the
+    built-in embedder: words and their three-letter parts, so "slowness" and "runners"
+    find "the ARM64 runner is slow"), built in memory from the decrypted notes exactly
+    like the keyword index (never written anywhere, never shared between apps; a shared
+    note enters the other app's store only through the owner's share()). A store cannot
+    drop entries, so a line found by meaning is given only while its note still holds it
+    (checked against the note's current text). The bar for a meaning-only hit is cosine
+    0.2: on test lines, related questions scored 0.24-0.62 and unrelated ones at most
+    0.13. Not yet: the BERT embedder (bert.nn) for real synonyms when one is installed,
+    and dropping common words ("the") from the keyword part, which can still put a weak
+    keyword match before a strong meaning match. memory_test.nn checks all of it,
+    interpreted and compiled.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

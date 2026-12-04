@@ -21,6 +21,10 @@ uid-2 sees: 0
 after sharing: Handbook > Travel > Visas
 true true
 escape written: false
-Error on line 70: read(): this file cannot be opened with this key
-    70 | print(read("out/memory/uid-1/work.md", key: memory.key_of(wrong, "uid-1")))
+["work.md: - [warning] build: the ARM64 runner is slow on Mondays (source: CI log; personal data: none)"]
+uid-2 by meaning: []
+after the line is gone: []
+unrelated: []
+Error on line 79: read(): this file cannot be opened with this key
+    79 | print(read("out/memory/uid-1/work.md", key: memory.key_of(wrong, "uid-1")))
   Hint: the key is wrong, or the file was changed or renamed since it was sealed

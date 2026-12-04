@@ -65,6 +65,16 @@ print(memory.note(m2, "../uid-1", "work.md") == "", memory.note(m2, "uid-1", "..
 m2 = memory.put(m2, "uid-1", "../../escape.md", "x")
 print("escape written:", exists("out/escape.md"))
 
+// meaning search fills the places keywords leave (decision 100): "slowness" shares no
+// word with any line but is close to "slow"; another app's store never holds them; a line
+// taken out of its note is never given back
+print(memory.recall(m2, "uid-1", "runners slowness", 1))
+print("uid-2 by meaning:", memory.recall(m2, "uid-2", "runners slowness", 3))
+m2 = memory.put(m2, "uid-1", "work.md", "# work\n\n- [decision] release: ship Nunn 0.2 on Friday\n")
+print("after the line is gone:", memory.recall(m2, "uid-1", "runners slowness", 1))
+print("unrelated:", memory.recall(m2, "uid-1", "Chennai weather", 2))
+
 // another master key opens nothing
 let wrong = memory.open_memory("out/memory", memory.key_of(m, "someone"))
 print(read("out/memory/uid-1/work.md", key: memory.key_of(wrong, "uid-1")))
+

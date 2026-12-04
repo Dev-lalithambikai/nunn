@@ -14,7 +14,12 @@
 //     scanner), so it stays marked wherever it goes;
 //   - a keyword index is rebuilt from the notes when a memory is opened (it is never
 //     written to disk, so there is nothing else to encrypt or to fall out of date);
-//   - recall(): the notes' lines that share the most words with a question;
+//   - recall(): the notes' lines that share the most words with a question, then, for the
+//     places left, lines close to it in meaning (decision 100): each app's lines are also
+//     in a vector store of its own (built-in embedder: words and their parts, so
+//     "meetings" finds "meeting"), rebuilt from the notes like the keyword index, never
+//     shared between apps; a line found that way is given only while its note still
+//     holds it;
 //   - section(): tree (table-of-contents) retrieval in a long Markdown note, with no
 //     embeddings: from the top, the heading whose part of the note shares the most words
 //     with the question is followed down to a section, which comes back with its path.
@@ -30,7 +35,14 @@ record Memory {
     root: text          // the folder holding one folder per app
     master: list        // the master key (32 bytes)
     index: map = {}     // app -> word -> names of the notes holding it
+    found: map = {}     // app -> a store of its notes' lines, for meaning search
+    stored: map = {}    // app -> "note|line" -> true for each line in its store
 }
+
+// How close in meaning (cosine of the built-in embedder's vectors) a line must be to a
+// question to be recalled without a shared word: related lines measured 0.24-0.62,
+// unrelated ones at most 0.13 (decision 100).
+let NEAR = 0.2
 
 let KINDS = ["decision", "cause", "warning", "fact", "preference"]
 
@@ -105,6 +117,8 @@ fn one_line(t: text) -> text {
 fn reindex(m: Memory, app: text) -> Memory {
     var s = m
     s.index[app] = {}
+    s.found[app] = store()
+    s.stored[app] = {}
     if not good_app(app) or not exists(folder(s, app) + "/.") { return s }
     for name in files(folder(s, app)) {
         if good_note(name) {
@@ -127,6 +141,21 @@ fn index_note(m: Memory, app: text, name: text, body: text) -> Memory {
         }
     }
     s.index[app] = idx
+    // the lines into the app's store (each once; a line no longer in its note is never
+    // given back: recall() checks)
+    var st = store()
+    if has(s.found, app) { st = s.found[app] }
+    var seen = {}
+    if has(s.stored, app) { seen = s.stored[app] }
+    for line in lines(body) {
+        let t = trim(line)
+        if t != "" and find(t, "#") != 0 and not has(seen, name + "|" + t) {
+            add(st, t, {"note": name})
+            seen[name + "|" + t] = true
+        }
+    }
+    s.found[app] = st
+    s.stored[app] = seen
     return s
 }
 
@@ -184,6 +213,22 @@ fn recall(m: Memory, app: text, question: text, n: int) -> list {
         }
         push(out, scored[best][1])
         scored = without(scored, best)
+    }
+    // the places left: lines close in meaning, while their note still holds them
+    if len(out) < n and has(m.found, app) and len(m.found[app]) > 0 {
+        var bodies = {}
+        for hit in search(m.found[app], question, top: n * 2, mode: "meaning") {
+            let name = hit["note"]
+            let entry = name + ": " + hit["value"]
+            if len(out) < n and hit["score"] >= NEAR and not has(out, entry) {
+                if not has(bodies, name) { bodies[name] = note(m, app, name) }
+                var still = false
+                for line in lines(bodies[name]) {
+                    if trim(line) == hit["value"] { still = true }
+                }
+                if still { push(out, entry) }
+            }
+        }
     }
     return out
 }
