@@ -159,7 +159,17 @@ fn index_note(m: Memory, app: text, name: text, body: text) -> Memory {
     return s
 }
 
-// The words of a text, lower case, letters and digits only, each once.
+// English words too common to say what a line is about: they count for no match.
+let COMMON = {"the": true, "an": true, "and": true, "or": true, "of": true, "to": true, "in": true, "on": true,
+              "at": true, "by": true, "for": true, "with": true, "from": true, "is": true, "are": true, "was": true,
+              "were": true, "be": true, "been": true, "it": true, "its": true, "this": true, "that": true, "these": true,
+              "those": true, "do": true, "does": true, "did": true, "we": true, "you": true, "he": true, "she": true,
+              "they": true, "my": true, "our": true, "your": true, "me": true, "us": true, "what": true, "which": true,
+              "who": true, "how": true, "when": true, "where": true, "why": true, "can": true, "will": true, "would": true,
+              "should": true, "there": true, "here": true, "as": true, "if": true, "so": true, "not": true, "no": true}
+
+// The words of a text, lower case, letters and digits only, each once, common English
+// words left out.
 fn words_of(t: text) -> list {
     var out = []
     var seen = {}
@@ -171,7 +181,7 @@ fn words_of(t: text) -> list {
         } else {
             if len(w) > 1 {
                 let x = join(w, "")
-                if not has(seen, x) {
+                if not has(seen, x) and not has(COMMON, x) {
                     seen[x] = true
                     push(out, x)
                 }

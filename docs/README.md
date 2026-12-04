@@ -1542,10 +1542,11 @@ Key decisions so far:
     drop entries, so a line found by meaning is given only while its note still holds it
     (checked against the note's current text). The bar for a meaning-only hit is cosine
     0.2: on test lines, related questions scored 0.24-0.62 and unrelated ones at most
-    0.13. Not yet: the BERT embedder (bert.nn) for real synonyms when one is installed,
-    and dropping common words ("the") from the keyword part, which can still put a weak
-    keyword match before a strong meaning match. memory_test.nn checks all of it,
-    interpreted and compiled.
+    0.13. Common English words ("the", "when", "do"...) no longer count as keyword
+    matches (memory.COMMON): "When do we ship the release?" had also brought back an
+    unrelated line for its "the". Not yet: the BERT embedder (bert.nn) for real
+    synonyms when one is installed. memory_test.nn checks all of it, interpreted and
+    compiled.
 
 101. Speculative decoding, version 1 (4 Dec 2026; tracker row 47), and a faster product
     for a few columns. llama.speculate(draft, k): for one prompt at a time, greedy, a

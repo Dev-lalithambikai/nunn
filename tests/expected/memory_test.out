@@ -9,7 +9,7 @@ unknown kind written: false
 
 on disk: true
 keys differ: true 32
-["work.md: - [decision] release: ship Nunn 0.2 on Friday (source: meeting notes; personal data: none)", "work.md: - [warning] build: the ARM64 runner is slow on Mondays (source: CI log; personal data: none)"]
+["work.md: - [decision] release: ship Nunn 0.2 on Friday (source: meeting notes; personal data: none)"]
 []
 How long does a visa take? -> Handbook > Travel > Visas | ### Visas /  / A visa takes three weeks; apply online.
 When do expense claims close? -> Handbook > Money > Expenses | ### Expenses /  / Keep every receipt; claims close on the 25th.
