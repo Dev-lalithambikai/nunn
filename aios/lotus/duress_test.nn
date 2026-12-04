@@ -1,0 +1,54 @@
+// aios/lotus/duress_test.nn - the duress PIN (duress.nn): owner, duress and wrong PINs,
+// waiting after wrong ones, and the wipe making sealed files unreadable.
+import duress
+import bytes as by
+
+// small Argon2id costs so the test is quick (the service uses duress.Pins' defaults)
+let made = duress.set_pins("4821", "9137", 1, 64)
+var p = made[0]
+print(made[1] == "", len(p.owner), len(p.duress), p.owner != p.duress)
+print(duress.set_pins("4821", "4821", 1, 64)[1])
+print(duress.set_pins("12", "", 1, 64)[1])
+
+var r = duress.check(p, "4821", 1000)
+p = r[0]
+print(r[1])
+r = duress.check(p, "0000", 1001)
+p = r[0]
+print(r[1])
+
+// five wrong PINs in a row: then 30 s of waiting, doubling
+var t = 1100
+var k = 0
+while k < 5 {
+    r = duress.check(p, "1111", t)
+    p = r[0]
+    t = t + 1
+    k = k + 1
+}
+print(r[1], p.wrong)
+r = duress.check(p, "4821", t)
+print(r[1])
+t = t + 31
+r = duress.check(p, "2222", t)
+p = r[0]
+print(r[1])
+r = duress.check(p, "4821", t + 1)
+print(r[1])
+r = duress.check(p, "4821", t + 61)
+p = r[0]
+print(r[1], p.wrong)
+
+// a duress PIN: every key goes; what the keys sealed cannot be opened any more
+let key = random_bytes(32)
+write("out/duress/memory.key", by.hex(key))
+write("out/duress/note.md", "the owner's private notes", key: key)
+var held = [key]
+fn forget() {
+    held = []
+}
+r = duress.check(p, "9137", t + 100)
+print(r[1])
+if r[1] == "duress" { print("wiped:", duress.wipe(["out/duress/memory.key", "out/duress/missing.key"], [forget])) }
+print("key file:", exists("out/duress/memory.key"), "keys held:", len(held), "note still there:", exists("out/duress/note.md"))
+print(read("out/duress/note.md", key: random_bytes(32)))

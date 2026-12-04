@@ -11,7 +11,7 @@ EXPECTED = ROOT / "tests" / "expected"
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 # Public-key cryptography takes minutes in the interpreter: these run compiled (`nunnc
 # run`, the same output) when nunnc is built; --interpret-all runs them interpreted too.
-COMPILED = {"mlkem_test", "x25519_test", "mldsa_test", "signing_test"}
+COMPILED = {"mlkem_test", "x25519_test", "mldsa_test", "signing_test", "duress_test"}
 
 def run(prog):
     if prog.stem in COMPILED and NUNNC.exists() and "--interpret-all" not in sys.argv:

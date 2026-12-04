@@ -1436,6 +1436,27 @@ Key decisions so far:
     actions asking for the gates, alerts reaching the owner's phone, the timing test of
     the code comparison in the attack lab.
 
+95. The duress PIN, version 1 (4 Dec 2026; tracker row 46): aios/lotus/duress.nn, as
+    the spec describes it (after GrapheneOS). The owner's PIN and the duress PIN (which
+    must differ; at least 4 characters) are kept only as Argon2id tags (RFC 9106, the
+    library's own Argon2id, checked against RFC 9106's vectors) under one random salt,
+    so checking a PIN is one Argon2id run compared with both tags, every byte looked
+    at, and the time does not tell which PIN was typed (tests/attack/timing.py now also
+    times this comparison and the Owner Gates' code comparison: |t| < 0.5, while the
+    leaky control shows |t| = 85). From the fifth wrong PIN in a row no PIN is checked
+    for 30 s, doubling with each further wrong one up to 1 h, the duress PIN included,
+    so waiting gives nothing away. On the duress PIN the caller runs wipe(key files,
+    key holders): the files are deleted and the holders (functions such as the prefix
+    caches' forget_all()) forget their keys; what those keys sealed (memory notes, KV
+    pages) can no longer be opened, which duress_test.nn shows. Argon2id costs are
+    t = 2, m = 1 MiB by default because Nunn's Argon2id takes 1.4 s for that natively
+    (it becomes faster when bit operations are machine instructions); a 4-6 digit PIN
+    under such costs is only safe with the rate limit and with the tags readable by
+    root alone, so the real protection for PINs is the hardware key core (a secure
+    element's own attempt counter), as the spec plans. Deleting a key file on flash
+    storage may leave its old blocks: also a job for the hardware key core. Not yet:
+    the PIN prompt itself (it belongs to the AIOS lock screen) and secure boot.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

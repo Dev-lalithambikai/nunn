@@ -27,6 +27,8 @@ import bytes as by
 import sha2
 import chacha as cc
 import aes
+import owner
+import duress
 
 // the leaky comparison: stops at the first difference (the positive control)
 fn leaky_same(a: list, b: list) -> bool {
@@ -53,9 +55,19 @@ let base = filled(4096, 7)
 var other = base
 if cls == 0 { other[0] = 8 }
 let msg = filled(64, 1)
+// Owner Gate codes and PIN tags: wrong in the first place, or right
+var code_given = "12345678"
+if cls == 0 { code_given = "92345678" }
+let tag = filled(32, 9)
+var tag_given = filled(32, 9)
+if cls == 0 { tag_given[0] = 10 }
 for r in 1..reps {
     if op == "same" {
         if by.same(base, other) { sink = sink + 1 }
+    } else if op == "code" {
+        if owner.same_code(code_given, "12345678") { sink = sink + 1 }
+    } else if op == "pin" {
+        if duress.same(tag_given, tag) { sink = sink + 1 }
     } else if op == "leaky" {
         if leaky_same(base, other) { sink = sink + 1 }
     } else if op == "poly1305" {
@@ -73,7 +85,7 @@ for r in 1..reps {
 print(sink)
 """
 
-OPS = {"same": 300, "leaky": 300, "poly1305": 200, "chacha20": 100, "aes": 10, "ghash": 100, "hmac": 50}
+OPS = {"same": 300, "code": 3000, "pin": 3000, "leaky": 300, "poly1305": 200, "chacha20": 100, "aes": 10, "ghash": 100, "hmac": 50}
 
 def welch(x, y):
     mx, my = sum(x) / len(x), sum(y) / len(y)

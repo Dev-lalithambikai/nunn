@@ -1,0 +1,93 @@
+// aios/lotus/duress.nn - the duress PIN (spec, the Lotus: "Duress PIN"; tracker row 46;
+// docs/README.md, decision 95).
+//
+// As in GrapheneOS: a second PIN that looks normal but, typed anywhere a PIN is asked,
+// destroys the keys, so the data they sealed cannot be recovered. The PINs are kept
+// only as Argon2id tags (RFC 9106) under one salt: checking a PIN takes one Argon2id
+// run, compared with both tags with no early exit, so the time taken does not say
+// which PIN was typed. Wrong PINs are rate-limited: from the fifth wrong PIN in a row
+// every PIN is refused unchecked for 30 s, doubling with each further wrong one, at most
+// 1 h (the duress PIN too is refused while waiting, so waiting gives nothing away).
+//
+// wipe(): every key file named is deleted (sealed files - memory notes, KV pages -
+// become unreadable without their keys: crypto-erase) and every in-memory key holder
+// given (a function: the prefix caches' forget_all(), the agents' memory key, ...) is
+// called. Overwriting a file first would not help: write() makes a new file, and flash
+// storage moves blocks anyway; keys that are truly gone need the hardware key core.
+// Owners must check the law where they live and travel before using a duress PIN.
+import argon2
+import bytes as by
+
+record Pins {
+    salt: list
+    owner: list            // Argon2id tag of the owner's PIN
+    duress: list           // Argon2id tag of the duress PIN ([] when none is set)
+    t: int = 2             // Argon2id passes
+    m: int = 1024          // KiB of memory (Nunn's Argon2id is slow for now: see decision 95)
+    wrong: int = 0         // wrong PINs in a row
+    wait_until: int = 0    // no PIN is checked before this time (Unix seconds)
+}
+
+fn tag(p: Pins, pin: text) -> list {
+    return argon2.argon2id(by.utf8(pin), p.salt, [], by.utf8("aios-pin-v1"), p.t, p.m, 1, 32)
+}
+
+// New PIN records: the owner's PIN and the duress PIN (which must differ; "" for none).
+// Gives [the record, ""] or [none, why].
+fn set_pins(owner_pin: text, duress_pin: text, t: int, m: int) -> list {
+    if len(owner_pin) < 4 { return [none, "a PIN has at least 4 characters"] }
+    if duress_pin != "" and len(duress_pin) < 4 { return [none, "a PIN has at least 4 characters"] }
+    if duress_pin == owner_pin { return [none, "the duress PIN must differ from the owner's PIN"] }
+    var p = Pins(salt: random_bytes(16), owner: [], duress: [], t: t, m: m)
+    p.owner = tag(p, owner_pin)
+    if duress_pin != "" { p.duress = tag(p, duress_pin) }
+    return [p, ""]
+}
+
+// Equal byte lists, every byte looked at.
+fn same(a: list, b: list) -> bool {
+    if len(a) != len(b) or len(a) == 0 { return false }
+    var diff = 0
+    var i = 0
+    while i < len(a) {
+        diff = bit_or(diff, bit_xor(a[i], b[i]))
+        i = i + 1
+    }
+    return diff == 0
+}
+
+// Checks a PIN typed at Unix time `now`: [the record, "owner" | "duress" | "wrong" |
+// "wait: n s"]. On "duress" the caller wipes at once (wipe()) and then behaves as after
+// a wrong PIN.
+fn check(p: Pins, pin: text, now: int) -> list {
+    var s = p
+    if now < s.wait_until { return [s, "wait: " + text(s.wait_until - now) + " s"] }
+    let t = tag(s, pin)
+    let is_owner = same(t, s.owner)
+    let is_duress = same(t, s.duress)
+    if is_duress { return [s, "duress"] }
+    if is_owner {
+        s.wrong = 0
+        return [s, "owner"]
+    }
+    s.wrong = s.wrong + 1
+    if s.wrong >= 5 { s.wait_until = now + min(30 * shift_left(1, min(s.wrong - 5, 7)), 3600) }
+    return [s, "wrong"]
+}
+
+// Destroys keys: each file in `key_files` is deleted; each function in `holders` is
+// called (it forgets the keys it holds). Gives how many files and holders were wiped.
+fn wipe(key_files: list, holders: list) -> int {
+    var n = 0
+    for f in key_files {
+        if exists(f) and not exists(f + "/.") {
+            delete(f)
+            n = n + 1
+        }
+    }
+    for h in holders {
+        h()
+        n = n + 1
+    }
+    return n
+}
