@@ -602,6 +602,41 @@ def main():
             bad += not ok
             print(f"{'ok  ' if ok else 'DIFF'} models.nn ({k}): weights from config.json, largest chosen"
                   + ("" if ok else f"\n  got {r.stdout + r.stderr!r}\n  want {want!r}"))
+        # the model router's needs (router.nn): two models kept loaded and switched with
+        # select() give what each gives alone, and llama.CONF is the mean probability of the
+        # tokens chosen, as numpy's softmax gives it
+        rprog = tmp / "router_check.nn"
+        rl = ["import llama", f'llama.use("{tmp / "tied"}")', "let a = llama.keep_loaded()",
+              f'llama.use("{tmp / "head"}")', "let b = llama.keep_loaded()"]
+        for p in PROMPTS[:4]:
+            lit = json.dumps(p, ensure_ascii=False)
+            for k in ("a", "b"):
+                rl += [f"llama.select({k})", f"print(llama.run(llama.M[0], llama.encode(llama.T[0], {lit}), {N}))",
+                       "print(llama.CONF[0])"]
+        rprog.write_text("\n".join(rl) + "\n", encoding="utf-8")
+        rout = subprocess.run([str(NUNNC), "run", str(rprog)], capture_output=True, text=True, timeout=600)
+        rlines = rout.stdout.splitlines()
+        worst, rbad = 0.0, 0
+        at = 0
+        for p in PROMPTS[:4]:
+            ids = encode(p, vocab, ranks)
+            for name in ("tied", "head"):
+                cfg, w = models[name]
+                gen = json.loads(rlines[at]) if at < len(rlines) else []
+                probs = []
+                for j in range(len(gen)):
+                    sc = forward(cfg, w, ids + gen[:j]).astype(np.float64)
+                    e = np.exp(sc - sc.max())
+                    probs.append(e[gen[j]] / e.sum())
+                    rbad += int(np.argmax(sc)) != gen[j]
+                want = float(np.mean(probs)) if probs else 1.0
+                got_c = float(rlines[at + 1]) if at + 1 < len(rlines) else -1.0
+                worst = max(worst, abs(got_c - want))
+                at += 2
+        ok = rout.returncode == 0 and rbad == 0 and worst < 1e-4
+        bad += not ok
+        print(f"{'ok  ' if ok else 'DIFF'} two models kept loaded, switched with select(): greedy tokens as numpy's, "
+              f"confidence (llama.CONF) within {worst:.1e}" + ("" if ok else "\n" + rout.stdout[-1500:] + rout.stderr[-1500:]))
         bad += check_variants(tmp, native, vocab, merges, ranks, eos, rng)
         bad += check_sentencepiece(tmp, native, rng)
         bad += check_utf8(tmp)

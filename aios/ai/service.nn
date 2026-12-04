@@ -22,6 +22,7 @@ import prefix
 import rag
 import agent
 import memory
+import router
 import lotus.bytes as by
 
 var KIND = ""        // "tiny" or "llama"
@@ -185,6 +186,7 @@ fn answer(request: text) -> text {
 fn answer_all(requests: list) -> list {
     var owners = []
     for r in requests { push(owners, "") }
+    if len(SIZES) >= 2 { return answer_routed(requests, owners) }
     return answer_all_for(requests, owners)
 }
 
@@ -223,6 +225,7 @@ fn answer_all_for(requests: list, owners: list) -> list {
         k = k + 1
     }
     var made = []
+    var confs = []
     var at = 0
     while at < len(prompts) {
         let end = min(at + BATCH, len(prompts))
@@ -250,17 +253,99 @@ fn answer_all_for(requests: list, owners: list) -> list {
             texts = llama.complete_many(ps, ks, nn)
         }
         for t in texts { push(made, t) }
+        for c in llama.CONF { push(confs, c) }
         at = end
     }
     var j = 0
+    LAST_CONF = []
     for p in plans {
         if p[0] == "text" {
             push(out, p[1])
+            push(LAST_CONF, 1.0)
         } else {
             push(out, finish(p, made[j]))
+            push(LAST_CONF, confs[j])
             j = j + 1
         }
     }
+    return out
+}
+
+// How sure the model was of each answer of the last answer_all_for() (1.0 when no model
+// was asked).
+var LAST_CONF = []
+
+// ---- the model router (router.nn)
+
+var SIZES = []      // bytes of the weights of each model loaded with use_models()
+var HARD = [4]      // difficulty from which a request goes to the largest model first
+var SURE = [0.5]    // an answer less sure than this is asked again of a larger model
+
+// The router's two settings: the difficulty from which a request goes to the largest
+// model first, and how sure an answer must be not to be asked again (0 to 1).
+fn router_settings(hard: int, sure: f64) {
+    HARD = [hard]
+    SURE = [sure]
+}
+
+// Loads several Llama-family models (folders or .gguf files) for the router, each with
+// its weights in `bits`. Gives a line saying what was loaded.
+fn use_models(paths: list, bits: int) -> text {
+    SIZES = []
+    for p in paths {
+        llama.use_bits(p, bits)
+        llama.keep_loaded()
+        push(SIZES, value(sizeof(llama.M[0].w) to B))
+    }
+    KIND = "llama"
+    var sizes = []
+    for b in SIZES { push(sizes, text(round(b / 1048576, 1)) + " MB") }
+    return "model router: " + text(len(paths)) + " models (" + join(sizes, ", ") + "); hard from " +
+        text(HARD[0]) + ", asks a larger model below " + text(SURE[0]) + " sure"
+}
+
+// answer_all_for() with the router: each request first to the model its difficulty
+// picks; an answer the model was unsure of goes to the next larger model. (Prefix caches
+// are not used with the router: their caches belong to one model.)
+fn answer_routed(requests: list, owners: list) -> list {
+    var out = []
+    var pending = []
+    var i = 0
+    while i < len(requests) {
+        push(out, "")
+        push(pending, [i, router.first_model(requests[i], SIZES, HARD[0])])
+        i = i + 1
+    }
+    let prefixes = PREFIXES[0]
+    PREFIXES = [false]
+    while len(pending) > 0 {
+        let k = pending[0][1]
+        var idx = []
+        var rest = []
+        for p in pending {
+            if p[1] == k { push(idx, p[0]) } else { push(rest, p) }
+        }
+        var rs = []
+        var os = []
+        for n in idx {
+            push(rs, requests[n])
+            push(os, owners[n])
+        }
+        llama.select(k)
+        let texts = answer_all_for(rs, os)
+        var m = 0
+        while m < len(idx) {
+            out[idx[m]] = texts[m]
+            let up = router.larger(SIZES, k)
+            if up >= 0 and router.escalate(LAST_CONF[m], SURE[0]) {
+                print("model router: request", idx[m], "asked again of model", up, "(sure", round(LAST_CONF[m], 2), ")")
+                push(rest, [idx[m], up])
+            }
+            m = m + 1
+        }
+        pending = rest
+    }
+    PREFIXES = [prefixes]
     return out
 }
 
@@ -432,7 +517,8 @@ fn serve(folder: text, server: int) -> int {
         push(owners, "")
     }
     if len(requests) == 0 { return 0 }
-    let answers = answer_all_for(requests, owners)
+    var answers = []
+    if len(SIZES) >= 2 { answers = answer_routed(requests, owners) } else { answers = answer_all_for(requests, owners) }
     var i = 0
     while i < len(conns) {
         send(conns[i], pack(answers[i]))

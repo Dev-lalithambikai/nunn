@@ -1467,6 +1467,28 @@ Key decisions so far:
     ms, too many registers); the 2B-shaped file 1.24 s -> 0.71 s a token (another test
     was running on the second core, so both numbers carry some noise).
 
+97. The model router, version 1 (4 Dec 2026; tracker row 44): aios/ai/router.nn and
+    the AI service. Plain rules first: a request's difficulty (0-10) is scored from its
+    length, code, mathematical signs, words that ask for proof or working (prove,
+    derive, step by step, solve, integral, algorithm, debug...: +4 each) or reasoning
+    (why, explain, compare...: +2) and several questions; from 4 it goes to the
+    largest model loaded, else to the smallest. Then the model's own word: llama.CONF
+    holds, for each prompt of the last run, the mean probability the model's softmax
+    gave the tokens it chose (compare_llama.py checks it against numpy within 5e-8),
+    and an answer below `sure` (0.5 by default) is asked again of the next larger
+    model. Several models stay loaded at once (llama.keep_loaded()/select(k): the same
+    values, nothing copied; compare_llama.py checks that two switched models give what
+    each gives alone). aios-ai --router m1,m2 loads them (each signature-checked like
+    the main model); the service sends each request to its first model and re-asks
+    the unsure ones; prefix caches are not used with the router (a cache belongs to one
+    model). A cloud model is never chosen on its own: router.cloud() only builds the
+    Data Gate request that would send it, declaring no personal data, so the gate
+    refuses a request holding any and otherwise asks the owner, who sees the exact
+    data. Tested: aios/ai/router_test.nn (difficulties, choices, escalation, the gate's
+    answers) and by hand with two random models (an easy request re-asked of the larger
+    model when unsure; a hard one sent to it at once). Not yet: a confidence threshold
+    measured on real models, the planner choosing which pair to keep loaded.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

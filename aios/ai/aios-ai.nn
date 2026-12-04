@@ -2,7 +2,7 @@
 //
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder]
-//             [--agent-policy file] [--memory folder] [--memory-key file]
+//             [--agent-policy file] [--memory folder] [--memory-key file] [--router m1,m2,...]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -25,6 +25,9 @@
 // 4 (0 = f32); by default the caches are f32, or 8/8 when the weights run in 8 or 4 bits
 // (the machine is short of memory). --kv-window N keeps the newest N tokens' keys and
 // values in f32 while older ones are in those bits (KIVI's window; default 32, 0 = none).
+// --router m1,m2 loads several Llama-family models (folders or .gguf files) for the
+// model router (router.nn): easy requests go to the smallest, hard ones to the largest,
+// and an answer the model was unsure of is asked again of the next larger one.
 // Agents (agent.nn): "agent: <goal>" through the socket runs the agent loop for that
 // app, with the folders the owner's policy file gives it (--agent-policy, else
 // /etc/aios/agents: "<app> read <folder>", "<app> write <folder>", "<app> send").
@@ -72,6 +75,7 @@ var bits = 0
 var embedder = ""
 var keys_folder = "/etc/aios/keys"
 var agent_policy = "/etc/aios/agents"
+var routed = []
 var memory_folder = "/var/lib/aios/memory"
 var memory_key = "/etc/aios/memory.key"
 var kv = [-1, -1]
@@ -122,6 +126,9 @@ while i < len(given) {
         i = i + 1
     } else if given[i] == "--kv-pages" and i + 1 < len(given) {
         kv_pages = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--router" and i + 1 < len(given) {
+        routed = split(given[i + 1], ",")
         i = i + 1
     } else if given[i] == "--memory" and i + 1 < len(given) {
         memory_folder = given[i + 1]
@@ -185,7 +192,9 @@ if is_folder and len(models.installed(model)) > 0 {
 let trusted = sg.trusted_keys(keys_folder)
 var refused = ""
 if len(trusted) > 0 {
-    for m in [model, embedder] {
+    var checked_models = [model, embedder]
+    for m in routed { push(checked_models, m) }
+    for m in checked_models {
         if m != "" and refused == "" {
             let why = sg.check_model(m, trusted)
             if why != "" { refused = m + ": " + why }
@@ -206,7 +215,12 @@ if refused != "" {
     // the model's products use every core, or half of them in eco mode (saving power)
     if mode == "eco" { threads(max(1, floor(threads() / 2))) }
     service.prepare(folder)
-    let loaded = service.use_model_bits(model, bits)
+    var loaded = ""
+    if len(routed) >= 2 {
+        loaded = service.use_models(routed, bits)
+    } else {
+        loaded = service.use_model_bits(model, bits)
+    }
     if kv[0] < 0 {
         kv = [0, 0]
         if bits == 8 or bits == 4 { kv = [8, 8] }
