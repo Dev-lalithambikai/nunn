@@ -1457,6 +1457,16 @@ Key decisions so far:
     storage may leave its old blocks: also a job for the hardware key core. Not yet:
     the PIN prompt itself (it belongs to the AIOS lock screen) and secure boot.
 
+96. A faster 2-bit product (4 Dec 2026; tracker row 36). A ternary matrix times a vector
+    (every token of a Bonsai model) now runs eight rows at once with their sums
+    interleaved value by value; each row's sum still adds its values in order, so the
+    results are the same to the last bit (compare_bonsai.py's 2-bit check and
+    compare_gguf.py pass unchanged). Before, the rows took turns a block at a time and
+    each sum waited for its last addition. Measured here, one thread: a 6144 x 2048
+    Q2_0 matrix times a vector 5.6 ms -> 3.35 ms (4 rows interleaved: 4.7 ms; 16: 5.6
+    ms, too many registers); the 2B-shaped file 1.24 s -> 0.71 s a token (another test
+    was running on the second core, so both numbers carry some noise).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

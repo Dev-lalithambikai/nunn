@@ -1032,12 +1032,34 @@ fn quant_times_vector(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], lo
     if let QView::B2(bytes, o) = q {
         if g % 4 == 0 && k % g == 0 && o % 4 == 0 {
             // 2-bit codes straight from their bytes: per group, code c's value (c - 1) ×
-            // scale from a table of four (the same products real() makes), four rows'
-            // sums side by side, each still in order
+            // scale from a table of four (the same products real() makes)
             let (nb, gb) = (k / 4, g / 4);
             let row_bytes = |i: usize| &bytes[(o + i * k) / 4..(o + i * k) / 4 + nb];
             let table = |sc: f32| [-1.0f32 * sc, 0.0 * sc, 1.0 * sc, 2.0 * sc];
             let mut i = lo;
+            // R rows at a time with their sums interleaved value by value (each row's
+            // sum still in order), so the additions of different rows overlap
+            const R: usize = 8;
+            while i + R <= hi {
+                let mut s = [0f32; R];
+                let rbs: [&[u8]; R] = std::array::from_fn(|r| row_bytes(i + r));
+                for gi in 0..k / g {
+                    let t: [[f32; 4]; R] = std::array::from_fn(|r| table(rows[(i + r) * (k / g) + gi]));
+                    let x = &rb[gi * g..(gi + 1) * g];
+                    let base = gi * gb;
+                    for j in 0..gb {
+                        let c: [u8; R] = std::array::from_fn(|r| rbs[r][base + j]);
+                        for v in 0..4 {
+                            let xv = x[4 * j + v];
+                            for r in 0..R {
+                                s[r] = s[r] + t[r][((c[r] >> (2 * v)) & 3) as usize] * xv;
+                            }
+                        }
+                    }
+                }
+                out.extend_from_slice(&s);
+                i += R;
+            }
             while i < hi {
                 let n = (hi - i).min(4);
                 let mut s = [0f32; 4];
