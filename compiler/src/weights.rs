@@ -890,3 +890,428 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
     let tensors = tensors.into_iter().map(|x| x.1).collect();
     Ok(Value::map(vec![(Value::text("metadata"), Value::map(meta)), (Value::text("tensors"), Value::map(tensors))]))
 }
+
+// ---------------------------------------------------------------------------- ONNX
+// read("model.onnx"): an ONNX ModelProto (onnx.proto) in protobuf's encoding, read with a
+// reader written here from protobuf's wire format, exactly as interpreter/weights.py
+// reads it: the graph's nodes with their attributes, its inputs and outputs, and its
+// initializers as tensors.
+
+const ONNX_BAD: (&str, &str) = ("this is not an ONNX file", "an .onnx file is an ONNX ModelProto in protobuf's encoding");
+
+fn onnx_bad<T>() -> Result<T, TErr> {
+    Err((ONNX_BAD.0.into(), Some(ONNX_BAD.1.into())))
+}
+
+/// A field's value: a whole number (varints, and 32- or 64-bit fields as their bits) or
+/// the byte range of a length-delimited one.
+#[derive(Clone, Copy)]
+enum Pb {
+    N(u64),
+    S(usize, usize),
+}
+
+fn pb_varint(d: &[u8], i: &mut usize, end: usize) -> Result<u64, TErr> {
+    let (mut v, mut s) = (0u64, 0u32);
+    loop {
+        if *i >= end || s > 63 {
+            return onnx_bad();
+        }
+        let c = d[*i];
+        *i += 1;
+        v |= ((c & 0x7F) as u64).wrapping_shl(s);
+        s += 7;
+        if c < 0x80 {
+            return Ok(v);
+        }
+    }
+}
+
+/// The fields of the message in d[a..b]: (number, wire type, value).
+fn pb_fields(d: &[u8], a: usize, b: usize) -> Result<Vec<(u64, u8, Pb)>, TErr> {
+    let mut out = vec![];
+    let mut i = a;
+    while i < b {
+        let key = pb_varint(d, &mut i, b)?;
+        let (num, wt) = (key >> 3, (key & 7) as u8);
+        if num == 0 {
+            return onnx_bad();
+        }
+        match wt {
+            0 => out.push((num, 0, Pb::N(pb_varint(d, &mut i, b)?))),
+            1 | 5 => {
+                let n = if wt == 1 { 8 } else { 4 };
+                if i + n > b {
+                    return onnx_bad();
+                }
+                let mut v = 0u64;
+                for (k, byte) in d[i..i + n].iter().enumerate() {
+                    v |= (*byte as u64) << (8 * k);
+                }
+                out.push((num, wt, Pb::N(v)));
+                i += n;
+            }
+            2 => {
+                let n = pb_varint(d, &mut i, b)?;
+                if n > (b - i) as u64 {
+                    return onnx_bad();
+                }
+                out.push((num, 2, Pb::S(i, i + n as usize)));
+                i += n as usize;
+            }
+            _ => return onnx_bad(),
+        }
+    }
+    Ok(out)
+}
+
+/// ONNX data types Nunn reads: (name, bytes a value takes in raw_data, typed field).
+fn onnx_type(t: i64) -> Option<(&'static str, usize, u64)> {
+    Some(match t {
+        1 => ("float", 4, 4),
+        2 => ("uint8", 1, 5),
+        3 => ("int8", 1, 5),
+        4 => ("uint16", 2, 5),
+        5 => ("int16", 2, 5),
+        6 => ("int32", 4, 5),
+        7 => ("int64", 8, 7),
+        9 => ("bool", 1, 5),
+        10 => ("float16", 2, 5),
+        11 => ("double", 8, 10),
+        12 => ("uint32", 4, 11),
+        13 => ("uint64", 8, 11),
+        16 => ("bfloat16", 2, 5),
+        _ => return None,
+    })
+}
+
+fn onnx_other_name(t: i64) -> String {
+    match t {
+        0 => "".into(),
+        8 => "string".into(),
+        14 => "complex64".into(),
+        15 => "complex128".into(),
+        17 => "float8e4m3fn".into(),
+        18 => "float8e4m3fnuz".into(),
+        19 => "float8e5m2".into(),
+        20 => "float8e5m2fnuz".into(),
+        21 => "uint4".into(),
+        22 => "int4".into(),
+        23 => "float4e2m1".into(),
+        _ => t.to_string(),
+    }
+}
+
+/// Graphs inside attributes (If, Loop, Scan) nested at most this deep.
+const ONNX_DEPTH: usize = 32;
+
+struct Onnx<'a> {
+    d: &'a [u8],
+    name: &'a str,
+    depth: std::cell::Cell<usize>,
+}
+
+impl Onnx<'_> {
+    fn text(&self, a: usize, b: usize) -> Value {
+        Value::text(&String::from_utf8_lossy(&self.d[a..b]))
+    }
+    fn string(&self, a: usize, b: usize) -> String {
+        String::from_utf8_lossy(&self.d[a..b]).into_owned()
+    }
+    fn fields(&self, a: usize, b: usize) -> Result<Vec<(u64, u8, Pb)>, TErr> {
+        pb_fields(self.d, a, b)
+    }
+    /// A repeated number field, packed or not; size 0: varints, else 4- or 8-byte values.
+    fn nums(&self, fs: &[(u64, u8, Pb)], num: u64, size: usize) -> Result<Vec<u64>, TErr> {
+        let mut out = vec![];
+        for (n, _, v) in fs {
+            if *n != num {
+                continue;
+            }
+            match *v {
+                Pb::N(x) => out.push(x),
+                Pb::S(a, b) => {
+                    if size == 0 {
+                        let mut j = a;
+                        while j < b {
+                            out.push(pb_varint(self.d, &mut j, b)?);
+                        }
+                    } else {
+                        if (b - a) % size != 0 {
+                            return onnx_bad();
+                        }
+                        for c in self.d[a..b].chunks_exact(size) {
+                            let mut x = 0u64;
+                            for (k, byte) in c.iter().enumerate() {
+                                x |= (*byte as u64) << (8 * k);
+                            }
+                            out.push(x);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn tensor(&self, a: usize, b: usize) -> Result<(String, Value), TErr> {
+        let fs = self.fields(a, b)?;
+        let dims: Vec<i64> = self.nums(&fs, 1, 0)?.into_iter().map(|x| x as i64).collect();
+        let (mut dt, mut tname, mut raw, mut external) = (0i64, String::new(), None, false);
+        for (n, _, v) in &fs {
+            match (*n, *v) {
+                (2, Pb::N(x)) => dt = x as i64,
+                (8, Pb::S(a, b)) => tname = self.string(a, b),
+                (9, Pb::S(a, b)) => raw = Some(&self.d[a..b]),
+                (14, Pb::N(x)) => external = x == 1,
+                _ => {}
+            }
+        }
+        if dims.iter().any(|x| *x < 0) {
+            return Err((format!("tensor '{}' in {} has a negative size", tname, self.name), Some("ONNX sizes are 0 or more".into())));
+        }
+        if external {
+            return Err((format!("tensor '{}' in {} keeps its values in another file", tname, self.name),
+                        Some("Nunn reads ONNX models whose tensors are inside the .onnx file".into())));
+        }
+        let Some((_, size, field)) = onnx_type(dt) else {
+            let kind = onnx_other_name(dt);
+            return Err((format!("tensor '{}' in {} holds {} values, which Nunn cannot load", tname, self.name,
+                                if kind.is_empty() { "no type".to_string() } else { kind }),
+                        Some("Nunn loads float, double, float16, bfloat16, int8-64, uint8-64 and bool tensors".into())));
+        };
+        let dims: Vec<usize> = dims.into_iter().map(|x| x as usize).collect();
+        let count: usize = dims.iter().product();
+        let shape_err = |why: &str| -> Result<(String, Value), TErr> {
+            Err((format!("tensor '{}' in {} does not fit its shape {}", tname, self.name,
+                         format!("[{}]", dims.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "))), Some(why.into())))
+        };
+        // each value as its bits (raw_data) or as stored in its typed field
+        let words: Vec<u64> = if let Some(raw) = raw {
+            if raw.len() != count * size {
+                return shape_err("its raw_data must hold exactly its values");
+            }
+            raw.chunks_exact(size).map(|c| c.iter().enumerate().fold(0u64, |x, (k, b)| x | (*b as u64) << (8 * k))).collect()
+        } else {
+            let vals = self.nums(&fs, field, match field { 4 => 4, 10 => 8, _ => 0 })?;
+            if vals.len() != count {
+                return shape_err("it must hold exactly its values");
+            }
+            vals
+        };
+        let data = match dt {
+            1 => (DType::F32, Data::F32(words.iter().map(|w| f32::from_bits(*w as u32)).collect())),
+            11 => (DType::F64, Data::F64(words.iter().map(|w| f64::from_bits(*w)).collect())),
+            10 => (DType::F16, Data::F32(words.iter().map(|w| f16_to_f64(*w as u16) as f32).collect())),
+            16 => (DType::F32, Data::F32(words.iter().map(|w| f32::from_bits(((*w as u16) as u32) << 16)).collect())),
+            2 => (DType::I32, Data::I32(words.iter().map(|w| *w as u8 as i32).collect())),
+            3 => (DType::I8, Data::I8(words.iter().map(|w| *w as i8).collect())),
+            9 => (DType::I8, Data::I8(words.iter().map(|w| (*w as u8 != 0) as i8).collect())),
+            4 => (DType::I32, Data::I32(words.iter().map(|w| *w as u16 as i32).collect())),
+            5 => (DType::I32, Data::I32(words.iter().map(|w| *w as i16 as i32).collect())),
+            6 => (DType::I32, Data::I32(words.iter().map(|w| *w as i32).collect())),
+            12 => (DType::I64, Data::I64(words.iter().map(|w| *w as u32 as i64).collect())),
+            _ => (DType::I64, Data::I64(words.iter().map(|w| *w as i64).collect())),
+        };
+        Ok((tname, wrap(Tensor::from_data(data.0, dims, data.1))))
+    }
+
+    fn value_info(&self, a: usize, b: usize) -> Result<Value, TErr> {
+        let (mut name, mut typ, mut shape) = (Value::text(""), Value::text(""), vec![]);
+        for (n, _, v) in self.fields(a, b)? {
+            match (n, v) {
+                (1, Pb::S(a, b)) => name = self.text(a, b),
+                (2, Pb::S(a, b)) => {
+                    for (n2, _, v2) in self.fields(a, b)? {
+                        let (1, Pb::S(a2, b2)) = (n2, v2) else { continue };
+                        for (n3, _, v3) in self.fields(a2, b2)? {
+                            match (n3, v3) {
+                                (1, Pb::N(t)) => {
+                                    let t = t as i64;
+                                    typ = Value::text(&onnx_type(t).map(|x| x.0.to_string()).unwrap_or_else(|| onnx_other_name(t)));
+                                }
+                                (2, Pb::S(a3, b3)) => {
+                                    shape = vec![];
+                                    for (n4, _, v4) in self.fields(a3, b3)? {
+                                        let (1, Pb::S(a4, b4)) = (n4, v4) else { continue };
+                                        let mut d = Value::text("?");
+                                        for (n5, _, v5) in self.fields(a4, b4)? {
+                                            match (n5, v5) {
+                                                (1, Pb::N(x)) => d = Value::Int(x as i64),
+                                                (2, Pb::S(a5, b5)) => d = self.text(a5, b5),
+                                                _ => {}
+                                            }
+                                        }
+                                        shape.push(d);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(Value::map(vec![(Value::text("name"), name), (Value::text("type"), typ), (Value::text("shape"), Value::list(shape))]))
+    }
+
+    fn attribute(&self, a: usize, b: usize) -> Result<(String, Value), TErr> {
+        let fs = self.fields(a, b)?;
+        let (mut name, mut kind) = (String::new(), 0i64);
+        for (n, _, v) in &fs {
+            match (*n, *v) {
+                (1, Pb::S(a, b)) => name = self.string(a, b),
+                (20, Pb::N(x)) => kind = x as i64,
+                _ => {}
+            }
+        }
+        let has = |num: u64| fs.iter().any(|(n, _, _)| *n == num);
+        if kind == 0 {
+            // older files: the type from the field that is there
+            for (k, n) in [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 8), (8, 9), (9, 10), (10, 11)] {
+                if has(n) {
+                    kind = k;
+                    break;
+                }
+            }
+        }
+        let last = |num: u64| fs.iter().rev().find(|(n, _, _)| *n == num).map(|x| x.2);
+        let spans = |num: u64| fs.iter().filter_map(|(n, _, v)| match v { Pb::S(a, b) if *n == num => Some((*a, *b)), _ => None }).collect::<Vec<_>>();
+        let v = match kind {
+            1 => Value::Float(match last(2) { Some(Pb::N(x)) => f32::from_bits(x as u32) as f64, _ => 0.0 }),
+            2 => Value::Int(match last(3) { Some(Pb::N(x)) => x as i64, _ => 0 }),
+            3 => match last(4) { Some(Pb::S(a, b)) => self.text(a, b), _ => Value::text("") },
+            4 => match last(5) { Some(Pb::S(a, b)) => self.tensor(a, b)?.1, _ => return onnx_bad() },
+            5 => match last(6) { Some(Pb::S(a, b)) => self.graph(a, b)?, _ => return onnx_bad() },
+            6 => Value::list(self.nums(&fs, 7, 4)?.into_iter().map(|x| Value::Float(f32::from_bits(x as u32) as f64)).collect()),
+            7 => Value::list(self.nums(&fs, 8, 0)?.into_iter().map(|x| Value::Int(x as i64)).collect()),
+            8 => Value::list(spans(9).into_iter().map(|(a, b)| self.text(a, b)).collect()),
+            9 => Value::list(spans(10).into_iter().map(|(a, b)| self.tensor(a, b).map(|t| t.1)).collect::<Result<_, _>>()?),
+            10 => Value::list(spans(11).into_iter().map(|(a, b)| self.graph(a, b)).collect::<Result<_, _>>()?),
+            _ => {
+                return Err((format!("attribute '{}' in {} is of a kind Nunn does not read (type {})", name, self.name, kind),
+                            Some("Nunn reads float, int, string, tensor and graph attributes and lists of them".into())))
+            }
+        };
+        Ok((name, v))
+    }
+
+    fn node(&self, a: usize, b: usize) -> Result<Value, TErr> {
+        let (mut op, mut name, mut domain) = (Value::text(""), Value::text(""), Value::text(""));
+        let (mut ins, mut outs, mut attrs): (Vec<Value>, Vec<Value>, Vec<(Value, Value)>) = (vec![], vec![], vec![]);
+        for (n, _, v) in self.fields(a, b)? {
+            let Pb::S(a, b) = v else { continue };
+            match n {
+                1 => ins.push(self.text(a, b)),
+                2 => outs.push(self.text(a, b)),
+                3 => name = self.text(a, b),
+                4 => op = self.text(a, b),
+                7 => domain = self.text(a, b),
+                5 => {
+                    let (k, val) = self.attribute(a, b)?;
+                    put(&mut attrs, Value::text(&k), val);
+                }
+                _ => {}
+            }
+        }
+        Ok(Value::map(vec![(Value::text("op"), op), (Value::text("name"), name), (Value::text("domain"), domain),
+                           (Value::text("inputs"), Value::list(ins)), (Value::text("outputs"), Value::list(outs)),
+                           (Value::text("attributes"), Value::map(attrs))]))
+    }
+
+    fn graph_parts(&self, a: usize, b: usize) -> Result<Vec<(Value, Value)>, TErr> {
+        let (mut name, mut ins, mut outs, mut nodes, mut tensors) = (Value::text(""), vec![], vec![], vec![], vec![]);
+        for (n, _, v) in self.fields(a, b)? {
+            let Pb::S(a, b) = v else { continue };
+            match n {
+                1 => nodes.push(self.node(a, b)?),
+                2 => name = self.text(a, b),
+                5 => {
+                    let (k, t) = self.tensor(a, b)?;
+                    put(&mut tensors, Value::text(&k), t);
+                }
+                11 => ins.push(self.value_info(a, b)?),
+                12 => outs.push(self.value_info(a, b)?),
+                _ => {}
+            }
+        }
+        Ok(vec![(Value::text("name"), name), (Value::text("inputs"), Value::list(ins)), (Value::text("outputs"), Value::list(outs)),
+                (Value::text("nodes"), Value::list(nodes)), (Value::text("tensors"), Value::map(tensors))])
+    }
+
+    fn graph(&self, a: usize, b: usize) -> Result<Value, TErr> {
+        // a hostile file could nest graphs until the reader runs out of stack: refused
+        self.depth.set(self.depth.get() + 1);
+        if self.depth.get() > ONNX_DEPTH {
+            return Err((format!("graphs in {} are nested more than {} deep", self.name, ONNX_DEPTH),
+                        Some("ONNX models nest a few If, Loop or Scan bodies at most".into())));
+        }
+        let g = self.graph_parts(a, b).map(Value::map);
+        self.depth.set(self.depth.get() - 1);
+        g
+    }
+}
+
+/// A map entry: a key seen before keeps its place and takes the new value (Python's dict).
+fn put(m: &mut Vec<(Value, Value)>, k: Value, v: Value) {
+    match m.iter_mut().find(|(x, _)| *x == k) {
+        Some(slot) => slot.1 = v,
+        None => m.push((k, v)),
+    }
+}
+
+pub fn read_onnx(path: &std::path::Path, name: &str, expect: Option<&[u8; 64]>) -> Result<Value, TErr> {
+    let data = std::fs::read(path).map_err(|e| (format!("could not read {} ({})", name, e), None))?;
+    if let Some(want) = expect {
+        let mut h = crate::sha512::Hasher::default();
+        h.update(&data);
+        if &h.finish() != want {
+            return Err((NOT_CHECKED.0.into(), Some(NOT_CHECKED.1.into())));
+        }
+    }
+    read_onnx_bytes(&data, name)
+}
+
+pub fn read_onnx_bytes(d: &[u8], name: &str) -> Result<Value, TErr> {
+    let r = Onnx { d, name, depth: std::cell::Cell::new(0) };
+    let (mut ir, mut producer, mut opsets, mut meta, mut graph) = (0i64, Value::text(""), vec![], vec![], None);
+    for (n, _, v) in r.fields(0, d.len())? {
+        match (n, v) {
+            (1, Pb::N(x)) => ir = x as i64,
+            (2, Pb::S(a, b)) => producer = r.text(a, b),
+            (8, Pb::S(a, b)) => {
+                let (mut dom, mut ver) = (Value::text(""), 0i64);
+                for (n2, _, v2) in r.fields(a, b)? {
+                    match (n2, v2) {
+                        (1, Pb::S(a2, b2)) => dom = r.text(a2, b2),
+                        (2, Pb::N(x)) => ver = x as i64,
+                        _ => {}
+                    }
+                }
+                put(&mut opsets, dom, Value::Int(ver));
+            }
+            (14, Pb::S(a, b)) => {
+                let (mut k, mut val) = (Value::text(""), Value::text(""));
+                for (n2, _, v2) in r.fields(a, b)? {
+                    match (n2, v2) {
+                        (1, Pb::S(a2, b2)) => k = r.text(a2, b2),
+                        (2, Pb::S(a2, b2)) => val = r.text(a2, b2),
+                        _ => {}
+                    }
+                }
+                put(&mut meta, k, val);
+            }
+            (7, Pb::S(a, b)) => graph = Some((a, b)),
+            _ => {}
+        }
+    }
+    let Some((a, b)) = graph else { return onnx_bad() };
+    if ir <= 0 {
+        return onnx_bad();
+    }
+    let mut out = vec![(Value::text("ir_version"), Value::Int(ir)), (Value::text("producer"), producer),
+                       (Value::text("opsets"), Value::map(opsets)), (Value::text("metadata"), Value::map(meta))];
+    out.extend(r.graph_parts(a, b)?);
+    Ok(Value::map(out))
+}

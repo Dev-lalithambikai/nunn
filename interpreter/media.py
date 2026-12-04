@@ -310,7 +310,7 @@ def _key(k):
         raise MediaError(*KEY_BAD)
     return bytes(k)
 
-NOT_SEALABLE = {".gguf", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
+NOT_SEALABLE = {".gguf", ".onnx", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
 SEALABLE = ("a key seals text, PNG images, WAV audio and .safetensors files",
             "models are signed, not sealed")
 
@@ -397,6 +397,11 @@ def read(p, quantize=None, key=None, sha512=None):
             return W.read_gguf(path, p, int(quantize) if quantize is not None else None)
         except W.WeightsError as e:
             raise MediaError(e.msg, e.hint)
+    if ext == ".onnx":
+        try:
+            return W.read_onnx(path, p)
+        except W.WeightsError as e:
+            raise MediaError(e.msg, e.hint)
     if os.path.isdir(path):
         raise MediaError(f"{p} is a folder")
     # bytes that are not UTF-8 become "\ufffd", as receive() and from_utf8 do
@@ -426,8 +431,13 @@ def _read_checked(p, path, ext, quantize, want):
         return read_wav(io.BytesIO(data))
     if ext == ".png":
         return read_png(data)
+    if ext == ".onnx":
+        try:
+            return W.read_onnx_bytes(data, p)
+        except W.WeightsError as e:
+            raise MediaError(e.msg, e.hint)
     if ext in (".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
-        raise MediaError("sha512 works on .safetensors, .gguf, .png, .wav and text files")
+        raise MediaError("sha512 works on .safetensors, .gguf, .onnx, .png, .wav and text files")
     return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
 
 def exists(p):

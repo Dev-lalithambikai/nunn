@@ -1394,7 +1394,7 @@ fn fresh_temp(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
 
 /// The 32 bytes of a key for sealed files (a list of whole numbers 0 to 255).
 fn seal_key(name: &str, ext: &str, k: &Value, line: usize) -> RtResult<[u8; 32]> {
-    if ["gguf", "ppm", "pgm", "jpg", "jpeg", "gif", "bmp", "webp"].contains(&ext) {
+    if ["gguf", "onnx", "ppm", "pgm", "jpg", "jpeg", "gif", "bmp", "webp"].contains(&ext) {
         return Err(err(format!("{}(): a key seals text, PNG images, WAV audio and .safetensors files", name), line)
             .hint("models are signed, not sealed"));
     }
@@ -1998,6 +1998,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
                 return crate::weights::read_gguf(&path, &shown, quantize, expect.as_ref()).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
             }
+            if ext == "onnx" && quantize.is_none() {
+                let shown = match p { Value::Text(t) => t.to_string(), _ => show(p) };
+                return crate::weights::read_onnx(&path, &shown, expect.as_ref()).map_err(|e| terr((format!("read(): {}", e.0), e.1), line));
+            }
             if quantize.is_some() {
                 return Err(err("read(): quantize works only on .safetensors and .gguf files", line)
                     .hint("other files are read as they are"));
@@ -2018,7 +2022,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                     "wav" => Value::Audio(Rc::new(crate::media::read_wav(&data).map_err(fail)?)),
                     "png" => Value::Image(Rc::new(crate::media::read_png(&data).map_err(fail)?)),
                     "ppm" | "pgm" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" => {
-                        return Err(err("read(): sha512 works on .safetensors, .gguf, .png, .wav and text files", line))
+                        return Err(err("read(): sha512 works on .safetensors, .gguf, .onnx, .png, .wav and text files", line))
                     }
                     _ => Value::text(&String::from_utf8_lossy(&data)),
                 });

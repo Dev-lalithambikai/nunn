@@ -330,3 +330,317 @@ def read_gguf_bytes(data, name, quantize=None):
         else:
             tensors[tname] = Tensor(arr) if arr.ndim else arr.item()
     return {"metadata": meta, "tensors": tensors}
+
+# ---------------------------------------------------------------------------- ONNX
+# read("model.onnx"): an ONNX model (a ModelProto in protobuf's encoding, onnx.proto),
+# read with a reader written here from protobuf's wire format: the graph's nodes with
+# their attributes, its inputs and outputs, and its initializers as tensors.
+
+ONNX_BAD = ("this is not an ONNX file", "an .onnx file is an ONNX ModelProto in protobuf's encoding")
+# data_type -> (its name, numpy layout of raw_data, Nunn dtype, field of the typed values)
+ONNX_TYPES = {1: ("float", "<f4", "float32", 4), 2: ("uint8", "u1", "int32", 5), 3: ("int8", "i1", "int8", 5),
+              4: ("uint16", "<u2", "int32", 5), 5: ("int16", "<i2", "int32", 5), 6: ("int32", "<i4", "int32", 5),
+              7: ("int64", "<i8", "int64", 7), 9: ("bool", "u1", "int8", 5), 10: ("float16", "<f2", "float16", 5),
+              11: ("double", "<f8", "float64", 10), 12: ("uint32", "<u4", "int64", 11), 13: ("uint64", "<u8", "int64", 11),
+              16: ("bfloat16", "<u2", "float32", 5)}
+ONNX_NAMES = {0: "", 8: "string", 14: "complex64", 15: "complex128", 17: "float8e4m3fn", 18: "float8e4m3fnuz",
+              19: "float8e5m2", 20: "float8e5m2fnuz", 21: "uint4", 22: "int4", 23: "float4e2m1"}
+
+def _pb_fields(data, a, b):
+    """The fields of one message (bytes a..b): [(number, wire type, value)], a value
+    being a whole number (varints, 32- and 64-bit fields as their bits) or bytes."""
+    out, i = [], a
+    def varint():
+        nonlocal i
+        v, s = 0, 0
+        while True:
+            if i >= b or s > 63:
+                raise WeightsError(*ONNX_BAD)
+            c = data[i]
+            i += 1
+            v |= (c & 0x7F) << s
+            s += 7
+            if c < 0x80:
+                return v & 0xFFFFFFFFFFFFFFFF
+    while i < b:
+        key = varint()
+        num, wt = key >> 3, key & 7
+        if num == 0:
+            raise WeightsError(*ONNX_BAD)
+        if wt == 0:
+            out.append((num, 0, varint()))
+        elif wt == 1 or wt == 5:
+            n = 8 if wt == 1 else 4
+            if i + n > b:
+                raise WeightsError(*ONNX_BAD)
+            out.append((num, wt, int.from_bytes(data[i:i + n], "little")))
+            i += n
+        elif wt == 2:
+            n = varint()
+            if n > b - i:
+                raise WeightsError(*ONNX_BAD)
+            out.append((num, 2, (i, i + n)))
+            i += n
+        else:
+            raise WeightsError(*ONNX_BAD)
+    return out
+
+def _pb_signed(v):
+    return v - (1 << 64) if v >= 1 << 63 else v
+
+ONNX_DEPTH = 32   # graphs inside attributes (If, Loop, Scan) nested at most this deep
+
+class _Onnx:
+    def __init__(self, data, name):
+        self.d, self.name, self.depth = data, name, 0
+
+    def text(self, span):
+        return self.d[span[0]:span[1]].decode("utf-8", errors="replace")
+
+    def fields(self, span):
+        return _pb_fields(self.d, span[0], span[1])
+
+    def nums(self, fs, num, kind):
+        """A repeated number field, packed or not: kind "v" varint, "f" float, "d" double,
+        "q" fixed 64-bit."""
+        out = []
+        size = {"f": 4, "d": 8, "q": 8}.get(kind)
+        for n, wt, v in fs:
+            if n != num:
+                continue
+            if wt == 2:
+                a, b = v
+                if kind == "v":
+                    j = a
+                    while j < b:
+                        x, s = 0, 0
+                        while True:
+                            if j >= b or s > 63:
+                                raise WeightsError(*ONNX_BAD)
+                            c = self.d[j]
+                            j += 1
+                            x |= (c & 0x7F) << s
+                            s += 7
+                            if c < 0x80:
+                                break
+                        out.append(x & 0xFFFFFFFFFFFFFFFF)
+                else:
+                    if (b - a) % size:
+                        raise WeightsError(*ONNX_BAD)
+                    out += [int.from_bytes(self.d[j:j + size], "little") for j in range(a, b, size)]
+            else:
+                out.append(v)
+        if kind == "f":
+            return [struct.unpack("<f", struct.pack("<I", x))[0] for x in out]
+        if kind == "d":
+            return [struct.unpack("<d", struct.pack("<Q", x))[0] for x in out]
+        return out
+
+    def tensor(self, span):
+        fs = self.fields(span)
+        dims = [_pb_signed(x) for x in self.nums(fs, 1, "v")]
+        dt, tname, raw, external = 0, "", None, False
+        for n, wt, v in fs:
+            if n == 2 and wt == 0:
+                dt = _pb_signed(v)
+            elif n == 8 and wt == 2:
+                tname = self.text(v)
+            elif n == 9 and wt == 2:
+                raw = self.d[v[0]:v[1]]
+            elif n == 14 and wt == 0:
+                external = v == 1
+        if any(x < 0 for x in dims):
+            raise WeightsError(f"tensor '{tname}' in {self.name} has a negative size", "ONNX sizes are 0 or more")
+        if external:
+            raise WeightsError(f"tensor '{tname}' in {self.name} keeps its values in another file",
+                               "Nunn reads ONNX models whose tensors are inside the .onnx file")
+        if dt not in ONNX_TYPES:
+            kind = ONNX_NAMES.get(dt, str(dt))
+            raise WeightsError(f"tensor '{tname}' in {self.name} holds {kind or 'no type'} values, which Nunn cannot load",
+                               "Nunn loads float, double, float16, bfloat16, int8-64, uint8-64 and bool tensors")
+        _, layout, ndt, field = ONNX_TYPES[dt]
+        count = 1
+        for x in dims:
+            count *= x
+        if raw is not None:
+            if len(raw) != count * np.dtype(layout).itemsize:
+                raise WeightsError(f"tensor '{tname}' in {self.name} does not fit its shape {dims}",
+                                   "its raw_data must hold exactly its values")
+            arr = np.frombuffer(raw, dtype=layout)
+        else:
+            kind = {4: "f", 10: "d", 11: "v", 7: "v", 5: "v"}[field]
+            vals = self.nums(fs, field, kind)
+            if len(vals) != count:
+                raise WeightsError(f"tensor '{tname}' in {self.name} does not fit its shape {dims}",
+                                   "it must hold exactly its values")
+            if field == 4:
+                arr = np.array(vals, dtype="<f4")
+            elif field == 10:
+                arr = np.array(vals, dtype="<f8")
+            elif field == 5:   # int32_data: the values, or the 16 bits of a float16/bfloat16
+                arr = np.array([x & 0xFFFFFFFF for x in vals], dtype="<u4").view("<i4")
+                if dt in (10, 16):
+                    arr = (arr & 0xFFFF).astype("<u2")
+                    if dt == 10:
+                        arr = arr.view("<f2")
+                else:
+                    arr = arr.astype(layout)
+            else:              # int64_data, uint64_data
+                arr = np.array(vals, dtype="<u8").view("<i8") if field == 7 else np.array(vals, dtype="<u8")
+        if dt == 16:
+            arr = (arr.astype("uint32") << 16).view("<f4")
+        arr = arr.astype(ndt).reshape(dims).copy()
+        return tname, (Tensor(arr) if arr.ndim else arr.item())
+
+    def value_info(self, span):
+        fs = self.fields(span)
+        out = {"name": "", "type": "", "shape": []}
+        for n, wt, v in fs:
+            if n == 1 and wt == 2:
+                out["name"] = self.text(v)
+            elif n == 2 and wt == 2:
+                for n2, wt2, v2 in self.fields(v):
+                    if n2 == 1 and wt2 == 2:     # a tensor type
+                        for n3, wt3, v3 in self.fields(v2):
+                            if n3 == 1 and wt3 == 0:
+                                t = _pb_signed(v3)
+                                out["type"] = ONNX_TYPES[t][0] if t in ONNX_TYPES else ONNX_NAMES.get(t, str(t))
+                            elif n3 == 2 and wt3 == 2:
+                                shape = []
+                                for n4, wt4, v4 in self.fields(v3):
+                                    if n4 == 1 and wt4 == 2:
+                                        d = "?"
+                                        for n5, wt5, v5 in self.fields(v4):
+                                            if n5 == 1 and wt5 == 0:
+                                                d = _pb_signed(v5)
+                                            elif n5 == 2 and wt5 == 2:
+                                                d = self.text(v5)
+                                        shape.append(d)
+                                out["shape"] = shape
+        return out
+
+    def attribute(self, span):
+        fs = self.fields(span)
+        name, kind = "", None
+        for n, wt, v in fs:
+            if n == 1 and wt == 2:
+                name = self.text(v)
+            elif n == 20 and wt == 0:
+                kind = _pb_signed(v)
+        present = {n for n, _, _ in fs}
+        if kind is None or kind == 0:   # older files: the type from the field that is there
+            for k, n in ((1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 8), (8, 9), (9, 10), (10, 11)):
+                if n in present:
+                    kind = k
+                    break
+        last = lambda num: [v for n, _, v in fs if n == num][-1] if num in present else None
+        if kind == 1:
+            v = last(2)
+            return name, struct.unpack("<f", struct.pack("<I", v or 0))[0]
+        if kind == 2:
+            return name, _pb_signed(last(3) or 0)
+        if kind == 3:
+            v = last(4)
+            return name, self.text(v) if v is not None else ""
+        if kind == 4:
+            return name, self.tensor(last(5))[1]
+        if kind == 5:
+            return name, self.graph(last(6))
+        if kind == 6:
+            return name, self.nums(fs, 7, "f")
+        if kind == 7:
+            return name, [_pb_signed(x) for x in self.nums(fs, 8, "v")]
+        if kind == 8:
+            return name, [self.text(v) for n, wt, v in fs if n == 9 and wt == 2]
+        if kind == 9:
+            return name, [self.tensor(v)[1] for n, wt, v in fs if n == 10 and wt == 2]
+        if kind == 10:
+            return name, [self.graph(v) for n, wt, v in fs if n == 11 and wt == 2]
+        raise WeightsError(f"attribute '{name}' in {self.name} is of a kind Nunn does not read (type {kind})",
+                           "Nunn reads float, int, string, tensor and graph attributes and lists of them")
+
+    def node(self, span):
+        out = {"op": "", "name": "", "domain": "", "inputs": [], "outputs": [], "attributes": {}}
+        for n, wt, v in self.fields(span):
+            if wt != 2:
+                continue
+            if n == 1:
+                out["inputs"].append(self.text(v))
+            elif n == 2:
+                out["outputs"].append(self.text(v))
+            elif n == 3:
+                out["name"] = self.text(v)
+            elif n == 4:
+                out["op"] = self.text(v)
+            elif n == 7:
+                out["domain"] = self.text(v)
+            elif n == 5:
+                k, val = self.attribute(v)
+                out["attributes"][k] = val
+        return out
+
+    def graph(self, span):
+        # a hostile file could nest graphs until the reader runs out of stack: refused
+        self.depth += 1
+        if self.depth > ONNX_DEPTH:
+            raise WeightsError(f"graphs in {self.name} are nested more than {ONNX_DEPTH} deep",
+                               "ONNX models nest a few If, Loop or Scan bodies at most")
+        try:
+            return self._graph(span)
+        finally:
+            self.depth -= 1
+
+    def _graph(self, span):
+        out = {"name": "", "inputs": [], "outputs": [], "nodes": [], "tensors": {}}
+        for n, wt, v in self.fields(span):
+            if wt != 2:
+                continue
+            if n == 1:
+                out["nodes"].append(self.node(v))
+            elif n == 2:
+                out["name"] = self.text(v)
+            elif n == 5:
+                k, t = self.tensor(v)
+                out["tensors"][k] = t
+            elif n == 11:
+                out["inputs"].append(self.value_info(v))
+            elif n == 12:
+                out["outputs"].append(self.value_info(v))
+        return out
+
+def read_onnx(path, name):
+    with open(path, "rb") as f:
+        data = f.read()
+    return read_onnx_bytes(data, name)
+
+def read_onnx_bytes(data, name):
+    r = _Onnx(data, name)
+    model = {"ir_version": 0, "producer": "", "opsets": {}, "metadata": {}}
+    graph = None
+    for n, wt, v in r.fields((0, len(data))):
+        if n == 1 and wt == 0:
+            model["ir_version"] = _pb_signed(v)
+        elif n == 2 and wt == 2:
+            model["producer"] = r.text(v)
+        elif n == 8 and wt == 2:
+            dom, ver = "", 0
+            for n2, wt2, v2 in r.fields(v):
+                if n2 == 1 and wt2 == 2:
+                    dom = r.text(v2)
+                elif n2 == 2 and wt2 == 0:
+                    ver = _pb_signed(v2)
+            model["opsets"][dom] = ver
+        elif n == 14 and wt == 2:
+            k, val = "", ""
+            for n2, wt2, v2 in r.fields(v):
+                if n2 == 1 and wt2 == 2:
+                    k = r.text(v2)
+                elif n2 == 2 and wt2 == 2:
+                    val = r.text(v2)
+            model["metadata"][k] = val
+        elif n == 7 and wt == 2:
+            graph = v
+    if graph is None or model["ir_version"] <= 0:
+        raise WeightsError(*ONNX_BAD)
+    model.update(r.graph(graph))
+    return model

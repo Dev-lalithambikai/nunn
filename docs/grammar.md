@@ -168,6 +168,11 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     map of tensors: model weights); `write(path, v)` saves text, PNG, WAV or a map of
     tensors as .safetensors. `read("model.gguf")` gives `{"metadata": ..., "tensors": ...}`
     from llama.cpp's GGUF files (F32, F16, BF16, F64, whole numbers, Q8_0 and Q4_0).
+    `read("model.onnx")` gives an ONNX model as a map: "ir_version", "producer",
+    "opsets", "metadata", "name", "inputs" and "outputs" (each a map of "name", "type"
+    and "shape"), "nodes" (each "op", "name", "domain", "inputs", "outputs" and
+    "attributes", graph attributes as maps of the same kind) and "tensors" (the
+    initializers); values kept in another file and string tensors are refused.
     `exists(path)` says whether a file or folder is there,
     `files(folder)` lists a folder's files in order and `folders(folder)` its folders,
     `delete(path)` removes a file and

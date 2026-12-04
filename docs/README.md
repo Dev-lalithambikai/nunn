@@ -1466,6 +1466,13 @@ Key decisions so far:
     Q2_0 matrix times a vector 5.6 ms -> 3.35 ms (4 rows interleaved: 4.7 ms; 16: 5.6
     ms, too many registers); the 2B-shaped file 1.24 s -> 0.71 s a token (another test
     was running on the second core, so both numbers carry some noise).
+    Tried later the same day and dropped (no gain measured, same bits): working out
+    (code - 1) x scale instead of the table look-up, a small row-interleaved copy of
+    each block's codes, and the eight rows in SSE2 vectors. Each step still gathers
+    the eight rows' code bytes from eight places and unpacks them, which costs what the
+    vector arithmetic saves. A real gain needs the codes stored row-interleaved when a
+    file is read (eight rows' bytes side by side), which changes the 2-bit storage that
+    row views share: a job of its own.
 
 97. Fewer-bit KV rows kept around their midpoints (4 Dec 2026; tracker row 35). KIVI's
     observation is that keys have a few channels far larger than the rest, often with a
@@ -1586,6 +1593,27 @@ Key decisions so far:
     tests/compare_spec.py: three drafts (the small model, the 8-bit copy, the model
     itself) x k = 1, 2, 4, 7: every text the same, interpreter, nunnc run and native;
     compare_router.py checks the service with --speculate.
+
+102. ONNX models are read by read() (4 Dec 2026; tracker row 37, the "small ONNX loader"
+    OCRia-nano-1 needs). read("x.onnx") parses protobuf's wire format directly (written
+    here from the encoding rules and onnx.proto's field numbers; no outside package) in
+    the interpreter (weights.py) and the runtime (weights.rs), the same maps and the
+    same messages: opsets, metadata, typed inputs and outputs (sizes or named sizes),
+    nodes with their attributes (float, int, string, tensor, graph and lists of them;
+    the type taken from the field present when an older file leaves it out) and the
+    initializers as tensors (float, double, float16, bfloat16 -> f32, int8, int16 /
+    uint8 / uint16 -> i32, int32, int64, uint32 / uint64 -> i64 (uint64 wraps), bool ->
+    i8), from raw_data or the typed fields, packed or not. read(path, sha512: h) works
+    on it, so a model's hash can be pinned, as the spec asks for OCRia's weights. Values
+    in another file (data_location EXTERNAL) and string tensors are refused with a
+    message, and graphs nested more than 32 deep are refused (a hostile file nesting
+    100000 If bodies would otherwise exhaust the stack); like GGUF, an .onnx file is
+    signed, not sealed. tests/compare_onnx.py builds random models with Google's
+    protobuf library (the ONNX messages declared from onnx.proto, packed and unpacked)
+    and checks that the interpreter reads exactly what was encoded and that `nunnc run`
+    prints exactly what the interpreter prints, broken files included (220 models, 0
+    differ). Running the models (Conv, LSTM, ... in Nunn) is the next step of row 37;
+    the licence rules for OCRia's weights stand (optional download, never in the image).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

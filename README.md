@@ -71,6 +71,7 @@ python3 tests/compare_llama.py --native          # Llama-family models and their
 python3 tests/compare_bonsai.py --native         # Bonsai (ternary Qwen3.5, Hadamard-rotated) GGUF models: Nunn = numpy
 python3 tests/compare_bert.py --native           # BERT sentence embeddings and WordPiece in Nunn = numpy = Hugging Face's rules
 python3 tests/compare_json.py                    # from_json: the runtime's JSON reader = Python's json
+python3 tests/compare_onnx.py                    # read("model.onnx"): the runtime's reader = the interpreter's = Google's protobuf encoder
 python3 tests/compare_quantum.py --native        # the quantum simulator in Nunn = numpy, on random OpenQASM circuits
 python3 tests/check_real_model.py models/SmolLM-135M   # a real published model in Nunn = numpy (CI downloads it)
 python3 tests/check_real_embedder.py models/all-MiniLM-L6-v2   # a real embedding model in Nunn = numpy (CI too)
