@@ -983,6 +983,53 @@ fn row_times(row: &[f32], b: &[f32], acc: &mut [f32]) {
     }
 }
 
+/// Rows (each k values) times a few columns of b (M, 2 to 8): R rows at a time, their R x M
+/// sums side by side so that each addition need not wait for the one before it; every
+/// sum still adds its products over p in order, so each result is the same to the last
+/// bit as one row or one column alone gives (speculative decoding and batches rely on
+/// that). For a model's matrix times the few tokens of a step or a draft to check.
+fn few_kernel<const R: usize, const M: usize>(rows: &[&[f32]], b: &[f32], out: &mut Vec<f32>) {
+    let rs: [&[f32]; R] = std::array::from_fn(|r| rows[r]);
+    let k = rs[0].len();
+    let mut s = [[0f32; M]; R];
+    for p in 0..k {
+        let bp: &[f32; M] = b[p * M..(p + 1) * M].try_into().unwrap();
+        for r in 0..R {
+            let w = rs[r][p];
+            for j in 0..M {
+                s[r][j] = s[r][j] + w * bp[j];
+            }
+        }
+    }
+    for r in 0..R {
+        out.extend_from_slice(&s[r]);
+    }
+}
+
+/// How many rows few_kernel takes at a time for m columns (1: row_times instead); at
+/// most 16 sums in flight.
+fn few_group(m: usize) -> usize {
+    match m {
+        2 => 8,
+        3 | 4 => 4,
+        5..=8 => 2,
+        _ => 1,
+    }
+}
+
+fn few_rows(rows: &[&[f32]], b: &[f32], m: usize, out: &mut Vec<f32>) {
+    match (rows.len(), m) {
+        (8, 2) => few_kernel::<8, 2>(rows, b, out),
+        (4, 3) => few_kernel::<4, 3>(rows, b, out),
+        (4, 4) => few_kernel::<4, 4>(rows, b, out),
+        (2, 5) => few_kernel::<2, 5>(rows, b, out),
+        (2, 6) => few_kernel::<2, 6>(rows, b, out),
+        (2, 7) => few_kernel::<2, 7>(rows, b, out),
+        (2, 8) => few_kernel::<2, 8>(rows, b, out),
+        _ => unreachable!(),
+    }
+}
+
 /// How many threads a large product may use: NUNN_THREADS if set, else every core.
 /// Each result is worked out by one thread exactly as by one alone, so the number of
 /// threads never changes a result.
@@ -1146,11 +1193,10 @@ fn quant_times_matrix(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m:
     -> Vec<f32> {
     let mut out = Vec::with_capacity((hi - lo) * m);
     let mut acc = vec![0f32; m];
-    let mut wrow = vec![0f32; k];
     let mut buf = Vec::with_capacity(k);
-    for i in lo..hi {
+    // the row's real values (q × its scale), once for all m columns
+    let mut real_row = |i: usize, wrow: &mut [f32]| {
         let row = q.row(i * k, k, &mut buf);
-        // the row's real values (q × its scale), once for all m columns
         if k % g == 0 {
             for (gi, (w, v)) in wrow.chunks_exact_mut(g).zip(row.chunks_exact(g)).enumerate() {
                 let sc = rows[i * (k / g) + gi];
@@ -1163,6 +1209,21 @@ fn quant_times_matrix(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m:
                 wrow[p] = row[p] as f32 * rows[(i * k + p) / g];
             }
         }
+    };
+    let fg = few_group(m);
+    let mut wrows = vec![vec![0f32; k]; fg];
+    let mut i = lo;
+    while fg > 1 && i + fg <= hi {
+        for (r, w) in wrows.iter_mut().enumerate() {
+            real_row(i + r, w);
+        }
+        let rs: Vec<&[f32]> = wrows.iter().map(|w| &w[..]).collect();
+        few_rows(&rs, rb, m, &mut out);
+        i += fg;
+    }
+    let mut wrow = vec![0f32; k];
+    for i in i..hi {
+        real_row(i, &mut wrow);
         row_times(&wrow, rb, &mut acc);
         out.extend_from_slice(&acc);
     }
@@ -1205,7 +1266,14 @@ fn f32_times_vector(ra: &[f32], k: usize, rb: &[f32], lo: usize, hi: usize) -> V
 fn f32_times_matrix(ra: &[f32], k: usize, rb: &[f32], m: usize, lo: usize, hi: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity((hi - lo) * m);
     let mut acc = vec![0f32; m];
-    for i in lo..hi {
+    let g = few_group(m);
+    let mut i = lo;
+    while g > 1 && i + g <= hi {
+        let rows: Vec<&[f32]> = (i..i + g).map(|r| &ra[r * k..(r + 1) * k]).collect();
+        few_rows(&rows, rb, m, &mut out);
+        i += g;
+    }
+    for i in i..hi {
         row_times(&ra[i * k..(i + 1) * k], rb, &mut acc);
         out.extend_from_slice(&acc);
     }

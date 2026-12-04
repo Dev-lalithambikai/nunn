@@ -1547,6 +1547,42 @@ Key decisions so far:
     keyword match before a strong meaning match. memory_test.nn checks all of it,
     interpreted and compiled.
 
+101. Speculative decoding, version 1 (4 Dec 2026; tracker row 47), and a faster product
+    for a few columns. llama.speculate(draft, k): for one prompt at a time, greedy, a
+    draft model with the same vocabulary guesses k tokens one by one; the model in use
+    reads its newest token and the k guesses in one pass, keeps the guesses it would
+    have chosen itself, then adds its own next token. Rejected guesses are hidden again
+    in both caches (each model's cache is its own and belongs to the one request; the
+    two are moved, never copied, between turns) and written over later. The text, the
+    ids, the last scores and llama.SURE are the same to the last bit as the model alone:
+    a pass over several rows gives each row exactly what one row gives, and the caches
+    are as long as a plain run's (they had been k + 1 longer at first, which changed the
+    attention sums' length and so their last bits: compare_spec.py caught it). So a draft
+    can only change the time, never the text, even a poor or mismatched one. Not used
+    with the f32 window or for Qwen3.5 (its delta-net state cannot be taken back).
+    In the service: aios-ai --speculate K makes the router's larger model write with
+    the smaller guessing K ahead (one request at a time); off by default.
+    The kernel: a matrix times 2 to 8 columns (a step's tokens, a draft to check) took
+    one weight row at a time, so each addition waited for the one before; it now takes
+    2 to 8 rows side by side (at most 16 sums in flight), each sum still in order, the
+    same bits (tensor.rs few_kernel; f32 and per-row quantized matrices). 2048 x 768
+    times 2 columns 1.85 -> 0.85 ms, 4 columns 2.5 -> 1.0 ms; a pass over 2 rows of a
+    768-wide 6-layer model 76 -> 40 ms (as fast as 1 row), 3 rows 95 -> 47 ms. Batches
+    of requests gain the same way.
+    Measured (native, one core free, random 768-wide model): 64 tokens alone 2.7-2.9 s.
+    Random models almost never agree, so no draft here keeps its guesses (the tiny
+    model 0 of 125, the model's own 4-bit copy 3 of 119): with a near-free draft, k = 2
+    costs 3.7 s (1.4x slower) because a pass over k + 1 rows still costs more than one
+    (3 rows 1.15x, 5 rows 1.7x). With the model as its own draft (every guess kept, the
+    draft as dear as the model) k = 4 costs 3.4 s, as these costs predict. For a real
+    pair sharing a tokenizer (SmolLM2-135M drafting for SmolLM2-1.7B: the draft about a
+    tenth of the cost) and 70% of guesses kept, they predict about 1.6x faster at k = 2
+    and 1.3x at k = 4; that has to be measured with real models (CI or the founder's
+    machines) before it becomes a default.
+    tests/compare_spec.py: three drafts (the small model, the 8-bit copy, the model
+    itself) x k = 1, 2, 4, 7: every text the same, interpreter, nunnc run and native;
+    compare_router.py checks the service with --speculate.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

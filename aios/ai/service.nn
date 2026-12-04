@@ -288,6 +288,10 @@ fn model_texts(plans: list, owners: list, cached: bool) -> list {
 // the device: a model in the cloud would be one more step, through the Data Gate.
 var RUNGS = []
 var SURE_MIN = [0.5]
+// speculative decoding (llama.speculate, decision 101): with SPECULATE[0] = k > 0 the
+// larger model runs with the smaller as its draft, guessing k tokens ahead (the same
+// text, sooner when the draft often guesses right; one request at a time)
+var SPECULATE = [0]
 // how many answers each model gave (by the order of RUNGS)
 var ROUTED = []
 
@@ -323,13 +327,26 @@ fn routed(requests: list, first: list, owners: list) -> list {
     var r = 0
     while r < len(RUNGS) and len(left) > 0 {
         llama.select(RUNGS[r][1], RUNGS[r][2])
+        if r > 0 and SPECULATE[0] > 0 { llama.speculate(RUNGS[r - 1][1], SPECULATE[0]) } else { llama.no_speculation() }
         var plans = []
         var os = []
         for at in left {
             push(plans, plan(requests[at]))
             push(os, owners[at])
         }
-        let got = model_texts(plans, os, PREFIXES[0] and r == 0)
+        var got = [[], []]
+        if r > 0 and SPECULATE[0] > 0 {
+            // speculative decoding works on one request at a time
+            var q = 0
+            while q < len(plans) {
+                let one = model_texts([plans[q]], [os[q]], false)
+                push(got[0], one[0][0])
+                push(got[1], one[1][0])
+                q = q + 1
+            }
+        } else {
+            got = model_texts(plans, os, PREFIXES[0] and r == 0)
+        }
         var again = []
         var i = 0
         while i < len(left) {
@@ -345,8 +362,16 @@ fn routed(requests: list, first: list, owners: list) -> list {
         left = again
         r = r + 1
     }
+    llama.no_speculation()
     llama.select(RUNGS[0][1], RUNGS[0][2])
     return out
+}
+
+// Lets the larger model of the router guess k tokens ahead with the smaller (0: not).
+fn use_speculation(k: int) -> text {
+    SPECULATE = [max(k, 0)]
+    if k <= 0 or len(RUNGS) < 2 { return "" }
+    return "speculative decoding: " + RUNGS[0][0] + " guesses " + text(k) + " tokens ahead for " + RUNGS[1][0]
 }
 
 // ---- agents (agent.nn)

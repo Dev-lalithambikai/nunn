@@ -112,6 +112,10 @@ print(same)
 print(service.ROUTED)
 print(service.answer(reqs[0]) == c[0])
 print(llama.M[0].layers)
+// the larger model writing with the smaller guessing ahead: the same answers
+let spec_line = service.use_speculation(2)
+let before = llama.SPEC["rounds"]
+print(service.answer_all(reqs) == c and llama.SPEC["rounds"] > before)
 """, encoding="utf-8")
         try:
             runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -129,7 +133,7 @@ print(llama.M[0].layers)
             got = (r.stdout + r.stderr).splitlines()
             moved = [l for l in got if " answers go on to " in l]   # the router's log lines
             got = [l for l in got if l not in moved]
-            if r.returncode or len(got) < 8:
+            if r.returncode or len(got) < 9:
                 print(f"DIFF {way}: the Nunn program failed:\n" + "\n".join(got[-20:]))
                 bad += 1
                 continue
@@ -140,7 +144,8 @@ print(llama.M[0].layers)
                       "answers counted per model": json.loads(got[5]) == want_routed,
                       "the router logs what it moves": moved[:1] == [f"model router: {want_routed[1]} of {len(PROMPTS)} answers go on to large"],
                       "one request alone, the same": got[6] == "true",
-                      "the small model in use after": got[7] == str(models["small"][0]["num_hidden_layers"])}
+                      "the small model in use after": got[7] == str(models["small"][0]["num_hidden_layers"]),
+                      "the same answers with speculative decoding": got[8:9] == ["true"]}
             ok = all(checks.values())
             bad += not ok
             print(f"{'ok  ' if ok else 'DIFF'} {way}: sureness within {err:.1e} of numpy's "

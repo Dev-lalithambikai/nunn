@@ -2,7 +2,7 @@
 //
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder]
-//             [--agent-policy file] [--memory folder] [--memory-key file] [--no-router] [--sure P]
+//             [--agent-policy file] [--memory folder] [--memory-key file] [--no-router] [--sure P] [--speculate K]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -29,6 +29,8 @@
 // instruction-tuned) that fits in memory beside the chosen one is loaded too (signed like
 // it) and answers first; an answer it is less than P% sure of (default 50: the geometric
 // mean of its tokens' probabilities) is asked again of the larger. --no-router: only one.
+// --speculate K: the larger model then writes with the smaller guessing K tokens ahead
+// (the same text; faster when the two agree often and share their tokens; 2 measured best).
 // Agents (agent.nn): "agent: <goal>" through the socket runs the agent loop for that
 // app, with the folders the owner's policy file gives it (--agent-policy, else
 // /etc/aios/agents: "<app> read <folder>", "<app> write <folder>", "<app> send").
@@ -86,6 +88,7 @@ var router = true
 var sure_pct = 50
 var first_path = ""
 var first_bits = 0
+var spec_k = 0
 if exists("/etc/aios/power-mode") { mode = trim(read("/etc/aios/power-mode")) }
 var plain = []
 let given = args()
@@ -95,6 +98,13 @@ while i < len(given) {
         once = true
     } else if given[i] == "--no-router" {
         router = false
+    } else if given[i] == "--speculate" and i + 1 < len(given) {
+        if has(["1", "2", "3", "4", "5", "6", "7", "8"], given[i + 1]) {
+            spec_k = int(given[i + 1])
+        } else {
+            print("--speculate takes 1 to 8 tokens: not speculating")
+        }
+        i = i + 1
     } else if given[i] == "--sure" and i + 1 < len(given) {
         let n = given[i + 1]
         var digits = len(n) > 0 and len(n) <= 3
@@ -237,7 +247,11 @@ if refused != "" {
     if mode == "eco" { threads(max(1, floor(threads() / 2))) }
     service.prepare(folder)
     let loaded = service.use_model_bits(model, bits)
-    if first_path != "" { print(service.use_router(first_path, first_bits, sure_pct / 100.0)) }
+    if first_path != "" {
+        print(service.use_router(first_path, first_bits, sure_pct / 100.0))
+        let spec_line = service.use_speculation(spec_k)
+        if spec_line != "" { print(spec_line) }
+    }
     if kv[0] < 0 {
         kv = [0, 0]
         if bits == 8 or bits == 4 { kv = [8, 8] }

@@ -464,6 +464,63 @@ fn run_on(ids: list, n: int, stop: map) -> list {
 // after that row's token, and the norms row by row, so each prompt's numbers are the
 // same to the last bit as when it runs alone; only the time differs.
 fn run_many(prompts: list, ns: list, stops: list) -> list {
+    if can_speculate(prompts, ns) { return run_spec(prompts[0], ns[0], stops[0]) }
+    var rows = start(prompts, ns)
+    var b = 0
+    var outs = []
+    var logits = []
+    var done = []
+    var logp = []
+    for p in prompts {
+        push(outs, [])
+        push(logits, zeros(1, "f32"))
+        push(done, false)
+        push(logp, 0.0)
+    }
+    while len(rows) > 0 {
+        let X = forward_rows(rows)
+        // the rows that end a prompt or are its newest token: their scores, all at once
+        var last = []
+        var r = 0
+        while r < len(rows) {
+            if r == len(rows) - 1 or rows[r + 1][0] != rows[r][0] { push(last, r) }
+            r = r + 1
+        }
+        let L = scores_of(X, last)
+        var next = []
+        var i = 0
+        while i < len(last) {
+            let row = rows[last[i]]
+            b = row[0]
+            logits[b] = L[i]
+            if len(outs[b]) < ns[b] {
+                let id = choose(L[i])
+                // how sure the model was of it: log of its probability
+                let top = max(L[i])
+                logp[b] = logp[b] + L[i][id] - top - log(sum(exp(L[i] - top)))
+                push(outs[b], id)
+                if id == M[0].eos or has(stops[b], id) { done[b] = true }
+                if not done[b] and len(outs[b]) < ns[b] { push(next, [b, row[1] + 1, id]) }
+            }
+            i = i + 1
+        }
+        rows = next
+    }
+    var res = []
+    SURE = []
+    b = 0
+    while b < len(prompts) {
+        push(res, [outs[b], logits[b]])
+        if len(outs[b]) > 0 { push(SURE, exp(logp[b] / len(outs[b]))) } else { push(SURE, 1.0) }
+        b = b + 1
+    }
+    end_run(prompts)
+    return res
+}
+
+// The caches of a run of these prompts (each for its tokens and ns[i] more), with any
+// start REUSE gives copied in; gives the rows still to go through the layers.
+fn start(prompts: list, ns: list) -> list {
     let hd = M[0].head_dim
     KEYS = []
     VALS = []
@@ -532,76 +589,40 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         }
         b = b + 1
     }
-    var outs = []
-    var logits = []
-    var done = []
-    var logp = []
-    for p in prompts {
-        push(outs, [])
-        push(logits, zeros(1, "f32"))
-        push(done, false)
-        push(logp, 0.0)
+    return rows
+}
+
+// The scores (one row each, after the final norm, the output matrix and its soft cap)
+// of rows `last` of X, all at once.
+fn scores_of(X: Tensor, last: list) -> Tensor {
+    let first = rms_norm(X[last[0]], M[0].w["model.norm.weight"], M[0].eps)
+    var F = zeros(len(last), len(first), first.dtype)
+    var i = 0
+    while i < len(last) {
+        F[i] = rms_norm(X[last[i]], M[0].w["model.norm.weight"], M[0].eps)
+        i = i + 1
     }
-    while len(rows) > 0 {
-        let X = forward_rows(rows)
-        // the rows that end a prompt or are its newest token: their scores, all at once
-        var last = []
-        var r = 0
-        while r < len(rows) {
-            if r == len(rows) - 1 or rows[r + 1][0] != rows[r][0] { push(last, r) }
-            r = r + 1
-        }
-        let first = rms_norm(X[last[0]], M[0].w["model.norm.weight"], M[0].eps)
-        var F = zeros(len(last), len(first), first.dtype)
-        var i = 0
-        while i < len(last) {
-            F[i] = rms_norm(X[last[i]], M[0].w["model.norm.weight"], M[0].eps)
-            i = i + 1
-        }
-        // the output matrix: lm_head, or the embedding again (read in place: a function
-        // giving it back would copy it)
-        var L = F
-        if len(M[0].had) > 0 {
-            // a rotated output matrix (or the rotated embedding again) takes F rotated
-            let embedded = M[0].tied or not has(M[0].w, "lm_head.weight")
-            if (embedded and M[0].had[4]) or (not embedded and has(M[0].had[3], "lm_head.weight")) { F = had_rows(F) }
-        }
-        if M[0].tied or not has(M[0].w, "lm_head.weight") {
-            L = transpose(M[0].w["model.embed_tokens.weight"] · transpose(F))
-        } else {
-            L = transpose(M[0].w["lm_head.weight"] · transpose(F))
-        }
-        L = soft_cap(L, M[0].final_cap)
-        var next = []
-        i = 0
-        while i < len(last) {
-            let row = rows[last[i]]
-            b = row[0]
-            logits[b] = L[i]
-            if len(outs[b]) < ns[b] {
-                let id = choose(L[i])
-                // how sure the model was of it: log of its probability
-                let top = max(L[i])
-                logp[b] = logp[b] + L[i][id] - top - log(sum(exp(L[i] - top)))
-                push(outs[b], id)
-                if id == M[0].eos or has(stops[b], id) { done[b] = true }
-                if not done[b] and len(outs[b]) < ns[b] { push(next, [b, row[1] + 1, id]) }
-            }
-            i = i + 1
-        }
-        rows = next
+    // the output matrix: lm_head, or the embedding again (read in place: a function
+    // giving it back would copy it)
+    var L = F
+    if len(M[0].had) > 0 {
+        // a rotated output matrix (or the rotated embedding again) takes F rotated
+        let embedded = M[0].tied or not has(M[0].w, "lm_head.weight")
+        if (embedded and M[0].had[4]) or (not embedded and has(M[0].had[3], "lm_head.weight")) { F = had_rows(F) }
     }
-    var res = []
-    SURE = []
-    b = 0
-    while b < len(prompts) {
-        push(res, [outs[b], logits[b]])
-        if len(outs[b]) > 0 { push(SURE, exp(logp[b] / len(outs[b]))) } else { push(SURE, 1.0) }
-        b = b + 1
+    if M[0].tied or not has(M[0].w, "lm_head.weight") {
+        L = transpose(M[0].w["model.embed_tokens.weight"] · transpose(F))
+    } else {
+        L = transpose(M[0].w["lm_head.weight"] · transpose(F))
     }
-    // the caches belong to these requests only: nothing of them is left for the next
-    // (each app's KV cache lives in its own petal, never shared; spec, the Lotus). When
-    // KEEP asks for them, they go to the caller (prefix.nn keeps them for the same app).
+    return soft_cap(L, M[0].final_cap)
+}
+
+// After a run: the caches belong to these requests only, so nothing of them is left for
+// the next (each app's KV cache lives in its own petal, never shared; spec, the Lotus).
+// When KEEP asks for them, they go to the caller (prefix.nn keeps them for the same app).
+fn end_run(prompts: list) {
+    var b = 0
     KEPT = []
     if KEEP[0] {
         if windowed() { flush_windows() }
@@ -621,7 +642,164 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     RPOS = []
     RHIDE = []
     QHIDE = []
-    return res
+}
+
+// Speculative decoding (tracker row 47, decision 101). speculate(d, k): a small draft
+// model d (with the same tokens) guesses the next k tokens one by one; the model in use
+// then reads all k in one pass, as it reads a prompt, keeps the guesses it would have
+// chosen itself and adds its own next token. Greedy only, so the text is exactly the
+// text the model in use writes alone (the same scores to the last bit: a pass over
+// several rows gives each row what one row alone gives); only the time differs. Used
+// for one prompt at a time, without the f32 window and not for Qwen3.5 (a delta net's
+// state cannot be taken back); otherwise run_many() runs as before. Guesses the model
+// did not keep are hidden again in both caches and written over later. The draft's
+// cache is its own and, like the model's, belongs to the one request only.
+var DRAFT = []
+var DRAFT_TOKENS = [4]
+var SPEC = {"rounds": 0, "drafted": 0, "kept": 0}
+
+fn speculate(d: Llama, k: int) {
+    DRAFT = [d]
+    DRAFT_TOKENS = [max(k, 1)]
+}
+
+fn no_speculation() {
+    DRAFT = []
+}
+
+fn can_speculate(prompts: list, ns: list) -> bool {
+    if len(DRAFT) == 0 or len(prompts) != 1 or ns[0] < 2 or TEMPERATURE > 0.0 or windowed() { return false }
+    if M[0].family == "qwen35" or DRAFT[0].family == "qwen35" or DRAFT[0].eos != M[0].eos { return false }
+    // the same vocabulary: as many rows in both embeddings (read in place, not copied)
+    return len(DRAFT[0].w["model.embed_tokens.weight"]) == len(M[0].w["model.embed_tokens.weight"])
+}
+
+// The caches of the two models while one of them runs: PARKED[0] the model's, [1] the
+// draft's ([model, keys, vals, hides]). Moved, not copied: the caches are handed over
+// whole, so writing into them never copies a matrix.
+var PARKED = [[], []]
+
+fn park(slot: int) {
+    PARKED[slot] = [M[0], KEYS, VALS, HIDES]
+    KEYS = []
+    VALS = []
+    HIDES = []
+}
+
+fn unpark(slot: int) {
+    let s = PARKED[slot]
+    PARKED[slot] = []
+    M = [s[0]]
+    KEYS = s[1]
+    VALS = s[2]
+    HIDES = s[3]
+}
+
+// Hides positions a to b - 1 of the one prompt's cache again (guesses not kept).
+fn hide_from(a: int, b: int) {
+    var t = a
+    while t < b {
+        HIDES[0][t] = -1000000000.0
+        t = t + 1
+    }
+}
+
+// run_many() for one prompt with the draft guessing ahead: [[new ids, last scores]].
+fn run_spec(ids: list, n: int, stop: map) -> list {
+    let k = DRAFT_TOKENS[0]
+    // caches as long as a plain run's (no position goes past len(ids) + n - 1), so that
+    // attention sums over the same length, in the same order, to the same bits
+    let room = n
+    let eos = M[0].eos
+    // the model reads the prompt and chooses its first token
+    var rows = start([ids], [room])
+    var X = forward_rows(rows)
+    var L = scores_of(X, [len(rows) - 1])
+    var out = []
+    var logp = 0.0
+    var last = L[0]
+    var g = choose(L[0])
+    logp = logp + L[0][g] - max(L[0]) - log(sum(exp(L[0] - max(L[0]))))
+    push(out, g)
+    var done = g == eos or has(stop, g)
+    park(0)
+    // the draft reads the prompt too (into its own cache; nothing reused)
+    M = [DRAFT[0]]
+    let reuse = REUSE
+    REUSE = []
+    let drows = start([ids], [room])
+    REUSE = reuse
+    X = forward_rows(drows)
+    var pending = [[0, len(ids), g]]   // rows the draft has not read yet
+    park(1)
+    var pos = len(ids)                 // where g, the newest token, goes
+    while not done and len(out) < n {
+        // the draft guesses up to k tokens (no more than are still wanted)
+        let kk = min(k, n - len(out))
+        unpark(1)
+        var guesses = []
+        var feed = pending
+        var i = 0
+        while i < kk {
+            X = forward_rows(feed)
+            let D = scores_of(X, [len(feed) - 1])
+            let d = argmax(D[0])
+            push(guesses, d)
+            feed = [[0, pos + 1 + i, d]]
+            i = i + 1
+        }
+        park(1)
+        // the model reads g and the guesses in one pass
+        unpark(0)
+        var vrows = [[0, pos, g]]
+        i = 0
+        while i < kk {
+            push(vrows, [0, pos + 1 + i, guesses[i]])
+            i = i + 1
+        }
+        X = forward_rows(vrows)
+        var all = []
+        i = 0
+        while i <= kk {
+            push(all, i)
+            i = i + 1
+        }
+        L = scores_of(X, all)
+        // keep the guesses it would have chosen itself, then add its own next token
+        var j = 0
+        var next = -1
+        while next < 0 and not done and len(out) < n {
+            let c = choose(L[j])
+            last = L[j]
+            logp = logp + L[j][c] - max(L[j]) - log(sum(exp(L[j] - max(L[j]))))
+            push(out, c)
+            if c == eos or has(stop, c) { done = true }
+            if j < kk and c == guesses[j] { j = j + 1 } else { next = c }
+        }
+        SPEC["rounds"] = SPEC["rounds"] + 1
+        SPEC["drafted"] = SPEC["drafted"] + kk
+        SPEC["kept"] = SPEC["kept"] + j
+        // guesses past the kept ones: hidden again in the model's cache
+        hide_from(pos + j + 1, pos + kk + 1)
+        park(0)
+        unpark(1)
+        hide_from(pos + j + 1, pos + kk + 1)
+        if next < 0 { next = out[len(out) - 1] }
+        if j == kk {
+            // every guess kept: the draft has not read the last one yet
+            pending = [[0, pos + kk, guesses[kk - 1]], [0, pos + kk + 1, next]]
+        } else {
+            pending = [[0, pos + j + 1, next]]
+        }
+        park(1)
+        pos = pos + j + 1
+        g = next
+    }
+    PARKED[1] = []
+    unpark(0)
+    SURE = [exp(logp / len(out))]
+    end_run([ids])
+    return [[out, last]]
 }
 
 // Prefix reuse (AI engine step 4, decision 84). Before run_many(), REUSE[i] may give
