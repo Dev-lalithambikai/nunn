@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """aios/ai/llama.nn on a real Bonsai model (PrismML's ternary Qwen3.5), a known-answer test.
 
-    python3 tests/check_real_bonsai.py <model.gguf> [--bits 8|0]
+    python3 tests/check_real_bonsai.py <model.gguf> [--bits 2|8|0]
 
 The file is one of PrismML's GGUF packings (Q2_0, PQ2_0 or PTQ1_0), for example
 Ternary-Bonsai-2-2B-Q2_0.gguf. A Nunn program built natively with nunnc loads it (the
-weights read in 8 bits per row by default, so a 2B model needs about 2.5 GB), and
+ternary matrices kept in their 2 bits by default, so a 2B model needs about 1.2 GB), and
 continues each prompt greedily. Bonsai's weights are stored in a Hadamard-rotated basis:
 with the rotation, the shape of the layers or the ternary decoding wrong in any way, the
 text comes out as gibberish (PrismML's own warning about runtimes that miss the
@@ -30,7 +30,7 @@ N = 12
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    bits = 8
+    bits = 2
     if "--bits" in sys.argv:
         bits = int(sys.argv[sys.argv.index("--bits") + 1])
         args = [a for a in args if a != str(bits)]
@@ -73,7 +73,7 @@ def main():
             t, n = float(parts[parts.index("time") + 1]), int(parts[parts.index("tokens") + 1])
             if t > 0:
                 speeds.append(n / t)
-    print(f"{path.name}, weights in {bits or 'their own'} bits: peak memory {rss:.0f} MiB, whole run {wall:.0f} s, "
+    print(f"{path.name}, weights read with quantize {bits or 'none'}: peak memory {rss:.0f} MiB, whole run {wall:.0f} s, "
           f"prompt + {N} tokens at {min(speeds, default=0):.2f}-{max(speeds, default=0):.2f} tokens/s")
     print(f"{len(KNOWN)} known answers: {bad} wrong")
     sys.exit(1 if bad else 0)
