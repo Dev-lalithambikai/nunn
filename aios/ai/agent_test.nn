@@ -127,3 +127,29 @@ print(memory.note(agent.MEM[0], "uid-1000", "agent.md"))
 var other = agent.new_agent("uid-2000", "what do you know")
 other = agent.run(other, script(["RECALL meeting", "ANSWER nothing"]))
 print(other.steps[0])
+
+// 9. token savers: a build log reaches the model without its progress lines and repeats,
+// its error and warning lines all kept; prose without filler; code files as they are; the
+// data-kind scan still sees the whole text
+write("out/agent/logs/build.log", "Downloading 12%\nDownloading 57%\n[#########.........]\ncompiling a\ncompiling a\ncompiling a\ncompiling a\n" +
+      "warning: unused x\nerror: missing ; at line 7 (ravi@example.com)\n")
+write("out/agent/logs/readme.md", "Please note that it is very important.\n```\nlet just = 1\n```\n")
+write("out/agent/logs/code.nn", "}\n}\n}\nlet just = 1\n")
+fn logs(goal: text) {
+    var a = new(goal)
+    a.reads = ["out/agent/logs"]
+    return a
+}
+SHOWN = []
+a = agent.run(logs("why did the build fail?"), script(["READ out/agent/logs/build.log", "READ out/agent/logs/readme.md",
+    "READ out/agent/logs/code.nn", "ANSWER missing ;"]))
+print("log:", find(SHOWN[1], "Downloading") < 0, find(SHOWN[1], "compiling a  (4 times)") >= 0,
+      find(SHOWN[1], "warning: unused x") >= 0, find(SHOWN[1], "error: missing ; at line 7") >= 0)
+print("prose:", find(SHOWN[2], "It is important.") >= 0, find(SHOWN[2], "let just = 1") >= 0)
+print("code:", find(SHOWN[3], "}\n}\n}\nlet just = 1") >= 0)
+print("personal data still marked:", a.steps[0], "| saved", a.saved, "characters")
+var plain = logs("why did the build fail?")
+plain.savers = false
+SHOWN = []
+plain = agent.run(plain, script(["READ out/agent/logs/build.log", "ANSWER missing ;"]))
+print("savers off:", find(SHOWN[1], "Downloading 57%") >= 0, plain.saved)

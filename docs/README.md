@@ -1497,6 +1497,19 @@ Key decisions so far:
     check_real_model.py now reports both, in numpy, on SmolLM-135M in CI ("info KV
     cache" lines). If those show no gain, turn the default off (one line).
 
+98. Token savers in the agent loop (4 Dec 2026; tracker row 42). What the model is shown
+    of a READ goes through savers.nn: a .log file through filter_output() (progress
+    lines and repeats out, every error/warning/security line kept as it is), a .md or
+    .txt file through less_filler() (fenced and inline code, names and numbers
+    untouched); every other file, code included, as it is, because filter_output()
+    folds repeated lines and code must never change. The Data Gate's scanner and the
+    copied-command check still see the whole text, so a saver can hide neither personal
+    data nor an injected command. Agent.savers (default true) turns it off; Agent.saved
+    counts what was taken out (100 of 265 characters on the test build log).
+    agent_test.nn section 9. Fixed on the way: tests/attack/fuzz_agent.py had not
+    copied memory.nn next to agent.nn since the memory petal (decision 93), so every
+    round failed to build; it copies the agent's modules now and passes.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

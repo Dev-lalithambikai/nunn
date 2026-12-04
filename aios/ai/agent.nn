@@ -30,9 +30,15 @@
 //     has seen it, and each line keeps the kinds of personal data the output held (the
 //     gate's scanner), so personal data stays marked after summarising;
 //   - the prompt never goes over the token budget: the oldest step lines are merged, then
-//     the tool output is cut, with a note saying how much.
+//     the tool output is cut, with a note saying how much;
+//   - token savers (savers.nn, tracker row 42): what the model is shown of a file read is
+//     a .log file's text with progress lines and repeats taken out (lines about errors,
+//     warnings and security always kept) or a .md/.txt file's prose without filler words
+//     (code and numbers untouched); any other file as it is. The data-kind scan and the
+//     copied-command check still see the whole text.
 import lotus.gate as gt
 import memory
+import savers
 
 record Agent {
     app: text                  // who runs it: the kernel's name for the app ("uid-1000")
@@ -41,6 +47,8 @@ record Agent {
     writes: list = []          // folders it may WRITE in
     sends: bool = false        // whether it may ask the Data Gate to send
     budget: int = 1024         // the most tokens a prompt may take (4 characters a token)
+    savers: bool = true        // show the model files through the token savers
+    saved: int = 0             // characters the savers took out, all steps together
     max_steps: int = 8
     steps: list = []           // one line per finished step (the compacted history)
     merged: int = 0            // how many of the oldest step lines were merged away
@@ -102,6 +110,7 @@ fn step(a: Agent, line: text) -> list {
     let rest = trim(after_word(line))
     push(s.log, "model " + line)
     var out = ""
+    var shown = ""             // what the model is shown of out ("": out itself)
     var why = ""
     if verb == "ANSWER" {
         s.answer = rest
@@ -113,7 +122,12 @@ fn step(a: Agent, line: text) -> list {
         why = may_read(s, rest)
         if why == "" and not is_file_path(rest) { why = "that is a folder: LIST it" }
         if why == "" {
-            out = cut_text(read(rest), MAX_OUTPUT)
+            let whole = read(rest)
+            out = cut_text(whole, MAX_OUTPUT)
+            if s.savers {
+                shown = cut_text(saved_text(rest, whole), MAX_OUTPUT)
+                if len(shown) < len(out) { s.saved = s.saved + len(out) - len(shown) }
+            }
         }
     } else if verb == "LIST" {
         why = may_read(s, rest)
@@ -179,7 +193,20 @@ fn step(a: Agent, line: text) -> list {
         return [s, true]
     }
     s = finish(s, verb + " " + short(rest, 60), describe(out), out)
+    if shown != "" and shown != out { s.last = label(verb + " " + short(rest, 60), gt.scan(out), shown) }
     return [s, true]
+}
+
+// A file's text as the token savers give it to the model (see the top of this file).
+fn saved_text(path: text, t: text) -> text {
+    let l = lower(path)
+    if ends(l, ".log") { return savers.filter_output(t) }
+    if ends(l, ".md") or ends(l, ".txt") { return savers.less_filler(t) }
+    return t
+}
+
+fn ends(t: text, x: text) -> bool {
+    return len(t) >= len(x) and part(t, len(t) - len(x), len(t)) == x
 }
 
 // A finished step: its line in the history, its output labelled for the next prompt only.

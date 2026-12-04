@@ -47,7 +47,9 @@ def build(tmp):
 
 
 def program(tmp, lines_):
-    (tmp / "agent.nn").write_text((ROOT / "aios/ai/agent.nn").read_text())
+    # the agent and every module it imports (memory.nn for RECALL/NOTE, savers.nn)
+    for f in ["agent.nn", "memory.nn", "savers.nn"]:
+        shutil.copy(ROOT / "aios/ai" / f, tmp / f)
     (tmp / "lotus").mkdir(exist_ok=True)
     for f in ["gate.nn", "bytes.nn", "sha2.nn"]:
         shutil.copy(ROOT / "aios/lotus" / f, tmp / "lotus" / f)
