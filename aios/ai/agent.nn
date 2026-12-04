@@ -32,6 +32,9 @@
 //   - the prompt never goes over the token budget: the oldest step lines are merged, then
 //     the tool output is cut, with a note saying how much.
 import lotus.gate as gt
+import lotus.signing as sg
+import lotus.mldsa as mldsa
+import lotus.bytes as by
 import memory
 
 record Agent {
@@ -424,4 +427,79 @@ fn drop_first(xs: list) -> list {
 fn describe(out: text) -> text {
     let n = len(lines(out))
     return text(n) + " lines, " + text(len(out)) + " characters (output dropped after use)"
+}
+
+// ------------------------------------------------------------------ recipes
+
+// A workflow that succeeded, saved so that it is not worked out again (spec: "saved
+// recipes"; idea: picoclaw). recipe() gives the agent's successful tool steps as text;
+// sign_recipe() signs it with the owner's device key (ML-DSA-87, context
+// "aios-recipe-v1"); replay() runs a signed recipe with no model at all, each step still
+// checked against the agent's own permissions (a recipe grants nothing), and refuses a
+// recipe whose text was changed or that no trusted key signed.
+let RECIPE_CTX = "aios-recipe-v1"
+
+fn recipe(a: Agent) -> text {
+    let out = "aios recipe v1\ngoal " + one_line(a.goal) + "\n"
+    // only the steps that were not refused: the log's "step" lines say which
+    var ok = []
+    var i = 0
+    while i < len(a.log) {
+        if find(a.log[i], "model ") == 0 and i + 1 < len(a.log) and find(a.log[i + 1], "step ") == 0 and
+           find(a.log[i + 1], " -> refused: ") < 0 and find(a.log[i + 1], " -> not a command") < 0 {
+            let cmd = part(a.log[i], 6, len(a.log[i]))
+            let verb = upper(first_word(cmd))
+            if verb == "READ" or verb == "LIST" or verb == "WRITE" or verb == "NOTE" { push(ok, "step " + one_line(cmd)) }
+        }
+        i = i + 1
+    }
+    return out + join(ok, "\n") + "\n"
+}
+
+fn one_line(t: text) -> text {
+    return trim(replace(replace(t, "\n", " "), "\r", " "))
+}
+
+// The recipe text with its signature line: "sig <key id> <signature>" at the end.
+fn sign_recipe(text_: text, seed: list) -> text {
+    let kp = mldsa.keygen(seed)
+    let sig = mldsa.sign(kp[1], by.utf8(text_), by.utf8(RECIPE_CTX), random_bytes(32))
+    return text_ + "sig " + sg.key_id(kp[0]) + " " + by.hex(sig) + "\n"
+}
+
+// Runs a signed recipe as agent `a` (its app and permissions); keys: the trusted public
+// keys. Gives the agent: status "done" when every step ran, "stopped: ..." otherwise.
+fn replay(a: Agent, signed: text, keys: list) -> Agent {
+    var s = a
+    let at = find(signed, "\nsig ")
+    if at < 0 {
+        s.status = "stopped: the recipe is not signed"
+        return s
+    }
+    let body = part(signed, 0, at + 1)
+    let parts = split(trim(part(signed, at + 5, len(signed))), " ")
+    var good = false
+    if len(parts) == 2 {
+        for pk in keys {
+            if sg.key_id(pk) == parts[0] and mldsa.verify(pk, by.utf8(body), by.utf8(RECIPE_CTX), by.from_hex(parts[1])) {
+                good = true
+            }
+        }
+    }
+    if not good {
+        s.status = "stopped: the recipe's signature is not valid for a trusted key (changed after signing?)"
+        return s
+    }
+    for line in lines(body) {
+        if find(line, "step ") == 0 and s.status == "running" {
+            let r = step(s, part(line, 5, len(line)))
+            s = r[0]
+            if find(s.steps[len(s.steps) - 1], " -> refused: ") >= 0 {
+                s.status = "stopped: a step of the recipe was refused"
+            }
+        }
+    }
+    if s.status == "running" { s.status = "done" }
+    push(s.log, "end " + s.status)
+    return s
 }

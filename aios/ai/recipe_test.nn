@@ -1,0 +1,62 @@
+// aios/ai/recipe_test.nn - saved recipes (agent.nn): a workflow that succeeded, signed
+// with the owner's device key, replayed with no model; a changed recipe, an unsigned
+// one and a step the agent may not take are refused.
+import agent
+import lotus.signing as sg
+
+for d in ["out/recipe/docs", "out/recipe/work"] {
+    if exists(d + "/.") {
+        for f in files(d) { delete(d + "/" + f) }
+    }
+}
+write("out/recipe/docs/notes.txt", "Standup at 9:30 every weekday.\n")
+write("out/recipe/work/.keep", "")
+
+fn new() {
+    var a = agent.new_agent("uid-1000", "copy the standup time to work")
+    a.reads = ["out/recipe/docs"]
+    a.writes = ["out/recipe/work"]
+    return a
+}
+var replies = ["LIST out/recipe/docs", "READ out/recipe/docs/missing.txt", "READ out/recipe/docs/notes.txt",
+               "WRITE out/recipe/work/standup.txt 9:30 on weekdays", "ANSWER done"]
+var i = 0
+fn model(p: text) -> text {
+    i = i + 1
+    return replies[i - 1]
+}
+let a = agent.run(new(), model)
+let r = agent.recipe(a)
+print(r)
+
+// the owner's device key (a fixed seed here)
+var seed = []
+var k = 0
+while k < 32 {
+    push(seed, (k * 7 + 3) % 256)
+    k = k + 1
+}
+let pk = sg.keys_from_seed(seed)[0]
+let signed = agent.sign_recipe(r, seed)
+delete("out/recipe/work/standup.txt")
+
+// replayed with no model: the same steps, the same file
+let b = agent.replay(new(), signed, [pk])
+print(b.status, len(b.steps), read("out/recipe/work/standup.txt"))
+
+// changed after signing, unsigned, or signed by another key: refused, nothing runs
+delete("out/recipe/work/standup.txt")
+let changed = replace(signed, "9:30 on weekdays", "7:00 on weekdays")
+print(agent.replay(new(), changed, [pk]).status)
+print(agent.replay(new(), r, [pk]).status)
+var other = seed
+other[0] = 99
+print(agent.replay(new(), agent.sign_recipe(r, other), [pk]).status)
+print("file written:", exists("out/recipe/work/standup.txt"))
+
+// a recipe grants nothing: an agent that may not write stops at the WRITE
+var c = new()
+c.writes = []
+c = agent.replay(c, signed, [pk])
+print(c.status)
+for line in c.steps { print("  ", line) }

@@ -1489,6 +1489,18 @@ Key decisions so far:
     model when unsure; a hard one sent to it at once). Not yet: a confidence threshold
     measured on real models, the planner choosing which pair to keep loaded.
 
+98. Saved recipes (4 Dec 2026; tracker row 41, the spec's last agent technique). A
+    workflow that succeeded is kept so that it is not worked out again:
+    agent.recipe() gives its successful tool steps (READ, LIST, WRITE, NOTE; refused
+    steps and the answer left out) as text, sign_recipe() signs it with the owner's
+    device key (ML-DSA-87 over the exact text, context "aios-recipe-v1", the key's id
+    beside the signature), and replay() runs it with no model at all. Bindings: a recipe
+    changed after signing, an unsigned one, or one signed by a key that is not trusted
+    is refused before any step runs; every step is still checked against the agent's
+    own permissions, so a recipe grants nothing (an agent that may not write stops at
+    the WRITE). aios/ai/recipe_test.nn shows each (run compiled by run_tests.py: ML-DSA
+    is slow interpreted).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
