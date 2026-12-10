@@ -1755,6 +1755,33 @@ Key decisions so far:
     running its seven real models and measuring time and memory on a real page; ops
     they turn out to need beyond these are added then.
 
+108. Paging one long live context (11 Dec 2026; tracker row 41; idea: diskllm). llama.
+    kv_paging(rows, folder) keeps only the newest page of `rows` rows of each key and
+    value cache of a request in memory. When a page is full it is sealed to `folder`
+    (write(path, v, key: k): AES-256-GCM) with a key made for that request alone from
+    random bytes and held only in memory, and the file's SHA-512 is kept beside it.
+    Attention reads the sealed pages back one at a time and combines them with the page
+    in memory by a running softmax (the largest score so far; the sums and the weighted
+    values rescaled whenever a larger one comes), so memory holds one page a cache
+    whatever the length of the context. Security bindings: a page whose file was changed,
+    swapped or removed (its SHA-512 differs) is refused and the run gives nothing
+    (llama.page_error() says why); a page is never shared across requests or apps; when
+    the run ends every page is deleted and the key forgotten, so a disk that keeps the
+    bytes keeps nothing anyone can open. Used with f32 caches only, without the f32
+    window, without keeping caches for prefix reuse and without speculation (they need
+    every row in memory); otherwise caches stay whole. aios-ai --kv-page-rows N with
+    --kv-pages folder turns it on and turns prefix caches off. tests/compare_paging.py:
+    4 prompts continued greedily in pages of 3 rows give the same ids as whole caches
+    and scores within 1.1e-6 of numpy's (interpreter, nunnc run, native); several prompts
+    at once each the same; a page changed during a run is refused; no page is left after
+    a run; leaving out the rescaling is caught. Measured on the 2-layer test model
+    (natively, 300 tokens, the cost being the pages read back and their SHA-512): 0.36 ms
+    a token with whole caches, 0.88 ms with pages of 64 rows, 1.93 ms with pages of 16;
+    the cache memory falls from all the context's rows to one page (for Llama-3.2-1B at
+    4096 tokens in f32, 256 MiB to 8 MiB with pages of 128 rows). Not yet: keeping the
+    most recently read pages in memory (fewer reads), paging the fewer-bit caches, and
+    measuring on a real model.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

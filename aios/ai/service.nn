@@ -89,6 +89,21 @@ fn use_kv_window(n: int) -> text {
     return "newest " + text(n) + " tokens' keys and values kept in f32"
 }
 
+// Pages each request's key and value caches: only the newest `rows` rows of each in
+// memory, older ones sealed to `folder` with a key made for that request alone, deleted
+// when it is answered (llama.kv_paging; 0 = whole caches). Used with f32 caches; the
+// caller turns prefix caches off, which need every row in memory. Gives a line saying so.
+fn use_kv_paging(rows: int, folder: text) -> text {
+    llama.kv_paging(rows, folder)
+    if KIND != "llama" or rows <= 0 or folder == "" { return "" }
+    if not llama.paging_on() { return "key/value pages need f32 caches without the f32 window: caches stay whole" }
+    return "key/value caches paged: " + text(rows) + " rows of each in memory, older ones sealed to " + folder + " (a key for each request, deleted when answered)"
+}
+
+fn kv_paged() -> bool {
+    return KIND == "llama" and llama.paging_on()
+}
+
 // Notes are found with the vectors of the embedding model in `folder` (bert.nn) from
 // now on; call before use_notes(). Gives a line saying what was loaded.
 fn use_embedder(folder: text) -> text {

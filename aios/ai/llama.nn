@@ -507,6 +507,11 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     CONF = []
     b = 0
     while b < len(prompts) {
+        // a sealed page that was changed or swapped: nothing of this run is given
+        if PAGE_ERR[0] != "" {
+            outs[b] = []
+            logits[b] = zeros(1, "f32")
+        }
         push(res, [outs[b], logits[b]])
         if len(outs[b]) > 0 { push(CONF, conf[b] / len(outs[b])) } else { push(CONF, 1.0) }
         b = b + 1
@@ -522,16 +527,33 @@ fn start(prompts: list, ns: list) -> list {
     KEYS = []
     VALS = []
     HIDES = []
+    page_start()
     var rows = []
     var b = 0
     while b < len(prompts) {
-        let ctx = len(prompts[b]) + ns[b]
+        var ctx = len(prompts[b]) + ns[b]
+        var rows_kept = ctx
+        if PAGED[0] {
+            // one page of rows in memory; the hidden positions over whole pages
+            rows_kept = PAGE_SET[0]
+            ctx = (floor((ctx - 1) / rows_kept) + 1) * rows_kept
+            var counts = []
+            var hashes = []
+            var c = 0
+            while c < M[0].layers * M[0].kv_heads {
+                push(counts, 0)
+                push(hashes, [])
+                c = c + 1
+            }
+            push(NPAGES, counts)
+            push(PAGE_HASH, hashes)
+        }
         var keys = []
         var vals = []
         var c = 0
         while c < M[0].layers * M[0].kv_heads {
-            push(keys, cache_matrix(ctx, hd, KV_BITS[0]))
-            push(vals, cache_matrix(ctx, hd, KV_BITS[1]))
+            push(keys, cache_matrix(rows_kept, hd, KV_BITS[0]))
+            push(vals, cache_matrix(rows_kept, hd, KV_BITS[1]))
             c = c + 1
         }
         let n = M[0].layers * M[0].kv_heads
@@ -548,7 +570,7 @@ fn start(prompts: list, ns: list) -> list {
         // (a Qwen3.5 model's linear layers keep a state, not rows: nothing is reused)
         // (rows kept around their midpoints are only of use with the same setting)
         let same = len(REUSE) > b and len(REUSE[b]) == 3 and (len(REUSE[b][1]) > n) == mids(KV_BITS[0]) and (len(REUSE[b][2]) > n) == mids(KV_BITS[1])
-        if same and M[0].family != "qwen35" {
+        if same and M[0].family != "qwen35" and not PAGED[0] {
             t = min(REUSE[b][0], len(prompts[b]) - 1)
             c = 0
             while c < n {
@@ -620,6 +642,7 @@ fn scores_of(X: Tensor, last: list) -> Tensor {
 // When KEEP asks for them, they go to the caller (prefix.nn keeps them for the same app).
 fn end_run(prompts: list) {
     var b = 0
+    page_end()
     KEPT = []
     if KEEP[0] {
         if windowed() { flush_windows() }
@@ -666,6 +689,7 @@ fn no_speculation() {
 }
 
 fn can_speculate(prompts: list, ns: list) -> bool {
+    if paging_on() { return false }
     if len(DRAFT) == 0 or len(prompts) != 1 or ns[0] < 2 or TEMPERATURE > 0.0 or windowed() { return false }
     if M[0].family == "qwen35" or DRAFT[0].family == "qwen35" or DRAFT[0].eos != M[0].eos { return false }
     // the same vocabulary: as many rows in both embeddings (read in place, not copied)
@@ -954,6 +978,13 @@ fn new_window(ctx: int) {
 fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
     let nk = M[0].kv_heads
     var h = 0
+    if PAGED[0] {
+        while h < nk {
+            page_put(b, l * nk + h, t, k[h], v[h])
+            h = h + 1
+        }
+        return
+    }
     if not windowed() {
         while h < nk {
             put_row(b, l * nk + h, t, k[h], v[h])
@@ -978,6 +1009,7 @@ fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
 // Attention of query q over cache c (of layer l) of prompt b: the softmax of the scores
 // (q · each key, times scale), times the values.
 fn kv_attend(b: int, l: int, c: int, q: Tensor, scale: f64) -> Tensor {
+    if PAGED[0] { return page_attend(b, c, q, scale) }
     let n = M[0].layers * M[0].kv_heads
     var sc = KEYS[b][c] · q
     if mids(KV_BITS[0]) { sc = sc + KEYS[b][n][c] * sum(q) }
@@ -1019,6 +1051,145 @@ fn flush_windows() {
         }
         b = b + 1
     }
+}
+
+// Paging one long live context (tracker row 41, decision 108; idea: diskllm). With
+// kv_paging(p, folder), a run keeps only the newest page of p rows of each key and value
+// cache in memory; each full page is sealed to a file in `folder` (AES-256-GCM, with a
+// key made for this run alone from random bytes, kept only in memory) and its SHA-512
+// recorded. Attention reads the sealed pages back one at a time and combines them with
+// the page in memory by a running softmax (the largest score so far and the sums rescaled
+// to it), so memory holds one page a cache whatever the context. A page whose file was
+// changed, swapped or removed is refused: the run then gives nothing (PAGE_ERR says why).
+// When the run ends its pages are deleted and its key forgotten. Pages are used with f32
+// caches only, without the f32 window, without keeping the caches for prefix reuse and
+// without speculation (those need every row in memory); otherwise caches stay whole.
+// Scores differ from whole caches only by the order of the sums (within ~1e-6).
+var PAGE_SET = [0, ""]
+var PAGED = [false]
+var NPAGES = []
+var PAGE_HASH = []
+var PAGE_KEY = [[]]
+var PAGE_RUN = [""]
+var PAGE_ERR = [""]
+var PAGE_STATS = {"sealed": 0, "read": 0}
+
+fn kv_paging(rows: int, folder: text) {
+    PAGE_SET = [max(rows, 0), folder]
+}
+
+fn paging_on() -> bool {
+    return PAGE_SET[0] > 0 and PAGE_SET[1] != "" and KV_BITS[0] == 0 and KV_BITS[1] == 0 and not windowed() and not KEEP[0]
+}
+
+fn page_error() -> text {
+    return PAGE_ERR[0]
+}
+
+// How many pages were sealed and read back since the program started.
+fn page_stats() -> map {
+    return PAGE_STATS
+}
+
+fn page_start() {
+    PAGED = [paging_on()]
+    NPAGES = []
+    PAGE_HASH = []
+    PAGE_ERR = [""]
+    if PAGED[0] {
+        PAGE_KEY = [random_bytes(32)]
+        let hex = "0123456789abcdef"
+        var run = ""
+        for x in random_bytes(8) { run = run + hex[floor(x / 16)] + hex[x % 16] }
+        PAGE_RUN = [run]
+    }
+}
+
+fn page_file(b: int, c: int, i: int) -> text {
+    return PAGE_SET[1] + "/kv-" + PAGE_RUN[0] + "-" + text(b) + "-" + text(c) + "-" + text(i) + ".safetensors"
+}
+
+// Token t's rows into cache c of prompt b; a full page is sealed first.
+fn page_put(b: int, c: int, t: int, k: Tensor, v: Tensor) {
+    let p = PAGE_SET[0]
+    while NPAGES[b][c] < floor(t / p) {
+        let i = NPAGES[b][c]
+        let file = page_file(b, c, i)
+        write(file, {"k": KEYS[b][c], "v": VALS[b][c]}, key: PAGE_KEY[0])
+        push(PAGE_HASH[b][c], file_sha512(file))
+        KEYS[b][c] = zeros(p, M[0].head_dim, "f32")
+        VALS[b][c] = zeros(p, M[0].head_dim, "f32")
+        NPAGES[b][c] = i + 1
+        PAGE_STATS["sealed"] = PAGE_STATS["sealed"] + 1
+    }
+    KEYS[b][c][t % p] = k
+    VALS[b][c][t % p] = v
+}
+
+// Attention over the sealed pages and the page in memory: one softmax, computed as it
+// goes (scores rescaled whenever a larger one comes).
+fn page_attend(b: int, c: int, q: Tensor, scale: f64) -> Tensor {
+    let p = PAGE_SET[0]
+    let np = NPAGES[b][c]
+    var at = []
+    var i = 0
+    while i < p {
+        push(at, np * p + i)
+        i = i + 1
+    }
+    let s = soft_cap(KEYS[b][c] · q * scale, M[0].attn_cap) + take(HIDES[b], at, 0)
+    if np == 0 { return softmax(s) · VALS[b][c] }
+    var top = max(s)
+    var e = exp(s - top)
+    var z = sum(e)
+    var acc = e · VALS[b][c]
+    i = 0
+    while i < np {
+        let file = page_file(b, c, i)
+        if not exists(file) or file_sha512(file) != PAGE_HASH[b][c][i] {
+            PAGE_ERR = ["a sealed page of the key/value cache was changed, swapped or removed: " + file]
+            return acc / z
+        }
+        let m = read(file, key: PAGE_KEY[0])
+        PAGE_STATS["read"] = PAGE_STATS["read"] + 1
+        let si = soft_cap(m["k"] · q * scale, M[0].attn_cap)
+        let mi = max(si)
+        if mi > top {
+            let f = exp(top - mi)
+            acc = acc * f
+            z = z * f
+            top = mi
+        }
+        let ei = exp(si - top)
+        z = z + sum(ei)
+        acc = acc + ei · m["v"]
+        i = i + 1
+    }
+    return acc / z
+}
+
+// After a run: its pages deleted, its key forgotten.
+fn page_end() {
+    if PAGED[0] {
+        var b = 0
+        while b < len(NPAGES) {
+            var c = 0
+            while c < len(NPAGES[b]) {
+                var i = 0
+                while i < NPAGES[b][c] {
+                    let file = page_file(b, c, i)
+                    if exists(file) { delete(file) }
+                    i = i + 1
+                }
+                c = c + 1
+            }
+            b = b + 1
+        }
+    }
+    PAGED = [false]
+    NPAGES = []
+    PAGE_HASH = []
+    PAGE_KEY = [[]]
 }
 
 fn cache_matrix(ctx: int, hd: int, bits: int) -> Tensor {
