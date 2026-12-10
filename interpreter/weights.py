@@ -591,7 +591,7 @@ class _Onnx:
             self.depth -= 1
 
     def _graph(self, span):
-        out = {"name": "", "inputs": [], "outputs": [], "nodes": [], "tensors": {}}
+        out = {"name": "", "inputs": [], "outputs": [], "nodes": [], "tensors": {}, "types": {}}
         for n, wt, v in self.fields(span):
             if wt != 2:
                 continue
@@ -602,6 +602,10 @@ class _Onnx:
             elif n == 5:
                 k, t = self.tensor(v)
                 out["tensors"][k] = t
+                # each initializer's ONNX type ("uint8", "int8"...): a tensor of no sizes
+                # is read as a plain number, which keeps no type of its own
+                dt = next((_pb_signed(x) for m, w, x in self.fields(v) if m == 2 and w == 0), 0)
+                out["types"][k] = ONNX_TYPES[dt][0]
             elif n == 11:
                 out["inputs"].append(self.value_info(v))
             elif n == 12:

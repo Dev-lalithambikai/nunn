@@ -1737,9 +1737,23 @@ Key decisions so far:
     from its formula): 90 graphs on each of three seeds within 1.1e-6, interpreter =
     nunnc run; a wrong align_corners or reflect formula is caught. Found on the way: the
     interpreter reports an error inside an imported module at the caller's last
-    top-level line (left as it is; noted here). Next for OCRia: QuantizeLinear and
-    DequantizeLinear (the Latin recogniser is int8 QDQ), LayerNormalization, Shape and
-    the reductions, attention for LayoutNet, then time and memory on a real page.
+    top-level line (left as it is; noted here). Then quantized and transformer layers:
+    QuantizeLinear and DequantizeLinear (per tensor or per axis; round half to even done
+    exactly by adding and taking away 1.5 * 2^23 in f32; saturation to uint8 or int8;
+    quantized values kept as whole numbers in f32, since Nunn has no unsigned bytes),
+    LayerNormalization, ReduceMean/Sum/Max/Min (axes as attribute or input, keepdims),
+    Shape, Cast (to f32, f64, i64), Pow, Gelu in its tanh form (exact Gelu needs erf,
+    refused), MatMul over batches and Softmax over any axis. The int8/uint8 choice is
+    the zero point's type, which read() lost for a zero point of no sizes (read as a
+    plain number), so read("x.onnx") now also gives "types": each initializer's ONNX
+    type (interpreter and runtime; compare_onnx.py checks it). A two-input op missing
+    its second input is now refused instead of failing on none. compare_onnx_run.py
+    writes a fourth kind of graph (QDQ on the input and int8 weights a scale a column,
+    attention without projections, LayerNormalization, the reductions): 120 graphs on
+    each of three seeds within 6.9e-7; treating int8 as uint8 or leaving out the
+    rounding is caught. Next for OCRia: the licence and the download (founder), then
+    running its seven real models and measuring time and memory on a real page; ops
+    they turn out to need beyond these are added then.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

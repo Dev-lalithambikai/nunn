@@ -1221,7 +1221,7 @@ impl Onnx<'_> {
     }
 
     fn graph_parts(&self, a: usize, b: usize) -> Result<Vec<(Value, Value)>, TErr> {
-        let (mut name, mut ins, mut outs, mut nodes, mut tensors) = (Value::text(""), vec![], vec![], vec![], vec![]);
+        let (mut name, mut ins, mut outs, mut nodes, mut tensors, mut types) = (Value::text(""), vec![], vec![], vec![], vec![], vec![]);
         for (n, _, v) in self.fields(a, b)? {
             let Pb::S(a, b) = v else { continue };
             match n {
@@ -1230,6 +1230,14 @@ impl Onnx<'_> {
                 5 => {
                     let (k, t) = self.tensor(a, b)?;
                     put(&mut tensors, Value::text(&k), t);
+                    // each initializer's ONNX type ("uint8", "int8"...): a tensor of no
+                    // sizes is read as a plain number, which keeps no type of its own
+                    let mut dt = 0i64;
+                    for (m, _, x) in self.fields(a, b)? {
+                        if let (2, Pb::N(x)) = (m, x) { dt = x as i64 }
+                    }
+                    let name = onnx_type(dt).map(|t| t.0).unwrap_or("");
+                    put(&mut types, Value::text(&k), Value::text(name));
                 }
                 11 => ins.push(self.value_info(a, b)?),
                 12 => outs.push(self.value_info(a, b)?),
@@ -1237,7 +1245,8 @@ impl Onnx<'_> {
             }
         }
         Ok(vec![(Value::text("name"), name), (Value::text("inputs"), Value::list(ins)), (Value::text("outputs"), Value::list(outs)),
-                (Value::text("nodes"), Value::list(nodes)), (Value::text("tensors"), Value::map(tensors))])
+                (Value::text("nodes"), Value::list(nodes)), (Value::text("tensors"), Value::map(tensors)),
+                (Value::text("types"), Value::map(types))])
     }
 
     fn graph(&self, a: usize, b: usize) -> Result<Value, TErr> {

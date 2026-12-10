@@ -8,7 +8,11 @@
 // AveragePool, GlobalAveragePool, GlobalMaxPool, BatchNormalization (inference),
 // Concat, Unsqueeze, Squeeze, Clip, LeakyRelu, HardSigmoid and HardSwish; and the ops
 // that move values around: Transpose of any rank, Gather, Slice, Pad (constant, edge,
-// reflect), Resize (nearest and linear) and ArgMax. The nodes run in the file's order (ONNX keeps them sorted so
+// reflect), Resize (nearest and linear) and ArgMax. And for quantized and transformer
+// models: QuantizeLinear and DequantizeLinear (per tensor or per axis; quantized values
+// are kept as whole numbers in f32), LayerNormalization, ReduceMean, ReduceSum,
+// ReduceMax, ReduceMin, Shape, Cast (to f32, f64, i64), Pow, Gelu (tanh form), MatMul
+// over batches and Softmax over any axis. The nodes run in the file's order (ONNX keeps them sorted so
 // that every input is made before it is used). An op not in the list, or an input
 // nothing made, is a clear mistake, never a guess. What a model gives back is data for
 // whoever asks for it: the AI service labels it untrusted, like every tool output.
@@ -20,6 +24,8 @@
 // what each node made.
 fn run(model: map, feeds: map) -> list {
     WHY = [""]
+    TYPES = [{}]
+    if has(model, "types") { TYPES = [model["types"]] }
     var env = {}
     for k in keys(model["tensors"]) { env[k] = model["tensors"][k] }
     for k in keys(feeds) { env[k] = feeds[k] }
@@ -43,6 +49,9 @@ fn run(model: map, feeds: map) -> list {
 // Why the graph stopped ("" while it runs): a model is data, so a mistake in one is
 // reported to the caller, not a crash.
 var WHY = [""]
+
+// The ONNX type of each initializer while a graph runs (read() keeps it in "types").
+var TYPES = [{}]
 
 fn fail(why: text) -> list {
     WHY = [why]
@@ -137,9 +146,59 @@ fn step(node: map, env: map) -> list {
         return [concat(parts, axis)]
     }
     if op == "Softmax" {
-        let axis = attr(node, "axis", -1)
-        if axis != -1 and axis != len(a.shape) - 1 { return fail("Softmax over axis " + text(axis) + " is not run yet (only the last)") }
-        return [softmax(a)]
+        var axis = attr(node, "axis", -1)
+        if axis < 0 { axis = axis + len(a.shape) }
+        if axis == len(a.shape) - 1 { return [softmax(a)] }
+        // the axis moved last and back (permuting twice by a swap is its own inverse)
+        var perm = []
+        var i = 0
+        while i < len(a.shape) {
+            push(perm, i)
+            i = i + 1
+        }
+        perm[axis] = len(a.shape) - 1
+        perm[len(a.shape) - 1] = axis
+        return [permute(softmax(permute(a, perm)), perm)]
+    }
+    if op == "Shape" {
+        var dims = []
+        for d in a.shape { push(dims, d) }
+        var st = attr(node, "start", 0)
+        var en = attr(node, "end", len(dims))
+        if st < 0 { st = st + len(dims) }
+        if en < 0 { en = en + len(dims) }
+        var out = []
+        var i = max(0, st)
+        while i < min(en, len(dims)) {
+            push(out, dims[i])
+            i = i + 1
+        }
+        return [tensor(out, "i64")]
+    }
+    if op == "Cast" {
+        let to = attr(node, "to", 0)
+        // ONNX's types: 1 float, 11 double, 7 int64
+        if to == 1 { return [tensor(a, "f32")] }
+        if to == 11 { return [tensor(a, "f64")] }
+        if to == 7 { return [tensor(a, "i64")] }
+        return fail("Cast to type " + text(to) + " is not run yet")
+    }
+    if op == "Gelu" {
+        if attr(node, "approximate", "none") != "tanh" { return fail("Gelu without approximate=tanh is not run yet (no erf)") }
+        // 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), tanh as 2 sigmoid(2y) - 1
+        let y = (a + a * a * a * 0.044715) * 0.7978845608028654
+        return [a * sigmoid(2 * y)]
+    }
+    if op == "ReduceMean" or op == "ReduceSum" or op == "ReduceMax" or op == "ReduceMin" {
+        // the axes: an attribute (an input for ReduceSum from opset 13, the others from 18)
+        var axes = attr(node, "axes", none)
+        if axes == none and len(node["inputs"]) > 1 and node["inputs"][1] != "" {
+            let t = arg(node, env, 1)
+            if WHY[0] != "" { return [] }
+            axes = whole(t)
+        }
+        if axes == none and attr(node, "noop_with_empty_axes", 0) != 0 { return [a] }
+        return [reduced(a, op, axes, attr(node, "keepdims", 1) != 0)]
     }
     if op == "Flatten" {
         let axis = attr(node, "axis", 1)
@@ -194,6 +253,11 @@ fn step(node: map, env: map) -> list {
     }
     let b = arg(node, env, 1)
     if WHY[0] != "" { return [] }
+    if b == none and has(["Add", "Sub", "Mul", "Div", "MatMul", "Gemm", "Pow", "Conv", "BatchNormalization",
+                          "LayerNormalization", "Gather", "Slice", "Pad", "Reshape", "QuantizeLinear",
+                          "DequantizeLinear"], op) {
+        return fail(op + " node '" + node["name"] + "' needs its second input")
+    }
     if op == "Clip" {
         // the bounds: attributes up to opset 6, optional inputs from 11
         var lo = attr(node, "min", none)
@@ -234,6 +298,55 @@ fn step(node: map, env: map) -> list {
         let sc = reshape(b / sqrt(var_ + attr(node, "epsilon", 0.00001)), shape)
         return [(a - reshape(mean, shape)) * sc + reshape(bias, shape)]
     }
+    if op == "QuantizeLinear" or op == "DequantizeLinear" {
+        let zp = arg(node, env, 2)
+        if WHY[0] != "" { return [] }
+        let sc = per_axis(b, a, attr(node, "axis", 1))
+        var z = 0.0
+        if zp != none {
+            if type(zp) == "tensor" { z = per_axis(tensor(zp, "f32"), a, attr(node, "axis", 1)) } else { z = float(zp) }
+        }
+        if op == "DequantizeLinear" { return [(tensor(a, "f32") - z) * sc] }
+        // round half to even (adding and taking away 1.5 * 2^23 in f32 does it exactly
+        // for values under 2^22; larger ones keep their sign and saturate), then saturate
+        // to the zero point's type: uint8 (the default) or int8
+        var lo = 0.0
+        var hi = 255.0
+        var signed = false
+        if zp != none {
+            let name = node["inputs"][2]
+            if has(TYPES[0], name) { signed = TYPES[0][name] == "int8" } else { if type(zp) == "tensor" { signed = zp.dtype == "i8" } }
+        }
+        if signed {
+            lo = -128.0
+            hi = 127.0
+        }
+        let q = (tensor(a, "f32") / sc + 12582912.0) - 12582912.0 + z
+        return [hi - relu(hi - (relu(q - lo) + lo))]
+    }
+    if op == "LayerNormalization" {
+        if len(node["outputs"]) > 1 { return fail("LayerNormalization's mean and inverse deviation outputs are not given yet") }
+        var axis = attr(node, "axis", -1)
+        if axis < 0 { axis = axis + len(a.shape) }
+        var inner = 1
+        var i = axis
+        while i < len(a.shape) {
+            inner = inner * a.shape[i]
+            i = i + 1
+        }
+        let outer = floor(a.size / inner)
+        let x2 = reshape(a, [outer, inner])
+        let ones_ = zeros(inner, a.dtype) + 1
+        let mu = reshape(x2 · ones_ / inner, [outer, 1])
+        let d = x2 - mu
+        let var_ = reshape((d * d) · ones_ / inner, [outer, 1])
+        var y = reshape(d / sqrt(var_ + attr(node, "epsilon", 0.00001)), a.shape) * b
+        let c = arg(node, env, 2)
+        if WHY[0] != "" { return [] }
+        if c != none { y = y + c }
+        return [y]
+    }
+    if op == "Pow" { return [a ^ b] }
     if op == "Gather" {
         var axis = attr(node, "axis", 0)
         if axis < 0 { axis = axis + len(a.shape) }
@@ -261,7 +374,7 @@ fn step(node: map, env: map) -> list {
     if op == "Sub" { return [a - b] }
     if op == "Mul" { return [a * b] }
     if op == "Div" { return [a / b] }
-    if op == "MatMul" { return [a · b] }
+    if op == "MatMul" { return [batched(a, b)] }
     if op == "Gemm" {
         var x = a
         var w = b
@@ -598,4 +711,93 @@ fn resized(node: map, env: map, x) -> list {
         a = a + 1
     }
     return [y]
+}
+
+// A scale or zero point (a number, or one value a slice along `axis`) shaped to multiply x.
+fn per_axis(s, x, axis: int) {
+    if type(s) != "tensor" or s.size == 1 or len(x.shape) < 2 { return s }
+    var ax = axis
+    if ax < 0 { ax = ax + len(x.shape) }
+    var shape = []
+    var i = 0
+    while i < len(x.shape) {
+        if i == ax { push(shape, len(s)) } else { push(shape, 1) }
+        i = i + 1
+    }
+    return reshape(s, shape)
+}
+
+// MatMul with batches: the leading sizes of a (and of b, when b has as many) one by one.
+fn batched(a, b) {
+    if len(a.shape) <= 2 and len(b.shape) <= 2 { return a · b }
+    if len(b.shape) > len(a.shape) { return fail("MatMul with more batch sizes on the right is not run yet") }
+    var parts = []
+    var i = 0
+    while i < a.shape[0] {
+        var bi = b
+        if len(b.shape) == len(a.shape) {
+            if b.shape[0] == 1 { bi = b[0] } else { bi = b[i] }
+        }
+        let y = batched(a[i], bi)
+        var shape = [1]
+        for d in y.shape { push(shape, d) }
+        push(parts, reshape(y, shape))
+        i = i + 1
+    }
+    return concat(parts, 0)
+}
+
+// ReduceMean, ReduceSum, ReduceMax or ReduceMin over the axes (none: all).
+fn reduced(x, op: text, axes, keep: bool) {
+    let rank = len(x.shape)
+    var at = []
+    if axes == none {
+        var i = 0
+        while i < rank {
+            push(at, i)
+            i = i + 1
+        }
+    } else {
+        for v in axes {
+            if v < 0 { push(at, v + rank) } else { push(at, v) }
+        }
+    }
+    // the kept sizes first, the reduced ones last, then one row a kept position
+    var perm = []
+    var kept = []
+    var inner = 1
+    var i = 0
+    while i < rank {
+        if not has(at, i) {
+            push(perm, i)
+            push(kept, x.shape[i])
+        }
+        i = i + 1
+    }
+    for v in at {
+        push(perm, v)
+        inner = inner * x.shape[v]
+    }
+    let rows = reshape(permute(x, perm), [floor(x.size / inner), inner])
+    var y = none
+    if op == "ReduceSum" or op == "ReduceMean" {
+        y = rows · (zeros(inner, x.dtype) + 1)
+        if op == "ReduceMean" { y = y / inner }
+    } else {
+        var vals = []
+        for row in rows {
+            if op == "ReduceMax" { push(vals, max(row)) } else { push(vals, min(row)) }
+        }
+        y = tensor(tensor(vals), x.dtype)
+    }
+    var shape = kept
+    if keep {
+        shape = []
+        i = 0
+        while i < rank {
+            if has(at, i) { push(shape, 1) } else { push(shape, x.shape[i]) }
+            i = i + 1
+        }
+    }
+    return reshape(y, shape)
 }

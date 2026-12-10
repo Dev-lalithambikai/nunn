@@ -179,8 +179,10 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     `read("model.onnx")` gives an ONNX model as a map: "ir_version", "producer",
     "opsets", "metadata", "name", "inputs" and "outputs" (each a map of "name", "type"
     and "shape"), "nodes" (each "op", "name", "domain", "inputs", "outputs" and
-    "attributes", graph attributes as maps of the same kind) and "tensors" (the
-    initializers); values kept in another file and string tensors are refused.
+    "attributes", graph attributes as maps of the same kind), "tensors" (the
+    initializers; one of no sizes is a plain number) and "types" (each initializer's
+    ONNX type, "float", "uint8", "int8"...); values kept in another file and string
+    tensors are refused.
     `exists(path)` says whether a file or folder is there,
     `files(folder)` lists a folder's files in order and `folders(folder)` its folders,
     `delete(path)` removes a file and

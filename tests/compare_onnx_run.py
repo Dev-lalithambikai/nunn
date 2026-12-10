@@ -6,7 +6,10 @@ Flatten, Transpose, Identity, Constant, element-wise ops with initializers), and
 convolutional layers over images [N, C, H, W] (Conv with groups, strides, pads,
 dilations and auto_pad; BatchNormalization; MaxPool, AveragePool, the global pools;
 Concat; Squeeze, Unsqueeze; Clip, LeakyRelu, HardSigmoid, HardSwish), and of the ops
-that move values (Transpose of any rank, Gather, Slice, Pad, Resize, ArgMax), encoded with
+that move values (Transpose of any rank, Gather, Slice, Pad, Resize, ArgMax), and of
+quantized and transformer layers (QuantizeLinear and DequantizeLinear per tensor and per
+axis, LayerNormalization, MatMul over batches, Softmax on any axis, the reductions, Pow,
+Gelu, Shape, Cast), encoded with
 Google's protobuf library as compare_onnx.py does, run by a numpy reference that follows
 each op's ONNX definition, and by Nunn in the interpreter and `nunnc run`: outputs within
 1e-5 (relative to their largest value). Graphs Nunn must refuse (an op it does not run,
@@ -116,7 +119,7 @@ def make(rng, path):
     if refuse:
         kind = rng.choice(["op", "missing"])
         if kind == "op":
-            cur = node("LayerNormalization", [cur])
+            cur = node(rng.choice(["NonMaxSuppression", "LayerNormalization"]), [cur])   # unknown, or missing an input
         else:
             cur = node("Add", [cur, "nobody_made_this"])
         val = None
@@ -440,6 +443,102 @@ def make_moves(rng, path):
     return x, val
 
 
+def make_xformer(rng, path):
+    """A random graph of quantized and transformer layers over x [B, T, D]."""
+    C_ = co.classes(rng.random() < 0.5)
+    nr = np.random.default_rng(rng.randint(0, 10 ** 9))
+    m = C_["ModelProto"](ir_version=8)
+    m.opset_import.add(domain="", version=13)
+    g = m.graph
+    x = (nr.standard_normal((rng.randint(1, 2), rng.randint(2, 5), rng.randint(3, 6))) * 2).astype("float32")
+    vi = g.input.add(name="x")
+    vi.type.tensor_type.elem_type = 1
+    cur, val, k = "x", x.astype("float64"), [0]
+
+    def node(op, ins, **attrs):
+        k[0] += 1
+        n = g.node.add(op_type=op, name=f"n{k[0]}", input=ins, output=[f"t{k[0]}"])
+        for name, v in attrs.items():
+            a = n.attribute.add(name=name)
+            if isinstance(v, float):
+                a.f, a.type = v, 1
+            elif isinstance(v, int):
+                a.i, a.type = v, 2
+            elif isinstance(v, str):
+                a.s, a.type = v.encode(), 3
+            else:
+                a.ints.extend(v)
+                a.type = 7
+        return f"t{k[0]}"
+
+    def init(arr, dt=None):
+        name = f"w{len(g.initializer)}"
+        if dt is None:
+            g.initializer.append(tensor(C_, name, arr))
+        else:   # 2 uint8, 3 int8
+            t = C_["TensorProto"](name=name, dims=list(arr.shape), data_type=dt)
+            t.raw_data = arr.astype("u1" if dt == 2 else "i1").tobytes()
+            g.initializer.append(t)
+        return name
+
+    refuse = rng.random() < 0.1
+    if rng.random() < 0.6:   # the input through a quantize-dequantize pair (exact f32 inputs)
+        signed = rng.random() < 0.5
+        sc = np.float32(rng.choice([0.05, 0.1, 0.03125]))
+        zp = rng.randint(-10, 10) if signed else rng.randint(100, 150)
+        s_, z_ = init(np.array(sc, "float32")), init(np.array(zp), 3 if signed else 2)
+        cur = node("DequantizeLinear", [node("QuantizeLinear", [cur, s_, z_]), s_, z_])
+        lo, hi = (-128, 127) if signed else (0, 255)
+        q = np.clip(np.rint(x / sc) + zp, lo, hi)
+        val = ((q - zp) * sc).astype("float64")
+    for _ in range(rng.randint(1, 3)):
+        d = val.shape[-1]
+        r = rng.random()
+        if r < 0.35:   # int8 weights, a scale a column, through DequantizeLinear
+            d2 = rng.randint(2, 6)
+            w = nr.integers(-127, 128, (d, d2)).astype("int8")
+            sc = (nr.random(d2) * 0.05 + 0.01).astype("float32")
+            wdq = node("DequantizeLinear", [init(w, 3), init(sc), init(np.zeros(d2), 3)], axis=1)
+            cur = node("MatMul", [cur, wdq])
+            val = val @ (w.astype("float64") * sc)
+        elif r < 0.6:   # attention without projections: softmax(x x^T) x
+            ax = rng.choice([-1, 2, 1])
+            sc_ = node("MatMul", [cur, node("Transpose", [cur], perm=[0, 2, 1])])
+            p = node("Softmax", [sc_], axis=ax)
+            cur = node("MatMul", [p, cur])
+            s2 = val @ val.transpose(0, 2, 1)
+            e = np.exp(s2 - s2.max(ax, keepdims=True))
+            val = (e / e.sum(ax, keepdims=True)) @ val
+        elif r < 0.8:
+            gm, bt = (nr.random(d) + 0.5).astype("float32"), nr.standard_normal(d).astype("float32")
+            cur = node("LayerNormalization", [cur, init(gm), init(bt)], axis=-1, epsilon=1e-5)
+            mu = val.mean(-1, keepdims=True)
+            val = (val - mu) / np.sqrt(((val - mu) ** 2).mean(-1, keepdims=True) + 1e-5) * gm + bt
+        else:
+            if rng.random() < 0.5:
+                cur, val = node("Gelu", [cur], approximate="tanh"), 0.5 * val * (1 + np.tanh(np.sqrt(2 / np.pi) * (val + 0.044715 * val ** 3)))
+            else:
+                cur, val = node("Pow", [cur, init(np.array(2.0, "float32"))]), val ** 2
+    end = rng.choice(["ReduceMean", "ReduceSum", "ReduceMax", "ReduceMin", "Shape", None])
+    if end == "Shape":
+        cur, val = node("Cast", [node("Shape", [cur])], to=1), np.array(val.shape, "float64")
+    elif end:
+        axes = sorted(rng.sample(range(3), rng.randint(1, 2)))
+        keep = rng.randint(0, 1)
+        if end == "ReduceSum":
+            cur = node(end, [cur, init(np.array(axes, "int64"))], keepdims=keep)
+        else:
+            cur = node(end, [cur], axes=axes, keepdims=keep)
+        f = {"ReduceMean": np.mean, "ReduceSum": np.sum, "ReduceMax": np.max, "ReduceMin": np.min}[end]
+        val = f(val, tuple(axes), keepdims=bool(keep))
+    if refuse:
+        cur = node("Gelu", [cur])   # exact Gelu needs erf: refused
+        val = None
+    g.output.add(name=cur)
+    path.write_bytes(m.SerializeToString())
+    return x, val
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     seed = int(args[0]) if args else 1
@@ -452,7 +551,7 @@ def main():
         lines = ["import onnx"]
         wants = []
         for k in range(count):
-            x, want = (make, make_conv, make_moves)[k % 3](rng, tmp / f"g{k}.onnx")
+            x, want = (make, make_conv, make_moves, make_xformer)[k % 4](rng, tmp / f"g{k}.onnx")
             wants.append(want)
             # Nunn's numbers are written without exponents
             xs = "[" + ", ".join(np.format_float_positional(v, trim="0") for v in x.reshape(-1).tolist()) + "]"

@@ -130,7 +130,7 @@ def rand_tensor(rng, C, dt=None):
 
 def rand_graph(rng, C, depth=0):
     g = C["GraphProto"](name=rng.choice(WORDS))
-    want = {"name": g.name, "inputs": [], "outputs": [], "nodes": [], "tensors": {}}
+    want = {"name": g.name, "inputs": [], "outputs": [], "nodes": [], "tensors": {}, "types": {}}
     for side in ("input", "output"):
         for _ in range(rng.randint(0, 2)):
             vi = getattr(g, side).add(name=rng.choice(WORDS))
@@ -157,6 +157,7 @@ def rand_graph(rng, C, depth=0):
         t, v = rand_tensor(rng, C)
         g.initializer.append(t)
         want["tensors"][t.name] = v
+        want["types"][t.name] = NAMES[t.data_type]
     for _ in range(rng.randint(0, 4)):
         nd = g.node.add(op_type=rng.choice(["Conv", "Relu", "MatMul", "LSTM", "Loop", "Gather"]),
                         name=rng.choice(WORDS), domain=rng.choice(["", "", "com.microsoft"]))
