@@ -1851,6 +1851,29 @@ Key decisions so far:
     clock forward shortens a wait. Not yet: secure boot, the hardware key core
     (founder: devices), a graphical lock screen.
 
+111. The founder's USB test image (11 Dec 2026; tracker AIOS row 8 and Roadmap row 38;
+    docs/test-image.md). tools/make_usb_image.sh builds the AIOS image
+    (tools/make_image.sh) and wraps it with grub-mkrescue into one hybrid disk image,
+    aios-usb.img: an El Torito image that is also a disk with an MBR and an EFI system
+    partition, so the same file, written byte for byte to a stick (Rufus in DD mode, or
+    dd), boots with a BIOS and with UEFI (Ponytail: GRUB already does both; no boot
+    loader of our own). It runs entirely from memory and never mounts the laptop's disk.
+    make_image.sh now also puts nunnc and the examples in the image (Nunn on the console:
+    `nunnc run`), and with AIOS_MODELS=folder copies real models in and signs them with
+    an image key made once in the build folder (the secret half never enters the image;
+    the public half goes to /etc/aios/keys, so the AI service checks every model and the
+    tiny one is signed too). /init starts the service on the models folder (it picks the
+    largest model that fits, the planner's rule) and prints what to try. CI (job
+    usb-image) downloads SmolLM2-135M-Instruct and Qwen2.5-0.5B-Instruct, builds the
+    image, boots it as a USB stick (qemu-xhci + usb-storage) in a 4 GB machine with
+    SeaBIOS and with OVMF, checks the self-test lines (the model chosen, signatures
+    checked, an answer), and uploads a non-test image for the founder (30 days). Two
+    models, not Bonsai 2 2B: they are the ones already checked against numpy on real
+    weights in CI; Bonsai joins when its known-answer test passes. Not yet: the first
+    green CI run (this session cannot read GitHub's results since the rename), the
+    models read from the stick instead of the initramfs (they now take ~1.3 GB of the
+    4 GB), Wi-Fi, a keyboard layout other than US.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

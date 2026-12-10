@@ -20,10 +20,23 @@ echo "Who wrote the Thirukkural?" > /run/aios/ai/ask/2.txt
 echo "complete: AIOS runs on" > /run/aios/ai/ask/3.txt
 aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt --once
 for f in 1 2 3; do echo "answer $f: $(cat /run/aios/ai/answers/$f.txt)"; done
-aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt > /run/aios/ai.log 2>&1 &
+# the service runs the tiny model, or, when the image holds real models, the largest one
+# that fits this machine's memory (the planner's rule, aios/ai/models.nn)
+MODEL=/usr/share/aios/ai/tiny.safetensors
+WAIT=300
+if [ -d /usr/share/aios/models ]; then
+    MODEL=/usr/share/aios/models
+    WAIT=9000
+fi
+aios-ai /run/aios/ai "$MODEL" /usr/share/aios/ai/notes.txt > /run/aios/ai.log 2>&1 &
 i=0
-while [ ! -S /run/aios/ai/socket ] && [ $i -lt 300 ]; do usleep 100000; i=$((i+1)); done
-echo "socket answer: $(aios-ask 'When does water freeze?')"
+while [ ! -S /run/aios/ai/socket ] && [ $i -lt $WAIT ]; do usleep 100000; i=$((i+1)); done
+grep -E "^(chose|no installed model|signatures|refused)" /run/aios/ai.log
+if [ "$MODEL" = /usr/share/aios/models ]; then
+    echo "model answer: $(aios-ask 'What is the capital of France?')"
+else
+    echo "socket answer: $(aios-ask 'When does water freeze?')"
+fi
 echo "=== AIOS: petal ==="
 # an app in its own petal (decision 109): its own uid, no network, only the AI socket
 chmod 666 /run/aios/ai/socket
@@ -35,5 +48,16 @@ echo "=== AIOS: ready ==="
 if grep -q aios.test /proc/cmdline; then
     poweroff -f
 fi
-echo "The AI service is running: aios-ask 'a question' (or echo 'a question' > /run/aios/ai/ask/q.txt; cat /run/aios/ai/answers/q.txt)"
+cat <<'EOF'
+
+The AI service is running. Things to try:
+  aios-ask 'a question'                         ask the AI service
+  cat /run/aios/plan.txt                        what the planner found and chose
+  cat /run/aios/ai.log                          what the AI service did (the model it chose)
+  nunnc run /usr/share/aios/examples/hello.nn   run a Nunn program (others in that folder)
+  mkdir /tmp/me; chown 2000 /tmp/me; aios-petal me 2000 /tmp/me -- /bin/sh
+                                                a shell inside a sandbox (petal), as user 2000
+  free -m; head /proc/cpuinfo                   this machine's memory and processor
+  poweroff -f                                   switch off (nothing was written to the disk)
+EOF
 exec sh

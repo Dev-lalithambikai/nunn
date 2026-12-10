@@ -40,6 +40,29 @@ for t in unshare setpriv prlimit; do
     cp -L "$p" "$FS/usr/lib/aios/$t"
 done
 cp "$ROOT/aios/image/init" "$FS/init"
+chmod 755 "$FS/usr/local/bin/aios-petal"
+# Nunn itself on the console: the compiler (nunnc run program.nn; building native programs
+# needs a C linker, which the image does not have) and the examples
+cp "$NUNNC" "$FS/usr/local/bin/nunnc"
+mkdir -p "$FS/usr/share/aios/examples"
+cp "$ROOT"/examples/*.nn "$FS/usr/share/aios/examples/"
+# Real models (AIOS_MODELS=a folder of model folders, as aios-ai takes them): copied in and
+# signed with this image's own key (made once in $OUT/keys; the secret half never goes into
+# the image), whose public half goes into /etc/aios/keys, so the AI service checks every
+# model it loads. The service chooses the largest that fits the machine (models.nn). With
+# keys installed the tiny model is signed too.
+if [ -n "${AIOS_MODELS:-}" ]; then
+    "$NUNNC" build "$ROOT/aios/lotus/aios-sign.nn" -o "$OUT/aios-sign"
+    mkdir -p "$OUT/keys" "$FS/etc/aios/keys" "$FS/usr/share/aios/models"
+    # (a whole path: aios-sign takes a relative one from its source folder)
+    [ -e "$OUT/keys/image.key" ] || "$OUT/aios-sign" keygen "$OUT/keys/image"
+    cp -r "$AIOS_MODELS/." "$FS/usr/share/aios/models/"
+    for m in "$FS/usr/share/aios/models"/*/; do
+        "$OUT/aios-sign" model "${m%/}" "$OUT/keys/image.key"
+    done
+    "$OUT/aios-sign" model "$FS/usr/share/aios/ai/tiny.safetensors" "$OUT/keys/image.key"
+    cp "$OUT/keys/image.pub" "$FS/etc/aios/keys/"
+fi
 chmod 755 "$FS/init"
 # the shared libraries the Nunn programs need (the C library, libm, the loader)
 for prog in "$FS/usr/local/bin/"* "$FS/usr/lib/aios/"*; do
