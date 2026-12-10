@@ -78,7 +78,8 @@ fn complete(prompts: list, kinds: list, ns: list, owners: list) -> list {
     let kept = llama.take_kept()
     i = 0
     while i < len(ids) {
-        if owners[i] != "" { keep(owners[i], kept[i]) }
+        // (a prompt whose live context was paged to disk is not kept: llama.kv_pages)
+        if owners[i] != "" and len(kept[i]) == 3 { keep(owners[i], kept[i]) }
         i = i + 1
     }
     balance()

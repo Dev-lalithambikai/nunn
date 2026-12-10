@@ -71,6 +71,18 @@ fn use_prefix_cache(tokens: int, pages: text) -> text {
     return "prefix caches: " + text(tokens) + " tokens kept per service, each app's own (" + where + ")"
 }
 
+// A request whose context is longer than `tokens` keeps only that many tokens' keys and
+// values in memory; older ones are paged to `pages`, sealed with a key made for that
+// request alone (llama.kv_pages, 64-token pages). 0 or no folder: every token in memory.
+fn use_live_pages(tokens: int, pages: text) -> text {
+    if KIND != "llama" or tokens <= 0 or pages == "" {
+        llama.kv_pages("", 0, 0)
+        return ""
+    }
+    llama.kv_pages(pages, tokens, 64)
+    return "long requests: " + text(llama.KV_PAGES[1]) + " tokens' keys and values in memory, older ones paged to " + pages + " sealed with each request's own key"
+}
+
 // Keeps a Llama-family model's key and value caches in k and v bits (0 = f32, 8 or 4;
 // llama.kv_bits). Each request has its own caches, wiped when it is answered.
 fn use_kv_bits(k: int, v: int) -> text {

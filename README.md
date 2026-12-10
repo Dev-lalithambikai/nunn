@@ -86,6 +86,7 @@ python3 tests/attack/fuzz_prefix.py              # attack lab: the AI service's 
 python3 tests/compare_prefix.py --native         # prefix caches: reused starts give exactly the answers worked out whole
 python3 tests/compare_router.py --native         # the model router: sureness = numpy's; each answer from the right model
 python3 tests/compare_spec.py --native           # speculative decoding: with any draft, exactly the text the model writes alone
+python3 tests/compare_kvpages.py --native        # a long live context paged to disk sealed: the same ids, scores within 1e-4
 python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: apps cannot decide, hide data, reuse "once"; a changed log stops it
 python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: hostile paths, links and injected commands never reach outside
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024

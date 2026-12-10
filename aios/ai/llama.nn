@@ -461,7 +461,7 @@ fn run_on(ids: list, n: int, stop: map) -> list {
 // same to the last bit as when it runs alone; only the time differs.
 fn run_many(prompts: list, ns: list, stops: list) -> list {
     if can_speculate(prompts, ns) { return run_spec(prompts[0], ns[0], stops[0]) }
-    var rows = start(prompts, ns)
+    var rows = prefill(start(prompts, ns))
     var b = 0
     var outs = []
     var logits = []
@@ -512,6 +512,41 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     return res
 }
 
+// Rows to go through the layers at most at once (decision 108): a longer prompt goes
+// through in chunks, each chunk through every layer before the next, so the working
+// matrices of a step (a row each) stay this size however long the prompt. The same
+// numbers to the last bit: each row's products do not depend on the rows beside it, and
+// attention goes row by row over the cache as it stands after that row's token.
+var PREFILL = [256]
+
+fn prefill_chunk(n: int) {
+    PREFILL = [max(n, 1)]
+}
+
+// Sends all but each prompt's last row through the layers, PREFILL rows at a time, when
+// there are more than PREFILL; gives the rows still to go (the last ones, whose scores
+// are wanted).
+fn prefill(rows: list) -> list {
+    if len(rows) <= PREFILL[0] { return rows }
+    var body = []
+    var last = []
+    var r = 0
+    while r < len(rows) {
+        if r == len(rows) - 1 or rows[r + 1][0] != rows[r][0] { push(last, rows[r]) } else { push(body, rows[r]) }
+        r = r + 1
+    }
+    var a = 0
+    while a < len(body) {
+        var chunk = []
+        while len(chunk) < PREFILL[0] and a < len(body) {
+            push(chunk, body[a])
+            a = a + 1
+        }
+        let X = forward_rows(chunk)
+    }
+    return last
+}
+
 // The caches of a run of these prompts (each for its tokens and ns[i] more), with any
 // start REUSE gives copied in; gives the rows still to go through the layers.
 fn start(prompts: list, ns: list) -> list {
@@ -519,25 +554,51 @@ fn start(prompts: list, ns: list) -> list {
     KEYS = []
     VALS = []
     HIDES = []
+    PROWS = []
+    PAGED = []
+    PFILES = []
+    PRH = []
     var rows = []
     var b = 0
     while b < len(prompts) {
         let ctx = len(prompts[b]) + ns[b]
+        // a context longer than kv_pages() keeps in memory is paged (above)
+        let paged = KV_PAGES[0] != "" and ctx > KV_PAGES[1]
+        var held = ctx
+        if paged {
+            held = KV_PAGES[1]
+            if len(PKEY) == 0 {
+                RUNS[0] = RUNS[0] + 1
+                PKEY = [random_bytes(32), clock(), 0]
+            }
+        }
+        push(PROWS, held)
+        push(PAGED, paged)
+        var files = []
+        var masks = []
+        var l = 0
+        while l < M[0].layers {
+            push(files, [])
+            push(masks, zeros(held, "f32") - 1000000000.0)
+            l = l + 1
+        }
+        push(PFILES, files)
+        push(PRH, masks)
         var keys = []
         var vals = []
         var c = 0
         while c < M[0].layers * M[0].kv_heads {
-            push(keys, cache_matrix(ctx, hd, KV_BITS[0]))
-            push(vals, cache_matrix(ctx, hd, KV_BITS[1]))
+            push(keys, cache_matrix(held, hd, KV_BITS[0]))
+            push(vals, cache_matrix(held, hd, KV_BITS[1]))
             c = c + 1
         }
         let n = M[0].layers * M[0].kv_heads
-        if mids(KV_BITS[0]) { push(keys, zeros(n, ctx, "f32")) }
-        if mids(KV_BITS[1]) { push(vals, zeros(n, ctx, "f32")) }
+        if mids(KV_BITS[0]) { push(keys, zeros(n, held, "f32")) }
+        if mids(KV_BITS[1]) { push(vals, zeros(n, held, "f32")) }
         push(KEYS, keys)
         push(VALS, vals)
         push(HIDES, zeros(ctx, "f32") - 1000000000.0)
-        if windowed() { new_window(ctx) }
+        if windowed() { new_window(held) }
         if M[0].family == "qwen35" { push(STATES, delta_states()) }
         // the start this prompt shares with an earlier one of the same app: its key and
         // value rows are copied, not worked out again (REUSE, below)
@@ -545,7 +606,7 @@ fn start(prompts: list, ns: list) -> list {
         // (a Qwen3.5 model's linear layers keep a state, not rows: nothing is reused)
         // (rows kept around their midpoints are only of use with the same setting)
         let same = len(REUSE) > b and len(REUSE[b]) == 3 and (len(REUSE[b][1]) > n) == mids(KV_BITS[0]) and (len(REUSE[b][2]) > n) == mids(KV_BITS[1])
-        if same and M[0].family != "qwen35" {
+        if same and M[0].family != "qwen35" and not paged {
             t = min(REUSE[b][0], len(prompts[b]) - 1)
             c = 0
             while c < n {
@@ -622,10 +683,14 @@ fn end_run(prompts: list) {
         if windowed() { flush_windows() }
         b = 0
         while b < len(prompts) {
-            push(KEPT, [prompts[b], KEYS[b], VALS[b]])
+            if PAGED[b] { push(KEPT, []) } else { push(KEPT, [prompts[b], KEYS[b], VALS[b]]) }
             b = b + 1
         }
     }
+    drop_pages()
+    PROWS = []
+    PAGED = []
+    PRH = []
     REUSE = []
     KEYS = []
     VALS = []
@@ -664,6 +729,7 @@ fn no_speculation() {
 
 fn can_speculate(prompts: list, ns: list) -> bool {
     if len(DRAFT) == 0 or len(prompts) != 1 or ns[0] < 2 or TEMPERATURE > 0.0 or windowed() { return false }
+    if KV_PAGES[0] != "" and len(prompts[0]) + ns[0] > KV_PAGES[1] { return false }
     if M[0].family == "qwen35" or DRAFT[0].family == "qwen35" or DRAFT[0].eos != M[0].eos { return false }
     // the same vocabulary: as many rows in both embeddings (read in place, not copied)
     return len(DRAFT[0].w["model.embed_tokens.weight"]) == len(M[0].w["model.embed_tokens.weight"])
@@ -892,9 +958,194 @@ fn mids(bits: int) -> bool {
     return KV_MID[0] and (bits == 8 or bits == 4)
 }
 
-// Token t's key and value rows of cache c of prompt b into the caches.
-fn put_row(b: int, c: int, t: int, k: Tensor, v: Tensor) {
+// Paging one long live context to disk (tracker row 41, decision 108; idea: diskllm).
+// kv_pages(folder, resident, block): a prompt whose context is longer than `resident`
+// tokens keeps only `resident` rows of each key and value cache in memory (row t % resident
+// for position t); when a position needs a row still held by an older one, that layer's
+// oldest `block` rows go to a page file in `folder`, sealed (AES-256-GCM, write(path, v,
+// key: k)) with a key made for this run alone, kept only in memory, replaced every
+// PAGE_ROTATE (the pages are sealed again with the new key) and forgotten when the run
+// ends, when every page is deleted. Attention reads the pages of its layer back once a
+// row (a page changed, swapped or renamed is refused by its seal, which stops the run:
+// it is never used) and takes one softmax over the pages, the rows in memory and the f32
+// window together. Memory: `resident` rows a cache plus one layer's pages while that
+// layer attends. Not with speculative decoding or prefix reuse (a paged prompt is
+// neither reused nor kept).
+var KV_PAGES = ["", 0, 0]
+// per prompt of a run: the rows its caches hold (its context, or `resident` when paged),
+// whether it pages, its page files per layer (oldest first), and per layer which rows in
+// memory attention may see (when paged without the window; with it, QHIDE)
+var PROWS = []
+var PAGED = []
+var PFILES = []
+var PRH = []
+// [key, when it was made, how many times it was replaced] while a run pages
+var PKEY = []
+// the pages read back for the (prompt, layer) attending now: [prompt, layer, key
+// replacements, the pages] (pages never change while a key lasts, so a page is read once
+// while that layer attends: once per row, or once for a whole prompt's rows)
+var PLOAD = [-1, -1, -1, []]
+var PAGE_ROTATE = [900 s]
+var RUNS = [0]
+var PAGE_STATS = {"written": 0, "read": 0, "rotations": 0}
+
+fn kv_pages(folder: text, resident: int, block: int) {
+    if folder == "" or resident <= 0 {
+        KV_PAGES = ["", 0, 0]
+        return
+    }
+    let b = max(block, 1)
+    // a whole number of blocks, at least two
+    KV_PAGES = [folder, max(ceil(resident / b), 2) * b, b]
+}
+
+fn kv_page_rotation(every) {
+    PAGE_ROTATE = [every]
+}
+
+// The row of prompt b's caches that holds position t.
+fn at(b: int, t: int) -> int {
+    return t % PROWS[b]
+}
+
+// Elements a .. a + count - 1 of a vector.
+fn part(v: Tensor, a: int, count: int) -> Tensor {
+    var out = zeros(count, "f32")
+    var i = 0
+    while i < count {
+        out[i] = v[a + i]
+        i = i + 1
+    }
+    return out
+}
+
+// Which rows in memory of prompt b's layer l attention may see.
+fn row_mask(b: int, l: int) -> Tensor {
+    if windowed() { return QHIDE[b][l] }
+    return PRH[b][l]
+}
+
+// Before position t goes into prompt b's layer l: when its row still holds a position a
+// block older than the rows in memory, that layer's block of rows goes to a sealed page.
+fn make_room(b: int, l: int, t: int) {
+    let B = KV_PAGES[2]
+    if t < PROWS[b] or t % B != 0 { return }
+    if clock() - PKEY[1] >= PAGE_ROTATE[0] { rotate_pages() }
+    let r0 = at(b, t)
+    let nk = M[0].kv_heads
+    let n = M[0].layers * nk
+    var m = {}
+    var h = 0
+    while h < nk {
+        let c = l * nk + h
+        m["k" + text(h)] = rows_of(KEYS[b][c], r0, B)
+        m["v" + text(h)] = rows_of(VALS[b][c], r0, B)
+        if mids(KV_BITS[0]) { m["km" + text(h)] = part(KEYS[b][n][c], r0, B) }
+        if mids(KV_BITS[1]) { m["vm" + text(h)] = part(VALS[b][n][c], r0, B) }
+        h = h + 1
+    }
+    let file = page_name(b, l, len(PFILES[b][l]))
+    write(file, m, key: PKEY[0])
+    push(PFILES[b][l], file)
+    PAGE_STATS["written"] = PAGE_STATS["written"] + 1
+    var i = 0
+    while i < B {
+        if windowed() { QHIDE[b][l][r0 + i] = -1000000000.0 } else { PRH[b][l][r0 + i] = -1000000000.0 }
+        i = i + 1
+    }
+}
+
+fn page_name(b: int, l: int, j: int) -> text {
+    return KV_PAGES[0] + "/live-" + text(RUNS[0]) + "-" + text(b) + "-" + text(l) + "-" + text(j) + "-" + text(PKEY[2]) + ".safetensors"
+}
+
+// A new key for this run's pages: each page is sealed again with it (under a new name)
+// and the old file deleted.
+fn rotate_pages() {
+    let old = PKEY[0]
+    PKEY = [random_bytes(32), clock(), PKEY[2] + 1]
+    var b = 0
+    while b < len(PFILES) {
+        var l = 0
+        while l < len(PFILES[b]) {
+            var j = 0
+            while j < len(PFILES[b][l]) {
+                let f = PFILES[b][l][j]
+                let m = read(f, key: old)
+                let g = page_name(b, l, j)
+                write(g, m, key: PKEY[0])
+                delete(f)
+                PFILES[b][l][j] = g
+                j = j + 1
+            }
+            l = l + 1
+        }
+        b = b + 1
+    }
+    PAGE_STATS["rotations"] = PAGE_STATS["rotations"] + 1
+}
+
+// kv_attend() for a paged prompt: one softmax over its layer's pages, the rows in memory
+// (scores sc, before the scale) and the window.
+fn paged_attend(b: int, l: int, c: int, q: Tensor, scale: f64, sc: Tensor) -> Tensor {
     let n = M[0].layers * M[0].kv_heads
+    let h = c - l * M[0].kv_heads
+    if PLOAD[0] != b or PLOAD[1] != l or PLOAD[2] != PKEY[2] { PLOAD = [b, l, PKEY[2], []] }
+    while len(PLOAD[3]) < len(PFILES[b][l]) {
+        push(PLOAD[3], read(PFILES[b][l][len(PLOAD[3])], key: PKEY[0]))
+        PAGE_STATS["read"] = PAGE_STATS["read"] + 1
+    }
+    let sq = sum(q)
+    var ss = [soft_cap(sc * scale, M[0].attn_cap) + row_mask(b, l)]
+    var vs = [VALS[b][c]]
+    var ms = [0]
+    if mids(KV_BITS[1]) { ms[0] = VALS[b][n][c] }
+    if windowed() {
+        push(ss, soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l])
+        push(vs, RVALS[b][c])
+        push(ms, 0)
+    }
+    for p in PLOAD[3] {
+        var s = p["k" + text(h)] · q
+        if mids(KV_BITS[0]) { s = s + p["km" + text(h)] * sq }
+        push(ss, soft_cap(s * scale, M[0].attn_cap))
+        push(vs, p["v" + text(h)])
+        if mids(KV_BITS[1]) { push(ms, p["vm" + text(h)]) } else { push(ms, 0) }
+    }
+    var top = max(ss[0])
+    for s in ss { top = max(top, max(s)) }
+    var den = 0.0
+    var out = zeros(M[0].head_dim, "f32")
+    var i = 0
+    while i < len(ss) {
+        let e = exp(ss[i] - top)
+        out = out + e · vs[i]
+        // (the window's rows are f32: no midpoints)
+        if mids(KV_BITS[1]) and not (windowed() and i == 1) { out = out + e · ms[i] }
+        den = den + sum(e)
+        i = i + 1
+    }
+    return out / den
+}
+
+// Deletes this run's pages and forgets its key.
+fn drop_pages() {
+    for per in PFILES {
+        for files in per {
+            for f in files {
+                if exists(f) { delete(f) }
+            }
+        }
+    }
+    PKEY = []
+    PFILES = []
+    PLOAD = [-1, -1, -1, []]
+}
+
+// Token t's key and value rows of cache c of prompt b into the caches.
+fn put_row(b: int, c: int, p: int, k: Tensor, v: Tensor) {
+    let n = M[0].layers * M[0].kv_heads
+    let t = at(b, p)
     if mids(KV_BITS[0]) {
         let m = (max(k) + min(k)) / 2
         KEYS[b][c][t] = k - m
@@ -952,14 +1203,17 @@ fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
     let nk = M[0].kv_heads
     var h = 0
     if not windowed() {
+        if PAGED[b] { make_room(b, l, t) }
         while h < nk {
             put_row(b, l * nk + h, t, k[h], v[h])
             h = h + 1
         }
+        if PAGED[b] { PRH[b][l][at(b, t)] = 0 }
         return
     }
     let s = t % KV_WINDOW[0]
     let old = RPOS[b][l][s]
+    if old >= 0 and PAGED[b] { make_room(b, l, old) }
     while h < nk {
         let c = l * nk + h
         if old >= 0 { put_row(b, c, old, RKEYS[b][c][s], RVALS[b][c][s]) }
@@ -967,7 +1221,7 @@ fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
         RVALS[b][c][s] = v[h]
         h = h + 1
     }
-    if old >= 0 { QHIDE[b][l][old] = 0 }
+    if old >= 0 { QHIDE[b][l][at(b, old)] = 0 }
     RPOS[b][l][s] = t
     RHIDE[b][l][s] = 0
 }
@@ -978,6 +1232,7 @@ fn kv_attend(b: int, l: int, c: int, q: Tensor, scale: f64) -> Tensor {
     let n = M[0].layers * M[0].kv_heads
     var sc = KEYS[b][c] · q
     if mids(KV_BITS[0]) { sc = sc + KEYS[b][n][c] * sum(q) }
+    if PAGED[b] { return paged_attend(b, l, c, q, scale, sc) }
     if not windowed() {
         let att = softmax(soft_cap(sc * scale, M[0].attn_cap) + HIDES[b])
         if mids(KV_BITS[1]) { return att · VALS[b][c] + att · VALS[b][n][c] }
@@ -998,7 +1253,8 @@ fn flush_windows() {
     var b = 0
     while b < len(KEYS) {
         var l = 0
-        while l < M[0].layers {
+        // (a paged prompt is not kept: its window stays)
+        while l < M[0].layers and not PAGED[b] {
             var s = 0
             while s < KV_WINDOW[0] {
                 let t = RPOS[b][l][s]

@@ -1677,6 +1677,56 @@ Key decisions so far:
     the WRITE). aios/ai/recipe_test.nn shows each (run compiled by run_tests.py: ML-DSA
     is slow interpreted).
 
+108. One long live context paged to disk, and long prompts in chunks (10 Dec 2026;
+    tracker row 41, the part left after the prefix caches; idea: diskllm). Written by a
+    scheduled session that could see main only as it stood at 458c9cc (the repository
+    was renamed to nunn and its GitHub access still points at the old name), so it is
+    numbered after decisions 106 and 107, which the tracker records on the real main.
+    llama.kv_pages(folder, resident, block): a request whose context is longer than
+    `resident` tokens keeps only `resident` rows of each key and value cache in memory
+    (row t % resident holds position t, so nothing is ever moved); before a position
+    takes a row still held by an older one, that layer's oldest `block` rows go to a page
+    file, sealed with AES-256-GCM (write(path, v, key: k)) with a key made for this request
+    alone. Bindings: the key lives only in the service's memory, is replaced every 15
+    minutes (each page is sealed again under a new name and the old file deleted) and is
+    forgotten when the request is answered, when every page is deleted; a page that was
+    changed, replaced by an unsealed file or sealed with another key is refused by its
+    seal and the request stops: a page is never used unchecked (the seal also binds the
+    file's name, so pages cannot be swapped; fuzz_sealed.py). A per-request key is
+    narrower than the spec's per-app key and needs no cross-request bookkeeping. Paged
+    prompts are neither reused nor kept as prefix caches (prefix.nn skips them) and
+    speculative decoding is not used for them. Attention takes one softmax over the
+    layer's pages, the rows in memory and the f32 window together, so every cache setting
+    works (f32, 8/4 bits, the window, rows around their midpoints); a layer's pages are
+    read back once while that layer attends (once per new token, once per prompt chunk).
+    Memory: `resident` rows per cache plus one layer's pages while that layer attends.
+    aios-ai --live-tokens N (with --kv-pages folder) turns it on, 64-token pages.
+
+    Measuring it showed that a long prompt's working matrices, not the caches, set the
+    peak: all rows of a prompt went through each layer at once. So a prompt longer than
+    llama.prefill_chunk() rows (256 by default) now goes through in chunks, each through
+    every layer before the next, with the same numbers to the last bit (each row's
+    products do not depend on the rows beside it). Native, a random 8-layer model
+    (512 wide, 2 key/value heads of 128; f32 caches, 16 KiB a token):
+
+    | context | before (all rows at once) | chunks of 256 | chunks + 256 tokens resident |
+    | --- | --- | --- | --- |
+    | 2048 tokens | 430 MiB, prompt 69 s | 152 MiB, 46 s, 0.18 s a token | 128 MiB, 37 s, 0.13 s a token |
+    | 4096 tokens | (not run) | | 135 MiB, 125 s, 0.15 s a token |
+
+    (2 cores, shared with another test run; the paged run is faster here because its
+    attention matrices are smaller and page reads are fast on this disk; on a slow SD
+    card the page reads will cost more: to measure on the founder's devices.) Tested:
+    tests/compare_kvpages.py: a 161-token prompt and a short one together, resident 16,
+    pages of 4, in four cache settings, with and without the key replaced at every page:
+    the same ids and last scores within 1e-4 of the run with everything in memory; pages
+    written and read, none left after the run, only 16 rows in memory, a short prompt in
+    the same batch not paged; a page overwritten (unsealed, or sealed with another key)
+    stops the run; chunked prefill = all at once to the last bit; interpreter, nunnc run
+    and native print the same. Not yet: keys that survive a restart (the hardware key
+    core, ring 1, tracker row 49); KV files an app saves on purpose to resume a session
+    later (they need those keys).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

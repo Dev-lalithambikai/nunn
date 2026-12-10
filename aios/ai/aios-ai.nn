@@ -2,6 +2,7 @@
 //
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder]
+//             [--live-tokens N]
 //             [--agent-policy file] [--memory folder] [--memory-key file] [--router m1,m2,...] [--no-router]
 //             [--sure P] [--speculate K]
 //
@@ -48,6 +49,10 @@
 // --kv-pages folder pages more to that folder (it should be on disk, writable only by
 // the service), sealed with each app's own key, which lives only in memory and is
 // replaced every 15 minutes. Without --kv-pages they are dropped when memory is short.
+// --live-tokens N (with --kv-pages): a request whose context is longer than N tokens keeps
+// only N tokens' keys and values in memory and pages the older ones to that folder, sealed
+// with a key made for that request alone and forgotten with its pages when it is answered
+// (llama.kv_pages; 0, the default, keeps every token in memory).
 // Apps ask by writing a file into folder/ask (the answer appears in folder/answers),
 // or, quicker, through the local socket folder/socket: one line out, one line back
 // (service.ask, or the aios-ask program). --once answers what is waiting and stops;
@@ -89,6 +94,7 @@ var kv = [-1, -1]
 var kv_window = 32
 var prefix_tokens = 2048
 var kv_pages = ""
+var live_tokens = 0
 var router = true
 var sure_pct = 50
 var first_path = ""
@@ -155,6 +161,18 @@ while i < len(given) {
             prefix_tokens = int(n)
         } else {
             print("--prefix-tokens takes a whole number of tokens: keeping 2048")
+        }
+        i = i + 1
+    } else if given[i] == "--live-tokens" and i + 1 < len(given) {
+        let n = given[i + 1]
+        var digits = len(n) > 0
+        for ch in split_chars(n) {
+            if char_kind(ch) != "number" or code(ch) < 48 or code(ch) > 57 { digits = false }
+        }
+        if digits {
+            live_tokens = int(n)
+        } else {
+            print("--live-tokens takes a whole number of tokens: keeping every token in memory")
         }
         i = i + 1
     } else if given[i] == "--kv-pages" and i + 1 < len(given) {
@@ -280,6 +298,8 @@ if refused != "" {
     print(service.use_memory(memory_folder, memory_key))
     let prefix_line = service.use_prefix_cache(prefix_tokens, kv_pages)
     if prefix_line != "" { print(prefix_line) }
+    let live_line = service.use_live_pages(live_tokens, kv_pages)
+    if live_line != "" { print(live_line) }
     if embedder != "" {
         if models.is_embedder(embedder) {
             print(service.use_embedder(embedder))
