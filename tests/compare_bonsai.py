@@ -121,7 +121,7 @@ def make(rng, kind, tied, rotated_embd, plain, n_vocab):
     return t, signs, rotated
 
 
-def write_gguf(path, t, signs, rotated, rotated_embd, vocab, merges, eos, sign_type):
+def write_gguf(path, t, signs, rotated, rotated_embd, vocab, merges, eos, sign_type, grouped=False):
     c = CFG
     toks = [k for k, _ in sorted(vocab.items(), key=lambda kv: kv[1])]
     u32 = lambda v: struct.pack("<I", v)
@@ -152,6 +152,8 @@ def write_gguf(path, t, signs, rotated, rotated_embd, vocab, merges, eos, sign_t
                ("prism.hadamard.sign_widths", 9, arr(4, widths, u32)), ("prism.hadamard.sign_values", 9, sv),
                ("prism.hadamard.weight_names", 9, arr(8, rotated, gguf_str)),
                ("prism.hadamard.inverse_weight_names", 9, arr(8, ["token_embd.weight"] if rotated_embd else [], gguf_str))]
+        if grouped:
+            kv.append(("prism.hadamard.gdn_v_grouped", 7, b"\x01"))
     out = b"GGUF" + struct.pack("<IQQ", 3, len(t), len(kv))
     for k, ty, b in kv:
         out += gguf_str(k) + struct.pack("<I", ty) + b
@@ -165,12 +167,18 @@ def write_gguf(path, t, signs, rotated, rotated_embd, vocab, merges, eos, sign_t
     path.write_bytes(out + b"".join(blobs))
 
 
-def plain_weights(t, signs, rotated, rotated_embd):
-    """Every matrix in the model's own basis."""
+def plain_weights(t, signs, rotated, rotated_embd, grouped=False):
+    """Every matrix in the model's own basis. With gdn_v_grouped, ssm_out was rotated with
+    its value heads grouped (head k * rep + j reads key head k) while the file and the
+    reference keep them tiled (head k + kh * j): its columns are put back in tiled order."""
     w = {}
+    kh, vh, dk = CFG["kh"], CFG["vh"], CFG["dk"]
     for name, (_, _, v) in t.items():
         if name in rotated or (name == "token_embd.weight" and rotated_embd):
             w[name] = unrotate(v, signs, CFG["block"])
+            if grouped and name.endswith("ssm_out.weight"):
+                g = w[name].reshape(-1, vh, dk)
+                w[name] = np.stack([g[:, (h % kh) * (vh // kh) + h // kh] for h in range(vh)], 1).reshape(-1, vh * dk)
         else:
             w[name] = v
     return w
@@ -261,18 +269,19 @@ def main():
         vocab[s] = len(vocab)
     vocab_rows = len(vocab) + (-len(vocab) % 128)   # rows padded, as published models pad
     ranks = {m: i for i, m in enumerate(merges)}
-    # name: (ternary kind, tied, embedding rotated, plain F32 model without rotation, sign type)
-    models = {"ptq1_tied": ("PTQ1_0", True, True, False, "i8"),
-              "q2_head": ("Q2_0", False, False, False, "f32"),
-              "plain": ("F32", True, False, True, "i8")}
+    # name: (ternary kind, tied, embedding rotated, plain F32 model without rotation, sign type,
+    # ssm_out rotated with grouped value heads (prism.hadamard.gdn_v_grouped))
+    models = {"ptq1_tied": ("PTQ1_0", True, True, False, "i8", False),
+              "q2_head": ("Q2_0", False, False, False, "f32", True),
+              "plain": ("F32", True, False, True, "i8", False)}
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         refs = {}
-        for name, (kind, tied, remb, plain, st) in models.items():
+        for name, (kind, tied, remb, plain, st, grp) in models.items():
             t, signs, rotated = make(rng, kind, tied, remb, plain, vocab_rows)
-            write_gguf(tmp / f"{name}.gguf", t, signs, rotated, remb, vocab, merges, eos, st)
-            refs[name] = plain_weights(t, signs, rotated, remb)
+            write_gguf(tmp / f"{name}.gguf", t, signs, rotated, remb, vocab, merges, eos, st, grp)
+            refs[name] = plain_weights(t, signs, rotated, remb, grp)
         (tmp / "llama.nn").write_text((ROOT / "aios" / "ai" / "llama.nn").read_text(encoding="utf-8"), encoding="utf-8")
         (tmp / "checked.nn").write_text((ROOT / "aios" / "ai" / "checked.nn").read_text(encoding="utf-8"), encoding="utf-8")
         lines = ["import llama", "var out = []"]
@@ -320,7 +329,7 @@ def main():
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at = 0
-        for name, (kind, tied, remb, plain, st) in models.items():
+        for name, (kind, tied, remb, plain, st, grp) in models.items():
             w = refs[name]
             worst = 0.0
             for p in PROMPTS:
@@ -342,7 +351,7 @@ def main():
             bad += (not ok) + (not two)
             at += 3
             print(f"{'ok  ' if ok and two and worst < 1e-4 else 'DIFF'} {name} ({kind}{', rotated' if not plain else ''}"
-                  f"{', tied' if tied else ''}): scores within {worst:.1e} of numpy's (relative), greedy text the same, "
+                  f"{', tied' if tied else ''}{', grouped value heads' if grp else ''}): scores within {worst:.1e} of numpy's (relative), greedy text the same, "
                   f"{'several prompts at once each the same as alone' if ok else 'PROMPTS AT ONCE DIFFER FROM ALONE'}, "
                   f"{'weights in 2 bits give the same scores' if two else 'WEIGHTS IN 2 BITS DIFFER'} "
                   f"(weights {' '.join(sizes.split()[:2])} -> {' '.join(sizes.split()[2:])})")

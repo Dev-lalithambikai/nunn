@@ -245,7 +245,10 @@ fn gguf_name(k: text) -> text {
 // the block size n, S the ±1 signs of the input width, block by block along each row),
 // so x goes in as (1/sqrt(n)) H S x; a matrix in inverse_weight_names (the token
 // embedding) was stored the same way and its rows are turned back as they are read.
-// Empty when the model has no rotation.
+// gdn_v_grouped: the delta net's ssm_out was rotated with its value heads grouped (head
+// k * rep + r reading key head k), while the file keeps them tiled (head k + nk * r), so
+// that input is put back in grouped order before the signs (PrismML's fork does the
+// same). Empty when the model has no rotation.
 fn hadamard_of(meta: map) -> list {
     let a = "prism.hadamard."
     if not has(meta, a + "block_size") { return [] }
@@ -270,7 +273,7 @@ fn hadamard_of(meta: map) -> list {
     for k in cfg_or(meta, a + "inverse_weight_names", []) {
         if k == "token_embd.weight" { embedded = true } else { rotated[gguf_name(k)] = true }
     }
-    return [n, 0, signs, rotated, embedded]
+    return [n, 0, signs, rotated, embedded, cfg_or(meta, a + "gdn_v_grouped", false)]
 }
 
 // Each row x of A as (1/sqrt(n)) H S x, for the rotated weights (A itself when the
@@ -2226,6 +2229,11 @@ fn delta_net(rows: list, A: Tensor, Ah: Tensor, l: int) -> Tensor {
     let Al = lin(p + "in_proj_a.weight", A, Ah)
     let conv = transpose(M[0].w[p + "conv1d.weight"])   // [taps, channels]
     let qscale = 1 / sqrt(dk)
+    let name = p + "out_proj.weight"
+    // tiled value heads (k + kh * j) go to ssm_out in grouped order (k * rep + j) when the
+    // rotation was made that way, see hadamard_of()
+    let grouped = len(M[0].had) > 0 and M[0].had[5] and vh > kh and has(M[0].had[3], name)
+    let rep = floor(vh / kh)
     let n = len(rows)
     var O = zeros(n, vh * dk, "f32")
     var r = 0
@@ -2263,8 +2271,17 @@ fn delta_net(rows: list, A: Tensor, Ah: Tensor, l: int) -> Tensor {
             o[h] = rms_norm(q · S2, M[0].w[p + "norm.weight"], M[0].eps) * silu(z[h])
             h = h + 1
         }
+        if grouped {
+            var og = zeros(vh, dk, "f32")
+            h = 0
+            while h < vh {
+                og[(h % kh) * rep + floor(h / kh)] = o[h]
+                h = h + 1
+            }
+            o = og
+        }
         O[r] = reshape(o, [vh * dk])
         r = r + 1
     }
-    return lin(p + "out_proj.weight", O, had_rows(O))
+    return lin(name, O, had_rows(O))
 }
