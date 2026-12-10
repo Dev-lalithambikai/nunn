@@ -10,7 +10,7 @@
 #               -append console=ttyAMA0 -nographic -m 1024
 #
 # Add aios.test to -append to boot, answer the test questions and power off (CI does).
-# Needs: cargo, cc, a static busybox (Ubuntu: busybox-static), a kernel image.
+# Needs: cargo, cc, a static busybox (Ubuntu: busybox-static), util-linux, a kernel image.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 KERNEL=${1:-/boot/vmlinuz-$(uname -r)}
@@ -29,10 +29,19 @@ cp "$BUSYBOX" "$FS/bin/busybox"
 "$NUNNC" build "$ROOT/aios/ai/aios-ai.nn" -o "$FS/usr/local/bin/aios-ai"
 "$NUNNC" build "$ROOT/aios/ai/aios-ask.nn" -o "$FS/usr/local/bin/aios-ask"
 cp "$ROOT/aios/ai/tiny.safetensors" "$ROOT/aios/ai/notes.txt" "$FS/usr/share/aios/ai/"
+cp "$ROOT/aios/lotus/aios-petal" "$FS/usr/local/bin/aios-petal"
+# app petals (decision 109) need util-linux's unshare, setpriv and prlimit (busybox's
+# setpriv cannot change the uid)
+mkdir -p "$FS/usr/lib/aios"
+for t in unshare setpriv prlimit; do
+    p=$(command -v "$t") || { echo "make_image.sh: needs $t (util-linux)"; exit 1; }
+    cp -L "$p" "$FS/usr/lib/aios/$t"
+done
 cp "$ROOT/aios/image/init" "$FS/init"
 chmod 755 "$FS/init"
 # the shared libraries the Nunn programs need (the C library, libm, the loader)
-for prog in "$FS/usr/local/bin/"*; do
+for prog in "$FS/usr/local/bin/"* "$FS/usr/lib/aios/"*; do
+    [ "$(head -c 2 "$prog")" = "#!" ] && continue
     ldd "$prog" | grep -o '/[^ ]*' | while read -r lib; do
         mkdir -p "$FS$(dirname "$lib")"
         cp -L "$lib" "$FS$lib"

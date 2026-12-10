@@ -15,7 +15,7 @@ quantum machines.
 | `examples/` | Nunn programs (`.nn`) |
 | `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
 | `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models (Llama 2 and 3, SmolLM, Qwen2, Phi-3, Gemma 2, TinyLlama, Mistral...) from their published folders or llama.cpp's GGUF files (`llama.nn`; `read()` reads .safetensors and .gguf, K-quants included), sentence embeddings from BERT-family models such as all-MiniLM-L6-v2 (`bert.nn`), answers from notes or a folder of documents (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket with `aios-ask.nn` or by leaving a file), which picks the largest installed model that fits the machine (`models.nn`) |
-| `aios/lotus/` | The Lotus (தாமரை) security work: cryptography written in Nunn from the standards, constant time, checked against published test vectors: SHA-512/384, HMAC, HKDF (`sha2.nn`), SHA-3 and SHAKE (`sha3.nn`), AES-256-GCM (`aes.nn`), ChaCha20-Poly1305 (`chacha.nn`), X25519 (`x25519.nn`), ML-KEM-1024 (`mlkem.nn`) and the hybrid ML-KEM-1024 + X25519 key exchange (`kem.nn`) |
+| `aios/lotus/` | The Lotus (தாமரை) security work: cryptography written in Nunn from the standards, constant time, checked against published test vectors: SHA-512/384, HMAC, HKDF (`sha2.nn`), SHA-3 and SHAKE (`sha3.nn`), AES-256-GCM (`aes.nn`), ChaCha20-Poly1305 (`chacha.nn`), X25519 (`x25519.nn`), ML-KEM-1024 (`mlkem.nn`) and the hybrid ML-KEM-1024 + X25519 key exchange (`kem.nn`); app petals (sandboxes: `aios-petal`, decision 109) |
 | `quantum/` | A quantum computer simulator written in Nunn, reading and writing OpenQASM 2.0 and 3, gate definitions, conditions and noise included (`quantum.nn`) |
 | `aios/image/` | The bootable AIOS image's `/init` (`sh tools/make_image.sh` builds the image) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
@@ -88,6 +88,7 @@ python3 tests/compare_router.py --native         # the model router: sureness = 
 python3 tests/compare_spec.py --native           # speculative decoding: with any draft, exactly the text the model writes alone
 python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: apps cannot decide, hide data, reuse "once"; a changed log stops it
 python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: hostile paths, links and injected commands never reach outside
+sudo python3 tests/attack/fuzz_petal.py          # attack lab: app petals: a hostile app cannot write, read, reach the network or gain privilege outside its petal
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024
 ```
 

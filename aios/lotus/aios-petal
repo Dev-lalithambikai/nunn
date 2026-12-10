@@ -1,0 +1,126 @@
+#!/bin/sh
+# aios-petal - run one app in its own petal (sandbox), the Lotus's outer ring for apps.
+#
+#   aios-petal NAME UID HOME [--mem MiB] [--procs N] [--files N] [--cpu SECONDS]
+#              [--socket PATH]... -- PROGRAM [ARGS...]
+#
+# Run as root. The app runs as UID (never 0), in new mount, network, process, IPC and
+# host-name namespaces, with:
+#   - a root of its own: /usr, /bin, /lib... read-only from the system, a minimal /etc
+#     (no keys, no policies, no passwords), /dev with null, zero, random and urandom only,
+#     its own /proc (it sees only its own processes), a private /tmp, no /sys;
+#   - HOME (a folder owned by UID) as /home, the only place it can write that outlives it;
+#   - no network at all, not even loopback: the only ways out are the sockets given with
+#     --socket (the AI service, the Data Gate), bound in at the same paths, where the
+#     kernel still names the app by UID (peer());
+#   - no capabilities (bounding set empty), no_new_privs (setuid programs cannot raise it),
+#     no extra groups, a clean environment;
+#   - limits: address space (--mem, default 1024 MiB), processes for UID (--procs,
+#     default 64), open files (--files, default 256), CPU time (--cpu, default none),
+#     no core files;
+#   - when the program ends, every process it started ends with it (it is process 1).
+# It fails closed: an argument it does not accept, a missing tool or a step that fails
+# stops it before the program runs. Uses the kernel's namespaces through util-linux's
+# unshare, setpriv and prlimit (decision 109); the AIOS image carries them in
+# /usr/lib/aios. The exit status is the program's (125 when the petal could not be made).
+set -eu
+die() { echo "aios-petal: $*" >&2; exit 125; }
+TOOLS=/usr/lib/aios
+tool() {
+    if [ -x "$TOOLS/$1" ]; then echo "$TOOLS/$1"; return; fi
+    command -v "$1" 2>/dev/null || die "needs $1 (util-linux)"
+}
+
+if [ "${1:-}" = --inside ]; then
+    # Inside the new namespaces (process 1 of its own process namespace): build the root.
+    shift
+    NAME=$1 UID_=$2 HOME_=$3 MEM=$4 PROCS=$5 FILES=$6 CPU=$7 SOCKS=$8 SETPRIV=$9
+    shift 9
+    shift   # the "--"
+    R=/run/aios/petal
+    mount --make-rprivate / 2>/dev/null || true
+    mount -t tmpfs -o mode=755,nosuid,nodev,size=16m petal "$R"
+    for d in usr bin sbin lib lib32 lib64 libx32; do
+        if [ -L "/$d" ]; then
+            ln -s "$(readlink "/$d")" "$R/$d"
+        elif [ -d "/$d" ]; then
+            mkdir "$R/$d"
+            mount --bind "/$d" "$R/$d"
+            mount -o remount,bind,ro,nosuid,nodev "$R/$d"
+        fi
+    done
+    mkdir -p "$R/etc" "$R/dev" "$R/proc" "$R/tmp" "$R/home" "$R/run"
+    printf 'root:x:0:0::/:/bin/false\n%s:x:%s:%s::/home:/bin/sh\n' "$NAME" "$UID_" "$UID_" > "$R/etc/passwd"
+    printf 'root:x:0:\n%s:x:%s:\n' "$NAME" "$UID_" > "$R/etc/group"
+    printf '127.0.0.1 localhost %s\n' "$NAME" > "$R/etc/hosts"
+    echo "$NAME" > "$R/etc/hostname"
+    [ -f /etc/ld.so.cache ] && cp /etc/ld.so.cache "$R/etc/"
+    for n in null zero random urandom; do
+        : > "$R/dev/$n"
+        mount --bind "/dev/$n" "$R/dev/$n"
+    done
+    mount -t proc -o nosuid,nodev,noexec proc "$R/proc"
+    mount -t tmpfs -o mode=1777,nosuid,nodev,size=64m tmp "$R/tmp"
+    mount --bind "$HOME_" "$R/home"
+    mount -o remount,bind,nosuid,nodev "$R/home"
+    if [ -n "$SOCKS" ]; then
+        OLDIFS=$IFS; IFS='
+'
+        for s in $SOCKS; do
+            mkdir -p "$R$(dirname "$s")"
+            : > "$R$s"
+            mount --bind "$s" "$R$s"
+        done
+        IFS=$OLDIFS
+    fi
+    mount -o remount,ro,nosuid,nodev "$R"
+    hostname "$NAME" 2>/dev/null || true
+    LIMITS="--core=0 --as=$((MEM * 1048576)) --nproc=$PROCS --nofile=$FILES"
+    [ "$CPU" = 0 ] || LIMITS="$LIMITS --cpu=$CPU"
+    PRLIMIT=$(tool prlimit)
+    # chroot keeps root for one more step; setpriv then drops to UID with nothing left.
+    exec chroot "$R" "$SETPRIV" --reuid="$UID_" --regid="$UID_" --clear-groups \
+        --inh-caps=-all --bounding-set=-all --no-new-privs \
+        env -i HOME=/home USER="$NAME" PATH=/usr/local/bin:/usr/bin:/bin TMPDIR=/tmp \
+        "$PRLIMIT" $LIMITS -- "$@"
+fi
+
+[ "$(id -u)" = 0 ] || die "must be started by root (it gives the app a uid of its own)"
+[ $# -ge 4 ] || die "usage: aios-petal NAME UID HOME [options] -- PROGRAM [ARGS...]"
+NAME=$1 UID_=$2 HOME_=$3
+shift 3
+case $NAME in ''|*[!a-z0-9-]*|-*) die "the name must be lower-case letters, digits and '-'" ;; esac
+[ ${#NAME} -le 32 ] || die "the name is longer than 32 characters"
+case $UID_ in ''|*[!0-9]*) die "the uid must be a whole number" ;; esac
+[ "$UID_" -ge 1000 ] && [ "$UID_" -lt 4294967295 ] || die "the uid must be 1000 or more (system users and root are refused)"
+case $HOME_ in /*) ;; *) die "HOME must be an absolute path" ;; esac
+[ ! -L "$HOME_" ] && [ -d "$HOME_" ] || die "HOME must be a folder, not a symbolic link"
+[ "$(stat -c %u "$HOME_")" = "$UID_" ] || die "HOME must belong to uid $UID_"
+MEM=1024 PROCS=64 FILES=256 CPU=0 SOCKS=
+num() { case $2 in ''|*[!0-9]*) die "$1 needs a whole number" ;; esac; [ "$2" -ge 1 ] || die "$1 needs 1 or more"; }
+while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    [ $# -ge 2 ] || die "$1 needs a value"
+    case $1 in
+        --mem) num "$1" "$2"; MEM=$2 ;;
+        --procs) num "$1" "$2"; PROCS=$2 ;;
+        --files) num "$1" "$2"; FILES=$2 ;;
+        --cpu) num "$1" "$2"; CPU=$2 ;;
+        --socket)
+            case $2 in /run/*) ;; *) die "a socket must be under /run" ;; esac
+            case $2 in *..*|*'
+'*) die "a socket path may not hold '..' or a new line" ;; esac
+            [ -S "$2" ] && [ ! -L "$2" ] || die "$2 is not a socket"
+            SOCKS="$SOCKS$2
+" ;;
+        *) die "unknown option $1" ;;
+    esac
+    shift 2
+done
+[ "${1:-}" = -- ] && [ $# -ge 2 ] || die "give the program after --"
+UNSHARE=$(tool unshare)
+SETPRIV=$(tool setpriv)
+tool prlimit > /dev/null
+"$SETPRIV" --help 2>&1 | grep -q -- --reuid || die "$SETPRIV cannot change the uid (util-linux's setpriv is needed)"
+mkdir -p /run/aios/petal
+exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
+    /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$@"

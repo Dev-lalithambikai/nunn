@@ -24,6 +24,13 @@ aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/note
 i=0
 while [ ! -S /run/aios/ai/socket ] && [ $i -lt 300 ]; do usleep 100000; i=$((i+1)); done
 echo "socket answer: $(aios-ask 'When does water freeze?')"
+echo "=== AIOS: petal ==="
+# an app in its own petal (decision 109): its own uid, no network, only the AI socket
+chmod 666 /run/aios/ai/socket
+mkdir -p /run/aios/apps/demo && chown 1000:1000 /run/aios/apps/demo
+aios-petal demo 1000 /run/aios/apps/demo --socket /run/aios/ai/socket -- /bin/sh -c \
+    'echo "petal uid: $(id -u)"; echo "petal network: $(cat /proc/net/dev | grep -c :) interfaces"; \
+     echo "petal answer: $(aios-ask "When does water freeze?")"; ls /etc/aios 2>/dev/null || echo "petal secrets: hidden"'
 echo "=== AIOS: ready ==="
 if grep -q aios.test /proc/cmdline; then
     poweroff -f

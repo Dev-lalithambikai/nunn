@@ -53,6 +53,7 @@ jobs:
       - run: python3 tests/compare_quantum.py --native
       - run: python3 tests/compare_gguf.py --native
       - run: python3 tests/compare_bonsai.py --native
+      - run: sudo python3 tests/attack/fuzz_petal.py
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
     runs-on: ubuntu-latest
@@ -116,7 +117,7 @@ jobs:
       - run: sh tools/make_image.sh
       - run: timeout 900 qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
       - run: |
-          grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log
+          grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log
   image-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -129,7 +130,7 @@ jobs:
           if [ -w /dev/kvm ]; then ACCEL="-accel kvm -cpu host"; else ACCEL="-accel tcg -cpu max"; fi
           timeout 2000 qemu-system-aarch64 -M virt $ACCEL -smp 2 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyAMA0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
       - run: |
-          grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log
+          grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log
   real-model:
     runs-on: ubuntu-latest
     timeout-minutes: 120

@@ -1782,6 +1782,47 @@ Key decisions so far:
     most recently read pages in memory (fewer reads), paging the fewer-bit caches, and
     measuring on a real model.
 
+109. App petals, version 1 (11 Dec 2026; tracker row 43): aios/lotus/aios-petal. The
+    sandboxes that keep apps from going around the Data Gate. Following the write-less-
+    code ladder, it is the kernel's own isolation (rung 4) driven by a short shell
+    program, not new built-ins: `aios-petal NAME UID HOME [--mem MiB] [--procs N]
+    [--files N] [--cpu S] [--socket PATH]... -- PROGRAM ARGS`, started by root. The app
+    runs as UID (1000 or more; root and system users refused) in new mount, network,
+    process, IPC and host-name namespaces, in a root of its own: /usr, /bin, /lib...
+    bound read-only, a minimal /etc written for it (passwd, group, hosts, the loader's
+    cache: no keys, policies or passwords), /dev with null, zero, random and urandom
+    only, its own /proc, a private /tmp, no /sys, and HOME (a folder that must belong to
+    UID and not be a symbolic link) as /home, the only place it can keep anything. Its
+    network namespace has not even loopback up, so it reaches nothing (TCP, UDP or the
+    host's abstract Unix sockets); the only ways out are the sockets named with
+    --socket (under /run, real sockets, bound in at the same path), where the kernel
+    still names it by UID, so the AI service and the Data Gate know which app asks.
+    Then chroot, and util-linux's setpriv drops to UID with no groups, an empty
+    capability bounding set and no_new_privs (a setuid program cannot raise it), and a
+    clean environment; prlimit sets the address space (default 1024 MiB), processes for
+    the uid (64), open files (256), CPU seconds (none) and no core files. The program is
+    process 1 of its namespace, so everything it started ends when it ends. It fails
+    closed: a bad argument, a missing tool or a failed step stops it (status 125) before
+    the program runs. util-linux is needed because busybox's setpriv cannot change the
+    uid, so tools/make_image.sh copies unshare, setpriv and prlimit (with their
+    libraries) into the image's /usr/lib/aios, and the image's /init now runs an app in
+    a petal that asks the AI service through its socket (CI greps "petal answer" and
+    "petal secrets: hidden"; untested here, as this sandbox has no qemu or busybox; the
+    same steps run against the real aios-ai natively here answer "At 0 degrees
+    Celsius."). Attack lab: tests/attack/fuzz_petal.py (root): a hostile probe inside
+    tries to write /usr, /etc, /, /bin, /dev and /run; read the owner's key, another
+    app's folder, /etc/shadow and the repository; kill or open the memory of a host
+    process; reach TCP on loopback, UDP out and an abstract socket; setuid(0), chroot,
+    mount, make a user namespace; take 1.5 GiB; fork 200 times; leave a daemon behind.
+    Each is refused, while its own folder, its own /tmp, the socket it was given (named
+    by its uid) and a natively built Nunn program work, and --cpu stops a busy loop; 16
+    kinds of bad arguments and a caller that is not root are refused. 55 checks, 0
+    findings; leaving out the network namespace, the bounding set or no_new_privs is
+    caught. Not yet: seccomp and Landlock filters (setpriv 2.39 cannot set them),
+    memory limits by cgroup rather than address space, the AI service starting apps'
+    agent command tools in petals (tracker row 44), and the gate carrying traffic (the
+    network edge).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

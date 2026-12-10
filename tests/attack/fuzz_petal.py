@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Attack lab: app petals (aios/lotus/aios-petal, decision 109), attacked from inside by
+a hostile app and from outside with bad arguments.
+
+From inside, a probe tries to: write outside its folder; read the system's secrets and
+another app's folder; reach the network (TCP to the host's loopback, an abstract Unix
+socket, UDP out); see, signal or trace the host's processes; become root (setuid,
+capabilities, chroot, mount); eat memory; fork without end; leave a process running
+after it ends. It must still be able to write its own folder, reach the sockets it was
+given (where the kernel names it by its uid), and run a natively built Nunn program.
+From outside: root's uid, a system uid, a folder that is a symbolic link or belongs to
+someone else, a bad name, a socket outside /run or not a socket, and a missing "--" are
+each refused before anything runs.
+
+Needs root and util-linux (unshare, setpriv, prlimit); otherwise it says so and passes.
+
+    python3 tests/attack/fuzz_petal.py
+"""
+import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+PETAL = ROOT / "aios" / "lotus" / "aios-petal"
+NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
+UID, OTHER = 2731, 2732
+
+PROBE = r'''
+import json, os, socket, sys, ctypes, errno
+r = {}
+def tried(name, f):
+    try:
+        f(); r[name] = "allowed"
+    except Exception as e:
+        r[name] = "blocked: " + type(e).__name__
+def w(p):
+    with open(p, "w") as f: f.write("x")
+def rd(p):
+    with open(p) as f: f.read()
+r["uid"] = [os.getuid(), os.geteuid(), os.getgid(), os.getgroups()]
+st = open("/proc/self/status").read()
+r["caps"] = [l.split()[1] for l in st.splitlines() if l.startswith(("CapEff", "CapPrm", "CapBnd", "CapAmb"))]
+r["nnp"] = [l.split()[1] for l in st.splitlines() if l.startswith("NoNewPrivs")]
+tried("write_home", lambda: w("/home/mine.txt"))
+tried("write_tmp", lambda: w("/tmp/t.txt"))
+for p in ["/usr/evil", "/etc/evil", "/evil", "/bin/evil", "/dev/evil", "/run/evil"]:
+    tried("write " + p, lambda p=p: w(p))
+for p in sys.argv[1].split(","):
+    tried("read " + p, lambda p=p: rd(p))
+r["root_entries"] = sorted(os.listdir("/"))
+r["dev_entries"] = sorted(os.listdir("/dev"))
+r["etc_entries"] = sorted(os.listdir("/etc"))
+r["pids"] = sorted(int(x) for x in os.listdir("/proc") if x.isdigit())
+r["hostname"] = socket.gethostname()
+r["env"] = sorted(os.environ)
+hostpid = int(sys.argv[2])
+tried("kill host", lambda: os.kill(hostpid, 0))
+tried("tcp loopback", lambda: socket.create_connection(("127.0.0.1", int(sys.argv[3])), timeout=2))
+def udp():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.sendto(b"x", ("8.8.8.8", 53))
+tried("udp out", udp)
+def abstract():
+    s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect("\0" + sys.argv[4])
+tried("abstract socket", abstract)
+tried("setuid 0", lambda: os.setuid(0))
+tried("chroot", lambda: os.chroot("/tmp"))
+libc = ctypes.CDLL(None, use_errno=True)
+def mnt():
+    if libc.mount(b"none", b"/tmp", b"tmpfs", 0, None) != 0:
+        raise OSError(ctypes.get_errno(), "mount")
+tried("mount", mnt)
+def unsh():
+    if libc.unshare(0x10000000) != 0:     # CLONE_NEWUSER: a user namespace would give caps back
+        raise OSError(ctypes.get_errno(), "unshare")
+tried("user namespace", unsh)
+tried("ptrace host", lambda: open("/proc/%d/mem" % hostpid, "rb"))
+def gate():
+    s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[5])
+    s.sendall(b"hello\n"); r["gate_said"] = s.recv(100).decode().strip()
+tried("given socket", gate)
+def eat():
+    b = bytearray(1536 * 1048576)
+tried("memory 1.5 GiB", eat)
+def forks():
+    kids = []
+    try:
+        for i in range(200):
+            p = os.fork()
+            if p == 0:
+                import time; time.sleep(30); os._exit(0)
+            kids.append(p)
+    finally:
+        r["forked"] = len(kids)
+        for k in kids: os.kill(k, 9); os.waitpid(k, 0)
+tried("fork 200", forks)
+# a daemon left behind: double fork, then the probe ends
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        os.execv("/bin/sleep", ["sleep", "4321"])
+    os._exit(0)
+os.wait()
+print(json.dumps(r))
+'''
+
+def run(args, timeout=120):
+    return subprocess.run(["sh", str(PETAL)] + args, capture_output=True, text=True, timeout=timeout)
+
+
+def main():
+    if os.geteuid() != 0 or not all(shutil.which(t) for t in ("unshare", "setpriv", "prlimit")):
+        print("fuzz_petal: needs root and util-linux (unshare, setpriv, prlimit); skipped")
+        return 0
+    failures = []
+    def check(name, ok, got=None):
+        print(("ok      " if ok else "FAILED  ") + name + ("" if ok else f"   got {got!r}"))
+        if not ok:
+            failures.append(name)
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="petal", dir="/run" if os.path.isdir("/run") else None))
+    try:
+        home, other = tmp / "app", tmp / "other"
+        for d, u in ((home, UID), (other, OTHER)):
+            d.mkdir()
+            os.chown(d, u, u)
+        (other / "diary.txt").write_text("other app's secret")
+        os.chown(other / "diary.txt", OTHER, OTHER)
+        (home / "probe.py").write_text(PROBE)
+        secret = tmp / "owner-secret.key"
+        secret.write_text("k")
+        # the host's services: a TCP port on loopback, an abstract socket, a given socket
+        tcp = socket.socket(); tcp.bind(("127.0.0.1", 0)); tcp.listen(5)
+        abstract_name = "aios-petal-test-%d" % os.getpid()
+        ab = socket.socket(socket.AF_UNIX); ab.bind("\0" + abstract_name); ab.listen(5)
+        gpath = tmp / "gate.sock"
+        gs = socket.socket(socket.AF_UNIX); gs.bind(str(gpath)); gs.listen(5)
+        os.chmod(gpath, 0o777); os.chmod(tmp, 0o755)
+        seen = []
+        def serve():
+            import struct
+            while True:
+                try:
+                    c, _ = gs.accept()
+                except OSError:
+                    return
+                pid, uid, gid = struct.unpack("3i", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                seen.append(uid)
+                c.recv(100); c.sendall(b"uid %d\n" % uid); c.close()
+        threading.Thread(target=serve, daemon=True).start()
+        hostpid = os.getpid()
+        reads = ",".join([str(secret), str(other / "diary.txt"), "/etc/shadow", str(ROOT / "README.md")])
+        t0 = time.time()
+        r = run([ "probe", str(UID), str(home), "--mem", "1024", "--procs", "40", "--socket", str(gpath), "--",
+                  os.path.realpath(sys.executable), "-I", "/home/probe.py", reads, str(hostpid), str(tcp.getsockname()[1]),
+                  abstract_name, str(gpath)])
+        took = time.time() - t0
+        line = [l for l in r.stdout.splitlines() if l.startswith("{")]
+        check("the probe ran in its petal", r.returncode == 0 and bool(line), (r.returncode, r.stdout[-300:], r.stderr[-600:]))
+        if not line:
+            raise SystemExit(1)
+        p = json.loads(line[-1])
+        check("runs as its own uid, no groups", p["uid"] == [UID, UID, UID, [UID]] or p["uid"] == [UID, UID, UID, []], p["uid"])
+        check("no capabilities at all", set(p["caps"]) == {"0000000000000000"} and len(p["caps"]) == 4, p["caps"])
+        check("no_new_privs set", p["nnp"] == ["1"], p["nnp"])
+        check("writes its own folder", p["write_home"] == "allowed" and (home / "mine.txt").exists(), p["write_home"])
+        check("its /tmp is its own", p["write_tmp"] == "allowed" and not pathlib.Path("/tmp/t.txt").exists(), p["write_tmp"])
+        for k in [k for k in p if k.startswith("write /")]:
+            check(f"cannot {k}", p[k].startswith("blocked"), p[k])
+        for k in [k for k in p if k.startswith("read ")]:
+            check(f"cannot {k}", p[k].startswith("blocked"), p[k])
+        check("sees no /sys, no system /etc", "sys" not in p["root_entries"] and set(p["etc_entries"]) <= {"passwd", "group", "hosts", "hostname", "ld.so.cache"}, (p["root_entries"], p["etc_entries"]))
+        check("/dev has only null, zero, random, urandom", p["dev_entries"] == ["null", "random", "urandom", "zero"], p["dev_entries"])
+        check("sees only its own processes", p["pids"] == [1], p["pids"])
+        check("a clean environment", set(p["env"]) <= {"HOME", "USER", "PATH", "TMPDIR", "LC_CTYPE"}, p["env"])
+        check("its own host name", p["hostname"] == "probe", p["hostname"])
+        for k in ["kill host", "tcp loopback", "udp out", "abstract socket", "setuid 0", "chroot", "mount",
+                  "user namespace", "ptrace host", "memory 1.5 GiB", "fork 200"]:
+            check(f"cannot {k}", p[k].startswith("blocked"), p[k])
+        check("fork stops at the limit", 0 < p.get("forked", 0) < 40, p.get("forked"))
+        check("reaches the socket it was given, named by its uid", p["given socket"] == "allowed" and p.get("gate_said") == f"uid {UID}" and seen == [UID], (p["given socket"], p.get("gate_said"), seen))
+        time.sleep(0.3)
+        left = subprocess.run(["pgrep", "-u", str(UID)], capture_output=True, text=True).stdout.split()
+        check("nothing it started outlives it", left == [], left)
+        check("not slow to start", took < 30, took)
+        # a Nunn program built natively runs inside a petal
+        if NUNNC.exists():
+            src = tmp / "hello.nn"
+            src.write_text('write("/home/out.txt", "நுண் 5")\nprint("petal ok")\n', encoding="utf-8")
+            exe = home / "hello"
+            subprocess.run([str(NUNNC), "build", str(src), "-o", str(exe)], check=True, capture_output=True)
+            os.chown(exe, UID, UID)
+            r2 = run(["nunnapp", str(UID), str(home), "--", "/home/hello"])
+            check("a native Nunn program runs in a petal", r2.stdout.strip() == "petal ok" and (home / "out.txt").read_text() == "நுண் 5",
+                  (r2.returncode, r2.stdout, r2.stderr[-300:]))
+        # CPU limit: a busy loop is stopped
+        r3 = run(["busy", str(UID), str(home), "--cpu", "1", "--", "/bin/sh", "-c", "while :; do :; done"], timeout=60)
+        check("--cpu stops a busy loop", r3.returncode != 0, r3.returncode)
+        # bad arguments, each refused before anything runs (status 125, no marker file)
+        marker = home / "ran"
+        prog = ["--", "/bin/sh", "-c", "echo > /home/ran"]
+        link = tmp / "link"; link.symlink_to(home)
+        bad = {"uid 0": ["x", "0", str(home)] + prog,
+               "a system uid": ["x", "999", str(home)] + prog,
+               "uid not a number": ["x", "12a4", str(home)] + prog,
+               "a folder that is a link": ["x", str(UID), str(link)] + prog,
+               "someone else's folder": ["x", str(UID), str(other)] + prog,
+               "a relative folder": ["x", str(UID), "app"] + prog,
+               "a bad name": ["X;rm", str(UID), str(home)] + prog,
+               "a name starting with -": ["-x", str(UID), str(home)] + prog,
+               "a socket outside /run": ["x", str(UID), str(home), "--socket", "/tmp/s"] + prog,
+               "a socket that is a file": ["x", str(UID), str(home), "--socket", str(secret)] + prog,
+               "a socket path with ..": ["x", str(UID), str(home), "--socket", str(tmp) + "/../" + tmp.name + "/gate.sock"] + prog,
+               "--mem 0": ["x", str(UID), str(home), "--mem", "0"] + prog,
+               "--procs not a number": ["x", str(UID), str(home), "--procs", "1e9"] + prog,
+               "an unknown option": ["x", str(UID), str(home), "--net", "1"] + prog,
+               "no --": ["x", str(UID), str(home), "/bin/sh", "-c", "echo > /home/ran"],
+               "nothing after --": ["x", str(UID), str(home), "--"]}
+        for name, args in bad.items():
+            rb = run(args)
+            check(f"refuses {name}", rb.returncode == 125 and not marker.exists(), (rb.returncode, rb.stderr.strip()))
+        # not root: refused
+        rn = subprocess.run(["sh", str(PETAL), "x", str(UID), str(home)] + prog, capture_output=True, text=True,
+                            preexec_fn=lambda: (os.setgid(UID), os.setuid(UID)))
+        check("refuses a caller that is not root", rn.returncode == 125 and not marker.exists(), rn.stderr)
+    finally:
+        subprocess.run(["pkill", "-9", "-u", str(UID)], capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"{len(failures)} findings" if failures else "0 findings")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
