@@ -13,6 +13,9 @@ checks it with nunnc:
   - both fail, on different lines           -> nunnc found another real mistake that the
                                                run never reached (a function body checked
                                                before it is called, or a later line)
+  - the run succeeds, nunnc reports a name  -> the same: a name that does not exist, in a
+    that has not been declared                 branch the run never took (no value could
+                                               ever make that line run)
   - anything else                           -> a false alarm: the test fails
 
     python3 tests/compare_checker.py          # build nunnc first: cargo build --release
@@ -135,6 +138,9 @@ def main():
             line = lambda t: re.match(r"Error(?: in \S+)? on line (\d+)", t or "")
             if ran and line(ran) and line(checked) and line(ran).group(1) != line(checked).group(1):
                 elsewhere += 1
+                continue
+            if not ran and re.match(r"Error(?: in \S+)? on line \d+: '[^']+' has not been declared", checked):
+                elsewhere += 1   # a misspelt name in a branch this run never took
                 continue
             alarms += 1
             if "-v" in sys.argv:
