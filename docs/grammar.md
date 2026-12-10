@@ -163,6 +163,12 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    `hadamard(t, n)` gives each block of n values along t's last size through the
    normalized Walsh-Hadamard transform ((1/sqrt(n)) H x, n a power of two that divides
    the last size; f32 values, n log n steps); it is its own inverse.
+   `conv(x, w, stride, pads, dilations, groups)` convolves an image x [C, H, W] with
+   w [M, C / groups, kh, kw] (stride [sh, sw], pads [top, left, bottom, right] of zeros,
+   dilations [dh, dw]) into [M, Ho, Wo]; `pool(x, kind, kernel, stride, pads)` gives each
+   window's largest value ("max") or mean ("avg" over the values inside x, "avg_pad"
+   counting the pads); `concat(ts, axis)` joins a list of tensors along one size. These
+   three give f32 when their tensors are f32, else f64.
 10. **Text, images and audio** are values. `read(path)` picks the type from the file
     name (.txt and similar give text, .png/.jpg an image, .wav audio, .safetensors a
     map of tensors: model weights); `write(path, v)` saves text, PNG, WAV or a map of

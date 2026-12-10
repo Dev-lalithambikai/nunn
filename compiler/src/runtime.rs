@@ -1130,7 +1130,7 @@ pub const BUILTINS: &[&str] = &[
     "print", "len", "abs", "min", "max", "sum", "sqrt", "round", "floor", "ceil", "text", "int", "float", "type",
     "sin", "cos", "tan", "log", "exp", "mean", "norm", "dot", "join", "words", "lower", "upper", "value", "unit",
     "has", "keys", "values", "sizeof", "read", "exists", "split", "lines", "replace", "find", "trim",
-    "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose", "hadamard",
+    "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "memory_used", "power_mode", "tensor", "zeros", "ones", "eye", "reshape", "quantize", "dequantize", "transpose", "hadamard", "conv", "pool", "concat",
     "relu", "softmax", "argmax", "rand", "seed", "write", "image", "gray", "resize", "crop", "flip", "pixels", "tone",
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
@@ -1288,6 +1288,26 @@ fn tensor_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             [t] => {
                 need(t)?;
                 return Err(bad());
+            }
+            _ => return Err(bad()),
+        },
+        "concat" => match args {
+            [ts, axis] => T::concat(ts, axis).map_err(fail)?,
+            _ => return Err(bad()),
+        },
+        "conv" => match args {
+            [x, w, s, p, d, g] => {
+                let (x, w) = (need(x)?, need(w)?);
+                let (x, w) = (x.borrow(), w.borrow());
+                T::conv(&x, &w, s, p, d, g).map_err(fail)?
+            }
+            _ => return Err(bad()),
+        },
+        "pool" => match args {
+            [x, kind, k, s, p] => {
+                let x = need(x)?;
+                let x = x.borrow();
+                T::pool(&x, kind, k, s, p).map_err(fail)?
             }
             _ => return Err(bad()),
         },

@@ -2,7 +2,10 @@
 """aios/ai/onnx.nn (running ONNX graphs, decision 103) against numpy.
 
 Random graphs of dense layers (Gemm or MatMul + Add, the activations, Softmax, Reshape,
-Flatten, Transpose, Identity, Constant, element-wise ops with initializers), encoded with
+Flatten, Transpose, Identity, Constant, element-wise ops with initializers), and of
+convolutional layers over images [N, C, H, W] (Conv with groups, strides, pads,
+dilations and auto_pad; BatchNormalization; MaxPool, AveragePool, the global pools;
+Concat; Squeeze, Unsqueeze; Clip, LeakyRelu, HardSigmoid, HardSwish), encoded with
 Google's protobuf library as compare_onnx.py does, run by a numpy reference that follows
 each op's ONNX definition, and by Nunn in the interpreter and `nunnc run`: outputs within
 1e-5 (relative to their largest value). Graphs Nunn must refuse (an op it does not run,
@@ -121,6 +124,162 @@ def make(rng, path):
     return x, val
 
 
+def conv_ref(x, w, b, st, pads, dil, group):
+    """ONNX Conv on one batch, in float64 straight from its definition."""
+    N, C, H, W = x.shape
+    M, cg, kh, kw = w.shape
+    xp = np.pad(x.astype("float64"), ((0, 0), (0, 0), (pads[0], pads[2]), (pads[1], pads[3])))
+    ho = (xp.shape[2] - dil[0] * (kh - 1) - 1) // st[0] + 1
+    wo = (xp.shape[3] - dil[1] * (kw - 1) - 1) // st[1] + 1
+    out = np.zeros((N, M, ho, wo))
+    mg = M // group
+    for m in range(M):
+        g = m // mg
+        for i in range(ho):
+            for j in range(wo):
+                win = xp[:, g * cg:(g + 1) * cg, i * st[0]:i * st[0] + dil[0] * (kh - 1) + 1:dil[0],
+                         j * st[1]:j * st[1] + dil[1] * (kw - 1) + 1:dil[1]]
+                out[:, m, i, j] = (win * w[m]).sum((1, 2, 3))
+    if b is not None:
+        out += b.reshape(1, -1, 1, 1)
+    return out
+
+
+def pool_ref(x, kind, k, st, pads, include_pad=False):
+    N, C, H, W = x.shape
+    fill = -np.inf if kind == "max" else 0.0
+    xp = np.pad(x.astype("float64"), ((0, 0), (0, 0), (pads[0], pads[2]), (pads[1], pads[3])), constant_values=fill)
+    inside = np.pad(np.ones((H, W)), ((pads[0], pads[2]), (pads[1], pads[3])))
+    ho = (xp.shape[2] - k[0]) // st[0] + 1
+    wo = (xp.shape[3] - k[1]) // st[1] + 1
+    out = np.zeros((N, C, ho, wo))
+    for i in range(ho):
+        for j in range(wo):
+            win = xp[:, :, i * st[0]:i * st[0] + k[0], j * st[1]:j * st[1] + k[1]]
+            if kind == "max":
+                out[:, :, i, j] = win.max((2, 3))
+            else:
+                n = k[0] * k[1] if include_pad else inside[i * st[0]:i * st[0] + k[0], j * st[1]:j * st[1] + k[1]].sum()
+                out[:, :, i, j] = win.sum((2, 3)) / n
+    return out
+
+
+def make_conv(rng, path):
+    """A random convolutional graph over x [N, C, H, W]; (input, numpy output or None)."""
+    C_ = co.classes(rng.random() < 0.5)
+    nr = np.random.default_rng(rng.randint(0, 10 ** 9))
+    m = C_["ModelProto"](ir_version=8)
+    m.opset_import.add(domain="", version=13)
+    g = m.graph
+    x = nr.standard_normal((rng.randint(1, 2), rng.randint(1, 3), rng.randint(5, 9), rng.randint(5, 9))).astype("float32")
+    vi = g.input.add(name="x")
+    vi.type.tensor_type.elem_type = 1
+    cur, val, k = "x", x.astype("float64"), [0]
+
+    def node(op, ins, **attrs):
+        k[0] += 1
+        n = g.node.add(op_type=op, name=f"n{k[0]}", input=ins, output=[f"t{k[0]}"])
+        for name, v in attrs.items():
+            a = n.attribute.add(name=name)
+            if isinstance(v, float):
+                a.f, a.type = v, 1
+            elif isinstance(v, int):
+                a.i, a.type = v, 2
+            elif isinstance(v, str):
+                a.s, a.type = v.encode(), 3
+            else:
+                a.ints.extend(v)
+                a.type = 7
+        return f"t{k[0]}"
+
+    def init(arr):
+        name = f"w{len(g.initializer)}"
+        g.initializer.append(tensor(C_, name, arr))
+        return name
+
+    def conv(cur, val, out_ch=None):
+        C, H, W = val.shape[1:]
+        depthwise = out_ch is None and rng.random() < 0.3
+        group = C if depthwise else 1
+        M = C * rng.randint(1, 2) if depthwise else (out_ch or rng.randint(1, 4))
+        kh, kw = rng.randint(1, 3), rng.randint(1, 3)
+        st = [rng.randint(1, 2), rng.randint(1, 2)]
+        dil = [rng.randint(1, 2), rng.randint(1, 2)] if rng.random() < 0.3 else [1, 1]
+        w = (nr.standard_normal((M, C // group, kh, kw)) / np.sqrt(C * kh * kw / group)).astype("float32")
+        b = nr.standard_normal(M).astype("float32") if rng.random() < 0.7 else None
+        attrs = dict(kernel_shape=[kh, kw], strides=st, dilations=dil, group=group)
+        if rng.random() < 0.25:
+            attrs["auto_pad"] = rng.choice(["SAME_UPPER", "SAME_LOWER"])
+            pads = [0, 0, 0, 0]
+            for i, size in enumerate((H, W)):
+                out = -(-size // st[i])
+                total = max(0, (out - 1) * st[i] + dil[i] * ((kh, kw)[i] - 1) + 1 - size)
+                small = total // 2 if attrs["auto_pad"] == "SAME_UPPER" else total - total // 2
+                pads[i], pads[i + 2] = small, total - small
+        else:
+            pads = [rng.randint(0, 1) for _ in range(4)]
+            attrs["pads"] = pads
+        if H + pads[0] + pads[2] < dil[0] * (kh - 1) + 1 or W + pads[1] + pads[3] < dil[1] * (kw - 1) + 1:
+            return cur, val
+        ins = [cur, init(w)] + ([init(b)] if b is not None else [])
+        return node("Conv", ins, **attrs), conv_ref(val, w, b, st, pads, dil, group)
+
+    refuse = rng.random() < 0.1
+    for _ in range(rng.randint(1, 3)):
+        cur, val = conv(cur, val)
+        C = val.shape[1]
+        if rng.random() < 0.4:
+            sc, bb = (nr.random(C) + 0.5).astype("float32"), nr.standard_normal(C).astype("float32")
+            mu, var = nr.standard_normal(C).astype("float32"), (nr.random(C) + 0.5).astype("float32")
+            cur = node("BatchNormalization", [cur, init(sc), init(bb), init(mu), init(var)], epsilon=1e-5)
+            r = lambda v: v.astype("float64").reshape(1, -1, 1, 1)
+            val = (val - r(mu)) / np.sqrt(r(var) + 1e-5) * r(sc) + r(bb)
+        act = rng.choice(["Relu", "LeakyRelu", "HardSigmoid", "HardSwish", "Clip", "Sigmoid", None])
+        if act == "LeakyRelu":
+            cur, val = node(act, [cur], alpha=0.1), np.where(val > 0, val, 0.1 * val)
+        elif act == "HardSigmoid":
+            cur, val = node(act, [cur], alpha=0.25, beta=0.5), np.clip(0.25 * val + 0.5, 0, 1)
+        elif act == "HardSwish":
+            cur, val = node(act, [cur]), val * np.clip(val / 6 + 0.5, 0, 1)
+        elif act == "Clip":
+            cur, val = node(act, [cur, init(np.array(-0.5, "float32")), init(np.array(0.75, "float32"))]), np.clip(val, -0.5, 0.75)
+        elif act:
+            cur, val = node(act, [cur]), np.maximum(val, 0) if act == "Relu" else sigmoid(val)
+        if rng.random() < 0.35 and min(val.shape[2:]) >= 2:
+            kind = rng.choice(["MaxPool", "AveragePool"])
+            kk = [rng.randint(1, 2), rng.randint(1, 2)]
+            st = [rng.randint(1, 2), rng.randint(1, 2)]
+            pads = [rng.randint(0, kk[0] - 1), rng.randint(0, kk[1] - 1), rng.randint(0, kk[0] - 1), rng.randint(0, kk[1] - 1)]
+            inc = rng.randint(0, 1)
+            attrs = dict(kernel_shape=kk, strides=st, pads=pads)
+            if kind == "AveragePool":
+                attrs["count_include_pad"] = inc
+            cur = node(kind, [cur], **attrs)
+            val = pool_ref(val, "max" if kind == "MaxPool" else "avg", kk, st, pads, inc == 1)
+        if rng.random() < 0.3:   # a 1x1 branch joined along the channels
+            branch, bval = node("Conv", [cur, init((nr.standard_normal((2, C, 1, 1)) / np.sqrt(C)).astype("float32"))],
+                                kernel_shape=[1, 1]), None
+            w = np.frombuffer(g.initializer[-1].raw_data, "<f4").reshape(2, C, 1, 1)
+            bval = conv_ref(val, w, None, [1, 1], [0, 0, 0, 0], [1, 1], 1)
+            cur = node("Concat", [cur, branch], axis=rng.choice([1, -3]))
+            val = np.concatenate([val, bval], 1)
+        if rng.random() < 0.2:   # a detour through a size of 1
+            cur = node("Squeeze", [node("Unsqueeze", [cur, init(np.array([2], "int64"))]), init(np.array([2], "int64"))])
+    end = rng.choice(["GlobalAveragePool", "GlobalMaxPool", None])
+    if end:
+        cur = node(end, [cur])
+        val = val.mean((2, 3), keepdims=True) if end == "GlobalAveragePool" else val.max((2, 3), keepdims=True)
+        if rng.random() < 0.5:
+            cur = node("Squeeze", [cur, init(np.array([2, 3], "int64"))])
+            val = val.reshape(val.shape[:2])
+    if refuse:
+        cur = node("MaxPool", [cur], kernel_shape=[1, 1], ceil_mode=1)
+        val = None
+    g.output.add(name=cur)
+    path.write_bytes(m.SerializeToString())
+    return x, val
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     seed = int(args[0]) if args else 1
@@ -133,13 +292,18 @@ def main():
         lines = ["import onnx"]
         wants = []
         for k in range(count):
-            x, want = make(rng, tmp / f"g{k}.onnx")
+            x, want = (make if k % 2 == 0 else make_conv)(rng, tmp / f"g{k}.onnx")
             wants.append(want)
-            xs = json.dumps(x.reshape(-1).tolist())
+            # Nunn's numbers are written without exponents
+            xs = "[" + ", ".join(np.format_float_positional(v, trim="0") for v in x.reshape(-1).tolist()) + "]"
             lines += [f'let x{k} = reshape(tensor({xs}, "f32"), {list(x.shape)})',
                       f'let r{k} = onnx.run(read("g{k}.onnx"), {{"x": x{k}}})',
                       f'if r{k}[1] != "" {{ print("refused:", r{k}[1]) }} else {{',
-                      f'    for name in keys(r{k}[0]) {{ print(r{k}[0][name].shape, reshape(r{k}[0][name], [r{k}[0][name].size])) }}',
+                      f'    for name in keys(r{k}[0]) {{',
+                      f'        var vs = []',
+                      f'        for v in reshape(r{k}[0][name], [r{k}[0][name].size]) {{ push(vs, text(v)) }}',
+                      f'        print(r{k}[0][name].shape, "[" + join(vs, ", ") + "]")',
+                      '    }',
                       '}']
         (tmp / "run.nn").write_text("\n".join(lines) + "\n", encoding="utf-8")
         outs = {}
@@ -165,6 +329,10 @@ def main():
             if line.startswith("refused"):
                 bad += 1
                 print(f"DIFF g{k}: {line}")
+                continue
+            if "] [" not in line:
+                bad += 1
+                print(f"DIFF g{k}: {line[:300]}")
                 continue
             shape_text, flat = line.split("] [", 1)
             vals = np.array([float(v) for v in flat.rstrip("]").split(", ")])

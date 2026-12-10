@@ -1926,3 +1926,210 @@ pub fn check_shape(t: &Tensor, base: &str, args: &[String]) -> TRes<Option<Tenso
     }
     Ok(None)
 }
+
+/// A list of whole numbers of the given length (conv() and pool() geometry).
+fn ints_of(v: &Value, n: usize, what: &str) -> TRes<Vec<usize>> {
+    let bad = || terr(format!("{} is a list of {} whole numbers of at least 0", what, n));
+    let Value::List(l) = v else { return bad() };
+    let mut out = vec![];
+    for x in l.borrow().iter() {
+        match x {
+            Value::Int(i) if *i >= 0 => out.push(*i as usize),
+            _ => return bad(),
+        }
+    }
+    if out.len() != n { return bad() }
+    Ok(out)
+}
+
+/// Output size of a window sliding over `size` values (padded by `pad` in all), or none.
+fn window_out(size: usize, pad: usize, k: usize, stride: usize, dil: usize) -> Option<usize> {
+    let span = dil * (k - 1) + 1;
+    if stride == 0 || k == 0 || dil == 0 || size + pad < span { return None }
+    Some((size + pad - span) / stride + 1)
+}
+
+/// The values of a [C, H, W] float tensor in f32 or f64, padded with `fill` around.
+fn padded<T: Copy>(vals: &[T], c: usize, h: usize, w: usize, p: &[usize], fill: T) -> (Vec<T>, usize, usize) {
+    let (hp, wp) = (h + p[0] + p[2], w + p[1] + p[3]);
+    let mut out = vec![fill; c * hp * wp];
+    for ch in 0..c {
+        for y in 0..h {
+            let src = (ch * h + y) * w;
+            let dst = (ch * hp + y + p[0]) * wp + p[1];
+            out[dst..dst + w].copy_from_slice(&vals[src..src + w]);
+        }
+    }
+    (out, hp, wp)
+}
+
+fn conv_with<T>(x: &[T], wt: &[T], c: usize, h: usize, w: usize, m: usize, cg: usize, k: (usize, usize),
+                s: &[usize], p: &[usize], d: &[usize], groups: usize, zero: T) -> (Vec<T>, usize, usize)
+where T: Copy + std::ops::Add<Output = T> + std::ops::Mul<Output = T> {
+    let (xp, hp, wp) = padded(x, c, h, w, p, zero);
+    let ho = window_out(h, p[0] + p[2], k.0, s[0], d[0]).unwrap();
+    let wo = window_out(w, p[1] + p[3], k.1, s[1], d[1]).unwrap();
+    let mg = m / groups;
+    let mut out = vec![zero; m * ho * wo];
+    for mo in 0..m {
+        let g = mo / mg;
+        let acc = &mut out[mo * ho * wo..(mo + 1) * ho * wo];
+        // the products added in the order channel, kernel row, kernel column, each
+        // rounded to the type (no fused multiply-add): the same bits everywhere
+        for ci in 0..cg {
+            let plane = &xp[(g * cg + ci) * hp * wp..(g * cg + ci + 1) * hp * wp];
+            for ky in 0..k.0 {
+                for kx in 0..k.1 {
+                    let wv = wt[((mo * cg + ci) * k.0 + ky) * k.1 + kx];
+                    for oy in 0..ho {
+                        let row = &plane[(oy * s[0] + ky * d[0]) * wp..];
+                        let a = &mut acc[oy * wo..(oy + 1) * wo];
+                        for (ox, slot) in a.iter_mut().enumerate() {
+                            *slot = *slot + wv * row[ox * s[1] + kx * d[1]];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (out, ho, wo)
+}
+
+/// conv(x, w, stride, pads, dilations, groups): a 2-d convolution (ONNX's Conv without the
+/// bias, which is added after) of x [C, H, W] by w [M, C / groups, kh, kw], stride [sh, sw],
+/// pads [top, left, bottom, right] of zeros, dilations [dh, dw]; gives [M, Ho, Wo]. f32 when
+/// both are f32, else f64.
+pub fn conv(x: &Tensor, w: &Tensor, stride: &Value, pads: &Value, dil: &Value, groups: &Value) -> TRes<Value> {
+    let s = ints_of(stride, 2, "the stride")?;
+    let p = ints_of(pads, 4, "the pads")?;
+    let d = ints_of(dil, 2, "the dilations")?;
+    let groups = match groups { Value::Int(g) if *g >= 1 => *g as usize, _ => return terr("groups is a whole number of at least 1") };
+    if x.shape.len() != 3 || w.shape.len() != 4 {
+        return terr(format!("conv() takes x [C, H, W] and w [M, C / groups, kh, kw], not {} and {}",
+                            shape_text(&x.shape), shape_text(&w.shape)));
+    }
+    let (c, h, wd) = (x.shape[0], x.shape[1], x.shape[2]);
+    let (m, cg, kh, kw) = (w.shape[0], w.shape[1], w.shape[2], w.shape[3]);
+    if c % groups != 0 || m % groups != 0 || cg * groups != c {
+        return terr(format!("{} groups do not fit {} channels in and {} out with w {}", groups, c, m,
+                            shape_text(&w.shape)));
+    }
+    if window_out(h, p[0] + p[2], kh, s[0], d[0]).is_none() || window_out(wd, p[1] + p[3], kw, s[1], d[1]).is_none() {
+        return terr(format!("the kernel {}x{} does not fit in {} with those pads, strides and dilations", kh, kw,
+                            shape_text(&x.shape)));
+    }
+    if x.dtype == F32 && w.dtype == F32 {
+        let xv: Vec<f32> = x.real().floats().into_iter().map(|v| v as f32).collect();
+        let wv: Vec<f32> = w.real().floats().into_iter().map(|v| v as f32).collect();
+        let (o, ho, wo) = conv_with(&xv, &wv, c, h, wd, m, cg, (kh, kw), &s, &p, &d, groups, 0.0f32);
+        return Ok(wrap(Tensor::from_data(F32, vec![m, ho, wo], Data::F32(o))));
+    }
+    let (o, ho, wo) = conv_with(&x.real().floats(), &w.real().floats(), c, h, wd, m, cg, (kh, kw), &s, &p, &d, groups, 0.0f64);
+    Ok(wrap(Tensor::from_data(F64, vec![m, ho, wo], Data::F64(o))))
+}
+
+fn pool_with<T>(x: &[T], c: usize, h: usize, w: usize, kind: &str, k: &[usize], s: &[usize], p: &[usize],
+                lowest: T, zero: T, one: T) -> (Vec<T>, usize, usize)
+where T: Copy + PartialOrd + std::ops::Add<Output = T> + std::ops::Div<Output = T> {
+    let fill = if kind == "max" { lowest } else { zero };
+    let (xp, hp, wp) = padded(x, c, h, w, p, fill);
+    let ho = window_out(h, p[0] + p[2], k[0], s[0], 1).unwrap();
+    let wo = window_out(w, p[1] + p[3], k[1], s[1], 1).unwrap();
+    let mut out = Vec::with_capacity(c * ho * wo);
+    for ch in 0..c {
+        for oy in 0..ho {
+            for ox in 0..wo {
+                let mut acc = fill;
+                let mut n = zero;
+                for ky in 0..k[0] {
+                    let y = oy * s[0] + ky;
+                    for kx in 0..k[1] {
+                        let xx = ox * s[1] + kx;
+                        let v = xp[(ch * hp + y) * wp + xx];
+                        if kind == "max" {
+                            if v > acc { acc = v }
+                        } else {
+                            acc = acc + v;
+                        }
+                        let inside = y >= p[0] && y < p[0] + h && xx >= p[1] && xx < p[1] + w;
+                        if inside || kind == "avg_pad" { n = n + one }
+                    }
+                }
+                out.push(if kind == "max" { acc } else { acc / n });
+            }
+        }
+    }
+    (out, ho, wo)
+}
+
+/// pool(x, kind, kernel, stride, pads): over x [C, H, W], each window's largest value
+/// ("max"), or its mean over the values inside x ("avg") or over the whole window, pads
+/// counted as zeros ("avg_pad"); kernel [kh, kw], stride [sh, sw], pads [top, left,
+/// bottom, right]. Gives [C, Ho, Wo], f32 for f32 x, else f64.
+pub fn pool(x: &Tensor, kind: &Value, kernel: &Value, stride: &Value, pads: &Value) -> TRes<Value> {
+    let kind = match kind {
+        Value::Text(k) if ["max", "avg", "avg_pad"].contains(&&**k) => k.to_string(),
+        _ => return terr("the kind of pool is \"max\", \"avg\" or \"avg_pad\""),
+    };
+    let k = ints_of(kernel, 2, "the kernel")?;
+    let s = ints_of(stride, 2, "the stride")?;
+    let p = ints_of(pads, 4, "the pads")?;
+    if x.shape.len() != 3 {
+        return terr(format!("pool() takes x [C, H, W], not {}", shape_text(&x.shape)));
+    }
+    let (c, h, w) = (x.shape[0], x.shape[1], x.shape[2]);
+    if window_out(h, p[0] + p[2], k[0], s[0], 1).is_none() || window_out(w, p[1] + p[3], k[1], s[1], 1).is_none()
+        || p[0] >= k[0] || p[2] >= k[0] || p[1] >= k[1] || p[3] >= k[1] {
+        return terr(format!("the window {}x{} does not fit in {} with those pads and strides (pads must be smaller than the window)",
+                            k[0], k[1], shape_text(&x.shape)));
+    }
+    if x.dtype == F32 {
+        let xv: Vec<f32> = x.real().floats().into_iter().map(|v| v as f32).collect();
+        let (o, ho, wo) = pool_with(&xv, c, h, w, &kind, &k, &s, &p, f32::NEG_INFINITY, 0.0, 1.0);
+        return Ok(wrap(Tensor::from_data(F32, vec![c, ho, wo], Data::F32(o))));
+    }
+    let (o, ho, wo) = pool_with(&x.real().floats(), c, h, w, &kind, &k, &s, &p, f64::NEG_INFINITY, 0.0, 1.0);
+    Ok(wrap(Tensor::from_data(F64, vec![c, ho, wo], Data::F64(o))))
+}
+
+/// concat(ts, axis): the tensors of the list joined along size `axis` (all other sizes
+/// equal). f32 when every one is f32, else f64.
+pub fn concat(ts: &Value, axis: &Value) -> TRes<Value> {
+    let bad = || terr("concat() joins a list of tensors, e.g. concat([a, b], 0)");
+    let Value::List(l) = ts else { return bad() };
+    let l = l.borrow();
+    let mut parts: Vec<Tensor> = vec![];
+    for v in l.iter() {
+        match v {
+            Value::Tensor(t) => parts.push(t.borrow().real()),
+            _ => return bad(),
+        }
+    }
+    if parts.is_empty() { return bad() }
+    let rank = parts[0].shape.len();
+    let axis = match axis {
+        Value::Int(a) if *a >= 0 && (*a as usize) < rank => *a as usize,
+        _ => return terr(format!("the axis is a whole number from 0 to {}", rank as i64 - 1)),
+    };
+    for t in &parts {
+        if t.shape.len() != rank || (0..rank).any(|i| i != axis && t.shape[i] != parts[0].shape[i]) {
+            return terr(format!("cannot join {} and {} along size {}", shape_text(&parts[0].shape),
+                                shape_text(&t.shape), axis));
+        }
+    }
+    let outer: usize = parts[0].shape[..axis].iter().product();
+    let vals: Vec<Vec<f64>> = parts.iter().map(|t| t.floats()).collect();
+    let mut out = Vec::with_capacity(vals.iter().map(|v| v.len()).sum());
+    for o in 0..outer {
+        for (t, v) in parts.iter().zip(&vals) {
+            let inner: usize = t.shape[axis..].iter().product();
+            out.extend_from_slice(&v[o * inner..(o + 1) * inner]);
+        }
+    }
+    let mut shape = parts[0].shape.clone();
+    shape[axis] = parts.iter().map(|t| t.shape[axis]).sum();
+    if parts.iter().all(|t| t.dtype == F32) {
+        return Ok(wrap(Tensor::from_data(F32, shape, Data::F32(out.into_iter().map(|x| x as f32).collect()))));
+    }
+    Ok(wrap(Tensor::from_data(F64, shape, Data::F64(out))))
+}

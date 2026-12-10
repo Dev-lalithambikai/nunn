@@ -1677,6 +1677,58 @@ Key decisions so far:
     the WRITE). aios/ai/recipe_test.nn shows each (run compiled by run_tests.py: ML-DSA
     is slow interpreted).
 
+106. Bonsai's formats checked against public descriptions; grouped value heads (10 Dec
+    2026; tracker row 36). The real-model test (tests/check_real_bonsai.py) still cannot
+    run here: the sandbox has no network for the 0.55 GB file, and since the repository
+    was renamed to nunn the session's GitHub access no longer reaches the CI results
+    (the API answers for the old name only). So each assumption of decision 87 was held
+    against what PrismML and llama.cpp publish: Q2_0 is upstream llama.cpp's type 42,
+    64 values, f16 scale first, value j at bits 2*(j%4) of byte j/4, code q meaning q - 1
+    (llama.cpp's ggml-common.h); PQ2_0 is type 142, the same with 128 values (34 bytes);
+    PTQ1_0 is type 143, 24 bytes of five trits, 2 bytes of four, then the f16 scale (28
+    bytes, upstream TQ1_0's packing at 128 values; a public reading of PrismML's fork at
+    tag prism-b10683-d8f26ee in llama.cpp issue 29058); the file names in CI are the ones
+    PrismML publishes (Ternary-Bonsai-2-2B-Q2_0.gguf and -PTQ1_0.gguf, besides -PQ2_0);
+    the rotation is y = W' (H (s x)), signs first, H the Sylvester matrix with entries
+    +-1/sqrt(n), a weight's signs the vector whose length is its input width, and the
+    embedding row turned back as s (H z); the delta net tiles q and k over the value
+    heads, scales q by 1/sqrt(key size) after the L2 norm and applies RMS norm then
+    SiLU(z) (llama.cpp's qwen35.cpp). All of these match. One thing was missing:
+    prism.hadamard.gdn_v_grouped (true in the 27B, where 48 value heads read 16 key
+    heads): ssm_out's rotation was made with the value heads grouped (head k*rep + j
+    reading key head k) while the file keeps them tiled (head k + nk*j), so the fork
+    puts that input back in grouped order before the signs. llama.nn now does the same
+    when the flag is set (only for a rotated ssm_out and more value heads than key
+    heads, so the 2B, 16 and 16, is unchanged); compare_bonsai.py's Q2_0 model sets the
+    flag (2 value heads a key head) and fails if the reordering is left out. Bonsai is
+    still In progress until the real-model run is seen (founder: the CI page of the
+    renamed repository, or GitHub access for the scheduled sessions under the new name).
+
+107. Convolutions in the language, and ONNX graphs version 2 (10 Dec 2026; tracker row 37).
+    OCRia-nano-1's paper (arXiv 2611.38018) says its line detector is a DBNet-style net of
+    depthwise-separable convolutions and its four recognisers are convolution-only CTC
+    nets, so convolution came first. Done in plain Nunn over the tensors that exist it
+    would be element by element (Nunn has no slices), far too slow for a page, so three
+    built-ins were added, the same in the interpreter, nunnc run and native code:
+    conv(x, w, stride, pads, dilations, groups) (ONNX's Conv without the bias, over one
+    image x [C, H, W] with w [M, C/groups, kh, kw], pads [top, left, bottom, right] of
+    zeros; the products added in the order channel, kernel row, kernel column, each
+    rounded to the type, so every way of running gives the same bits; f32 when both are
+    f32), pool(x, kind, kernel, stride, pads) ("max"; "avg" over the values inside x;
+    "avg_pad" counting the pads as zeros, ONNX's count_include_pad) and concat(ts, axis).
+    aios/ai/onnx.nn runs, on images [N, C, H, W]: Conv (groups, strides, pads, dilations,
+    auto_pad SAME_UPPER, SAME_LOWER and VALID, bias), MaxPool and AveragePool (ceil_mode,
+    dilations and MaxPool's indices are refused, never guessed), GlobalAveragePool,
+    GlobalMaxPool, BatchNormalization (inference; training mode refused), Concat,
+    Squeeze and Unsqueeze (axes as attribute or input), Clip, LeakyRelu, HardSigmoid and
+    HardSwish. tests/compare_onnx_run.py now writes random convolutional graphs too and
+    checks them against numpy written straight from the ONNX definitions: within 3.6e-7,
+    interpreter = nunnc run, the graphs to refuse refused; tests/cases/conv.nn checks the
+    built-ins (interpreter, nunnc run and native the same). Next for OCRia: Resize (the
+    detector's upsampling), Pad, N-d Transpose, ArgMax for the in-graph CTC decoding,
+    QuantizeLinear/DequantizeLinear (the Latin recogniser is int8 QDQ), LayerNormalization
+    and attention for LayoutNet, then measuring time and memory on a real page.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

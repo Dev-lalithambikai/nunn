@@ -369,6 +369,100 @@ def hadamard(t, n):
         h *= 2
     return Tensor((a * np.float32(1 / math.sqrt(n))).reshape(t.shape))
 
+def _ints(v, n, what):
+    if not isinstance(v, list) or len(v) != n or any(isinstance(x, bool) or not isinstance(x, int) or x < 0 for x in v):
+        raise TensorError(f"{what} is a list of {n} whole numbers of at least 0")
+    return v
+
+def _window_out(size, pad, k, stride, dil):
+    span = dil * (k - 1) + 1
+    if stride == 0 or k == 0 or dil == 0 or size + pad < span:
+        return None
+    return (size + pad - span) // stride + 1
+
+def conv(x, w, stride, pads, dil, groups):
+    """conv(x, w, stride, pads, dilations, groups): ONNX's Conv without the bias, of
+    x [C, H, W] by w [M, C / groups, kh, kw]; gives [M, Ho, Wo]. The products are added in
+    the order channel, kernel row, kernel column, each rounded to the type, as compiled
+    code does (f32 when both are f32, else f64)."""
+    if not isinstance(w, Tensor):
+        raise TensorError("conv() needs the weights as a tensor")
+    s, p, d = _ints(stride, 2, "the stride"), _ints(pads, 4, "the pads"), _ints(dil, 2, "the dilations")
+    if isinstance(groups, bool) or not isinstance(groups, int) or groups < 1:
+        raise TensorError("groups is a whole number of at least 1")
+    if len(x.shape) != 3 or len(w.shape) != 4:
+        raise TensorError(f"conv() takes x [C, H, W] and w [M, C / groups, kh, kw], not {shape_text(x.shape)} and {shape_text(w.shape)}")
+    C, H, W = x.shape
+    M, cg, kh, kw = w.shape
+    if C % groups or M % groups or cg * groups != C:
+        raise TensorError(f"{groups} groups do not fit {C} channels in and {M} out with w {shape_text(w.shape)}")
+    ho, wo = _window_out(H, p[0] + p[2], kh, s[0], d[0]), _window_out(W, p[1] + p[3], kw, s[1], d[1])
+    if ho is None or wo is None:
+        raise TensorError(f"the kernel {kh}x{kw} does not fit in {shape_text(x.shape)} with those pads, strides and dilations")
+    dt = np.float32 if x.dtype == "f32" and w.dtype == "f32" else np.float64
+    X, Wt = x.real().astype(dt), w.real().astype(dt)
+    xp = np.zeros((C, H + p[0] + p[2], W + p[1] + p[3]), dt)
+    xp[:, p[0]:p[0] + H, p[1]:p[1] + W] = X
+    mg = M // groups
+    out = np.zeros((M, ho, wo), dt)
+    for g in range(groups):
+        acc = np.zeros((mg, ho, wo), dt)
+        for c in range(cg):
+            for ky in range(kh):
+                for kx in range(kw):
+                    y0, x0 = ky * d[0], kx * d[1]
+                    patch = xp[g * cg + c, y0:y0 + s[0] * (ho - 1) + 1:s[0], x0:x0 + s[1] * (wo - 1) + 1:s[1]]
+                    acc = acc + Wt[g * mg:(g + 1) * mg, c, ky, kx][:, None, None] * patch[None]
+        out[g * mg:(g + 1) * mg] = acc
+    return wrap(out)
+
+def pool(x, kind, kernel, stride, pads):
+    """pool(x, kind, kernel, stride, pads): each window's largest value ("max"), or its
+    mean over the values inside x ("avg") or over the whole window ("avg_pad"), over
+    x [C, H, W]; gives [C, Ho, Wo] (f32 for f32 x, else f64)."""
+    if kind not in ("max", "avg", "avg_pad"):
+        raise TensorError('the kind of pool is "max", "avg" or "avg_pad"')
+    k, s, p = _ints(kernel, 2, "the kernel"), _ints(stride, 2, "the stride"), _ints(pads, 4, "the pads")
+    if len(x.shape) != 3:
+        raise TensorError(f"pool() takes x [C, H, W], not {shape_text(x.shape)}")
+    C, H, W = x.shape
+    ho, wo = _window_out(H, p[0] + p[2], k[0], s[0], 1), _window_out(W, p[1] + p[3], k[1], s[1], 1)
+    if ho is None or wo is None or p[0] >= k[0] or p[2] >= k[0] or p[1] >= k[1] or p[3] >= k[1]:
+        raise TensorError(f"the window {k[0]}x{k[1]} does not fit in {shape_text(x.shape)} with those pads and strides "
+                          "(pads must be smaller than the window)")
+    dt = np.float32 if x.dtype == "f32" else np.float64
+    fill = -np.inf if kind == "max" else 0
+    xp = np.full((C, H + p[0] + p[2], W + p[1] + p[3]), fill, dt)
+    xp[:, p[0]:p[0] + H, p[1]:p[1] + W] = x.real().astype(dt)
+    inside = np.zeros(xp.shape[1:], dt)
+    inside[p[0]:p[0] + H, p[1]:p[1] + W] = 1
+    acc = np.full((C, ho, wo), fill, dt)
+    n = np.zeros((ho, wo), dt)
+    for ky in range(k[0]):
+        for kx in range(k[1]):
+            sl = (slice(ky, ky + s[0] * (ho - 1) + 1, s[0]), slice(kx, kx + s[1] * (wo - 1) + 1, s[1]))
+            v = xp[(slice(None),) + sl]
+            if kind == "max":
+                acc = np.where(v > acc, v, acc)
+            else:
+                acc = acc + v
+            n = n + (np.ones_like(n) if kind == "avg_pad" else inside[sl])
+    return wrap(acc if kind == "max" else (acc / n).astype(dt))
+
+def concat(ts, axis):
+    """concat(ts, axis): the tensors of the list joined along size `axis` (f32 when every
+    one is f32, else f64)."""
+    if not isinstance(ts, list) or not ts or not all(isinstance(t, Tensor) for t in ts):
+        raise TensorError("concat() joins a list of tensors, e.g. concat([a, b], 0)")
+    rank = len(ts[0].shape)
+    if isinstance(axis, bool) or not isinstance(axis, int) or not 0 <= axis < rank:
+        raise TensorError(f"the axis is a whole number from 0 to {rank - 1}")
+    for t in ts:
+        if len(t.shape) != rank or any(i != axis and t.shape[i] != ts[0].shape[i] for i in range(rank)):
+            raise TensorError(f"cannot join {shape_text(ts[0].shape)} and {shape_text(t.shape)} along size {axis}")
+    dt = np.float32 if all(t.dtype == "f32" for t in ts) else np.float64
+    return wrap(np.concatenate([t.real().astype(dt) for t in ts], axis))
+
 def reshape(t, shape):
     if not isinstance(shape, list) or any(isinstance(d, bool) or not isinstance(d, int) for d in shape):
         raise TensorError("reshape() needs a list of sizes, e.g. reshape(t, [2, 3])")

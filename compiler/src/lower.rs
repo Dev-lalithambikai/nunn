@@ -306,7 +306,7 @@ const OPTIONS: &[(&str, &[(&str, Opt)])] = &[
 ];
 
 /// Built-ins that make a new tensor, image or audio, which a running task's budget pays for.
-const TENSOR_MAKERS: &[&str] = &["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose", "hadamard",
+const TENSOR_MAKERS: &[&str] = &["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose", "hadamard", "conv", "pool", "concat",
                                  "relu", "softmax", "sqrt", "exp", "log", "abs", "read", "image", "gray", "resize",
                                  "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "samples", "trim"];
 

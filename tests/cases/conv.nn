@@ -1,0 +1,24 @@
+// conv(x, w, stride, pads, dilations, groups) and pool(x, kind, kernel, stride, pads):
+// the 2-d convolution and pooling of ONNX's Conv, MaxPool and AveragePool over x [C, H, W]
+// (aios/ai/onnx.nn uses them for OCRia-nano-1's convolutional models).
+let x = reshape(tensor([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]), [1, 4, 4])
+let k = reshape(tensor([1.0, 0.0, 0.0, -1.0]), [1, 1, 2, 2])
+print(conv(x, k, [1, 1], [0, 0, 0, 0], [1, 1], 1))
+print(conv(x, k, [2, 2], [0, 0, 0, 0], [1, 1], 1))
+print(conv(x, k, [1, 1], [1, 1, 1, 1], [2, 2], 1).shape)
+// depthwise: two channels, each its own 1x1 weight
+let x2 = reshape(tensor([1.0, 2.0, 3.0, 4.0, 10.0, 20.0, 30.0, 40.0]), [2, 2, 2])
+print(conv(x2, reshape(tensor([2.0, -1.0]), [2, 1, 1, 1]), [1, 1], [0, 0, 0, 0], [1, 1], 2))
+// f32 stays f32
+let x3 = tensor(x, "f32")
+print(conv(x3, tensor(k, "f32"), [1, 1], [0, 0, 0, 0], [1, 1], 1).dtype, conv(x3, k, [1, 1], [0, 0, 0, 0], [1, 1], 1).dtype)
+print(pool(x, "max", [2, 2], [2, 2], [0, 0, 0, 0]))
+print(pool(x, "avg", [3, 3], [1, 1], [1, 1, 1, 1]))
+print(pool(x, "avg_pad", [3, 3], [1, 1], [1, 1, 1, 1]))
+print(pool(x, "max", [3, 3], [2, 2], [1, 1, 1, 1]))
+// concat(ts, axis): tensors joined along one size
+let a = tensor([[1.0, 2.0], [3.0, 4.0]])
+let b = tensor([[5.0], [6.0]])
+print(concat([a, b], 1))
+print(concat([a, tensor([[7.0, 8.0]])], 0))
+print(concat([x2, x2], 0).shape, concat([tensor(a, "f32"), tensor(a, "f32")], 1).dtype)

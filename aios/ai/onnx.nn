@@ -3,7 +3,10 @@
 //
 // Version 1 runs graphs of dense layers: Constant, Identity, MatMul, Gemm, Add, Sub, Mul,
 // Div, Neg, Relu, Sigmoid, Tanh, Exp, Sqrt, Softmax (last axis), Reshape, Flatten and
-// Transpose (two sizes). The nodes run in the file's order (ONNX keeps them sorted so
+// Transpose (two sizes). Version 2 adds convolutional networks over images [N, C, H, W]:
+// Conv (groups, so depthwise too; strides, pads, dilations, auto_pad), MaxPool,
+// AveragePool, GlobalAveragePool, GlobalMaxPool, BatchNormalization (inference),
+// Concat, Unsqueeze, Squeeze, Clip, LeakyRelu, HardSigmoid and HardSwish. The nodes run in the file's order (ONNX keeps them sorted so
 // that every input is made before it is used). An op not in the list, or an input
 // nothing made, is a clear mistake, never a guess. What a model gives back is data for
 // whoever asks for it: the AI service labels it untrusted, like every tool output.
@@ -79,6 +82,58 @@ fn step(node: map, env: map) -> list {
     if op == "Exp" { return [exp(a)] }
     if op == "Sqrt" { return [sqrt(a)] }
     if op == "Neg" { return [0 - a] }
+    if op == "LeakyRelu" {
+        let al = attr(node, "alpha", 0.01)
+        return [relu(a) - relu(0 - a) * al]
+    }
+    if op == "HardSigmoid" { return [hard_sigmoid(a, attr(node, "alpha", 0.2), attr(node, "beta", 0.5))] }
+    if op == "HardSwish" { return [a * hard_sigmoid(a, 1.0 / 6.0, 0.5)] }
+    if op == "GlobalAveragePool" or op == "GlobalMaxPool" {
+        if len(a.shape) != 4 { return fail(op + " of " + text(len(a.shape)) + " sizes is not run yet (only images [N, C, H, W])") }
+        var kind = "avg"
+        if op == "GlobalMaxPool" { kind = "max" }
+        return [per_image(a, kind, [a.shape[2], a.shape[3]], [1, 1], [0, 0, 0, 0], none, [1, 1], 1)]
+    }
+    if op == "MaxPool" or op == "AveragePool" {
+        if len(a.shape) != 4 { return fail(op + " of " + text(len(a.shape)) + " sizes is not run yet (only images [N, C, H, W])") }
+        if len(node["outputs"]) > 1 and node["outputs"][1] != "" { return fail("MaxPool's indices are not given yet") }
+        if attr(node, "ceil_mode", 0) != 0 { return fail(op + " with ceil_mode is not run yet") }
+        if attr(node, "dilations", [1, 1]) != [1, 1] { return fail(op + " with dilations is not run yet") }
+        let k = attr(node, "kernel_shape", [])
+        let st = attr(node, "strides", [1, 1])
+        let pads = pads_of(node, a, k, st, [1, 1])
+        if WHY[0] != "" { return [] }
+        var kind = "max"
+        if op == "AveragePool" {
+            kind = "avg"
+            if attr(node, "count_include_pad", 0) != 0 { kind = "avg_pad" }
+        }
+        return [per_image(a, kind, k, st, pads, none, [1, 1], 1)]
+    }
+    if op == "Squeeze" or op == "Unsqueeze" {
+        // the axes: an attribute up to opset 12, the second input from 13
+        var axes = attr(node, "axes", none)
+        if axes == none and len(node["inputs"]) > 1 {
+            let t = arg(node, env, 1)
+            if WHY[0] != "" { return [] }
+            axes = []
+            for v in t { push(axes, int(v)) }
+        }
+        return [squeezed(a, op == "Unsqueeze", axes)]
+    }
+    if op == "Concat" {
+        var parts = []
+        var i = 0
+        while i < len(node["inputs"]) {
+            let t = arg(node, env, i)
+            if WHY[0] != "" { return [] }
+            push(parts, t)
+            i = i + 1
+        }
+        var axis = attr(node, "axis", 0)
+        if axis < 0 { axis = axis + len(a.shape) }
+        return [concat(parts, axis)]
+    }
     if op == "Softmax" {
         let axis = attr(node, "axis", -1)
         if axis != -1 and axis != len(a.shape) - 1 { return fail("Softmax over axis " + text(axis) + " is not run yet (only the last)") }
@@ -103,6 +158,46 @@ fn step(node: map, env: map) -> list {
     }
     let b = arg(node, env, 1)
     if WHY[0] != "" { return [] }
+    if op == "Clip" {
+        // the bounds: attributes up to opset 6, optional inputs from 11
+        var lo = attr(node, "min", none)
+        var hi = attr(node, "max", none)
+        if b != none { lo = value_of(b) }
+        let c = arg(node, env, 2)
+        if WHY[0] != "" { return [] }
+        if c != none { hi = value_of(c) }
+        var y = a
+        if lo != none { y = relu(y - lo) + lo }
+        if hi != none { y = hi - relu(hi - y) }
+        return [y]
+    }
+    if op == "Conv" {
+        if len(a.shape) != 4 or len(b.shape) != 4 { return fail("Conv of " + text(len(a.shape)) + " sizes is not run yet (only images [N, C, H, W])") }
+        let c = arg(node, env, 2)
+        if WHY[0] != "" { return [] }
+        let k = attr(node, "kernel_shape", [b.shape[2], b.shape[3]])
+        let st = attr(node, "strides", [1, 1])
+        let dil = attr(node, "dilations", [1, 1])
+        let pads = pads_of(node, a, k, st, dil)
+        if WHY[0] != "" { return [] }
+        return [per_image(a, "conv", k, st, pads, [b, c], dil, attr(node, "group", 1))]
+    }
+    if op == "BatchNormalization" {
+        // inference: (x - mean) / sqrt(var + epsilon) * scale + B, one of each a channel
+        let mean = arg(node, env, 3)
+        let var_ = arg(node, env, 4)
+        let bias = arg(node, env, 2)
+        if WHY[0] != "" { return [] }
+        if len(node["outputs"]) > 1 and node["outputs"][1] != "" { return fail("BatchNormalization in training mode is not run") }
+        var shape = [len(b)]
+        var i = 2
+        while i < len(a.shape) {
+            push(shape, 1)
+            i = i + 1
+        }
+        let sc = reshape(b / sqrt(var_ + attr(node, "epsilon", 0.00001)), shape)
+        return [(a - reshape(mean, shape)) * sc + reshape(bias, shape)]
+    }
     if op == "Add" { return [a + b] }
     if op == "Sub" { return [a - b] }
     if op == "Mul" { return [a * b] }
@@ -136,4 +231,96 @@ fn step(node: map, env: map) -> list {
         return [reshape(a, shape)]
     }
     return fail("op " + op + " is not run yet (node '" + node["name"] + "')")
+}
+
+fn hard_sigmoid(x, al, be) {
+    // max(0, min(1, al x + be))
+    let y = x * al + be
+    return 1 - relu(1 - relu(y))
+}
+
+// A tensor of one value as that number (Clip's bounds come as tensors).
+fn value_of(t) {
+    if type(t) == "tensor" { return reshape(t, [t.size])[0] }
+    return t
+}
+
+// [top, left, bottom, right] for Conv and pooling, from pads or auto_pad.
+fn pads_of(node: map, x, k: list, st: list, dil: list) -> list {
+    let auto = attr(node, "auto_pad", "NOTSET")
+    if auto == "NOTSET" { return attr(node, "pads", [0, 0, 0, 0]) }
+    if auto == "VALID" { return [0, 0, 0, 0] }
+    if auto != "SAME_UPPER" and auto != "SAME_LOWER" { return fail("auto_pad " + auto + " is not known") }
+    // the output is ceil(size / stride); the padding it needs goes to the end (UPPER)
+    // or the start (LOWER) when it is odd
+    var p = [0, 0, 0, 0]
+    var i = 0
+    while i < 2 {
+        let size = x.shape[2 + i]
+        let out = floor((size + st[i] - 1) / st[i])
+        var total = (out - 1) * st[i] + dil[i] * (k[i] - 1) + 1 - size
+        if total < 0 { total = 0 }
+        var small = floor(total / 2)
+        if auto == "SAME_LOWER" { small = total - small }
+        p[i] = small
+        p[i + 2] = total - small
+        i = i + 1
+    }
+    return p
+}
+
+// conv() or pool() on each image of x [N, C, H, W]; for conv, wb = [weights, bias or none].
+fn per_image(x, kind: text, k: list, st: list, pads: list, wb, dil: list, groups: int) {
+    var out = []
+    var n = 0
+    while n < x.shape[0] {
+        var y = x[n]
+        if kind == "conv" {
+            y = conv(y, wb[0], st, pads, dil, groups)
+            if wb[1] != none { y = y + reshape(wb[1], [len(wb[1]), 1, 1]) }
+        } else {
+            y = pool(y, kind, k, st, pads)
+        }
+        push(out, reshape(y, [1, y.shape[0], y.shape[1], y.shape[2]]))
+        n = n + 1
+    }
+    if len(out) == 1 { return out[0] }
+    return concat(out, 0)
+}
+
+// Squeeze (remove sizes of 1: the axes given, or all) or Unsqueeze (insert them).
+fn squeezed(x, insert: bool, axes) {
+    var shape = []
+    if insert {
+        let rank = len(x.shape) + len(axes)
+        var at = []
+        for v in axes {
+            if v < 0 { push(at, v + rank) } else { push(at, v) }
+        }
+        var j = 0
+        var i = 0
+        while i < rank {
+            if has(at, i) {
+                push(shape, 1)
+            } else {
+                push(shape, x.shape[j])
+                j = j + 1
+            }
+            i = i + 1
+        }
+        return reshape(x, shape)
+    }
+    var at = []
+    if axes != none {
+        for v in axes {
+            if v < 0 { push(at, v + len(x.shape)) } else { push(at, v) }
+        }
+    }
+    var i = 0
+    while i < len(x.shape) {
+        let drop = x.shape[i] == 1 and (axes == none or has(at, i))
+        if not drop { push(shape, x.shape[i]) }
+        i = i + 1
+    }
+    return reshape(x, shape)
 }
