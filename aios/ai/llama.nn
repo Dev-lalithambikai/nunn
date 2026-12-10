@@ -464,7 +464,7 @@ fn run_on(ids: list, n: int, stop: map) -> list {
 // same to the last bit as when it runs alone; only the time differs.
 fn run_many(prompts: list, ns: list, stops: list) -> list {
     if can_speculate(prompts, ns) { return run_spec(prompts[0], ns[0], stops[0]) }
-    var rows = start(prompts, ns)
+    var rows = prefill(start(prompts, ns))
     var b = 0
     var outs = []
     var logits = []
@@ -518,6 +518,41 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     }
     end_run(prompts)
     return res
+}
+
+// Rows to go through the layers at most at once (decision 113): a longer prompt goes
+// through in chunks, each chunk through every layer before the next, so the working
+// matrices of a step (a row each) stay this size however long the prompt. The same
+// numbers to the last bit: each row's products do not depend on the rows beside it, and
+// attention goes row by row over the cache as it stands after that row's token.
+var PREFILL = [256]
+
+fn prefill_chunk(n: int) {
+    PREFILL = [max(n, 1)]
+}
+
+// Sends all but each prompt's last row through the layers, PREFILL rows at a time, when
+// there are more than PREFILL; gives the rows still to go (the last ones, whose scores
+// are wanted).
+fn prefill(rows: list) -> list {
+    if len(rows) <= PREFILL[0] { return rows }
+    var body = []
+    var last = []
+    var r = 0
+    while r < len(rows) {
+        if r == len(rows) - 1 or rows[r + 1][0] != rows[r][0] { push(last, rows[r]) } else { push(body, rows[r]) }
+        r = r + 1
+    }
+    var a = 0
+    while a < len(body) {
+        var chunk = []
+        while len(chunk) < PREFILL[0] and a < len(body) {
+            push(chunk, body[a])
+            a = a + 1
+        }
+        let X = forward_rows(chunk)
+    }
+    return last
 }
 
 // The caches of a run of these prompts (each for its tokens and ns[i] more), with any

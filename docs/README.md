@@ -1894,6 +1894,27 @@ Key decisions so far:
     source; both scripts now pass whole paths. Not yet: a real phone (founder), petals
     and the Data Gate on Android (need Linux features an ordinary app does not get).
 
+113. Long prompts through the layers in chunks (11 Dec 2026; with tracker row 41). A
+    prompt's rows all went through each layer at once, so the working matrices of a
+    long prompt, not its caches, set the peak memory. llama.prefill_chunk(n) (256 by
+    default): a prompt longer than that goes through in chunks, each through every layer
+    before the next (the last row of each prompt, whose scores are wanted, goes last as
+    before). The same numbers to the last bit: each row's products do not depend on the
+    rows beside it, and attention goes row by row over the cache as it stands after that
+    row's token. Natively, a random 8-layer model (512 wide; f32 caches, 16 KiB a token),
+    a 2048-token prompt: 424 MiB peak and 73 s all at once, 152 MiB and 39 s in chunks
+    of 256 (smaller matrices are also faster here). tests/compare_prefill.py: a 161-token
+    prompt and a short one, chunks of 32, 7 and 1 rows against all at once, with whole
+    caches, 8/4-bit caches with the f32 window, and paged (kv_paging): the same ids and
+    scores to the last bit; interpreter, nunnc run and native print the same.
+
+    (This session had also built live-context paging, the Bonsai grouped-heads fix and
+    app petals, then found that a parallel session had pushed all three first
+    (decisions 106, 108 and 109): its versions were kept and this session's dropped, all
+    but this chunking. What this session's paging had and 108's has not yet, for later:
+    fewer-bit caches and the f32 window in pages, and the key replaced every 15 minutes
+    during a long run.)
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
