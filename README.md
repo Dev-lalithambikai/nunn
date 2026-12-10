@@ -21,7 +21,7 @@ quantum machines.
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
 | `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering, optimiser and code generation for every target the Rust compiler has: x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `opt.nn`, `x86.nn`, `arm64.nn`, `riscv64.nn`, `i386.nn`, `armv7.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
-| `tools/` | `bootstrap.sh`: the self-hosting check (the Nunn compiler builds itself twice; both programs must be identical); `make_image.sh` and `mkinitramfs.py`: the bootable AIOS image; `make_usb_image.sh`: the founder's USB test image for BIOS and UEFI laptops (`docs/test-image.md`) |
+| `tools/` | `bootstrap.sh`: the self-hosting check (the Nunn compiler builds itself twice; both programs must be identical); `make_image.sh` and `mkinitramfs.py`: the bootable AIOS image; `make_usb_image.sh`: the founder's USB test image for BIOS and UEFI laptops (`docs/test-image.md`); `termux-install.sh`: Nunn and the AI service on an Android phone in Termux (`docs/phone-test.md`) |
 | `tests/` | Test suite: example programs and expected output. `tests/attack/` is the attack lab: fuzzers and attacks on Nunn's own compiler, runtime and cryptography |
 
 ## Try it

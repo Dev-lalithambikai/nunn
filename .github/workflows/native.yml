@@ -11,6 +11,8 @@
 #    the AI service (written in Nunn) must run and answer the test questions.
 #  - usb-image: the founder's test image (tools/make_usb_image.sh): BIOS and UEFI boots
 #    from an emulated USB stick in a 4 GB machine, with real signed models.
+#  - termux: the founder's phone test, tools/termux-install.sh in Termux's Android
+#    userland (termux-docker) on an ARM64 machine.
 #  - image-arm64: the same image built on an ARM64 machine (ARM64 programs, the runner's
 #    ARM64 kernel) and booted in qemu-system-aarch64 (the "virt" board).
 #  - real-model: a real published model (SmolLM-135M, downloaded from Hugging Face) run
@@ -171,6 +173,29 @@ jobs:
             aios/image/usb/aios-usb.img.sha256
           retention-days: 30
           compression-level: 0
+  termux:
+    # the founder's phone test (tools/termux-install.sh, docs/phone-test.md): the install
+    # script in Termux's own Android userland (bionic libc, ARM64; the termux-docker
+    # image) on an ARM64 machine, then a question to the AI service with
+    # SmolLM2-135M-Instruct. Informative until its first green run.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -o pipefail
+          docker run --rm --privileged -v "$PWD:/repo:ro" termux/termux-docker:aarch64 bash -c '
+            set -e
+            cp -r /repo "$HOME/nunn"
+            NUNN_SRC="$HOME/nunn" NUNN_MODELS=HuggingFaceTB/SmolLM2-135M-Instruct sh "$HOME/nunn/tools/termux-install.sh"
+            nunn "$HOME/nunn/examples/hello.nn"
+            aios-plan
+            aios-ai-start
+            aios-ask "What is the capital of France?" | tee answer.txt
+            grep -q "[A-Za-z]" answer.txt
+            aios-ai-stop
+          ' | tee termux.log
   image-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45

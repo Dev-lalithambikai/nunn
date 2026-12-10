@@ -1874,6 +1874,26 @@ Key decisions so far:
     models read from the stick instead of the initramfs (they now take ~1.3 GB of the
     4 GB), Wi-Fi, a keyboard layout other than US.
 
+112. The founder's phone test (11 Dec 2026; tracker AIOS row 9 and Roadmap row 39;
+    docs/phone-test.md). tools/termux-install.sh, run in Termux (Android, ARM64, no root)
+    with one line (curl ... | sh), installs Termux's git, rust and clang, fetches and
+    builds nunnc, builds the AIOS programs (planner, AI service, aios-ask, aios-sign) as
+    native ARM64 code with it (each falls back to a `nunnc run` wrapper if native linking
+    fails on bionic: shortcut, same answers, slower), downloads small models by the
+    phone's memory (SmolLM2-135M-Instruct; Qwen2.5-0.5B-Instruct too from 3 GB) of which
+    the service runs the largest that fits when it starts (models.nn, the planner's
+    rule), signs them with a key made on the phone (the service checks them), and
+    installs nunn, aios-plan, aios-ai-start/-stop and aios-ask in Termux's bin. Everything
+    lives under ~/nunn and ~/.aios. Checked here on x86-64 Linux with NUNN_TEST_HOST=1
+    (no pkg) and a random model standing in for a real one: nunnc built, the four
+    programs built natively, the model signed and checked, the service started and
+    answered through aios-ask. CI (job termux, informative) runs it inside the
+    termux-docker image (Termux's bionic userland) on an ARM64 runner with
+    SmolLM2-135M-Instruct. Found on the way: aios-sign takes a relative path from its
+    source folder, so `cd keys && aios-sign keygen name` wrote the keys next to the
+    source; both scripts now pass whole paths. Not yet: a real phone (founder), petals
+    and the Data Gate on Android (need Linux features an ordinary app does not get).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
