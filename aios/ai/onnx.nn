@@ -6,7 +6,9 @@
 // Transpose (two sizes). Version 2 adds convolutional networks over images [N, C, H, W]:
 // Conv (groups, so depthwise too; strides, pads, dilations, auto_pad), MaxPool,
 // AveragePool, GlobalAveragePool, GlobalMaxPool, BatchNormalization (inference),
-// Concat, Unsqueeze, Squeeze, Clip, LeakyRelu, HardSigmoid and HardSwish. The nodes run in the file's order (ONNX keeps them sorted so
+// Concat, Unsqueeze, Squeeze, Clip, LeakyRelu, HardSigmoid and HardSwish; and the ops
+// that move values around: Transpose of any rank, Gather, Slice, Pad (constant, edge,
+// reflect), Resize (nearest and linear) and ArgMax. The nodes run in the file's order (ONNX keeps them sorted so
 // that every input is made before it is used). An op not in the list, or an input
 // nothing made, is a clear mistake, never a guess. What a model gives back is data for
 // whoever asks for it: the AI service labels it untrusted, like every tool output.
@@ -151,10 +153,44 @@ fn step(node: map, env: map) -> list {
         return [reshape(a, [outer, inner])]
     }
     if op == "Transpose" {
-        if len(a.shape) != 2 { return fail("Transpose of " + text(len(a.shape)) + " sizes is not run yet (only 2)") }
-        let perm = attr(node, "perm", [1, 0])
-        if perm == [0, 1] { return [a] }
-        return [transpose(a)]
+        // the sizes reversed unless perm says otherwise
+        var perm = []
+        var i = len(a.shape) - 1
+        while i >= 0 {
+            push(perm, i)
+            i = i - 1
+        }
+        return [permute(a, attr(node, "perm", perm))]
+    }
+    if op == "ArgMax" {
+        if attr(node, "select_last_index", 0) != 0 { return fail("ArgMax with select_last_index is not run yet") }
+        var axis = attr(node, "axis", 0)
+        if axis < 0 { axis = axis + len(a.shape) }
+        // the axis moved last, then each row's first largest value
+        var perm = []
+        var shape = []
+        var i = 0
+        while i < len(a.shape) {
+            if i != axis {
+                push(perm, i)
+                push(shape, a.shape[i])
+            }
+            i = i + 1
+        }
+        push(perm, axis)
+        let n = a.shape[axis]
+        let rows = reshape(permute(a, perm), [floor(a.size / n), n])
+        var at = []
+        for row in rows { push(at, argmax(row)) }
+        if attr(node, "keepdims", 1) != 0 {
+            shape = []
+            i = 0
+            while i < len(a.shape) {
+                if i == axis { push(shape, 1) } else { push(shape, a.shape[i]) }
+                i = i + 1
+            }
+        }
+        return [reshape(tensor(at, "i64"), shape)]
     }
     let b = arg(node, env, 1)
     if WHY[0] != "" { return [] }
@@ -198,6 +234,29 @@ fn step(node: map, env: map) -> list {
         let sc = reshape(b / sqrt(var_ + attr(node, "epsilon", 0.00001)), shape)
         return [(a - reshape(mean, shape)) * sc + reshape(bias, shape)]
     }
+    if op == "Gather" {
+        var axis = attr(node, "axis", 0)
+        if axis < 0 { axis = axis + len(a.shape) }
+        var shape = []
+        var i = 0
+        while i < axis {
+            push(shape, a.shape[i])
+            i = i + 1
+        }
+        // a tensor of no sizes is read as a plain number: that size goes
+        if type(b) == "tensor" {
+            for d in b.shape { push(shape, d) }
+        }
+        i = axis + 1
+        while i < len(a.shape) {
+            push(shape, a.shape[i])
+            i = i + 1
+        }
+        return [reshape(take(a, whole(b), axis), shape)]
+    }
+    if op == "Slice" { return sliced(node, env, a, b) }
+    if op == "Pad" { return padded(node, env, a, b) }
+    if op == "Resize" { return resized(node, env, a) }
     if op == "Add" { return [a + b] }
     if op == "Sub" { return [a - b] }
     if op == "Mul" { return [a * b] }
@@ -323,4 +382,220 @@ fn squeezed(x, insert: bool, axes) {
         i = i + 1
     }
     return reshape(x, shape)
+}
+
+// A tensor's values as a list of whole numbers (positions, sizes, axes).
+fn whole(t) -> list {
+    if type(t) != "tensor" { return [int(t)] }
+    var out = []
+    for v in reshape(t, [t.size]) { push(out, int(v)) }
+    return out
+}
+
+// The input of a node as a list of numbers, or `default` when it is not given.
+fn list_arg(node: map, env: map, i: int, default) {
+    let t = arg(node, env, i)
+    if t == none { return default }
+    if type(t) != "tensor" { return [t] }
+    var out = []
+    for v in reshape(t, [t.size]) { push(out, v) }
+    return out
+}
+
+// Slice (opset 10 on): starts, ends, axes and steps as inputs; ends past a size clamp.
+fn sliced(node: map, env: map, x, starts) -> list {
+    let ends = whole(arg(node, env, 2))
+    let st = whole(starts)
+    var axes = []
+    var i = 0
+    while i < len(st) {
+        push(axes, i)
+        i = i + 1
+    }
+    let ax = arg(node, env, 3)
+    if ax != none { axes = whole(ax) }
+    var steps = []
+    for v in st { push(steps, 1) }
+    let sp = arg(node, env, 4)
+    if sp != none { steps = whole(sp) }
+    if WHY[0] != "" { return [] }
+    var y = x
+    i = 0
+    while i < len(st) {
+        var a = axes[i]
+        if a < 0 { a = a + len(x.shape) }
+        let n = x.shape[a]
+        let step = steps[i]
+        if step == 0 { return fail("Slice with a step of 0") }
+        var s0 = st[i]
+        var e0 = ends[i]
+        if s0 < 0 { s0 = s0 + n }
+        if e0 < 0 { e0 = e0 + n }
+        var pos = []
+        if step > 0 {
+            s0 = max(0, min(s0, n))
+            e0 = max(0, min(e0, n))
+            var k = s0
+            while k < e0 {
+                push(pos, k)
+                k = k + step
+            }
+        } else {
+            s0 = max(-1, min(s0, n - 1))
+            e0 = max(-1, min(e0, n - 1))
+            var k = s0
+            while k > e0 {
+                push(pos, k)
+                k = k + step
+            }
+        }
+        y = take(y, pos, a)
+        i = i + 1
+    }
+    return [y]
+}
+
+// Pad (opset 11 on): pads as an input [begin of each size..., end of each size...];
+// mode constant (the value an optional input), edge or reflect; negative pads cut.
+fn padded(node: map, env: map, x, pads_t) -> list {
+    let pads = whole(pads_t)
+    let mode = attr(node, "mode", "constant")
+    var cval = 0.0
+    let c = arg(node, env, 2)
+    if WHY[0] != "" { return [] }
+    if c != none { cval = value_of(c) }
+    let rank = len(x.shape)
+    if len(node["inputs"]) > 3 and node["inputs"][3] != "" { return fail("Pad with axes is not run yet") }
+    if mode != "constant" and mode != "edge" and mode != "reflect" { return fail("Pad mode " + mode + " is not run yet") }
+    var y = x
+    var a = 0
+    while a < rank {
+        let n = y.shape[a]
+        let before = pads[a]
+        let after = pads[a + rank]
+        if mode == "reflect" and (before >= n or after >= n) { return fail("Pad reflect needs pads smaller than the size") }
+        var pos = []
+        var k = 0 - before
+        while k < n + after {
+            var p = k
+            if mode == "edge" { p = max(0, min(k, n - 1)) }
+            if mode == "reflect" {
+                if k < 0 { p = 0 - k }
+                if k >= n { p = 2 * (n - 1) - k }
+            }
+            push(pos, p)
+            k = k + 1
+        }
+        if mode == "constant" {
+            // the inside first (negative pads cut), then blocks of the value around it
+            var inside = []
+            for p in pos {
+                if p >= 0 and p < n { push(inside, p) }
+            }
+            y = take(y, inside, a)
+            var parts = []
+            if before > 0 { push(parts, block(y, a, before, cval)) }
+            push(parts, y)
+            if after > 0 { push(parts, block(y, a, after, cval)) }
+            if len(parts) > 1 { y = concat(parts, a) }
+        } else {
+            y = take(y, pos, a)
+        }
+        a = a + 1
+    }
+    return [y]
+}
+
+// A tensor shaped like x but with `n` along size a, every value v.
+fn block(x, a: int, n: int, v) {
+    var shape = []
+    var count = 1
+    var i = 0
+    while i < len(x.shape) {
+        var d = x.shape[i]
+        if i == a { d = n }
+        push(shape, d)
+        count = count * d
+        i = i + 1
+    }
+    return tensor(reshape(zeros(count) + v, shape), x.dtype)
+}
+
+// Resize (opset 11 on: X, roi, scales, sizes; opset 10: X, scales): nearest or linear
+// (n-linear, one size at a time), with the coordinate transformations half_pixel,
+// pytorch_half_pixel, asymmetric and align_corners.
+fn resized(node: map, env: map, x) -> list {
+    let mode = attr(node, "mode", "nearest")
+    let ct = attr(node, "coordinate_transformation_mode", "half_pixel")
+    let nm = attr(node, "nearest_mode", "round_prefer_floor")
+    var scales = none
+    var sizes = none
+    if len(node["inputs"]) == 2 {
+        scales = list_arg(node, env, 1, none)
+    } else {
+        scales = list_arg(node, env, 2, none)
+        sizes = list_arg(node, env, 3, none)
+    }
+    if WHY[0] != "" { return [] }
+    if scales != none and len(scales) == 0 { scales = none }
+    if mode != "nearest" and mode != "linear" { return fail("Resize mode " + mode + " is not run yet") }
+    if ct != "half_pixel" and ct != "pytorch_half_pixel" and ct != "asymmetric" and ct != "align_corners" {
+        return fail("Resize with coordinate_transformation_mode " + ct + " is not run yet")
+    }
+    if attr(node, "antialias", 0) != 0 { return fail("Resize with antialias is not run yet") }
+    var y = x
+    var a = 0
+    while a < len(x.shape) {
+        let n = x.shape[a]
+        var out = n
+        var scale = 1.0
+        if sizes != none {
+            out = int(sizes[a])
+            scale = out / n
+        } else {
+            scale = float(scales[a])
+            out = floor(n * scale)
+        }
+        if out != n or scale != 1.0 {
+            var i0 = []
+            var i1 = []
+            var fr = []
+            var k = 0
+            while k < out {
+                var c = 0.0
+                if ct == "asymmetric" { c = k / scale }
+                if ct == "half_pixel" or (ct == "pytorch_half_pixel" and out > 1) { c = (k + 0.5) / scale - 0.5 }
+                if ct == "align_corners" and out > 1 { c = k * (n - 1) / (out - 1) }
+                if mode == "nearest" {
+                    var p = 0
+                    if nm == "round_prefer_floor" { p = ceil(c - 0.5) }
+                    if nm == "round_prefer_ceil" { p = floor(c + 0.5) }
+                    if nm == "floor" { p = floor(c) }
+                    if nm == "ceil" { p = ceil(c) }
+                    push(i0, max(0, min(p, n - 1)))
+                } else {
+                    let cc = max(0.0, min(c, n - 1.0))
+                    let lo = min(floor(cc), n - 1)
+                    push(i0, lo)
+                    push(i1, min(lo + 1, n - 1))
+                    push(fr, cc - lo)
+                }
+                k = k + 1
+            }
+            if mode == "nearest" {
+                y = take(y, i0, a)
+            } else {
+                var shape = []
+                var i = 0
+                while i < len(x.shape) {
+                    if i == a { push(shape, out) } else { push(shape, 1) }
+                    i = i + 1
+                }
+                let f = tensor(reshape(tensor(fr), shape), y.dtype)
+                y = take(y, i0, a) * (1 - f) + take(y, i1, a) * f
+            }
+        }
+        a = a + 1
+    }
+    return [y]
 }

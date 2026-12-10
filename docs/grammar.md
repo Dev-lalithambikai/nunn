@@ -168,7 +168,9 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    dilations [dh, dw]) into [M, Ho, Wo]; `pool(x, kind, kernel, stride, pads)` gives each
    window's largest value ("max") or mean ("avg" over the values inside x, "avg_pad"
    counting the pads); `concat(ts, axis)` joins a list of tensors along one size. These
-   three give f32 when their tensors are f32, else f64.
+   three give f32 when their tensors are f32, else f64. `permute(t, order)` reorders the
+   sizes (size i of the result is size order[i] of t) and `take(t, positions, axis)`
+   picks slices along one size (-1 counts from the end); both keep t's type.
 10. **Text, images and audio** are values. `read(path)` picks the type from the file
     name (.txt and similar give text, .png/.jpg an image, .wav audio, .safetensors a
     map of tensors: model weights); `write(path, v)` saves text, PNG, WAV or a map of

@@ -808,6 +808,7 @@ TENSOR_BUILTINS = {
     "transpose": _need_tensor(lambda t: Tensor(T.np.ascontiguousarray(t.real().T))),
     "hadamard": _need_tensor(T.hadamard),
     "conv": _need_tensor(T.conv), "pool": _need_tensor(T.pool), "concat": T.concat,
+    "permute": _need_tensor(T.permute), "take": _need_tensor(T.take),
     "relu": _tensor_aware("relu", None), "softmax": _tensor_aware("softmax", None),
     "argmax": _tensor_aware("argmax", lambda xs: max(range(len(xs)), key=lambda i: xs[i])),
 }

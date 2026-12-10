@@ -21,7 +21,7 @@ import parser as ps
 let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min", "max", "sum", "sqrt", "value", "unit",
     "sin", "cos", "tan", "log", "exp", "floor", "ceil", "round", "text", "int", "float", "type", "dot", "sizeof",
     "mean", "keys", "values", "has", "norm", "tensor", "zeros", "ones", "eye", "rand", "seed", "reshape", "quantize",
-    "dequantize", "transpose", "hadamard", "conv", "pool", "concat", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
+    "dequantize", "transpose", "hadamard", "conv", "pool", "concat", "permute", "take", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
     "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
     "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "store", "vectors",
     "search", "embed", "get", "listen", "connect", "accept", "waiting", "send", "receive", "close", "peer", "clock", "threads", "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes", "memory_used", "power_mode", "push", "remove", "add"]
@@ -2495,7 +2495,7 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         if fk == "map" { return ["list", first[2]] }
         return ["list", UNKNOWN]
     }
-    if has(["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose", "embed", "conv", "pool", "concat"], name) {
+    if has(["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose", "embed", "conv", "pool", "concat", "permute", "take"], name) {
         return ["tensor", none]
     }
     if (name == "relu" or name == "softmax") and fk == "tensor" { return first }

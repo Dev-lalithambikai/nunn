@@ -463,6 +463,28 @@ def concat(ts, axis):
     dt = np.float32 if all(t.dtype == "f32" for t in ts) else np.float64
     return wrap(np.concatenate([t.real().astype(dt) for t in ts], axis))
 
+def permute(t, perm):
+    """permute(t, perm): size i of the result is size perm[i] of t (ONNX's Transpose)."""
+    rank = len(t.shape)
+    p = _ints(perm, rank, "the order")
+    if sorted(p) != list(range(rank)):
+        raise TensorError(f"{p} is not an order of the {rank} sizes")
+    return Tensor(np.ascontiguousarray(np.transpose(t.real(), p)))
+
+def take(t, indices, axis):
+    """take(t, indices, axis): the slices of t at those positions along size `axis`
+    (ONNX's Gather with a list of positions; -1 counts from the end)."""
+    rank = len(t.shape)
+    if isinstance(axis, bool) or not isinstance(axis, int) or not 0 <= axis < rank:
+        raise TensorError(f"the axis is a whole number from 0 to {rank - 1}")
+    if not isinstance(indices, list) or any(isinstance(i, bool) or not isinstance(i, int) for i in indices):
+        raise TensorError("take() needs a list of positions, e.g. take(t, [0, 2], 0)")
+    size = t.shape[axis]
+    for i in indices:
+        if not -size <= i < size:
+            raise TensorError(f"position {i} is outside size {axis} ({size})")
+    return Tensor(np.ascontiguousarray(np.take(t.real(), np.array(indices, dtype=np.int64).reshape(-1), axis)))
+
 def reshape(t, shape):
     if not isinstance(shape, list) or any(isinstance(d, bool) or not isinstance(d, int) for d in shape):
         raise TensorError("reshape() needs a list of sizes, e.g. reshape(t, [2, 3])")

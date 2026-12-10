@@ -2012,7 +2012,7 @@ impl Checker {
             },
             "tensor" | "zeros" | "ones" | "eye" | "rand" | "reshape" | "quantize" | "dequantize" | "transpose"
             | "embed" => Ty::Tensor(None),
-            "conv" | "pool" | "concat" => Ty::Tensor(None),
+            "conv" | "pool" | "concat" | "permute" | "take" => Ty::Tensor(None),
             "hadamard" if first.is_tensor() => match first {
                 Ty::Tensor(Some(sh)) => Ty::Tensor(Some(sh)),
                 _ => Ty::Tensor(None),

@@ -1724,10 +1724,22 @@ Key decisions so far:
     HardSwish. tests/compare_onnx_run.py now writes random convolutional graphs too and
     checks them against numpy written straight from the ONNX definitions: within 3.6e-7,
     interpreter = nunnc run, the graphs to refuse refused; tests/cases/conv.nn checks the
-    built-ins (interpreter, nunnc run and native the same). Next for OCRia: Resize (the
-    detector's upsampling), Pad, N-d Transpose, ArgMax for the in-graph CTC decoding,
-    QuantizeLinear/DequantizeLinear (the Latin recogniser is int8 QDQ), LayerNormalization
-    and attention for LayoutNet, then measuring time and memory on a real page.
+    built-ins (interpreter, nunnc run and native the same). Then two more built-ins
+    that move values without arithmetic: permute(t, order) (any rank, ONNX's Transpose)
+    and take(t, positions, axis) (ONNX's Gather with a list; -1 from the end). With them
+    onnx.nn runs Transpose of any rank, Gather (a position of no sizes, which read()
+    gives as a plain number, drops that size), Slice (starts, ends, axes, steps, negative
+    steps, clamped ends), Pad (constant with its value, edge, reflect; negative pads
+    cut), Resize (nearest with its four rounding modes, and linear done one size at a
+    time; half_pixel, pytorch_half_pixel, asymmetric, align_corners; cubic, antialias and
+    tf_crop_and_resize refused) and ArgMax (first largest; keepdims). compare_onnx_run.py
+    writes a third kind of random graph of these, against numpy point by point (Resize
+    from its formula): 90 graphs on each of three seeds within 1.1e-6, interpreter =
+    nunnc run; a wrong align_corners or reflect formula is caught. Found on the way: the
+    interpreter reports an error inside an imported module at the caller's last
+    top-level line (left as it is; noted here). Next for OCRia: QuantizeLinear and
+    DequantizeLinear (the Latin recogniser is int8 QDQ), LayerNormalization, Shape and
+    the reductions, attention for LayoutNet, then time and memory on a real page.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

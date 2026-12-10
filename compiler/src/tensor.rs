@@ -2133,3 +2133,70 @@ pub fn concat(ts: &Value, axis: &Value) -> TRes<Value> {
     }
     Ok(wrap(Tensor::from_data(F64, shape, Data::F64(out))))
 }
+
+/// permute(t, perm): t with its sizes in the order perm gives (size i of the result is
+/// size perm[i] of t), ONNX's Transpose and numpy's transpose(t, perm).
+pub fn permute(t: &Tensor, perm: &Value) -> TRes<Value> {
+    let rank = t.shape.len();
+    let p = ints_of(perm, rank, "the order")?;
+    let mut seen = vec![false; rank];
+    for &a in &p {
+        if a >= rank || seen[a] { return terr(format!("{:?} is not an order of the {} sizes", p, rank)) }
+        seen[a] = true;
+    }
+    let r = t.real();
+    let shape: Vec<usize> = p.iter().map(|&a| r.shape[a]).collect();
+    let mut strides = vec![1usize; rank];
+    for i in (0..rank.saturating_sub(1)).rev() { strides[i] = strides[i + 1] * r.shape[i + 1] }
+    let n = r.size();
+    let mut idx = vec![0usize; rank];
+    let mut src = Vec::with_capacity(n);
+    for _ in 0..n {
+        src.push(p.iter().zip(&idx).map(|(&a, &i)| i * strides[a]).sum::<usize>());
+        for d in (0..rank).rev() {
+            idx[d] += 1;
+            if idx[d] < shape[d] { break }
+            idx[d] = 0;
+        }
+    }
+    Ok(wrap(gathered(&r, &src, shape)))
+}
+
+/// take(t, indices, axis): the slices of t at the given positions along size `axis`, in
+/// that order (ONNX's Gather with a list of positions; -1 counts from the end).
+pub fn take(t: &Tensor, indices: &Value, axis: &Value) -> TRes<Value> {
+    let rank = t.shape.len();
+    let axis = match axis {
+        Value::Int(a) if *a >= 0 && (*a as usize) < rank => *a as usize,
+        _ => return terr(format!("the axis is a whole number from 0 to {}", rank as i64 - 1)),
+    };
+    let size = t.shape[axis] as i64;
+    let Value::List(l) = indices else { return terr("take() needs a list of positions, e.g. take(t, [0, 2], 0)") };
+    let mut pos = vec![];
+    for v in l.borrow().iter() {
+        match v {
+            Value::Int(i) if *i >= -size && *i < size => pos.push(if *i < 0 { (*i + size) as usize } else { *i as usize }),
+            Value::Int(i) => return terr(format!("position {} is outside size {} ({})", i, axis, size)),
+            _ => return terr("take() needs a list of positions, e.g. take(t, [0, 2], 0)"),
+        }
+    }
+    let r = t.real();
+    let outer: usize = r.shape[..axis].iter().product();
+    let inner: usize = r.shape[axis + 1..].iter().product();
+    let mut src = Vec::with_capacity(outer * pos.len() * inner);
+    for o in 0..outer {
+        for &p in &pos {
+            let base = (o * r.shape[axis] + p) * inner;
+            src.extend(base..base + inner);
+        }
+    }
+    let mut shape = r.shape.clone();
+    shape[axis] = pos.len();
+    Ok(wrap(gathered(&r, &src, shape)))
+}
+
+/// The values of a plain tensor at the positions `src`, as a tensor of `shape` and the same type.
+fn gathered(t: &Tensor, src: &[usize], shape: Vec<usize>) -> Tensor {
+    let v = t.nums();
+    Tensor::new(t.dtype, shape, src.iter().map(|&i| v[i].clone()).collect())
+}

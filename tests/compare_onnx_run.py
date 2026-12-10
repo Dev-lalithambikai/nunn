@@ -5,7 +5,8 @@ Random graphs of dense layers (Gemm or MatMul + Add, the activations, Softmax, R
 Flatten, Transpose, Identity, Constant, element-wise ops with initializers), and of
 convolutional layers over images [N, C, H, W] (Conv with groups, strides, pads,
 dilations and auto_pad; BatchNormalization; MaxPool, AveragePool, the global pools;
-Concat; Squeeze, Unsqueeze; Clip, LeakyRelu, HardSigmoid, HardSwish), encoded with
+Concat; Squeeze, Unsqueeze; Clip, LeakyRelu, HardSigmoid, HardSwish), and of the ops
+that move values (Transpose of any rank, Gather, Slice, Pad, Resize, ArgMax), encoded with
 Google's protobuf library as compare_onnx.py does, run by a numpy reference that follows
 each op's ONNX definition, and by Nunn in the interpreter and `nunnc run`: outputs within
 1e-5 (relative to their largest value). Graphs Nunn must refuse (an op it does not run,
@@ -13,7 +14,7 @@ an input nothing makes) give a reason, never a crash.
 
     python3 tests/compare_onnx_run.py [seed] [count]
 """
-import json, pathlib, random, shutil, subprocess, sys, tempfile
+import json, math, pathlib, random, shutil, subprocess, sys, tempfile
 import numpy as np
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -280,6 +281,165 @@ def make_conv(rng, path):
     return x, val
 
 
+def resize_ref(x, mode, ct, nm, out_hw, scales):
+    """ONNX Resize of the last two sizes, point by point from its definition."""
+    N, C, H, W = x.shape
+    def coord(k, n, out, scale):
+        if ct == "asymmetric":
+            return k / scale
+        if ct == "half_pixel" or (ct == "pytorch_half_pixel" and out > 1):
+            return (k + 0.5) / scale - 0.5
+        if ct == "align_corners" and out > 1:
+            return k * (n - 1) / (out - 1)
+        return 0.0
+    def near(c, n):
+        p = {"round_prefer_floor": math.ceil(c - 0.5), "round_prefer_ceil": math.floor(c + 0.5),
+             "floor": math.floor(c), "ceil": math.ceil(c)}[nm]
+        return min(max(p, 0), n - 1)
+    oh, ow = out_hw
+    y = np.zeros((N, C, oh, ow))
+    for i in range(oh):
+        ci = coord(i, H, oh, scales[0])
+        for j in range(ow):
+            cj = coord(j, W, ow, scales[1])
+            if mode == "nearest":
+                y[:, :, i, j] = x[:, :, near(ci, H), near(cj, W)]
+            else:
+                a, b = min(max(ci, 0.0), H - 1.0), min(max(cj, 0.0), W - 1.0)
+                i0, j0 = min(math.floor(a), H - 1), min(math.floor(b), W - 1)
+                i1, j1 = min(i0 + 1, H - 1), min(j0 + 1, W - 1)
+                fa, fb = a - i0, b - j0
+                y[:, :, i, j] = (x[:, :, i0, j0] * (1 - fa) * (1 - fb) + x[:, :, i1, j0] * fa * (1 - fb)
+                                 + x[:, :, i0, j1] * (1 - fa) * fb + x[:, :, i1, j1] * fa * fb)
+    return y
+
+
+def make_moves(rng, path):
+    """A random graph of the ops that move values; (input, numpy output or None)."""
+    C_ = co.classes(rng.random() < 0.5)
+    nr = np.random.default_rng(rng.randint(0, 10 ** 9))
+    m = C_["ModelProto"](ir_version=8)
+    m.opset_import.add(domain="", version=13)
+    g = m.graph
+    x = nr.standard_normal((rng.randint(1, 2), rng.randint(1, 3), rng.randint(2, 5), rng.randint(2, 5))).astype("float32")
+    vi = g.input.add(name="x")
+    vi.type.tensor_type.elem_type = 1
+    cur, val, k = "x", x.astype("float64"), [0]
+
+    def node(op, ins, **attrs):
+        k[0] += 1
+        n = g.node.add(op_type=op, name=f"n{k[0]}", input=ins, output=[f"t{k[0]}"])
+        for name, v in attrs.items():
+            a = n.attribute.add(name=name)
+            if isinstance(v, int):
+                a.i, a.type = v, 2
+            elif isinstance(v, str):
+                a.s, a.type = v.encode(), 3
+            else:
+                a.ints.extend(v)
+                a.type = 7
+        return f"t{k[0]}"
+
+    def init(arr):
+        name = f"w{len(g.initializer)}"
+        g.initializer.append(tensor(C_, name, arr))
+        return name
+
+    def i64(v):
+        return init(np.array(v, dtype="int64"))
+
+    refuse = rng.random() < 0.1
+    for _ in range(rng.randint(1, 4)):
+        op = rng.choice(["Transpose", "Gather", "Slice", "Pad", "Resize"])
+        r = val.ndim
+        if op == "Transpose":
+            perm = list(range(r))
+            rng.shuffle(perm)
+            if rng.random() < 0.2:
+                cur, val = node(op, [cur]), val.transpose()
+            else:
+                cur, val = node(op, [cur], perm=perm), val.transpose(perm)
+        elif op == "Gather":
+            ax = rng.randrange(r)
+            n = val.shape[ax]
+            if rng.random() < 0.3 and r > 2:
+                idx = np.array(rng.randrange(-n, n), dtype="int64")   # a single position: that size goes
+            else:
+                idx = np.array([rng.randrange(-n, n) for _ in range(rng.randint(1, 4))], dtype="int64")
+            cur = node(op, [cur, i64(idx)], axis=ax - r if rng.random() < 0.3 else ax)
+            val = np.take(val, idx, ax)
+        elif op == "Slice":
+            ax = rng.randrange(r)
+            n = val.shape[ax]
+            step = rng.choice([1, 1, 2, -1, -2])
+            st, en = rng.randint(-n - 1, n + 1), rng.randint(-n - 1, n + 1)
+            if step < 0:
+                st, en = max(st, en), min(st, en)
+                if rng.random() < 0.3:
+                    en = -n - 5   # past the start: to the first value
+            else:
+                st, en = min(st, en), max(st, en)
+                if rng.random() < 0.3:
+                    en = 2 ** 40   # "to the end"
+            sl = [slice(None)] * r
+            sl[ax] = slice(st, en, step)
+            v2 = val[tuple(sl)]
+            if 0 in v2.shape:
+                continue
+            cur = node(op, [cur, i64([st]), i64([en]), i64([ax]), i64([step])])
+            val = v2
+        elif op == "Pad":
+            mode = rng.choice(["constant", "edge", "reflect"])
+            pads = [rng.randint(0, 2) if mode != "reflect" else rng.randint(0, d - 1) for d in val.shape * 2]
+            pads = [p if i % r >= 2 else 0 for i, p in enumerate(pads)]   # only the image sizes
+            if mode == "constant" and rng.random() < 0.3:
+                at = rng.choice([2, 3])
+                if val.shape[at] > 1:
+                    pads[at] = -1   # a negative pad cuts
+            ins = [cur, i64(pads)]
+            cv = 0.0
+            if mode == "constant" and rng.random() < 0.5:
+                cv = 1.5
+                ins.append(init(np.array(cv, "float32")))
+            cur = node(op, ins, mode=mode)
+            v = val
+            if min(pads) < 0:
+                cut = [slice(max(0, -pads[i]), v.shape[i] - max(0, -pads[i + r])) for i in range(r)]
+                v = v[tuple(cut)]
+            width = [(max(0, pads[i]), max(0, pads[i + r])) for i in range(r)]
+            val = np.pad(v, width, mode=mode, constant_values=cv) if mode == "constant" else np.pad(v, width, mode=mode)
+        elif r == 4:
+            mode = rng.choice(["nearest", "linear"])
+            ct = rng.choice(["half_pixel", "pytorch_half_pixel", "asymmetric", "align_corners"])
+            nm = rng.choice(["round_prefer_floor", "round_prefer_ceil", "floor", "ceil"])
+            H, W = val.shape[2:]
+            if rng.random() < 0.5:
+                sc = [rng.choice([0.5, 1.0, 1.5, 2.0, 3.0]) for _ in range(2)]
+                out = [int(math.floor(H * sc[0])), int(math.floor(W * sc[1]))]
+                if min(out) < 1:
+                    continue
+                ins = [cur, "", init(np.array([1, 1] + sc, "float32"))]
+            else:
+                out = [rng.randint(1, 7), rng.randint(1, 7)]
+                sc = [out[0] / H, out[1] / W]
+                ins = [cur, "", "", i64(list(val.shape[:2]) + out)]
+            cur = node(op, ins, mode=mode, coordinate_transformation_mode=ct, nearest_mode=nm)
+            val = resize_ref(val, mode, ct, nm, out, sc)
+    if rng.random() < 0.3:
+        ax = rng.randrange(val.ndim)
+        keep = rng.randint(0, 1)
+        cur = node("ArgMax", [cur], axis=ax, keepdims=keep)
+        val = np.argmax(val, ax)
+        if keep:
+            val = np.expand_dims(val, ax)
+    if refuse:
+        cur = node("Resize", [cur, "", init(np.array([1.0] * val.ndim, "float32"))], mode="cubic")
+        val = None
+    g.output.add(name=cur)
+    path.write_bytes(m.SerializeToString())
+    return x, val
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     seed = int(args[0]) if args else 1
@@ -292,7 +452,7 @@ def main():
         lines = ["import onnx"]
         wants = []
         for k in range(count):
-            x, want = (make if k % 2 == 0 else make_conv)(rng, tmp / f"g{k}.onnx")
+            x, want = (make, make_conv, make_moves)[k % 3](rng, tmp / f"g{k}.onnx")
             wants.append(want)
             # Nunn's numbers are written without exponents
             xs = "[" + ", ".join(np.format_float_positional(v, trim="0") for v in x.reshape(-1).tolist()) + "]"
