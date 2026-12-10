@@ -8,7 +8,7 @@ wait: 28 s
 wrong
 wait: 59 s
 owner 0
-duress
+duress true
 wiped: 2
 key file: false keys held: 0 note still there: true
 Error on line 54: read(): this file cannot be opened with this key

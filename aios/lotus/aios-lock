@@ -1,0 +1,41 @@
+#!/bin/sh
+# aios-lock - the console lock screen (decision 110): asks for the PIN until the owner's
+# PIN is typed. The PIN is read without echo and handed to aios-pin on standard input,
+# never as an argument.
+#
+#   aios-lock [STATE] [KEYS]      (default /etc/aios/pins and /etc/aios/key-files)
+#   aios-lock --set [STATE]       set or change the owner and duress PINs
+#
+# A duress PIN deletes the key files listed in KEYS and is answered "Wrong PIN", like a
+# wrong one. Five wrong PINs in a row make every PIN wait 30 s, doubling to 1 h.
+umask 077
+PIN=${AIOS_PIN:-aios-pin}
+ask() {   # ask PROMPT: one line from the console without echo
+    printf '%s' "$1" >&2
+    stty -echo 2>/dev/null
+    IFS= read -r line || line=
+    stty echo 2>/dev/null
+    printf '\n' >&2
+    printf '%s\n' "$line"
+}
+if [ "${1:-}" = --set ]; then
+    STATE=${2:-/etc/aios/pins}
+    {
+        [ -e "$STATE" ] && ask "Current PIN: "
+        ask "New PIN: "
+        ask "Duress PIN (empty for none): "
+    } | "$PIN" set "$STATE"
+    exit
+fi
+STATE=${1:-/etc/aios/pins}
+KEYS=${2:-/etc/aios/key-files}
+trap '' INT TSTP QUIT
+while :; do
+    got=$(ask "PIN: " | "$PIN" check "$STATE" "$KEYS")
+    case $got in
+        owner) echo "Unlocked."; exit 0 ;;
+        wrong) echo "Wrong PIN." ;;
+        wait:*) echo "Too many wrong PINs: ${got#wait: } before the next try."; sleep 5 ;;
+        *) echo "$got"; sleep 5 ;;
+    esac
+done

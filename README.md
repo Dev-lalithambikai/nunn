@@ -89,6 +89,7 @@ python3 tests/compare_spec.py --native           # speculative decoding: with an
 python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: apps cannot decide, hide data, reuse "once"; a changed log stops it
 python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: hostile paths, links and injected commands never reach outside
 sudo python3 tests/attack/fuzz_petal.py          # attack lab: app petals: a hostile app cannot write, read, reach the network or gain privilege outside its petal
+python3 tests/attack/fuzz_lock.py                # attack lab: the lock screen: duress answers as wrong and wipes keys; waits survive restarts; a damaged state unlocks nothing
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024
 ```
 

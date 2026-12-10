@@ -28,6 +28,8 @@ cp "$BUSYBOX" "$FS/bin/busybox"
 "$NUNNC" build "$ROOT/aios/aios.nn" -o "$FS/usr/local/bin/aios-plan"
 "$NUNNC" build "$ROOT/aios/ai/aios-ai.nn" -o "$FS/usr/local/bin/aios-ai"
 "$NUNNC" build "$ROOT/aios/ai/aios-ask.nn" -o "$FS/usr/local/bin/aios-ask"
+"$NUNNC" build "$ROOT/aios/lotus/aios-pin.nn" -o "$FS/usr/local/bin/aios-pin"
+cp "$ROOT/aios/lotus/aios-lock" "$FS/usr/local/bin/aios-lock"
 cp "$ROOT/aios/ai/tiny.safetensors" "$ROOT/aios/ai/notes.txt" "$FS/usr/share/aios/ai/"
 cp "$ROOT/aios/lotus/aios-petal" "$FS/usr/local/bin/aios-petal"
 # app petals (decision 109) need util-linux's unshare, setpriv and prlimit (busybox's

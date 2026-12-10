@@ -1,0 +1,148 @@
+// aios/lotus/aios-pin.nn - the PIN checks behind the lock screen (duress.nn; decision 110).
+//
+//     aios-pin set STATE [t m]      stdin: [the current owner PIN,] new owner PIN, new duress PIN
+//     aios-pin check STATE KEYS     stdin: one PIN
+//
+// PINs come only on standard input, never as arguments (other users can read a
+// program's arguments). STATE is a file of the Argon2id tags, the salt and the count of
+// wrong PINs, rewritten before any answer, so a restart does not reset the waiting.
+// `set` makes it (when STATE is there, the current owner PIN comes first and counts as a
+// try). `check` prints one line: "owner", "wrong" or "wait: n s". A duress PIN deletes
+// every key file listed in KEYS (one path a line) and then prints "wrong", as a wrong PIN
+// would; the state counts it as a wrong PIN too. A STATE that cannot be read is
+// "locked: ..." and nothing is unlocked (fail closed). aios/lotus/aios-lock is the
+// console prompt around it.
+import duress
+import owner as og
+import bytes as by
+
+fn hexes(t: text) -> bool {
+    if len(t) == 0 or len(t) % 2 != 0 { return false }
+    var i = 0
+    while i < len(t) {
+        if find("0123456789abcdef", t[i]) < 0 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn digits(t: text) -> bool {
+    if len(t) == 0 or len(t) > 18 { return false }
+    var i = 0
+    while i < len(t) {
+        if find("0123456789", t[i]) < 0 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// [the record, ""] or [none, why]
+fn load(path: text) -> list {
+    if not exists(path) { return [none, "no PINs are set"] }
+    let ls = lines(read(path))
+    if len(ls) != 8 or ls[0] != "aios-pins 1" { return [none, "the PIN file is not one this program wrote"] }
+    var v = []
+    var i = 1
+    while i < 8 {
+        let kv = split(ls[i], " ")
+        if len(kv) != 2 { return [none, "the PIN file is damaged"] }
+        push(v, kv[1])
+        i = i + 1
+    }
+    if not hexes(v[0]) or not hexes(v[1]) or len(v[0]) != 32 or len(v[1]) != 64 { return [none, "the PIN file is damaged"] }
+    if v[2] != "-" and (not hexes(v[2]) or len(v[2]) != 64) { return [none, "the PIN file is damaged"] }
+    var k = 3
+    while k < 7 {
+        if not digits(v[k]) { return [none, "the PIN file is damaged"] }
+        k = k + 1
+    }
+    let t = int(v[3])
+    let m = int(v[4])
+    if t < 1 or t > 16 or m < 8 or m > 1048576 { return [none, "the PIN file is damaged"] }
+    var d = []
+    if v[2] != "-" { d = by.from_hex(v[2]) }
+    let p = duress.Pins(salt: by.from_hex(v[0]), owner: by.from_hex(v[1]), duress: d, t: t, m: m,
+                        wrong: int(v[5]), wait_until: int(v[6]))
+    return [p, ""]
+}
+
+fn save(path: text, p) {
+    var d = "-"
+    if len(p.duress) > 0 { d = by.hex(p.duress) }
+    write(path, "aios-pins 1\nsalt " + by.hex(p.salt) + "\nowner " + by.hex(p.owner) + "\nduress " + d +
+        "\nt " + text(p.t) + "\nm " + text(p.m) + "\nwrong " + text(p.wrong) + "\nwait_until " + text(p.wait_until) + "\n")
+}
+
+// the lines given on standard input (at most 4, each at most 256 characters)
+fn given_lines() -> list {
+    let all = read("/dev/stdin")
+    var out = []
+    for l in lines(all) {
+        if len(out) < 4 { push(out, replace(l, "\r", "")) }
+    }
+    return out
+}
+
+fn main() -> text {
+    let a = args()
+    if len(a) < 2 { return "usage: aios-pin set STATE [t m] | aios-pin check STATE KEYS" }
+    let state = a[1]
+    if find(state, "/") != 0 or (len(a) == 3 and find(a[2], "/") != 0) { return "STATE and KEYS are absolute paths" }
+    let input = given_lines()
+    for l in input {
+        if len(l) > 256 { return "locked: a PIN is at most 256 characters" }
+    }
+    if a[0] == "check" and len(a) == 3 {
+        let got = load(state)
+        if got[1] != "" { return "locked: " + got[1] }
+        if len(input) < 1 { return "wrong" }
+        let r = duress.check(got[0], input[0], og.unix_now())
+        save(state, r[0])
+        if r[1] == "duress" {
+            var keys = []
+            if exists(a[2]) {
+                for f in lines(read(a[2])) {
+                    if trim(f) != "" { push(keys, trim(f)) }
+                }
+            }
+            duress.wipe(keys, [])
+            return "wrong"
+        }
+        return r[1]
+    }
+    if a[0] == "set" and (len(a) == 2 or len(a) == 4) {
+        var t = 2
+        var m = 1024
+        if len(a) == 4 {
+            if not digits(a[2]) or not digits(a[3]) { return "t and m are whole numbers" }
+            t = int(a[2])
+            m = int(a[3])
+            if t < 1 or t > 16 or m < 8 or m > 1048576 { return "t is 1 to 16 and m 8 to 1048576 (KiB)" }
+        }
+        var rest = input
+        if exists(state) {
+            let got = load(state)
+            if got[1] != "" { return "locked: " + got[1] }
+            if len(input) < 1 { return "wrong" }
+            let r = duress.check(got[0], input[0], og.unix_now())
+            save(state, r[0])
+            if r[1] != "owner" { return r[1] }
+            rest = []
+            var j = 1
+            while j < len(input) {
+                push(rest, input[j])
+                j = j + 1
+            }
+        }
+        if len(rest) < 1 { return "give the new owner PIN (and a duress PIN, or an empty line for none)" }
+        var dp = ""
+        if len(rest) > 1 { dp = rest[1] }
+        let made = duress.set_pins(rest[0], dp, t, m)
+        if made[1] != "" { return made[1] }
+        save(state, made[0])
+        return "set"
+    }
+    return "usage: aios-pin set STATE [t m] | aios-pin check STATE KEYS"
+}
+
+print(main())

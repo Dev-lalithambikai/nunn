@@ -58,20 +58,21 @@ fn same(a: list, b: list) -> bool {
 
 // Checks a PIN typed at Unix time `now`: [the record, "owner" | "duress" | "wrong" |
 // "wait: n s"]. On "duress" the caller wipes at once (wipe()) and then behaves as after
-// a wrong PIN.
+// a wrong PIN; the record already counts it as one, so the waits that follow give
+// nothing away either.
 fn check(p: Pins, pin: text, now: int) -> list {
     var s = p
     if now < s.wait_until { return [s, "wait: " + text(s.wait_until - now) + " s"] }
     let t = tag(s, pin)
     let is_owner = same(t, s.owner)
     let is_duress = same(t, s.duress)
-    if is_duress { return [s, "duress"] }
-    if is_owner {
+    if is_owner and not is_duress {
         s.wrong = 0
         return [s, "owner"]
     }
     s.wrong = s.wrong + 1
     if s.wrong >= 5 { s.wait_until = now + min(30 * shift_left(1, min(s.wrong - 5, 7)), 3600) }
+    if is_duress { return [s, "duress"] }
     return [s, "wrong"]
 }
 

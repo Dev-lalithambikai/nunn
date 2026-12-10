@@ -1823,6 +1823,34 @@ Key decisions so far:
     agent command tools in petals (tracker row 44), and the gate carrying traffic (the
     network edge).
 
+110. The lock screen, version 1 (11 Dec 2026; tracker row 49): aios/lotus/aios-pin.nn and
+    aios/lotus/aios-lock. Decision 95 checked PINs but nothing asked for one. aios-pin
+    (Nunn, built natively) does the checks: `aios-pin set STATE [t m]` and `aios-pin
+    check STATE KEYS`, with the PINs only on standard input (a program's arguments can
+    be read by other users), read through read("/dev/stdin") (no new built-in). STATE
+    is a small text file of the salt, the Argon2id tags, the costs, the count of wrong
+    PINs and the time to wait until; it is rewritten before each answer, so a restart
+    does not reset the waiting, and one that is not exactly what aios-pin writes (cut,
+    padded, another version, a short or non-hex tag, costs out of range, numbers that
+    are not whole) is "locked: ..." and unlocks nothing (fail closed). A duress PIN
+    deletes the key files listed in KEYS and is answered "wrong", word for word as a
+    wrong PIN; duress.check() now also counts it as a wrong PIN, so the waits after it
+    give nothing away (duress_test.nn checks it). Changing the PINs needs the current
+    owner PIN, which counts as a try. Paths must be absolute (a relative path in
+    compiled Nunn starts from the source file's folder). The time is the kernel's (boot
+    time plus uptime, owner.unix_now()). aios-lock is the console prompt around it
+    (sh): the PIN read without echo, Ctrl-C ignored, "Unlocked." only on the owner PIN;
+    `aios-lock --set` sets or changes the PINs; its files are made with umask 077.
+    Attack lab: tests/attack/fuzz_lock.py, 34 checks, 0 findings (duress = wrong and
+    wipes; a folder in the key list kept; five wrong PINs make every PIN wait, the duress
+    PIN wiping nothing while waiting; 12 kinds of damaged state; changing needs the
+    current PIN; short and equal PINs refused; empty, 100 KB and non-UTF-8 input; the
+    wrapper). Limits: someone with the disk can rewrite STATE to reset the wrong count
+    or the wait (the file holds no secret, the tags are Argon2id, but the count needs
+    anchoring in the hardware key core, ring 1, like the gate log), and setting the
+    clock forward shortens a wait. Not yet: secure boot, the hardware key core
+    (founder: devices), a graphical lock screen.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

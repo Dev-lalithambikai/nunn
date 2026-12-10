@@ -48,7 +48,7 @@ fn forget() {
     held = []
 }
 r = duress.check(p, "9137", t + 100)
-print(r[1])
+print(r[1], r[0].wrong == p.wrong + 1)
 if r[1] == "duress" { print("wiped:", duress.wipe(["out/duress/memory.key", "out/duress/missing.key"], [forget])) }
 print("key file:", exists("out/duress/memory.key"), "keys held:", len(held), "note still there:", exists("out/duress/note.md"))
 print(read("out/duress/note.md", key: random_bytes(32)))
