@@ -307,6 +307,8 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
         q = (a @ w[p + "self_attn.q_proj.weight"].T + bias("q")).reshape(T, H, hd).transpose(1, 0, 2)
         k = (a @ w[p + "self_attn.k_proj.weight"].T + bias("k")).reshape(T, KV, hd).transpose(1, 0, 2)
         v = (a @ w[p + "self_attn.v_proj.weight"].T + bias("v")).reshape(T, KV, hd).transpose(1, 0, 2)
+        if p + "self_attn.q_norm.weight" in w:   # Qwen3: each head's q and k normalised first
+            q, k = rms(q, w[p + "self_attn.q_norm.weight"]), rms(k, w[p + "self_attn.k_norm.weight"])
         q, k = q * cos + rot(q) * sin, k * cos + rot(k) * sin
         kq, vq = k, v
         rows = mid_rows if len(kv) > 3 and kv[3] else quantize_rows

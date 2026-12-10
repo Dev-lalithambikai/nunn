@@ -230,6 +230,18 @@ jobs:
           done
           ls -l models/*
       - run: python3 tests/check_real_model.py models/SmolLM-135M
+      - continue-on-error: true   # informative until its first green run
+        run: |
+          # Qwen3 (q_norm/k_norm, head_dim apart from hidden/heads): Qwen3-0.6B, and
+          # MiniMind-3 (64M weights, Apache 2.0), which is a Qwen3ForCausalLM
+          for m in Qwen/Qwen3-0.6B jingyaogong/minimind-3; do
+            d=extra/$(basename $m)
+            mkdir -p $d
+            for f in config.json model.safetensors tokenizer.json; do
+              curl -sSfL --retry 3 -o $d/$f https://huggingface.co/$m/resolve/main/$f
+            done
+            python3 tests/check_real_model.py $d
+          done
       - run: python3 tests/check_real_embedder.py models/all-MiniLM-L6-v2
       - run: |
           # a Qwen2-family model: query/key/value biases and Qwen2's pre-tokenizer (single

@@ -1915,6 +1915,25 @@ Key decisions so far:
     fewer-bit caches and the f32 window in pages, and the key replaced every 15 minutes
     during a long run.)
 
+114. Qwen3 models, and with them MiniMind-3 (11 Dec 2026; tracker row 40, step (a) for
+    the dense model). MiniMind-3 (jingyaogong/minimind-3, 63.9M weights, Apache 2.0) is
+    published in the Hugging Face layout as a Qwen3ForCausalLM (8 layers, 768 wide, 8
+    heads of 96, 4 key/value heads, 6400 tokens, tied embeddings; its model card), so the
+    least code that runs it is Qwen3 support in llama.nn, which Qwen3-0.6B also needs:
+    each head's query and key go through an RMSNorm (self_attn.q_norm / k_norm) before
+    the rotation, and head_dim is read apart from hidden_size / heads (already so). Seven
+    lines in forward_rows, used when the weights are there. tests/compare_qwen3.py: a
+    random Qwen3-shaped model (48 wide, 4 heads of 16: head_dim set apart, q/k
+    norms, tied): scores within 6.3e-7 of numpy, greedy text the same, 8-bit matrices
+    within 4.8e-2 with the same first token; interpreter, nunnc run, native the same;
+    with the norms left out it fails. compare_llama.py's reference applies the norms
+    when a model has them, so check_real_model.py checks real Qwen3 models: CI
+    downloads Qwen3-0.6B and MiniMind-3 and runs it (informative until its first green
+    run; this session cannot download models or read CI). Like every model they are
+    signed before the service loads them, and models.nn picks them by size. Not yet:
+    MiniMind-3-MoE (needs mixture-of-experts layers, with tracker row 50), the router's
+    Agent-CISPO first step, and training in Nunn (row 40 (b)).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

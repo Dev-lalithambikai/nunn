@@ -1293,6 +1293,7 @@ fn forward_rows(rows: list) -> Tensor {
         // Phi-3 keeps q, k and v in one matrix (qkv_proj): its rows are q's, then k's,
         // then v's, so each token's result is cut into those heads below
         let fused = has(M[0].w, p + "self_attn.qkv_proj.weight")
+        let qk_norm = has(M[0].w, p + "self_attn.q_norm.weight")
         var Q = zeros(1, 1, "f32")
         var K = Q
         var V = Q
@@ -1330,6 +1331,12 @@ fn forward_rows(rows: list) -> Tensor {
                 q = reshape(Q[r], [M[0].heads, hd])
                 k = reshape(K[r], [M[0].kv_heads, hd])
                 v = reshape(V[r], [M[0].kv_heads, hd])
+            }
+            // Qwen3 (and MiniMind-3, which is one): each head's query and key are
+            // normalised (RMSNorm over the head) before the rotation
+            if qk_norm {
+                q = norm_rows(q, M[0].w[p + "self_attn.q_norm.weight"], M[0].eps)
+                k = norm_rows(k, M[0].w[p + "self_attn.k_norm.weight"], M[0].eps)
             }
             q = q * cs[0] + (q · rot) * cs[1]
             k = k * cs[0] + (k · rot) * cs[1]
