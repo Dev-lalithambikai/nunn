@@ -13,3 +13,4 @@ budget 4 GB: qwen in 0 bits, 2.1 GB
 budget 0.7 GB: router asks small in 0 bits first, then qwen
 budget 4 GB: router asks small in 0 bits first, then qwen
 0 smaller instruction-tuned models
+moe: 155944704 weights, 0.7 GB loaded, 0.2 GB in 8 bits

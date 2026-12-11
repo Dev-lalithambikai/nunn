@@ -44,7 +44,26 @@ fn size(folder: text) -> map {
     // per layer: q and o (dim × heads·head_dim), k and v (dim × kv_heads·head_dim),
     // the SwiGLU MLP (three dim × inner matrices) and two norms
     let per_layer = 2 * dim * heads * head_dim + 2 * dim * kv_heads * head_dim + 3 * dim * inner + 2 * dim
-    let weights = embeddings + layers * per_layer + dim
+    var weights = embeddings + layers * per_layer + dim
+    // a mixture-of-experts model (Qwen3-MoE): a MoE layer has a router (experts × dim)
+    // and its experts' MLPs (three dim × moe_intermediate_size matrices each) in place of
+    // the dense MLP; layers in mlp_only_layers stay dense. All experts are counted (an
+    // offloaded model, llama.split_experts, needs less: aios-ai --experts)
+    let experts = cfg_or(cfg, "num_experts", 0)
+    var moe_rows = 0
+    if experts > 0 {
+        let mi = cfg_or(cfg, "moe_intermediate_size", inner)
+        let step = cfg_or(cfg, "decoder_sparse_step", 1)
+        let dense = cfg_or(cfg, "mlp_only_layers", [])
+        var l = 0
+        while l < layers {
+            if not has(dense, l) and (l + 1) % step == 0 {
+                weights = weights - 3 * dim * inner + experts * (3 * dim * mi + dim)
+                moe_rows = moe_rows + experts * (2 * mi + dim + 1) - (2 * inner + dim)
+            }
+            l = l + 1
+        }
+    }
     let width = BYTES[cfg_or(cfg, "torch_dtype", "float32")]
     let cache = 2 * layers * kv_heads * head_dim * CONTEXT * 4
     let bytes = (weights * width + cache) * 1.1
@@ -53,7 +72,7 @@ fn size(folder: text) -> map {
     let norms = layers * 2 * dim + dim
     var rows = vocab
     if not cfg_or(cfg, "tie_word_embeddings", false) { rows = rows * 2 }
-    rows = rows + layers * (heads * head_dim + 2 * kv_heads * head_dim + dim + 2 * inner + dim)
+    rows = rows + layers * (heads * head_dim + 2 * kv_heads * head_dim + dim + 2 * inner + dim) + moe_rows
     let bytes8 = ((weights - norms) + 4 * rows + 4 * norms + cache) * 1.1
     return {"weights": weights, "bytes": bytes, "bytes8": bytes8, "layers": layers}
 }

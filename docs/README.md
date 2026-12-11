@@ -2025,7 +2025,10 @@ Key decisions so far:
     every expert kept 150 MiB, 0.42 s (30 of 32 experts read); 4 kept 33 MiB, 0.59 s (127
     reads); 1 kept 25 MiB, 0.64 s (151 reads). The cache is shared by all layers, so 4
     kept barely beats 1 here (each pass meets 4 layers' experts in turn): n should be a
-    multiple of the layers to keep experts between tokens. Not yet: the planner choosing
+    multiple of the layers to keep experts between tokens. Found on the way: models.size()
+    counted a MoE model's dense MLP only (intermediate_size), so the service could choose
+    one that does not fit; it now counts the router and every expert (moe_intermediate_size,
+    mlp_only_layers, decoder_sparse_step; models_test.nn, checked by hand). Not yet: the planner choosing
     n by free memory, a real model's numbers (reads from a real disk cost more), GGUF
     MoE files.
 
