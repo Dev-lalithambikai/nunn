@@ -31,6 +31,14 @@ TEXTS = ["When does water boil?", "Water boils at 100 degrees Celsius at sea lev
 QUESTIONS = ["When does water boil?", "Who wrote the Thirukkural?", "How far away is the Moon?"]
 
 
+RELATED = [("When do we ship?", "release Nunn 0.2 on Friday"), ("my car broke down", "the vehicle needs repairs"),
+           ("I feel sick", "doctor appointment for a fever"), ("buy groceries", "get milk and bread from the shop"),
+           ("the laptop is slow", "computer performance problems")]
+UNRELATED = [("When do we ship?", "my cat likes fish"), ("my car broke down", "the Thirukkural has 1330 couplets"),
+             ("buy groceries", "ML-KEM-1024 key exchange"), ("the laptop is slow", "water boils at 100 degrees"),
+             ("I feel sick", "the meeting moved to room 4")]
+
+
 def main():
     folder = pathlib.Path(sys.argv[1]).resolve()
     run_too = "--run" in sys.argv
@@ -101,6 +109,14 @@ def main():
                 ok = found == notes[order[0]] or (sims[order[0]] - sims[order[1]] < 1e-2 and found == notes[order[1]])
                 bad += not ok
                 print(f"{'ok  ' if ok else 'DIFF'} {how} {q!r} finds {found!r}" + ("" if ok else f"; numpy: {notes[order[0]]!r}"))
+    # for the memory petal's meaning bar with this embedder (decision 100 set 0.2 for the
+    # built-in one): cosines of memory-style pairs that share no words, related and not
+    # (informative: printed for a later decision, no pass or fail)
+    vec = lambda t: ref.forward(cfg, w, prefix, ref.encode(t, vocab, lower, max_len), pool, normalize)
+    rel = [float(vec(a) @ vec(b)) for a, b in RELATED]
+    unrel = [float(vec(a) @ vec(b)) for a, b in UNRELATED]
+    print(f"     memory bar: related pairs {min(rel):.2f}-{max(rel):.2f}, unrelated {min(unrel):.2f}-{max(unrel):.2f}"
+          f" (a bar between {max(unrel):.2f} and {min(rel):.2f} separates them)")
     print(f"{len(TEXTS)} texts, {len(QUESTIONS)} questions: {bad} differ")
     sys.exit(1 if bad else 0)
 
