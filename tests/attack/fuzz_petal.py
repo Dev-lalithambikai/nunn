@@ -189,6 +189,17 @@ def main():
             r2 = run(["nunnapp", str(UID), str(home), "--", "/home/hello"])
             check("a native Nunn program runs in a petal", r2.stdout.strip() == "petal ok" and (home / "out.txt").read_text() == "நுண் 5",
                   (r2.returncode, r2.stdout, r2.stderr[-300:]))
+            # execute() from a Nunn program, as the agent's RUN does (decision 115)
+            src2 = tmp / "runner.nn"
+            src2.write_text('let r = execute(["/bin/sh", "%s", "agent", "%d", "%s", "--cpu", "5", "--", "/bin/sh", "-c", '
+                            '"id -u; cat /etc/shadow; cat %s"])\nprint(r[0])\nprint(r[1])\n' % (PETAL, UID, home, secret),
+                            encoding="utf-8")
+            exe2 = tmp / "runner"
+            subprocess.run([str(NUNNC), "build", str(src2), "-o", str(exe2)], check=True, capture_output=True)
+            r4 = subprocess.run([str(exe2)], capture_output=True, text=True, timeout=120)
+            lines4 = r4.stdout.split("\n")
+            check("execute() through the petal: its uid, no secrets", lines4[0] != "0" and lines4[1] == str(UID)
+                  and "root:" not in r4.stdout and "k\n" not in r4.stdout.split(str(UID), 1)[1], r4.stdout)
         # CPU limit: a busy loop is stopped
         r3 = run(["busy", str(UID), str(home), "--cpu", "1", "--", "/bin/sh", "-c", "while :; do :; done"], timeout=60)
         check("--cpu stops a busy loop", r3.returncode != 0, r3.returncode)

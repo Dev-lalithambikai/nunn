@@ -1241,7 +1241,32 @@ def _random_bytes(n):
         raise TensorError("this needs 0 to 1048576 bytes")
     return list(os.urandom(n))
 
+def _execute(*a):
+    """execute(argv) or execute(argv, input): runs a program, with no shell and no PATH
+    search, and gives [exit status, its output]: standard output then standard error,
+    each cut at 1 MiB, bytes that are not UTF-8 as "\ufffd"; a signal is 128 + its
+    number (decision 115). The program waits for nothing else: limits belong to the
+    petal it runs in (aios-petal --cpu)."""
+    import subprocess
+    if not 1 <= len(a) <= 2:
+        raise BadArgs()
+    argv = a[0]
+    if (not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv)
+            or not argv[0].startswith("/") or any("\0" in x for x in argv)):
+        raise TensorError('this needs a list of text starting with an absolute program path, e.g. execute(["/bin/ls", "/home"])')
+    data = a[1] if len(a) == 2 else ""
+    if not isinstance(data, str):
+        raise TensorError(f"the input is text, not a {type_name(data)}")
+    try:
+        r = subprocess.run(list(argv), input=data.encode("utf-8"), capture_output=True)
+    except OSError:
+        raise TensorError(f"could not start {argv[0]}")
+    cap = 1 << 20
+    status = r.returncode if r.returncode >= 0 else 128 - r.returncode
+    return [status, (r.stdout[:cap] + r.stderr[:cap]).decode("utf-8", "replace")]
+
 BUILTINS.update({"file_sha512": _args(1, _file_sha512), "random_bytes": _args(1, _random_bytes)})
+BUILTINS["execute"] = _execute
 
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 

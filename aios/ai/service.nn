@@ -429,12 +429,13 @@ fn answer_routed(requests: list, owners: list) -> list {
 // ---- agents (agent.nn)
 
 // The owner's policy: app ("uid-<n>") -> [folders it may read, folders it may write in,
-// whether it may send through the Data Gate]. An app not named gets none of them: its
+// whether it may send through the Data Gate, commands it may run ([name, words])]. An app not named gets none of them: its
 // agent can only answer from what the model knows.
 var POLICY = {}
 
-// Reads the policy file: one rule a line, "<app> read <folder>", "<app> write <folder>"
-// or "<app> send"; "#" starts a comment. Gives a line saying what was read.
+// Reads the policy file: one rule a line, "<app> read <folder>", "<app> write <folder>",
+// "<app> send" or "<app> run <name> <program> [words...]" (the program an absolute path;
+// it runs in a petal, decision 115); "#" starts a comment. Gives a line saying what was read.
 fn use_agent_policy(path: text) -> text {
     POLICY = {}
     if not exists(path) { return "" }
@@ -443,13 +444,23 @@ fn use_agent_policy(path: text) -> text {
         let line = trim(raw)
         if line != "" and find(line, "#") != 0 {
             let w = split(line, " ")
-            let known = (len(w) == 3 and (w[1] == "read" or w[1] == "write")) or (len(w) == 2 and w[1] == "send")
+            var known = (len(w) == 3 and (w[1] == "read" or w[1] == "write")) or (len(w) == 2 and w[1] == "send")
+            if len(w) >= 4 and w[1] == "run" and find(w[3], "/") == 0 and w[2] != "" { known = true }
             if known {
-                if not has(POLICY, w[0]) { POLICY[w[0]] = [[], [], false] }
+                if not has(POLICY, w[0]) { POLICY[w[0]] = [[], [], false, []] }
                 var r = POLICY[w[0]]
                 if w[1] == "read" { push(r[0], w[2]) }
                 if w[1] == "write" { push(r[1], w[2]) }
                 if w[1] == "send" { r[2] = true }
+                if w[1] == "run" {
+                    var words = []
+                    var k = 3
+                    while k < len(w) {
+                        if w[k] != "" { push(words, w[k]) }
+                        k = k + 1
+                    }
+                    push(r[3], [w[2], words])
+                }
                 POLICY[w[0]] = r
                 rules = rules + 1
             } else {
@@ -487,6 +498,7 @@ fn run_agent(goal: text, app: text) -> text {
         a.reads = POLICY[app][0]
         a.writes = POLICY[app][1]
         a.sends = POLICY[app][2]
+        a.runs = POLICY[app][3]
     }
     fn model(p: text) -> text {
         if KIND == "llama" { return llama.complete_line(p, 48) }

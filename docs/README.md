@@ -1934,6 +1934,31 @@ Key decisions so far:
     MiniMind-3-MoE (needs mixture-of-experts layers, with tracker row 50), the router's
     Agent-CISPO first step, and training in Nunn (row 40 (b)).
 
+115. Commands in petals: execute() and the agent's RUN tool (11 Dec 2026; tracker row 44).
+    Decision 92 left "tools that run commands, each in its own sandbox" for later; the
+    petals of decision 109 are that sandbox, but Nunn could not start a program. One
+    built-in was added, the same in the interpreter, nunnc run and native code:
+    execute(argv[, input]) -> [status, output] (docs/grammar.md, rule 10): a list of
+    words, never a shell line, the program an absolute path; standard output then
+    standard error, each cut at 1 MiB; a signal is 128 + its number
+    (tests/cases/execute.nn: interpreter = nunnc run = native). It has no time limit of
+    its own: limits are the petal's. The agent's new tool `RUN <name> [words]` runs one
+    of the commands the owner's policy allows that app by name ("<app> run <name>
+    <program> [words...]" in /etc/aios/agents; a program that is not an absolute path
+    is left out), with the model's words added at the end, through `aios-petal agent
+    <uid> <first write folder> --cpu 10 --mem 512 --procs 16 -- <program> <words...>`:
+    as the app's own uid, its first write folder as /home, no network, and nothing it
+    starts outliving it. Refused: a name the owner did not allow, an app with no write
+    folder (the petal needs one), an app the kernel did not name (the ask folder), and
+    a RUN copied from data the agent read (the prompt-injection check that WRITE and
+    SEND have). What it prints reaches the model through savers.filter_output and
+    labelled as untrusted data, like a file read. agent.use_petal(path, cpu, mem,
+    procs) sets the petal (agent_test.nn uses /bin/echo to see the exact command the
+    petal would get); a petal that cannot be made (status 125, as when the service is
+    not root) is "refused: the petal could not be made: ...". fuzz_petal.py runs a
+    native Nunn program whose execute() goes through the real petal: its uid, no
+    secrets. Not yet: tools as tasks with memory and latency contracts.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

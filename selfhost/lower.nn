@@ -28,7 +28,7 @@ let BUILTINS = ["print", "len", "abs", "min", "max", "sum", "sqrt", "round", "fl
     "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors",
     "search", "embed", "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
     "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes",
-    "peer", "clock"]
+    "peer", "clock", "execute"]
 
 // Built-ins that make a new tensor, image or audio, which a running task's budget pays for.
 let TENSOR_MAKERS = ["tensor", "zeros", "ones", "eye", "rand", "reshape", "quantize", "dequantize", "transpose", "hadamard", "conv", "pool", "concat", "permute", "take",

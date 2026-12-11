@@ -1135,7 +1135,7 @@ pub const BUILTINS: &[&str] = &[
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
     "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes",
-    "peer", "clock",
+    "peer", "clock", "execute",
 ];
 
 /// A 64-bit word for the bit built-ins (bit_and, shift_left, wrap_add, ...).
@@ -1889,6 +1889,49 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 .and_then(|mut f| crate::sha512::of_reader(&mut f))
                 .map_err(|e| err(format!("file_sha512() could not use those values ({})", e), line))?;
             Value::text(&digest.iter().map(|b| format!("{:02x}", b)).collect::<String>())
+        }
+        "execute" => {
+            // execute(argv) or execute(argv, input): runs a program (no shell, no PATH
+            // search) and gives [exit status, its output (standard output, then standard
+            // error, each cut at 1 MiB)]; a signal is 128 + its number (decision 115)
+            let usage = || err("execute(): this needs a list of text starting with an absolute program path, e.g. execute([\"/bin/ls\", \"/home\"])", line);
+            if args.is_empty() || args.len() > 2 {
+                return Err(bad());
+            }
+            let argv: Vec<String> = match &args[0] {
+                Value::List(l) if !l.borrow().is_empty() && l.borrow().iter().all(|x| matches!(x, Value::Text(_))) => {
+                    l.borrow().iter().map(show).collect()
+                }
+                _ => return Err(usage()),
+            };
+            if !argv[0].starts_with('/') || argv.iter().any(|a| a.contains('\0')) {
+                return Err(usage());
+            }
+            let input = match args.get(1) {
+                None => String::new(),
+                Some(Value::Text(t)) => t.to_string(),
+                Some(other) => return Err(err(format!("execute(): the input is text, not a {}", other.type_name()), line)),
+            };
+            use std::io::Write;
+            use std::os::unix::process::ExitStatusExt;
+            use std::process::{Command, Stdio};
+            let mut child = Command::new(&argv[0]).args(&argv[1..])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn()
+                .map_err(|_| err(format!("execute(): could not start {}", argv[0]), line))?;
+            let mut stdin = child.stdin.take().unwrap();
+            let feeder = std::thread::spawn(move || { let _ = stdin.write_all(input.as_bytes()); });
+            let o = child.wait_with_output()
+                .map_err(|e| err(format!("execute() could not use those values ({})", e), line))?;
+            let _ = feeder.join();
+            const CAP: usize = 1 << 20;
+            let mut bytes = o.stdout[..o.stdout.len().min(CAP)].to_vec();
+            bytes.extend_from_slice(&o.stderr[..o.stderr.len().min(CAP)]);
+            let status = match o.status.code() {
+                Some(c) => c as i64,
+                None => 128 + o.status.signal().unwrap_or(0) as i64,
+            };
+            Value::list(vec![Value::Int(status), Value::text(&String::from_utf8_lossy(&bytes))])
         }
         "random_bytes" => match one()? {
             Value::Int(n) if (0..=1 << 20).contains(n) => {

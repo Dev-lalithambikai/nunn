@@ -1,0 +1,10 @@
+3 out
+err
+
+[0, "நுண்
+"]
+137
+1048576
+a�b
+Error on line 9: execute(): could not start /nonexistent/x
+    9 | print(execute(["/nonexistent/x"]))

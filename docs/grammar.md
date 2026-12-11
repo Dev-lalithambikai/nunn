@@ -198,6 +198,14 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     `random_bytes(n)` gives n bytes (0-255) from the operating system's random source,
     for keys and nonces (`rand()` is for simulations, not secrets); `file_sha512(path)`
     gives the SHA-512 of a file's bytes as hexadecimal text, at machine speed.
+    `execute(argv)` or `execute(argv, input)` runs a program: argv is a list of text
+    whose first item is the program's absolute path (no shell and no PATH search, so no
+    word is ever taken as shell syntax); input is given on its standard input. It gives
+    `[status, output]`: the exit status (128 + the signal's number when a signal ended
+    it) and its standard output followed by its standard error, each cut at 1 MiB, bytes
+    that are not UTF-8 read as "�". It waits until the program ends; limits on time and
+    memory belong to the sandbox it runs in (`aios-petal`). A program that cannot be
+    started is the mistake "could not start ...".
     `read(path)` turns bytes that are not UTF-8 into "�"; `write(path, value)` writes a
     new file and renames it over the old one (never through a symbolic link at that
     name); `files(folder)` and `folders(folder)` leave symbolic links out.

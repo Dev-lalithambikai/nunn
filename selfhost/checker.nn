@@ -24,7 +24,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
     "dequantize", "transpose", "hadamard", "conv", "pool", "concat", "permute", "take", "relu", "softmax", "argmax", "read", "write", "exists", "image", "gray", "resize",
     "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "loudness", "samples", "trim", "chunks", "words",
     "tokens", "lines", "split", "join", "lower", "upper", "replace", "find", "char_kind", "code", "char", "args", "files", "folders", "delete", "sleep", "from_json", "bits", "from_bits", "store", "vectors",
-    "search", "embed", "get", "listen", "connect", "accept", "waiting", "send", "receive", "close", "peer", "clock", "threads", "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes", "memory_used", "power_mode", "push", "remove", "add"]
+    "search", "embed", "get", "listen", "connect", "accept", "waiting", "send", "receive", "close", "peer", "clock", "threads", "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes", "execute", "memory_used", "power_mode", "push", "remove", "add"]
 
 // ------------------------------------------------------------ the checker's state
 

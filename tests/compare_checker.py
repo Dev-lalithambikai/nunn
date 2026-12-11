@@ -16,6 +16,8 @@ checks it with nunnc:
   - the run succeeds, nunnc reports a name  -> the same: a name that does not exist, in a
     that has not been declared                 branch the run never took (no value could
                                                ever make that line run)
+  - the run succeeds, nunnc reports an      -> the same: a statement or an operator the
+    error on a line or operator it never ran    run never reached (a branch not taken)
   - anything else                           -> a false alarm: the test fails
 
     python3 tests/compare_checker.py          # build nunnc first: cargo build --release
@@ -30,6 +32,22 @@ sys.setrecursionlimit(4000)
 
 class Timeout(Exception):
     pass
+
+# the lines whose statements the interpreter ran, and the operators it worked out with
+# their lines (to tell a mistake no run reached from a false alarm)
+EXECUTED = set()
+_exec, _eval = nunn.Interpreter.exec, nunn.Interpreter.eval
+
+def _traced_exec(self, st, env):
+    EXECUTED.add(st[1])
+    return _exec(self, st, env)
+
+def _traced_eval(self, e, env):
+    if e[0] == "bin":
+        EXECUTED.add((e[1], e[2]))
+    return _eval(self, e, env)
+
+nunn.Interpreter.exec, nunn.Interpreter.eval = _traced_exec, _traced_eval
 
 def _alarm(*_):
     raise Timeout()
@@ -53,6 +71,7 @@ def interpret_full(src, path):
 def interpret(src, path):
     """Runs a program in this process; returns its error text, or None if it ran."""
     err = io.StringIO()
+    EXECUTED.clear()
     signal.signal(signal.SIGALRM, _alarm)
     signal.alarm(5)
     try:
@@ -141,6 +160,14 @@ def main():
                 continue
             if not ran and re.match(r"Error(?: in \S+)? on line \d+: '[^']+' has not been declared", checked):
                 elsewhere += 1   # a misspelt name in a branch this run never took
+                continue
+            at = re.match(r"Error on line (\d+): '([^']+)' needs", checked)
+            if not ran and at and (int(at.group(1)), at.group(2)) not in EXECUTED:
+                elsewhere += 1   # an operator this run never worked out (a branch not taken)
+                continue
+            at = re.match(r"Error on line (\d+)", checked)
+            if not ran and at and int(at.group(1)) not in EXECUTED:
+                elsewhere += 1   # a statement this run never reached (a loop that ran 0 times)
                 continue
             alarms += 1
             if "-v" in sys.argv:

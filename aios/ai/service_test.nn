@@ -79,7 +79,7 @@ print(service.use_notes("notes.txt"))
 print(service.note_for("When does water boil?"))
 
 // agents: only for an app the kernel names, with the folders the owner's policy gives it
-write("out/agents.conf", "# who may do what\nuid-7 read out/agent_docs\nuid-7 write out/agent_work\nuid-7 send\nuid-8 read out/agent_docs\nbad line\n")
+write("out/agents.conf", "# who may do what\nuid-7 read out/agent_docs\nuid-7 write out/agent_work\nuid-7 send\nuid-8 read out/agent_docs\nuid-7 run ls /bin/ls -l\nuid-8 run ls bin/ls\nbad line\n")
 print(service.use_agent_policy("out/agents.conf"))
 print(service.POLICY["uid-7"], service.POLICY["uid-8"])
 print(service.answer("agent: list my files"))
