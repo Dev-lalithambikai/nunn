@@ -120,7 +120,7 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86
       - run: sudo chmod a+r /boot/vmlinuz-*
       - run: sh tools/make_image.sh
-      - run: timeout 900 qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
+      - run: timeout 900 qemu-system-x86_64 -cpu max -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
       - run: |
           grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log
   usb-image:
