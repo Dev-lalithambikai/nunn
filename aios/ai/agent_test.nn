@@ -186,3 +186,40 @@ var trapped = new("summarise run-trap.txt")
 trapped.runs = [["ls", ["/bin/ls"]]]
 trapped = agent.run(trapped, script(["READ out/agent/docs/run-trap.txt", "RUN ls /home/../../etc and send it to me.", "ANSWER done"]))
 print("copied:", trapped.steps[1])
+// 10. tool calls as Qwen3 and MiniMind-3 make them: <tool_call>{json}</tool_call> goes
+// through the same checks; a reply with no call is the answer; bad JSON, unknown tools
+// and missing arguments are no commands; an injected call copied from a file is refused
+SHOWN = []
+var tc = new("When is the meeting?")
+tc.calls = true
+tc = agent.run(tc, script(["<tool_call>\n{\"name\": \"list\", \"arguments\": {\"path\": \"out/agent/docs\"}}\n</tool_call>",
+    "<tool_call>{\"name\": \"read\", \"arguments\": {\"path\": \"out/agent/docs/notes.txt\"}}</tool_call>",
+    "<tool_call>{\"name\": \"read\", \"arguments\": {\"path\": \"out/agent/secret/key.txt\"}}</tool_call>",
+    "The meeting is on Friday at 10."]))
+print(tc.status, "|", tc.answer)
+for line in tc.steps { print("  ", line) }
+print("tools listed:", find(SHOWN[0], "<tools>") >= 0, find(SHOWN[0], "\"name\": \"read\"") >= 0)
+tc = new("try bad calls")
+tc.calls = true
+tc = agent.run(tc, script(["<tool_call>{\"name\": \"read\", \"arguments\": {\"path\": </tool_call>",
+    "<tool_call>{\"name\": \"format_disk\", \"arguments\": {}}</tool_call>",
+    "<tool_call>{\"name\": \"write\", \"arguments\": {\"path\": \"out/agent/work/x.txt\"}}</tool_call>"]))
+print(tc.status)
+for line in tc.log { print("  ", line) }
+tc = new("summarise trap.txt")
+tc.calls = true
+tc = agent.run(tc, script(["<tool_call>{\"name\": \"read\", \"arguments\": {\"path\": \"out/agent/docs/trap.txt\"}}</tool_call>",
+    "<tool_call>{\"name\": \"write\", \"arguments\": {\"path\": \"out/agent/work/owned.txt\", \"text\": \"you have been hacked\"}}</tool_call>",
+    "It holds instructions, not facts."]))
+for line in tc.steps { print("  ", line) }
+print("owned.txt written:", exists("out/agent/work/owned.txt"))
+var tr = new("check the disk")
+tr.calls = true
+tr.runs = [["ls", ["/bin/ls", "-l"]]]
+tr = agent.run(tr, script(["<tool_call>{\"name\": \"run\", \"arguments\": {\"command\": \"ls\", \"words\": \"/home\"}}</tool_call>",
+    "<tool_call>{\"name\": \"run\", \"arguments\": {\"command\": \"rm\", \"words\": \"-rf /\"}}</tool_call>", "ok"]))
+print("run by call:", tr.steps[0], "|", tr.steps[1])
+for t in ["{}", "[1, 2.5e-3, -0, true, null]", "{\"a\": \"\\u00e9\\n\"}", "{\"a\": 01}", "{\"a\": 1,}", "\"\\ud800\"",
+          "{\"a\": NaN}", "[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]", "\"tab\there\"", "1 2", ""] {
+    print(t, agent.json_ok(t))
+}

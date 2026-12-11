@@ -2029,6 +2029,30 @@ Key decisions so far:
     n by free memory, a real model's numbers (reads from a real disk cost more), GGUF
     MoE files.
 
+118. Tool calls in the form Qwen3 and MiniMind-3 were trained on (11 Dec 2026; tracker rows
+    44 and 40). The agent loop's one-line protocol (decision 92) suits any small model;
+    Qwen3 and MiniMind-3 (whose Agent-CISPO variant was trained with reinforcement
+    learning for multi-turn tool use; its model card) were instead trained to call tools
+    as <tool_call>{"name": ..., "arguments": {...}}</tool_call>, with the tools listed
+    between <tools> and </tools> in the system prompt. agent.nn now takes that form too:
+    an Agent with calls set is shown the tools that way (read, list, write, send,
+    recall, note), and a reply without a call is its answer; whatever the setting, the
+    first <tool_call> of a reply is turned into the one-line command, so it meets exactly
+    the same checks (permissions walked in code, the copied-text check against prompt
+    injection, the Data Gate). A model's reply is untrusted, and from_json() stops the
+    program on text that is not JSON, so agent.json_ok() first checks the call is strict
+    JSON (nesting at most 16 deep, no control characters in strings, no surrogate
+    escapes, JSON's number grammar); anything else (bad JSON, an unknown tool, a missing
+    argument) is a line that is no command. agent_test.nn section 10; attack lab
+    tests/attack/fuzz_toolcall.py: 406 mutated tool calls, the program never stops
+    (interpreter and nunnc run agree) and json_ok() never accepts what Python's json
+    refuses; with the end-of-text check removed it stops the program. Not yet: the
+    service choosing this form for a model whose tokenizer has <tool_call> (needs the
+    chat template around the prompt and a turn that does not stop at the added token;
+    to be tried on real Qwen3-0.6B / MiniMind-3 output, which this session cannot run),
+    and MiniMind's agent weights, published only as PyTorch .pth files (Nunn does not
+    read pickles, which can run code).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
