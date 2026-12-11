@@ -709,13 +709,14 @@ pub fn make(kind: &str, args: &[Value]) -> TRes<Tensor> {
     }
     // the most values one tensor may hold, as interpreter/tensors.py; a size the machine
     // cannot hold is a mistake rather than a crash
-    const MAX_VALUES: usize = 1 << 34;
+    // u64, not usize: 2^34 does not fit a 32-bit usize (armv7 and i686 builds)
+    const MAX_VALUES: u64 = 1 << 34;
     let count = if kind == "eye" && dims.len() == 1 { dims[0].checked_mul(dims[0]) } else {
         dims.iter().try_fold(1usize, |a, d| a.checked_mul(*d))
     };
     let too_big = || terr_h("this tensor would be too large for memory", format!("a tensor holds at most {} values", MAX_VALUES));
     match count {
-        Some(c) if c <= MAX_VALUES => {
+        Some(c) if c as u64 <= MAX_VALUES => {
             let mut probe: Vec<Num> = Vec::new();
             if probe.try_reserve_exact(c).is_err() {
                 return terr_h("this tensor would be too large for memory", "make it smaller");

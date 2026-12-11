@@ -134,7 +134,8 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 ovmf grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
       - run: sudo chmod a+r /boot/vmlinuz-* && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
       - run: |
-          for m in HuggingFaceTB/SmolLM2-135M-Instruct Qwen/Qwen2.5-0.5B-Instruct; do
+          # (one small model: a bundled initrd over ~900 MB breaks GRUB's load address)
+          for m in HuggingFaceTB/SmolLM2-135M-Instruct; do
             d=models/$(basename $m)
             mkdir -p $d
             for f in config.json model.safetensors tokenizer.json; do

@@ -53,7 +53,7 @@ for p in aios/aios.nn:aios-plan aios/ai/aios-ai.nn:aios-ai aios/ai/aios-ask.nn:a
     if ! "$NUNNC" build "$SRC/$src" -o "$HOME_AIOS/bin/$name" 2> "$HOME_AIOS/build-$name.log"; then
         NATIVE=0
         # shortcut: run it on nunnc's IR machine instead (slower, same answers)
-        printf '#!/bin/sh\nexec "%s" run "%s" "$@"\n' "$NUNNC" "$SRC/$src" > "$HOME_AIOS/bin/$name"
+        printf '#!%s/bin/sh\nexec "%s" run "%s" "$@"\n' "$PREFIX" "$NUNNC" "$SRC/$src" > "$HOME_AIOS/bin/$name"
         chmod 755 "$HOME_AIOS/bin/$name"
         echo "   $name: native build failed (see $HOME_AIOS/build-$name.log); it runs with nunnc run"
     fi
@@ -95,15 +95,15 @@ done
 
 say "Installing the commands"
 cat > "$PREFIX/bin/nunn" <<EOF
-#!/bin/sh
+#!$PREFIX/bin/sh
 exec "$NUNNC" run "\$@"
 EOF
 cat > "$PREFIX/bin/aios-plan" <<EOF
-#!/bin/sh
+#!$PREFIX/bin/sh
 exec "$HOME_AIOS/bin/aios-plan" "\$@"
 EOF
 cat > "$PREFIX/bin/aios-ai-start" <<EOF
-#!/bin/sh
+#!$PREFIX/bin/sh
 # the AI service in the background; its log is $HOME_AIOS/ai.log
 if [ -e "$HOME_AIOS/ai.pid" ] && kill -0 "\$(cat "$HOME_AIOS/ai.pid")" 2> /dev/null; then
     echo "the AI service is already running"; exit 0
@@ -119,11 +119,11 @@ grep -E "^(chose|no installed model|signatures|refused)" "$HOME_AIOS/ai.log" || 
 if [ -S "$HOME_AIOS/run/socket" ]; then echo "the AI service is ready: aios-ask 'a question'"; else echo "the AI service did not start; see $HOME_AIOS/ai.log"; exit 1; fi
 EOF
 cat > "$PREFIX/bin/aios-ai-stop" <<EOF
-#!/bin/sh
+#!$PREFIX/bin/sh
 [ -e "$HOME_AIOS/ai.pid" ] && kill "\$(cat "$HOME_AIOS/ai.pid")" 2> /dev/null; rm -f "$HOME_AIOS/ai.pid" "$HOME_AIOS/run/socket"; echo stopped
 EOF
 cat > "$PREFIX/bin/aios-ask" <<EOF
-#!/bin/sh
+#!$PREFIX/bin/sh
 exec "$HOME_AIOS/bin/aios-ask" "$HOME_AIOS/run" "\$@"
 EOF
 chmod 755 "$PREFIX/bin/nunn" "$PREFIX/bin/aios-plan" "$PREFIX/bin/aios-ai-start" "$PREFIX/bin/aios-ai-stop" "$PREFIX/bin/aios-ask"

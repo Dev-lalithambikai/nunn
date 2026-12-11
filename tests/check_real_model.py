@@ -31,7 +31,7 @@ NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 PROMPTS = ["The capital of France is", "Water boils at", "def fibonacci(n):",
            "Once upon a time, there was a little", "In 1969, 3 astronauts flew 384400 km to the"]
 N = 10
-TYPES = {"F32": "<f4", "F16": "<f2", "F64": "<f8"}
+TYPES = {"F32": "<f4", "F16": "<f2", "F64": "<f8", "I64": "<i8", "I32": "<i4"}
 
 
 def read_safetensors(path):

@@ -25,6 +25,9 @@ FS="$OUT/fs"
 rm -rf "$FS"
 mkdir -p "$FS/bin" "$FS/usr/local/bin" "$FS/usr/share/aios/ai" "$FS/etc"
 cp "$BUSYBOX" "$FS/bin/busybox"
+# /init starts with #!/bin/sh, and the kernel needs that shell before /init can create
+# the applet links itself: so the image has /bin/sh from the start (shortcut: one link)
+ln -s busybox "$FS/bin/sh"
 "$NUNNC" build "$ROOT/aios/aios.nn" -o "$FS/usr/local/bin/aios-plan"
 "$NUNNC" build "$ROOT/aios/ai/aios-ai.nn" -o "$FS/usr/local/bin/aios-ai"
 "$NUNNC" build "$ROOT/aios/ai/aios-ask.nn" -o "$FS/usr/local/bin/aios-ask"
