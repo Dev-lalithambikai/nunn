@@ -1915,6 +1915,11 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             use std::io::Write;
             use std::os::unix::process::ExitStatusExt;
             use std::process::{Command, Stdio};
+            // a missing program is an error on every machine; some emulators (qemu-user)
+            // hide the failed start from Rust, so the file is checked first
+            if std::fs::metadata(&argv[0]).is_err() {
+                return Err(err(format!("execute(): could not start {}", argv[0]), line));
+            }
             let mut child = Command::new(&argv[0]).args(&argv[1..])
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
                 .spawn()

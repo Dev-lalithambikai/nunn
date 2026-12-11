@@ -68,6 +68,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # the character tests compare with Python's Unicode tables: pin the version the Rust side matches
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - run: sudo apt-get update -q && sudo apt-get install -y -q gcc-multilib
       - run: rustup target add i686-unknown-linux-gnu
       - run: python3 -m pip install --quiet numpy
