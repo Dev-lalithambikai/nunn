@@ -193,6 +193,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           set -o pipefail
+          # the Termux package mirrors sometimes serve a half-synced index: try up to 3 times
+          ok=0
+          for attempt in 1 2 3; do
           docker run --rm --privileged -v "$PWD:/repo:ro" termux/termux-docker:aarch64 bash -c '
             set -e
             cp -r /repo "$HOME/nunn"
@@ -203,7 +206,10 @@ jobs:
             aios-ask "What is the capital of France?" | tee answer.txt
             grep -q "[A-Za-z]" answer.txt
             aios-ai-stop
-          ' | tee termux.log
+          ' | tee termux.log && { ok=1; break; }
+            sleep 120
+          done
+          [ "$ok" = 1 ]
   image-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45

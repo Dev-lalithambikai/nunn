@@ -226,8 +226,13 @@ def main():
         for name, args in bad.items():
             rb = run(args)
             check(f"refuses {name}", rb.returncode == 125 and not marker.exists(), (rb.returncode, rb.stderr.strip()))
-        # not root: refused
-        rn = subprocess.run(["sh", str(PETAL), "x", str(UID), str(home)] + prog, capture_output=True, text=True,
+        # not root: refused. The other user cannot enter the runner's home folder, so the
+        # petal is run from a copy in the test's own folder (shortcut: one copy, no more)
+        petal_copy = tmp / "aios-petal"
+        shutil.copy(PETAL, petal_copy)
+        petal_copy.chmod(0o755)
+        tmp.chmod(0o755)
+        rn = subprocess.run(["sh", str(petal_copy), "x", str(UID), str(home)] + prog, capture_output=True, text=True,
                             preexec_fn=lambda: (os.setgid(UID), os.setuid(UID)))
         check("refuses a caller that is not root", rn.returncode == 125 and not marker.exists(), rn.stderr)
     finally:
