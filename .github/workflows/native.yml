@@ -234,8 +234,9 @@ jobs:
       - continue-on-error: true   # informative until its first green run
         run: |
           # Qwen3 (q_norm/k_norm, head_dim apart from hidden/heads): Qwen3-0.6B, and
-          # MiniMind-3 (64M weights, Apache 2.0), which is a Qwen3ForCausalLM
-          for m in Qwen/Qwen3-0.6B jingyaogong/minimind-3; do
+          # MiniMind-3 (64M weights, Apache 2.0), which is a Qwen3ForCausalLM, and
+          # MiniMind-3-MoE (198M, 4 experts, top-1), a Qwen3-MoE
+          for m in Qwen/Qwen3-0.6B jingyaogong/minimind-3 jingyaogong/minimind-3-moe; do
             d=extra/$(basename $m)
             mkdir -p $d
             for f in config.json model.safetensors tokenizer.json; do

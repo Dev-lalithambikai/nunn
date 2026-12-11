@@ -24,6 +24,9 @@
 // among them, whose weights are stored Hadamard-rotated (see the end of this file);
 // load_gguf(path, 2) keeps their ternary matrices in 2 bits (exactly the same answers).
 //
+// Qwen3-MoE models (MiniMind-3-MoE) run too: a layer with a router (mlp.gate) sends each
+// token through its best experts (experts() below).
+//
 // load_bits(folder, 8) (or use_bits) keeps every weight matrix in 8 bits with one scale
 // per row (read(file, quantize: 8)): a quarter of the memory, the matrices quantized as
 // they are read, so the full-width weights are never all in memory at once.
@@ -61,6 +64,9 @@ record Llama {
     // Hadamard matrix; hadamard() needs none), signs (input width as text -> ±1 vector), the rotated
     // weights (name -> true), embeddings stored rotated (true/false)]; empty: none
     had: list = []
+    // a mixture-of-experts model (Qwen3-MoE: MiniMind-3-MoE, Qwen3-30B-A3B): [experts a
+    // token goes through, norm_topk_prob]; layers with mlp.gate.weight route each token
+    moe: list = []
 }
 
 fn cfg_or(cfg: map, key: text, default) {
@@ -98,7 +104,8 @@ fn load_bits(folder: text, bits: int) -> Llama {
                  cfg_or(cfg, "head_dim", floor(dim / heads)), dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
                  float(cfg_or(cfg, "rope_theta", 10000.0)),
                  cfg_or(cfg, "tie_word_embeddings", false), eos, false,
-                 rope_freqs(cfg, cfg_or(cfg, "head_dim", floor(dim / heads))))
+                 rope_freqs(cfg, cfg_or(cfg, "head_dim", floor(dim / heads))),
+                 moe: [cfg_or(cfg, "num_experts_per_tok", 1), cfg_or(cfg, "norm_topk_prob", false)])
 }
 
 // Gemma's norm weights are stored as offsets from 1 (it multiplies by 1 + weight): add
@@ -1107,10 +1114,20 @@ var PAGE_HASH = []
 var PAGE_KEY = [[]]
 var PAGE_RUN = [""]
 var PAGE_ERR = [""]
-var PAGE_STATS = {"sealed": 0, "read": 0}
+var PAGE_STATS = {"sealed": 0, "read": 0, "rekeyed": 0}
+// the paging key is replaced once it is this many seconds old (the spec's 15 minutes for
+// per-app keys): every sealed page is opened with the old key and sealed again with the
+// new one, and the old key forgotten, so a long run never leaves pages under an old key
+var PAGE_ROTATE = [900.0]
+var PAGE_BORN = [0.0]
 
 fn kv_paging(rows: int, folder: text) {
     PAGE_SET = [max(rows, 0), folder]
+}
+
+// How old (in seconds) the paging key may get before it is replaced (900 by default).
+fn kv_page_rotate(seconds: f64) {
+    PAGE_ROTATE = [seconds]
 }
 
 fn paging_on() -> bool {
@@ -1133,6 +1150,7 @@ fn page_start() {
     PAGE_ERR = [""]
     if PAGED[0] {
         PAGE_KEY = [random_bytes(32)]
+        PAGE_BORN = [value(clock())]
         let hex = "0123456789abcdef"
         var run = ""
         for x in random_bytes(8) { run = run + hex[floor(x / 16)] + hex[x % 16] }
@@ -1148,6 +1166,7 @@ fn page_file(b: int, c: int, i: int) -> text {
 fn page_put(b: int, c: int, t: int, k: Tensor, v: Tensor) {
     let p = PAGE_SET[0]
     while NPAGES[b][c] < floor(t / p) {
+        if value(clock()) - PAGE_BORN[0] >= PAGE_ROTATE[0] { page_rekey() }
         let i = NPAGES[b][c]
         let file = page_file(b, c, i)
         write(file, {"k": KEYS[b][c], "v": VALS[b][c]}, key: PAGE_KEY[0])
@@ -1159,6 +1178,36 @@ fn page_put(b: int, c: int, t: int, k: Tensor, v: Tensor) {
     }
     KEYS[b][c][t % p] = k
     VALS[b][c][t % p] = v
+}
+
+// A new paging key: each sealed page is checked against its SHA-512 (a changed page is
+// never sealed again under the new key: it stays as it is, and attention refuses it),
+// opened with the old key and sealed with the new one; then the old key is forgotten.
+fn page_rekey() {
+    let old = PAGE_KEY[0]
+    let new = random_bytes(32)
+    var b = 0
+    while b < len(NPAGES) {
+        var c = 0
+        while c < len(NPAGES[b]) {
+            var i = 0
+            while i < NPAGES[b][c] {
+                let file = page_file(b, c, i)
+                if exists(file) and file_sha512(file) == PAGE_HASH[b][c][i] {
+                    write(file, read(file, key: old), key: new)
+                    PAGE_HASH[b][c][i] = file_sha512(file)
+                } else {
+                    PAGE_ERR = ["a sealed page of the key/value cache was changed, swapped or removed: " + file]
+                }
+                i = i + 1
+            }
+            c = c + 1
+        }
+        b = b + 1
+    }
+    PAGE_KEY = [new]
+    PAGE_BORN = [value(clock())]
+    PAGE_STATS["rekeyed"] = PAGE_STATS["rekeyed"] + 1
 }
 
 // Attention over the sealed pages and the page in memory: one softmax, computed as it
@@ -1376,6 +1425,8 @@ fn forward_rows(rows: list) -> Tensor {
                 r = r + 1
             }
             mlp = transpose(M[0].w[p + "mlp.down_proj.weight"] · (activate(transpose(G)) * transpose(U)))
+        } else if has(M[0].w, p + "mlp.gate.weight") {
+            mlp = experts(p, Bt)
         } else {
             let gate = activate(M[0].w[p + "mlp.gate_proj.weight"] · Bt)
             mlp = transpose(M[0].w[p + "mlp.down_proj.weight"] · (gate * (M[0].w[p + "mlp.up_proj.weight"] · Bt)))
@@ -1387,6 +1438,73 @@ fn forward_rows(rows: list) -> Tensor {
     return X
 }
 
+
+// A mixture-of-experts MLP (Qwen3-MoE, as transformers' Qwen3MoeSparseMoeBlock): the
+// router (mlp.gate) scores each token for every expert, the softmax of those scores
+// gives each expert's weight, the token goes through the moe[0] experts weighted most
+// (their weights scaled to add up to 1 when moe[1], norm_topk_prob), and its result is
+// their SwiGLU MLPs' results times their weights, added in the experts' order. Each
+// expert runs once over all the rows routed to it; a row's result depends on that row
+// alone, so chunked prompts give the same bits.
+fn experts(p: text, Bt: Tensor) -> Tensor {
+    let B = transpose(Bt)
+    let n = len(B)
+    let R = transpose(M[0].w[p + "mlp.gate.weight"] · Bt)
+    let E = len(R[0])
+    var k = M[0].moe[0]
+    if k > E { k = E }
+    var routed = []      // routed[e]: [row, weight] of each row expert e takes
+    var e = 0
+    while e < E {
+        push(routed, [])
+        e = e + 1
+    }
+    var r = 0
+    while r < n {
+        var prob = softmax(R[r])
+        var chosen = []
+        var total = 0.0
+        var j = 0
+        while j < k {
+            let best = argmax(prob)
+            push(chosen, [best, float(prob[best])])
+            total = total + float(prob[best])
+            prob[best] = -1.0
+            j = j + 1
+        }
+        for c in chosen {
+            var wt = c[1]
+            if M[0].moe[1] { wt = wt / total }
+            push(routed[c[0]], [r, wt])
+        }
+        r = r + 1
+    }
+    var out = zeros(n, len(B[0]), "f32")
+    e = 0
+    while e < E {
+        let m = len(routed[e])
+        if m > 0 {
+            let q = p + "mlp.experts." + text(e) + "."
+            var Xe = zeros(m, len(B[0]), "f32")
+            var i = 0
+            while i < m {
+                Xe[i] = B[routed[e][i][0]]
+                i = i + 1
+            }
+            let Xt = transpose(Xe)
+            let gate = activate(M[0].w[q + "gate_proj.weight"] · Xt)
+            let Y = transpose(M[0].w[q + "down_proj.weight"] · (gate * (M[0].w[q + "up_proj.weight"] · Xt)))
+            i = 0
+            while i < m {
+                let row = routed[e][i][0]
+                out[row] = out[row] + Y[i] * routed[e][i][1]
+                i = i + 1
+            }
+        }
+        e = e + 1
+    }
+    return out
+}
 
 // The MLP's activation of the model in use.
 fn activate(x: Tensor) -> Tensor {

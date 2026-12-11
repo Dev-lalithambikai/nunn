@@ -1959,6 +1959,49 @@ Key decisions so far:
     native Nunn program whose execute() goes through the real petal: its uid, no
     secrets. Not yet: tools as tasks with memory and latency contracts.
 
+116. Mixture-of-experts layers, and with them MiniMind-3-MoE (11 Dec 2026; tracker row 40,
+    step (a), and row 50). MiniMind-3-MoE (jingyaogong/minimind-3-moe, Apache 2.0; its
+    model card: 198M weights of which 64M work on each token, tagged qwen3_moe, 4 experts,
+    top-1 routing, no shared expert, 8 layers, 768 wide) is a Qwen3-MoE, so llama.nn got
+    Qwen3-MoE's sparse MLP, which larger Qwen3-MoE models (Qwen3-30B-A3B) also need: a
+    layer with mlp.gate.weight scores each token for every expert (the router), the
+    softmax of those scores gives the experts' weights, the token goes through the
+    num_experts_per_tok experts weighted most (weights scaled to add up to 1 when
+    norm_topk_prob), and the result is their SwiGLU MLPs' results times their weights,
+    added in the experts' order (transformers' Qwen3MoeSparseMoeBlock). Each expert runs
+    once over the rows routed to it; a row's result depends on that row alone, so a
+    prompt sent in chunks gives the same bits. Layers without a router stay dense
+    (mlp_only_layers). Llama records carry moe = [experts a token, norm_topk_prob] from
+    config.json. tests/compare_moe.py: a MiniMind-3-MoE-shaped model (4 experts, top-1)
+    and a Qwen3-MoE one (6 experts, top-2, renormalised, dense first layer) against
+    compare_llama.forward's numpy moe(): scores within 1.2e-6, greedy text the same,
+    8-bit matrices within 1e-1 with the same first token (8 bits can tip a token to
+    another expert where two score alike, so the bar is wider than the dense models'
+    5e-2), a 3-row chunked prompt the same to the last bit; interpreter, nunnc run and
+    native print the same; leaving out the renormalisation or the routing makes it fail.
+    compare_qwen3.py now also checks the chunked prompt. CI's real-model job downloads
+    MiniMind-3-MoE beside MiniMind-3 and Qwen3-0.6B (informative; this session cannot
+    download models or read CI). Not yet: experts kept in GGUF files (ffn_*_exps, 3-D
+    tensors) and transformers 5's fused expert tensors (mlp.experts.gate_up_proj): per-row
+    8-bit scales of a 3-D tensor would be per expert, so they wait for a published model
+    that needs them; expert offload (experts read from disk when routed, row 50); the
+    router's Agent-CISPO first step; training in Nunn (row 40 (b)).
+
+117. The paging key replaced every 15 minutes during a long run (11 Dec 2026; tracker row
+    41, one of decision 113's extras). The spec rotates per-app keys every 15 minutes;
+    the paging of one live context (decision 108) made one key per request and kept it
+    to the end. Now, before a page is sealed, a key older than llama.kv_page_rotate(s)
+    seconds (900 by default) is replaced: each sealed page is checked against its
+    SHA-512, opened with the old key and sealed with a new random key, its hash renewed,
+    and the old key forgotten; a page whose hash does not match is never sealed again
+    (that would launder a changed page): it stays as it is and attention refuses it.
+    tests/compare_paging.py: with the key replaced before every page, the same ids as
+    whole caches; a page changed before the key is replaced is still refused; pages
+    deleted after the run (interpreter, nunnc run, native). The cost: each replacement
+    reads and writes every page once (a 4096-token Llama-3.2-1B run in 128-row pages:
+    256 MiB, about 0.4 s at the measured 0.7 GB/s, once each 15 minutes). Still not
+    done of 113's list: fewer-bit caches and the f32 window in pages.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

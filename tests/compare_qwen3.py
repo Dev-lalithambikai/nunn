@@ -51,7 +51,17 @@ def make(rng, V, eos):
 
 def main():
     native = "--native" in sys.argv
-    rng = np.random.default_rng(31)
+    bad, ways = check(make, "a Qwen3-shaped model", native, 31)
+    sys.exit(1 if bad else 0)
+
+
+def check(make, label, native, seed, tol8=5e-2):
+    """make(rng, vocab size, eos) -> (config.json, weights): the model is saved in the
+    Hugging Face layout and run by the interpreter, nunnc run and (native) a native build;
+    each prompt's scores and greedy text are held against compare_llama.forward, and the
+    scores with the prompt sent through the layers 3 rows at a time (prefill_chunk) must
+    be the same to the last bit. Prints a line a prompt and gives (differ, ways)."""
+    rng = np.random.default_rng(seed)
     bc = cl.byte_chars()
     merges = cl.train_bpe(cl.CORPUS, 300)
     vocab = {c: i for i, c in enumerate(bc)}
@@ -81,7 +91,9 @@ def main():
             v = lines[-1].split()[1]
             lines += [f"print({v})", "out = []", f"for x in llama.next_scores(m, {v}) {{ push(out, text(x)) }}",
                       'print(join(out, " "))', f"print(llama.run(m, {v}, {N}))",
-                      "out = []", f"for x in llama.next_scores(e, {v}) {{ push(out, text(x)) }}", 'print(join(out, " "))']
+                      "out = []", f"for x in llama.next_scores(e, {v}) {{ push(out, text(x)) }}", 'print(join(out, " "))',
+                      "llama.prefill_chunk(3)", "out = []", f"for x in llama.next_scores(m, {v}) {{ push(out, text(x)) }}",
+                      'print(join(out, " "))', "llama.prefill_chunk(256)"]
         prog = tmp / "qwen3_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -101,19 +113,20 @@ def main():
         got = outs["interpreter"].stdout.splitlines()
         for i, p in enumerate(PROMPTS):
             ids = cl.encode(p, vocab, ranks)
-            g = got[4 * i:4 * i + 4]
+            g = got[5 * i:5 * i + 5]
             want = cl.forward(cfg, w, ids)
             s = np.array([float(x) for x in g[1].split()])
             s8 = np.array([float(x) for x in g[3].split()])
             scale = max(1.0, np.abs(want).max())
             err, err8 = np.abs(s - want).max() / scale, np.abs(s8 - want).max() / scale
             cont = cl.greedy(cfg, w, ids, N)
-            ok = g[0] == str(ids) and err < 1e-4 and g[2] == str(cont) and err8 < 5e-2 and np.argmax(s8) == np.argmax(want)
+            ok = g[0] == str(ids) and err < 1e-4 and g[2] == str(cont) and err8 < tol8 and np.argmax(s8) == np.argmax(want) and g[4] == g[1]
             bad += not ok
             print(f"{'ok  ' if ok else 'DIFF'} {p!r}: scores within {err:.1e} (8-bit {err8:.1e}), greedy "
-                  f"{'the same' if g[2] == str(cont) else g[2] + ' want ' + str(cont)}")
-    print(f"{len(PROMPTS)} prompts on a Qwen3-shaped model, {len(runs)} ways of running Nunn: {bad} differ")
-    sys.exit(1 if bad else 0)
+                  f"{'the same' if g[2] == str(cont) else g[2] + ' want ' + str(cont)}"
+                  f"{'' if g[4] == g[1] else ', CHUNKED PROMPT GIVES OTHER SCORES'}")
+    print(f"{len(PROMPTS)} prompts on {label}, {len(runs)} ways of running Nunn: {bad} differ")
+    return bad, len(runs)
 
 
 if __name__ == "__main__":

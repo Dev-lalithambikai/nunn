@@ -334,12 +334,39 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
         else:
             x = x + o @ w[p + "self_attn.o_proj.weight"].T
             b = rms(x, w[p + "post_attention_layernorm.weight"])
-        g = b @ w[p + "mlp.gate_proj.weight"].T
-        m = (act(g) * (b @ w[p + "mlp.up_proj.weight"].T)) @ w[p + "mlp.down_proj.weight"].T
+        if p + "mlp.gate.weight" in w:
+            m = moe(cfg, w, p, b, act)
+        else:
+            g = b @ w[p + "mlp.gate_proj.weight"].T
+            m = (act(g) * (b @ w[p + "mlp.up_proj.weight"].T)) @ w[p + "mlp.down_proj.weight"].T
         x = x + (rms(m, w[p + "post_feedforward_layernorm.weight"]) if gemma2 else m)
     f = rms(x[-1], w["model.norm.weight"])
     out = w["lm_head.weight"] if "lm_head.weight" in w else w["model.embed_tokens.weight"]
     return cap(out @ f, cfg.get("final_logit_softcapping"))
+
+def moe(cfg, w, p, b, act):
+    """Qwen3-MoE's sparse MLP as transformers' Qwen3MoeSparseMoeBlock computes it: the
+    router's softmax (float32), the top num_experts_per_tok experts of each token, their
+    weights renormalised when norm_topk_prob, each expert's SwiGLU result times its weight
+    added up in the experts' order."""
+    logits = b @ w[p + "mlp.gate.weight"].T
+    e = np.exp(logits - logits.max(-1, keepdims=True))
+    probs = (e / e.sum(-1, keepdims=True)).astype("float32")
+    k = min(cfg.get("num_experts_per_tok", 1), probs.shape[1])
+    top = np.argsort(-probs, axis=1, kind="stable")[:, :k]
+    wts = np.take_along_axis(probs, top, 1)
+    if cfg.get("norm_topk_prob", False):
+        wts = wts / wts.sum(1, keepdims=True)
+    out = np.zeros_like(b)
+    for x in range(probs.shape[1]):
+        q = f"{p}mlp.experts.{x}."
+        rows, slot = np.nonzero(top == x)
+        if len(rows):
+            h = b[rows]
+            y = (act(h @ w[q + "gate_proj.weight"].T) * (h @ w[q + "up_proj.weight"].T)) @ w[q + "down_proj.weight"].T
+            out[rows] += y * wts[rows, slot][:, None]
+    return out
+
 
 def rope_scaling(cfg, inv):
     """The rotary frequencies after config.json's rope_scaling, as transformers works

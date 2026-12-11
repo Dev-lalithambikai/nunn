@@ -28,8 +28,8 @@
 // values in f32 while older ones are in those bits (KIVI's window; default 32, 0 = none).
 // --kv-page-rows N (with --kv-pages folder, f32 caches and --kv-window 0) keeps only the
 // newest N rows of each request's caches in memory and seals older pages of N rows to
-// that folder with a key made for the request (diskllm's idea); prefix caches are then
-// off, since they need every row in memory.
+// that folder with a key made for the request (diskllm's idea), replaced every 15 minutes
+// (every page sealed again); prefix caches are then off, since they need every row in memory.
 // The model router (router.nn): --router m1,m2 loads those Llama-family models (folders or
 // .gguf files); with a folder of models and no --router, the smallest one of the same
 // kind (base or instruction-tuned) that fits in memory beside the chosen one is loaded

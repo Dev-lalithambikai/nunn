@@ -74,6 +74,11 @@ def main():
                   "    i = i + 1",
                   "}",
                   "print(same, llama.page_stats()[\"sealed\"] > 0, llama.page_stats()[\"read\"] > 0)"]
+        # the key replaced before every page is sealed (kv_page_rotate(0)): the same ids
+        lines += ["llama.kv_page_rotate(0.0)", f'llama.kv_paging({PAGE}, "{pages}")',
+                  f"let rot = llama.run_all(m, [ids0], [{N}], [{{}}])[0]",
+                  'print(rot[0] == a0[0], llama.page_stats()["rekeyed"] > 1, llama.page_error() == "", '
+                  f'len(files("{pages}")))']
         # a page changed while the run holds it is refused
         lines += [f'llama.kv_paging(2, "{pages}")',
                   "let rows = llama.start([[1, 2, 3, 4, 5]], [0])",
@@ -89,6 +94,20 @@ def main():
                   "let r2 = llama.page_attend(0, 0, q, 1.0)",
                   'print(llama.page_error() != "")',
                   "llama.end_run([[1, 2, 3, 4, 5]])",
+                  # a page changed before the key is replaced stays refused (never sealed again)
+                  "let rows2 = llama.start([[1, 2, 3, 4, 5, 6, 7]], [0])",
+                  "k = 0",
+                  "while k < 5 {",
+                  "    llama.page_put(0, 0, k, zeros(8, \"f32\") + k, zeros(8, \"f32\") + 1)",
+                  "    k = k + 1",
+                  "}",
+                  f'let sealed2 = files("{pages}")',
+                  f'write("{pages}/" + sealed2[0], {{"k": zeros(2, 8, "f32"), "v": zeros(2, 8, "f32")}})',
+                  "llama.page_put(0, 0, 5, q, q)",
+                  "llama.page_put(0, 0, 6, q, q)",
+                  "let r3 = llama.page_attend(0, 0, q, 1.0)",
+                  'print(llama.page_error() != "")',
+                  "llama.end_run([[1, 2, 3, 4, 5, 6, 7]])",
                   f'print(len(files("{pages}")))']
         prog = tmp / "paging.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -105,7 +124,7 @@ def main():
                 bad += 1
                 print(f"DIFF: {k} prints otherwise than the interpreter:\n{o[-1500:]}")
         got = outs["interpreter"].splitlines()
-        if len(got) != 4 * len(prompts) + 4:
+        if len(got) != 4 * len(prompts) + 6:
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at, worst = 0, 0.0
@@ -129,10 +148,15 @@ def main():
         ok = got[at] == "true true true"
         bad += not ok
         print(f"{'ok  ' if ok else 'DIFF'} {len(prompts)} prompts at once: each the same paged as whole ({got[at]})")
-        tamper = got[at + 1].endswith("true") and got[at + 2] == "true" and got[at + 3] == "0"
+        ok = got[at + 1] == "true true true 0"
+        bad += not ok
+        print(f"{'ok  ' if ok else 'DIFF'} the key replaced before every page: the same ids, pages deleted ({got[at + 1]})")
+        at += 1
+        tamper = (got[at + 1].endswith("true") and got[at + 2] == "true" and got[at + 3] == "true"
+                  and got[at + 4] == "0")
         bad += not tamper
-        print(f"{'ok  ' if tamper else 'DIFF'} a page changed during the run is refused, every page deleted after it "
-              f"({got[at + 1:at + 4]})")
+        print(f"{'ok  ' if tamper else 'DIFF'} a page changed during the run is refused, also after the key is "
+              f"replaced; every page deleted after it ({got[at + 1:at + 5]})")
     print(f"paging: {len(prompts)} prompts, {len(runs)} ways of running Nunn, scores within {worst:.1e}: {bad} differ")
     sys.exit(1 if bad else 0)
 
