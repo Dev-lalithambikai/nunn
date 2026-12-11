@@ -2002,7 +2002,7 @@ Key decisions so far:
     256 MiB, about 0.4 s at the measured 0.7 GB/s, once each 15 minutes). Still not
     done of 113's list: fewer-bit caches and the f32 window in pages.
 
-117. Expert offload for mixture-of-experts models (11 Dec 2026; tracker row 50). A MoE
+118. Expert offload for mixture-of-experts models (11 Dec 2026; tracker row 50). A MoE
     model's experts are most of its weights (MiniMind-3-MoE: about 134M of 198M) but a
     token uses one of four, so on a small device they need not all be in memory.
     llama.split_experts(src, dst) copies a Qwen3-MoE model with each expert in a file of
@@ -2032,7 +2032,7 @@ Key decisions so far:
     n by free memory, a real model's numbers (reads from a real disk cost more), GGUF
     MoE files.
 
-118. Tool calls in the form Qwen3 and MiniMind-3 were trained on (11 Dec 2026; tracker rows
+119. Tool calls in the form Qwen3 and MiniMind-3 were trained on (11 Dec 2026; tracker rows
     44 and 40). The agent loop's one-line protocol (decision 92) suits any small model;
     Qwen3 and MiniMind-3 (whose Agent-CISPO variant was trained with reinforcement
     learning for multi-turn tool use; its model card) were instead trained to call tools
@@ -2046,7 +2046,8 @@ Key decisions so far:
     program on text that is not JSON, so agent.json_ok() first checks the call is strict
     JSON (nesting at most 16 deep, no control characters in strings, no surrogate
     escapes, JSON's number grammar); anything else (bad JSON, an unknown tool, a missing
-    argument) is a line that is no command. agent_test.nn section 10; attack lab
+    argument) is a line that is no command. The RUN tool of decision 115 is a call too
+    ("run" with "command" and "words"). agent_test.nn section 10; attack lab
     tests/attack/fuzz_toolcall.py: 406 mutated tool calls, the program never stops
     (interpreter and nunnc run agree) and json_ok() never accepts what Python's json
     refuses; with the end-of-text check removed it stops the program. Not yet: the

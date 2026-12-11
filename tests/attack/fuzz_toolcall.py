@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attack lab: tool calls from the model (aios/ai/agent.nn, decision 118) are untrusted
+"""Attack lab: tool calls from the model (aios/ai/agent.nn, decision 119) are untrusted
 text, and from_json() stops the program on text that is not JSON, so agent.json_ok()
 must accept only what from_json() reads: otherwise a model (or a prompt injection that
 steers it) could stop the AI service with one malformed <tool_call>.

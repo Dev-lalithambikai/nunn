@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mixture-of-experts models (Qwen3-MoE: MiniMind-3-MoE, Qwen3-30B-A3B; decision 115) in
+"""Mixture-of-experts models (Qwen3-MoE: MiniMind-3-MoE, Qwen3-30B-A3B; decision 116) in
 aios/ai/llama.nn against numpy.
 
 Two random models in the Hugging Face layout of Qwen3MoeForCausalLM (each MoE layer's
