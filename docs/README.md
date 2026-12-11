@@ -1975,9 +1975,9 @@ Key decisions so far:
     config.json. tests/compare_moe.py: a MiniMind-3-MoE-shaped model (4 experts, top-1)
     and a Qwen3-MoE one (6 experts, top-2, renormalised, dense first layer) against
     compare_llama.forward's numpy moe(): scores within 1.2e-6, greedy text the same,
-    8-bit matrices within 1e-1 with the same first token (8 bits can tip a token to
-    another expert where two score alike, so the bar is wider than the dense models'
-    5e-2), a 3-row chunked prompt the same to the last bit; interpreter, nunnc run and
+    8-bit matrices within 1e-4 of numpy with the same per-row quantization (later the
+    same day; first held loosely to the f32 scores, which failed when 8 bits tipped a
+    token to another expert), a 3-row chunked prompt the same to the last bit; interpreter, nunnc run and
     native print the same; leaving out the renormalisation or the routing makes it fail.
     compare_qwen3.py now also checks the chunked prompt. CI's real-model job downloads
     MiniMind-3-MoE beside MiniMind-3 and Qwen3-0.6B (informative; this session cannot
@@ -2056,6 +2056,20 @@ Key decisions so far:
     to be tried on real Qwen3-0.6B / MiniMind-3 output, which this session cannot run),
     and MiniMind's agent weights, published only as PyTorch .pth files (Nunn does not
     read pickles, which can run code).
+
+120. Agents ask chat models for tool calls in their own form (11 Dec 2026; tracker rows 44
+    and 40). With aios-ai --tool-calls, an agent run on a chat model whose tokenizer has
+    <tool_call> (llama.tool_calls(): Qwen2.5 and Qwen3 instruct models, MiniMind-3; the
+    founder's test devices carry Qwen2.5-0.5B-Instruct) gets decision 119's <tools>
+    prompt inside the model's chat template and up to 160 tokens of turn, so it can
+    answer <tool_call>{...}</tool_call>; a turn no longer ends at <tool_call> or
+    </tool_call> (llama.turn_stops(): every other added token still ends it), which
+    before cut a call off before its JSON. Off by default: whether small models call the
+    tools well is to be seen on real output (the founder's test, or a session that can
+    run real models); the one-line commands stay the default. compare_qwen3.py and
+    compare_moe.py check tool_calls() and the stop set on a tokenizer with the two
+    tokens; compare_qwen3.check now holds 8-bit scores to numpy with the same per-row
+    quantization within 1e-4 (they were held loosely to the f32 scores).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

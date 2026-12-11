@@ -3,7 +3,7 @@
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder] [--kv-page-rows N]
 //             [--agent-policy file] [--memory folder] [--memory-key file] [--router m1,m2,...] [--no-router]
-//             [--sure P] [--speculate K] [--experts N]
+//             [--sure P] [--speculate K] [--experts N] [--tool-calls]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -26,6 +26,8 @@
 // 4 (0 = f32); by default the caches are f32, or 8/8 when the weights run in 8 or 4 bits
 // (the machine is short of memory). --kv-window N keeps the newest N tokens' keys and
 // values in f32 while older ones are in those bits (KIVI's window; default 32, 0 = none).
+// --tool-calls: agents ask a chat model whose tokenizer has <tool_call> (Qwen2.5/Qwen3
+// instruct, MiniMind-3) for tool calls in that form, in its chat template (decision 120).
 // --experts N: a mixture-of-experts model split with llama.split_experts (each expert in
 // a signed file of its own) reads an expert when a token is first routed to it and keeps
 // only the N most recently used in memory (0, the default: every expert it has read).
@@ -98,6 +100,7 @@ var prefix_tokens = 2048
 var kv_pages = ""
 var kv_page_rows = 0
 var experts_kept = 0
+var tool_calls = false
 var router = true
 var sure_pct = 50
 var first_path = ""
@@ -202,6 +205,8 @@ while i < len(given) {
     } else if given[i] == "--memory-key" and i + 1 < len(given) {
         memory_key = given[i + 1]
         i = i + 1
+    } else if given[i] == "--tool-calls" {
+        tool_calls = true
     } else if given[i] == "--agent-policy" and i + 1 < len(given) {
         agent_policy = given[i + 1]
         i = i + 1
@@ -313,6 +318,8 @@ if refused != "" {
     print(service.use_memory(memory_folder, memory_key))
     let paging_line = service.use_kv_paging(kv_page_rows, kv_pages)
     if paging_line != "" { print(paging_line) }
+    let calls_line = service.use_tool_calls(tool_calls)
+    if calls_line != "" { print(calls_line) }
     let experts_line = service.use_expert_cache(experts_kept)
     if experts_line != "" { print(experts_line) }
     if service.kv_paged() { prefix_tokens = 0 }

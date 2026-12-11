@@ -499,6 +499,19 @@ fn use_memory(root: text, key_file: text) -> text {
 }
 
 // Runs an agent for `app` with this goal; gives its answer, or why it stopped.
+// Agents ask models whose tokenizer has <tool_call> (Qwen2.5/Qwen3 instruct, MiniMind-3)
+// for tool calls in the form they were trained on, inside their chat template, rather
+// than for the one-line commands (aios-ai --tool-calls; off by default until it is tried
+// on real models' output, decision 120).
+var TOOL_CALLS = [false]
+
+fn use_tool_calls(on: bool) -> text {
+    TOOL_CALLS = [on]
+    if not on { return "" }
+    if KIND == "llama" and llama.tool_calls() { return "agents: tool calls in the model's own <tool_call> form" }
+    return "agents: --tool-calls needs a chat model whose tokenizer has <tool_call>: one-line commands kept"
+}
+
 fn run_agent(goal: text, app: text) -> text {
     if app == "" { return "(agents run only for an app on a socket connection: the kernel names the app)" }
     var a = agent.new_agent(app, goal)
@@ -508,7 +521,10 @@ fn run_agent(goal: text, app: text) -> text {
         a.sends = POLICY[app][2]
         a.runs = POLICY[app][3]
     }
+    let calls = TOOL_CALLS[0] and KIND == "llama" and llama.tool_calls()
+    a.calls = calls
     fn model(p: text) -> text {
+        if calls { return llama.complete_turn(llama.chat_prompt("", p), 160) }
         if KIND == "llama" { return llama.complete_line(p, 48) }
         return llm.complete(TINY[0], p, 120, "\n")
     }

@@ -7,8 +7,8 @@ head's query and key normalised (RMSNorm, q_norm and k_norm) before the rotation
 head_dim set apart from hidden_size / heads (MiniMind-3: 768 wide, 8 heads of 96, 4
 key/value heads; here 48 wide, 4 heads of 16, 2 key/value heads), tied embeddings. Each
 prompt's last scores must be numpy's within 1e-4 and its greedy continuation the same, as
-published (f32) and with 8-bit matrices (llama.load_bits) within 5e-2 and the same first
-token; interpreter, `nunnc run` and (with --native) a native build print the same.
+published (f32) and with 8-bit matrices (llama.load_bits) within 1e-4 of numpy with the
+same per-row quantization; interpreter, `nunnc run` and (with --native) a native build print the same.
 
     python3 tests/compare_qwen3.py [--native]
 """
@@ -55,7 +55,7 @@ def main():
     sys.exit(1 if bad else 0)
 
 
-def check(make, label, native, seed, tol8=5e-2, split=False):
+def check(make, label, native, seed, split=False):
     """make(rng, vocab size, eos) -> (config.json, weights): the model is saved in the
     Hugging Face layout and run by the interpreter, nunnc run and (native) a native build;
     each prompt's scores and greedy text are held against compare_llama.forward, and the
@@ -71,10 +71,11 @@ def check(make, label, native, seed, tol8=5e-2, split=False):
     for a, b in merges:
         vocab.setdefault(a + b, len(vocab))
     eos = len(vocab)
-    for t in cl.SPECIAL:
+    added = cl.SPECIAL + ["<tool_call>", "</tool_call>"]
+    for t in added:
         vocab[t] = len(vocab)
     ranks = {m: i for i, m in enumerate(merges)}
-    tokenizer = {"version": "1.0", "added_tokens": [{"id": vocab[t], "content": t, "special": True} for t in cl.SPECIAL],
+    tokenizer = {"version": "1.0", "added_tokens": [{"id": vocab[t], "content": t, "special": t in cl.SPECIAL} for t in added],
                  "pre_tokenizer": {"type": "ByteLevel"},
                  "model": {"type": "BPE", "vocab": vocab, "merges": [f"{a} {b}" for a, b in merges]}}
     bad = 0
@@ -107,6 +108,9 @@ def check(make, label, native, seed, tol8=5e-2, split=False):
                 lines += ["out = []", f"for x in llama.next_scores(sp, {v}) {{ push(out, text(x)) }}", 'print(join(out, " "))']
         if split:
             lines += ['print(llama.expert_stats()["reads"])']
+        # a chat model with <tool_call>: agents may ask it for tool calls, and a turn does
+        # not end at the call's tokens (decision 120)
+        lines += [f'llama.use("{tmp / "m"}")', "print(llama.tool_calls(), keys(llama.turn_stops()))"]
         prog = tmp / "qwen3_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -124,6 +128,12 @@ def check(make, label, native, seed, tol8=5e-2, split=False):
                 print(f"DIFFER: {k} prints something else than the interpreter")
                 bad += 1
         got = outs["interpreter"].stdout.splitlines()
+        want_stops = f"true {[vocab[t] for t in cl.SPECIAL]}"
+        ok = got[-1] == want_stops
+        bad += not ok
+        print(f"{'ok  ' if ok else 'DIFF'} tool calls: <tool_call> found, turns stop only at the other added "
+              f"tokens ({got[-1]}{'' if ok else ', want ' + want_stops})")
+        got = got[:-1]
         if split:
             experts = sum(1 for k in w if k.endswith("experts.0.gate_proj.weight")) * cfg["num_experts"]
             reads = int(got[-1])
@@ -139,9 +149,11 @@ def check(make, label, native, seed, tol8=5e-2, split=False):
             s = np.array([float(x) for x in g[1].split()])
             s8 = np.array([float(x) for x in g[3].split()])
             scale = max(1.0, np.abs(want).max())
-            err, err8 = np.abs(s - want).max() / scale, np.abs(s8 - want).max() / scale
+            # 8-bit matrices: numpy with the same per-row quantization (compare_llama's)
+            want8 = cl.forward(cfg, {k: cl.quantize_rows(v) if v.ndim >= 2 else v for k, v in w.items()}, ids)
+            err, err8 = np.abs(s - want).max() / scale, np.abs(s8 - want8).max() / scale
             cont = cl.greedy(cfg, w, ids, N)
-            ok = g[0] == str(ids) and err < 1e-4 and g[2] == str(cont) and err8 < tol8 and np.argmax(s8) == np.argmax(want) and g[4] == g[1] and (not split or g[5] == g[1])
+            ok = g[0] == str(ids) and err < 1e-4 and g[2] == str(cont) and err8 < 1e-4 and g[4] == g[1] and (not split or g[5] == g[1])
             bad += not ok
             print(f"{'ok  ' if ok else 'DIFF'} {p!r}: scores within {err:.1e} (8-bit {err8:.1e}), greedy "
                   f"{'the same' if g[2] == str(cont) else g[2] + ' want ' + str(cont)}"

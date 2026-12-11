@@ -9,7 +9,7 @@ router mlp.gate and experts mlp.experts.N.{gate,up,down}_proj):
   - Qwen3-30B-A3B's choices, smaller: 6 experts, top 2, weights renormalised to add up to
     1, and a dense first layer (mlp_only_layers) beside the MoE ones.
 compare_qwen3.check holds each prompt's scores (within 1e-4), greedy text and 8-bit scores
-against compare_llama.forward, whose moe() follows transformers' Qwen3MoeSparseMoeBlock,
+(numpy with the same per-row quantization) against compare_llama.forward, whose moe() follows transformers' Qwen3MoeSparseMoeBlock,
 and needs a prompt sent through the layers 3 rows at a time to give the same bits, and
 the model with each expert in a file of its own (llama.split_experts), run with 1 expert
 kept in memory (expert offload), to give the same bits too.
@@ -52,9 +52,7 @@ def main():
     for label, make, seed in [("a MiniMind-3-MoE-shaped model (4 experts, top-1)", moe_maker(4, 1, False, []), 41),
                               ("a Qwen3-MoE model (6 experts, top-2, renormalised, dense first layer)",
                                moe_maker(6, 2, True, [0]), 43)]:
-        # 8-bit matrices can tip a token to another expert where two score alike, so
-        # their scores are held to 1e-1 here (the same first token is still needed)
-        b, _ = q3.check(make, label, native, seed, tol8=1e-1, split=True)
+        b, _ = q3.check(make, label, native, seed, split=True)
         bad += b
     bad += tampered_expert()
     sys.exit(1 if bad else 0)

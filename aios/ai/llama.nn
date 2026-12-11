@@ -1765,8 +1765,7 @@ fn complete_many(prompts: list, kinds: list, ns: list) -> list {
 // complete_many() for prompts already turned into token ids (prefix.nn looks at the ids
 // first, to find the start an earlier prompt of the same app had).
 fn complete_ids(ids: list, kinds: list, ns: list) -> list {
-    var turn_stop = {}
-    for sp in T[0].special { turn_stop[T[0].vocab[sp]] = true }
+    let turn_stop = turn_stops()
     var stops = []
     var i = 0
     while i < len(ids) {
@@ -1791,6 +1790,22 @@ fn complete_ids(ids: list, kinds: list, ns: list) -> list {
         i = i + 1
     }
     return out
+}
+
+// The tokens that end a turn: the tokenizer's added tokens, but for <tool_call> and
+// </tool_call>, which are part of the turn (the agent reads the call), not its end.
+fn turn_stops() -> map {
+    var stops = {}
+    for sp in T[0].special {
+        if sp != "<tool_call>" and sp != "</tool_call>" { stops[T[0].vocab[sp]] = true }
+    }
+    return stops
+}
+
+// True for a chat model trained to call tools as <tool_call>{json}</tool_call> (its
+// tokenizer has the token: Qwen2.5 and Qwen3 instruct models, MiniMind-3).
+fn tool_calls() -> bool {
+    return T[0].chat != "" and has(T[0].vocab, "<tool_call>")
 }
 
 // True when the tokenizer in use knows ChatML's <|im_start|> or Llama 3's
