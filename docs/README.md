@@ -2002,6 +2002,33 @@ Key decisions so far:
     256 MiB, about 0.4 s at the measured 0.7 GB/s, once each 15 minutes). Still not
     done of 113's list: fewer-bit caches and the f32 window in pages.
 
+117. Expert offload for mixture-of-experts models (11 Dec 2026; tracker row 50). A MoE
+    model's experts are most of its weights (MiniMind-3-MoE: about 134M of 198M) but a
+    token uses one of four, so on a small device they need not all be in memory.
+    llama.split_experts(src, dst) copies a Qwen3-MoE model with each expert in a file of
+    its own (expert-L-E.safetensors: its gate, up and down matrices) and the rest in
+    model.safetensors, flat in the model's folder so the model's signature covers every
+    expert file (signing.manifest lists the folder's files). It reads the whole model
+    once, so it is done where the model is installed. A run of the split model reads an
+    expert when a token is first routed to it, through checked.nn (the bytes used are the
+    bytes signed: an expert file changed after the signature check is refused, and the
+    run stops rather than use it), and keeps the llama.expert_cache(n) most recently
+    used in memory (0: every expert read); aios-ai --experts N. The answers are the same
+    to the last bit (the same matrices, read later). Chosen over memory-mapping the
+    experts (Nunn converts weights while reading, so mapped file pages could not be
+    used as they are) and over a new partial-read built-in (three implementations to
+    keep the same): the least code, all in Nunn. tests/compare_moe.py: both test models
+    split and run with 1 expert kept: the same bits as whole, every expert file read;
+    a signed expert file changed after the check is refused (interpreter and nunnc run).
+    Measured (native, random 4-layer 384-wide model, 8 experts of 1024, top-1, 32-token
+    prompt + 32 tokens; files in the page cache): whole 167 MiB peak, 0.42 s; split with
+    every expert kept 150 MiB, 0.42 s (30 of 32 experts read); 4 kept 33 MiB, 0.59 s (127
+    reads); 1 kept 25 MiB, 0.64 s (151 reads). The cache is shared by all layers, so 4
+    kept barely beats 1 here (each pass meets 4 layers' experts in turn): n should be a
+    multiple of the layers to keep experts between tokens. Not yet: the planner choosing
+    n by free memory, a real model's numbers (reads from a real disk cost more), GGUF
+    MoE files.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

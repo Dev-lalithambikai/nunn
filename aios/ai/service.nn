@@ -89,6 +89,14 @@ fn use_kv_window(n: int) -> text {
     return "newest " + text(n) + " tokens' keys and values kept in f32"
 }
 
+// Keeps only the n most recently used experts of a split mixture-of-experts model in
+// memory (llama.expert_cache; 0: all it has read). Gives a line saying so.
+fn use_expert_cache(n: int) -> text {
+    llama.expert_cache(n)
+    if n <= 0 { return "" }
+    return "experts kept in memory: the " + text(n) + " most recently used (others read from their signed files when routed)"
+}
+
 // Pages each request's key and value caches: only the newest `rows` rows of each in
 // memory, older ones sealed to `folder` with a key made for that request alone, deleted
 // when it is answered (llama.kv_paging; 0 = whole caches). Used with f32 caches; the

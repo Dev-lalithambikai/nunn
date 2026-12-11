@@ -3,7 +3,7 @@
 //     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder] [--kv-page-rows N]
 //             [--agent-policy file] [--memory folder] [--memory-key file] [--router m1,m2,...] [--no-router]
-//             [--sure P] [--speculate K]
+//             [--sure P] [--speculate K] [--experts N]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -26,6 +26,9 @@
 // 4 (0 = f32); by default the caches are f32, or 8/8 when the weights run in 8 or 4 bits
 // (the machine is short of memory). --kv-window N keeps the newest N tokens' keys and
 // values in f32 while older ones are in those bits (KIVI's window; default 32, 0 = none).
+// --experts N: a mixture-of-experts model split with llama.split_experts (each expert in
+// a signed file of its own) reads an expert when a token is first routed to it and keeps
+// only the N most recently used in memory (0, the default: every expert it has read).
 // --kv-page-rows N (with --kv-pages folder, f32 caches and --kv-window 0) keeps only the
 // newest N rows of each request's caches in memory and seals older pages of N rows to
 // that folder with a key made for the request (diskllm's idea), replaced every 15 minutes
@@ -94,6 +97,7 @@ var kv_window = 32
 var prefix_tokens = 2048
 var kv_pages = ""
 var kv_page_rows = 0
+var experts_kept = 0
 var router = true
 var sure_pct = 50
 var first_path = ""
@@ -172,6 +176,18 @@ while i < len(given) {
             kv_page_rows = int(n)
         } else {
             print("--kv-page-rows takes a whole number of rows: caches stay whole")
+        }
+        i = i + 1
+    } else if given[i] == "--experts" and i + 1 < len(given) {
+        let n = given[i + 1]
+        var digits = len(n) > 0 and len(n) <= 6
+        for ch in split_chars(n) {
+            if char_kind(ch) != "number" or code(ch) < 48 or code(ch) > 57 { digits = false }
+        }
+        if digits {
+            experts_kept = int(n)
+        } else {
+            print("--experts takes a whole number of experts: keeping every expert read")
         }
         i = i + 1
     } else if given[i] == "--kv-pages" and i + 1 < len(given) {
@@ -297,6 +313,8 @@ if refused != "" {
     print(service.use_memory(memory_folder, memory_key))
     let paging_line = service.use_kv_paging(kv_page_rows, kv_pages)
     if paging_line != "" { print(paging_line) }
+    let experts_line = service.use_expert_cache(experts_kept)
+    if experts_line != "" { print(experts_line) }
     if service.kv_paged() { prefix_tokens = 0 }
     let prefix_line = service.use_prefix_cache(prefix_tokens, kv_pages)
     if prefix_line != "" { print(prefix_line) }

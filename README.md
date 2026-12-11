@@ -87,7 +87,7 @@ python3 tests/compare_prefix.py --native         # prefix caches: reused starts 
 python3 tests/compare_router.py --native         # the model router: sureness = numpy's; each answer from the right model
 python3 tests/compare_spec.py --native           # speculative decoding: with any draft, exactly the text the model writes alone
 python3 tests/compare_qwen3.py --native         # Qwen3-family models (Qwen3-0.6B, MiniMind-3): Nunn = numpy
-python3 tests/compare_moe.py --native            # mixture-of-experts models (MiniMind-3-MoE, Qwen3-MoE): Nunn = numpy
+python3 tests/compare_moe.py --native            # mixture-of-experts models (MiniMind-3-MoE, Qwen3-MoE): Nunn = numpy; experts read from their own signed files
 python3 tests/compare_prefill.py --native        # long prompts through the layers in chunks: the same numbers to the last bit
 python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: apps cannot decide, hide data, reuse "once"; a changed log stops it
 python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: hostile paths, links and injected commands never reach outside

@@ -65,7 +65,8 @@ record Llama {
     // weights (name -> true), embeddings stored rotated (true/false)]; empty: none
     had: list = []
     // a mixture-of-experts model (Qwen3-MoE: MiniMind-3-MoE, Qwen3-30B-A3B): [experts a
-    // token goes through, norm_topk_prob]; layers with mlp.gate.weight route each token
+    // token goes through, norm_topk_prob, its folder, bits]; layers with mlp.gate.weight
+    // route each token (the folder and bits find experts kept in files of their own)
     moe: list = []
 }
 
@@ -105,7 +106,7 @@ fn load_bits(folder: text, bits: int) -> Llama {
                  float(cfg_or(cfg, "rope_theta", 10000.0)),
                  cfg_or(cfg, "tie_word_embeddings", false), eos, false,
                  rope_freqs(cfg, cfg_or(cfg, "head_dim", floor(dim / heads))),
-                 moe: [cfg_or(cfg, "num_experts_per_tok", 1), cfg_or(cfg, "norm_topk_prob", false)])
+                 moe: [cfg_or(cfg, "num_experts_per_tok", 1), cfg_or(cfg, "norm_topk_prob", false), folder, bits])
 }
 
 // Gemma's norm weights are stored as offsets from 1 (it multiplies by 1 + weight): add
@@ -1484,7 +1485,7 @@ fn experts(p: text, Bt: Tensor) -> Tensor {
     while e < E {
         let m = len(routed[e])
         if m > 0 {
-            let q = p + "mlp.experts." + text(e) + "."
+            let x = expert(p, e)
             var Xe = zeros(m, len(B[0]), "f32")
             var i = 0
             while i < m {
@@ -1492,8 +1493,8 @@ fn experts(p: text, Bt: Tensor) -> Tensor {
                 i = i + 1
             }
             let Xt = transpose(Xe)
-            let gate = activate(M[0].w[q + "gate_proj.weight"] · Xt)
-            let Y = transpose(M[0].w[q + "down_proj.weight"] · (gate * (M[0].w[q + "up_proj.weight"] · Xt)))
+            let gate = activate(x["gate_proj.weight"] · Xt)
+            let Y = transpose(x["down_proj.weight"] · (gate * (x["up_proj.weight"] · Xt)))
             i = 0
             while i < m {
                 let row = routed[e][i][0]
@@ -1504,6 +1505,95 @@ fn experts(p: text, Bt: Tensor) -> Tensor {
         e = e + 1
     }
     return out
+}
+
+// Expert offload (tracker row 50; ideas: ik_llama.cpp, Strata). split_experts() keeps
+// each expert of a Qwen3-MoE model in a file of its own, expert-L-E.safetensors beside
+// model.safetensors (which then holds the rest), so the model's signature covers them
+// like any file. A run then reads an expert only when a token is routed to it (checked
+// against its signed hash, as every model file) and keeps the expert_cache(n) most
+// recently used in memory (0: all it has read), so a model whose experts do not fit
+// runs in the memory of its shared weights and n experts. The answers are the same to
+// the last bit: the same matrices, only read later. EXPERT_STATS counts the reads.
+var EXPERTS = {}        // "folder|layer prefix|expert" -> its three matrices
+var EXPERT_USE = []     // those keys, the least recently used first
+var EXPERT_KEEP = [0]
+var EXPERT_STATS = {"reads": 0}
+
+fn expert_cache(n: int) {
+    EXPERT_KEEP = [max(n, 0)]
+    while EXPERT_KEEP[0] > 0 and len(EXPERT_USE) > EXPERT_KEEP[0] { drop_expert() }
+}
+
+fn expert_stats() -> map {
+    return EXPERT_STATS
+}
+
+fn drop_expert() {
+    remove(EXPERTS, EXPERT_USE[0])
+    var rest = []
+    var i = 1
+    while i < len(EXPERT_USE) {
+        push(rest, EXPERT_USE[i])
+        i = i + 1
+    }
+    EXPERT_USE = rest
+}
+
+// Expert e of the layer whose names start with p: from the weights when they hold it,
+// else from its own file (read now if it is not in memory).
+fn expert(p: text, e: int) -> map {
+    let q = p + "mlp.experts." + text(e) + "."
+    if has(M[0].w, q + "gate_proj.weight") {
+        return {"gate_proj.weight": M[0].w[q + "gate_proj.weight"], "up_proj.weight": M[0].w[q + "up_proj.weight"],
+                "down_proj.weight": M[0].w[q + "down_proj.weight"]}
+    }
+    let layer = substring(p, 13, len(p) - 1)    // "model.layers.3." -> "3"
+    let name = M[0].moe[2] + "|" + layer + "|" + text(e)
+    if has(EXPERTS, name) {
+        var rest = []
+        for k in EXPERT_USE {
+            if k != name { push(rest, k) }
+        }
+        push(rest, name)
+        EXPERT_USE = rest
+        return EXPERTS[name]
+    }
+    while EXPERT_KEEP[0] > 0 and len(EXPERT_USE) >= EXPERT_KEEP[0] { drop_expert() }
+    let x = checked.weights(M[0].moe[2] + "/expert-" + layer + "-" + text(e) + ".safetensors", M[0].moe[3])
+    EXPERT_STATS["reads"] = EXPERT_STATS["reads"] + 1
+    EXPERTS[name] = x
+    push(EXPERT_USE, name)
+    return x
+}
+
+// Copies the Qwen3-MoE model in folder `src` (Hugging Face layout) to folder `dst` with
+// each expert in a file of its own (expert-L-E.safetensors: gate_proj, up_proj and
+// down_proj .weight) and the other weights in model.safetensors; config.json and the
+// tokenizer's files are copied as they are. Sign `dst` afterwards. Gives the number of
+// expert files. (It reads the whole model once: done where the model is installed.)
+fn split_experts(src: text, dst: text) -> int {
+    let w = weights(src, 0)
+    var rest = {}
+    var parts = {}
+    for k in keys(w) {
+        let at = find(k, ".mlp.experts.")
+        if at < 0 {
+            rest[k] = w[k]
+        } else {
+            let tail = substring(k, at + 13, len(k))           // "E.gate_proj.weight"
+            let dot = find(tail, ".")
+            let file = "expert-" + substring(k, 13, at) + "-" + substring(tail, 0, dot) + ".safetensors"
+            if not has(parts, file) { parts[file] = {} }
+            parts[file][substring(tail, dot + 1, len(tail))] = w[k]
+        }
+    }
+    write(dst + "/model.safetensors", rest)
+    for f in keys(parts) { write(dst + "/" + f, parts[f]) }
+    for f in ["config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json", "special_tokens_map.json"] {
+        if exists(src + "/" + f) { write(dst + "/" + f, read(src + "/" + f)) }
+    }
+    return len(keys(parts))
 }
 
 // The MLP's activation of the model in use.

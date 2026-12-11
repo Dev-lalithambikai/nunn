@@ -55,12 +55,15 @@ def main():
     sys.exit(1 if bad else 0)
 
 
-def check(make, label, native, seed, tol8=5e-2):
+def check(make, label, native, seed, tol8=5e-2, split=False):
     """make(rng, vocab size, eos) -> (config.json, weights): the model is saved in the
     Hugging Face layout and run by the interpreter, nunnc run and (native) a native build;
     each prompt's scores and greedy text are held against compare_llama.forward, and the
     scores with the prompt sent through the layers 3 rows at a time (prefill_chunk) must
-    be the same to the last bit. Prints a line a prompt and gives (differ, ways)."""
+    be the same to the last bit. With split, the model is also copied with each expert in a
+    file of its own (llama.split_experts) and run reading experts as they are routed,
+    keeping 1 in memory (expert_cache): the same bits again. Prints a line a prompt and
+    gives (differ, ways)."""
     rng = np.random.default_rng(seed)
     bc = cl.byte_chars()
     merges = cl.train_bpe(cl.CORPUS, 300)
@@ -85,6 +88,12 @@ def check(make, label, native, seed, tol8=5e-2):
             (tmp / f).write_text((ROOT / "aios" / "ai" / f).read_text(encoding="utf-8"), encoding="utf-8")
         lines = ["import llama", f'let m = llama.load("{tmp / "m"}")', f'let e = llama.load_bits("{tmp / "m"}", 8)',
                  f'let tok = llama.tokenizer("{tmp / "m"}")', "var out = []"]
+        per = 5
+        if split:
+            per = 6
+            (tmp / "s").mkdir()
+            lines += [f'print(llama.split_experts("{tmp / "m"}", "{tmp / "s"}"))',
+                      f'let sp = llama.load("{tmp / "s"}")', "llama.expert_cache(1)"]
         for p in PROMPTS:
             lit = json.dumps(p, ensure_ascii=False)
             lines += [f"let ids_{len(lines)} = llama.encode(tok, {lit})"]
@@ -94,6 +103,10 @@ def check(make, label, native, seed, tol8=5e-2):
                       "out = []", f"for x in llama.next_scores(e, {v}) {{ push(out, text(x)) }}", 'print(join(out, " "))',
                       "llama.prefill_chunk(3)", "out = []", f"for x in llama.next_scores(m, {v}) {{ push(out, text(x)) }}",
                       'print(join(out, " "))', "llama.prefill_chunk(256)"]
+            if split:
+                lines += ["out = []", f"for x in llama.next_scores(sp, {v}) {{ push(out, text(x)) }}", 'print(join(out, " "))']
+        if split:
+            lines += ['print(llama.expert_stats()["reads"])']
         prog = tmp / "qwen3_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -111,20 +124,30 @@ def check(make, label, native, seed, tol8=5e-2):
                 print(f"DIFFER: {k} prints something else than the interpreter")
                 bad += 1
         got = outs["interpreter"].stdout.splitlines()
+        if split:
+            experts = sum(1 for k in w if k.endswith("experts.0.gate_proj.weight")) * cfg["num_experts"]
+            reads = int(got[-1])
+            ok = got[0] == str(experts) and reads >= experts
+            bad += not ok
+            print(f"{'ok  ' if ok else 'DIFF'} experts split into {got[0]} files (want {experts}), "
+                  f"{reads} expert reads with 1 kept in memory")
+            got = got[1:-1]
         for i, p in enumerate(PROMPTS):
             ids = cl.encode(p, vocab, ranks)
-            g = got[5 * i:5 * i + 5]
+            g = got[per * i:per * i + per]
             want = cl.forward(cfg, w, ids)
             s = np.array([float(x) for x in g[1].split()])
             s8 = np.array([float(x) for x in g[3].split()])
             scale = max(1.0, np.abs(want).max())
             err, err8 = np.abs(s - want).max() / scale, np.abs(s8 - want).max() / scale
             cont = cl.greedy(cfg, w, ids, N)
-            ok = g[0] == str(ids) and err < 1e-4 and g[2] == str(cont) and err8 < tol8 and np.argmax(s8) == np.argmax(want) and g[4] == g[1]
+            ok = g[0] == str(ids) and err < 1e-4 and g[2] == str(cont) and err8 < tol8 and np.argmax(s8) == np.argmax(want) and g[4] == g[1] and (not split or g[5] == g[1])
             bad += not ok
             print(f"{'ok  ' if ok else 'DIFF'} {p!r}: scores within {err:.1e} (8-bit {err8:.1e}), greedy "
                   f"{'the same' if g[2] == str(cont) else g[2] + ' want ' + str(cont)}"
-                  f"{'' if g[4] == g[1] else ', CHUNKED PROMPT GIVES OTHER SCORES'}")
+                  f"{'' if g[4] == g[1] else ', CHUNKED PROMPT GIVES OTHER SCORES'}"
+                  f"{', experts read from their files: the same bits' if split and g[5] == g[1] else ''}"
+                  f"{', EXPERTS READ FROM FILES GIVE OTHER SCORES' if split and g[5] != g[1] else ''}")
     print(f"{len(PROMPTS)} prompts on {label}, {len(runs)} ways of running Nunn: {bad} differ")
     return bad, len(runs)
 
