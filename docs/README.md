@@ -2323,7 +2323,7 @@ Key decisions so far:
     Nunn never unpickles: read("model.pth") (or .pt), in the interpreter and the runtime
     alike, reads torch.save's zip layout (stored entries; zip64 and big-endian files
     refused) and runs data.pkl on a small pickle machine of its own that knows only the
-    opcodes torch.save writes (protocol 2 to 5 framing) and only these names:
+    opcodes torch.save writes (protocol 2, and protocol 4's framing) and only these names:
     collections.OrderedDict, torch._utils._rebuild_tensor_v2 and _rebuild_parameter, and
     torch's ten storage types; any other name (os.system, builtins.eval, ...) refuses the
     whole file before anything is made. Tensors must be stored in order (contiguous) and
