@@ -1324,3 +1324,440 @@ pub fn read_onnx_bytes(d: &[u8], name: &str) -> Result<Value, TErr> {
     out.extend(r.graph_parts(a, b)?);
     Ok(Value::map(out))
 }
+
+// ------------------------------------------------------------------ PyTorch .pth files
+//
+// read("model.pth") (decision 133), as interpreter/weights.py reads it: torch.save's zip
+// layout, data.pkl run by a small pickle machine of our own that knows only the opcodes
+// torch.save writes and the names collections.OrderedDict, torch._utils.
+// _rebuild_tensor_v2 and _rebuild_parameter and torch's storage types; any other name
+// refuses the whole file, so nothing in it can run. Stored (uncompressed) entries only;
+// zip64 and big-endian files are refused.
+
+const PTH_BAD: (&str, &str) = ("this is not a PyTorch .pth file", "a .pth file is a zip archive with data.pkl and data/ inside");
+const PTH_TYPES: [(&str, usize, &str); 10] = [("FloatStorage", 4, "F32"), ("DoubleStorage", 8, "F64"), ("HalfStorage", 2, "F16"),
+    ("BFloat16Storage", 2, "BF16"), ("LongStorage", 8, "I64"), ("IntStorage", 4, "I32"), ("ShortStorage", 2, "I16"),
+    ("CharStorage", 1, "I8"), ("ByteStorage", 1, "U8"), ("BoolStorage", 1, "U8")];
+
+fn pth_bad<T>() -> Result<T, TErr> {
+    Err((PTH_BAD.0.into(), Some(PTH_BAD.1.into())))
+}
+
+/// name -> (start, size) of a zip archive's stored entries, in the central directory's order.
+fn zip_entries(d: &[u8]) -> Result<Vec<(String, usize, usize)>, TErr> {
+    let u16_at = |i: usize| d[i] as usize | (d[i + 1] as usize) << 8;
+    let u32_at = |i: usize| u16_at(i) | u16_at(i + 2) << 16;
+    let zip64 = || Err(("this .pth file is in zip64 form, which Nunn does not read yet".to_string(), Some(PTH_BAD.1.to_string())));
+    if d.len() < 22 {
+        return pth_bad();
+    }
+    let mut end = None;
+    let mut i = d.len() - 22;
+    let low = d.len().saturating_sub(22 + 65535);
+    loop {
+        if &d[i..i + 4] == b"PK\x05\x06" {
+            end = Some(i);
+            break;
+        }
+        if i == low {
+            break;
+        }
+        i -= 1;
+    }
+    let Some(end) = end else { return pth_bad() };
+    let (count, cd_size, cd_at) = (u16_at(end + 10), u32_at(end + 12), u32_at(end + 16));
+    if count == 0xFFFF || cd_at == 0xFFFF_FFFF {
+        return zip64();
+    }
+    if cd_at + cd_size > end {
+        return pth_bad();
+    }
+    let mut out = vec![];
+    let mut at = cd_at;
+    for _ in 0..count {
+        if at + 46 > end || &d[at..at + 4] != b"PK\x01\x02" {
+            return pth_bad();
+        }
+        let (method, csize, usize_) = (u16_at(at + 10), u32_at(at + 20), u32_at(at + 24));
+        let (n, e, c, local) = (u16_at(at + 28), u16_at(at + 30), u16_at(at + 32), u32_at(at + 42));
+        if at + 46 + n > end {
+            return pth_bad();
+        }
+        let entry = String::from_utf8_lossy(&d[at + 46..at + 46 + n]).to_string();
+        if csize == 0xFFFF_FFFF || usize_ == 0xFFFF_FFFF || local == 0xFFFF_FFFF {
+            return zip64();
+        }
+        if method != 0 || csize != usize_ {
+            return Err((format!("entry {} of this .pth file is compressed", entry), Some("torch.save writes them stored".into())));
+        }
+        if local + 30 > d.len() || &d[local..local + 4] != b"PK\x03\x04" {
+            return pth_bad();
+        }
+        let start = local + 30 + u16_at(local + 26) + u16_at(local + 28);
+        if start + usize_ > d.len() {
+            return pth_bad();
+        }
+        // a name seen again takes the later place's bytes but keeps its first place (a dict)
+        match out.iter_mut().find(|(k, _, _): &&mut (String, usize, usize)| *k == entry) {
+            Some(slot) => *slot = (entry, start, usize_),
+            None => out.push((entry, start, usize_)),
+        }
+        at += 46 + n + e + c;
+    }
+    Ok(out)
+}
+
+#[derive(Clone)]
+#[allow(dead_code)] // (Bool's value is kept as the pickle has it, never read)
+enum Pv {
+    None,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Tuple(Rc<Vec<Pv>>),
+    List(Rc<std::cell::RefCell<Vec<Pv>>>),
+    Dict(Rc<std::cell::RefCell<Vec<(Pv, Pv)>>>),
+    Glob(&'static str),                 // "dict", "tensor", "parameter" or a storage type
+    Storage(&'static str, String, i64), // type, key, values
+    Tensor(Value),
+}
+
+use std::rc::Rc;
+
+fn pv_key_eq(a: &Pv, b: &Pv) -> bool {
+    match (a, b) {
+        (Pv::Str(x), Pv::Str(y)) => x == y,
+        (Pv::Int(x), Pv::Int(y)) => x == y,
+        _ => false,
+    }
+}
+
+pub fn read_pth(path: &std::path::Path, name: &str, expect: Option<&[u8; 64]>) -> Result<Value, TErr> {
+    let data = std::fs::read(path).map_err(|e| (format!("could not read {} ({})", name, e), None))?;
+    if let Some(want) = expect {
+        let mut h = crate::sha512::Hasher::default();
+        h.update(&data);
+        if &h.finish() != want {
+            return Err((NOT_CHECKED.0.into(), Some(NOT_CHECKED.1.into())));
+        }
+    }
+    read_pth_bytes(&data, name)
+}
+
+pub fn read_pth_bytes(data: &[u8], name: &str) -> Result<Value, TErr> {
+    let ents = zip_entries(data)?;
+    let pkl: Vec<&(String, usize, usize)> = ents.iter().filter(|(k, _, _)| k == "data.pkl" || k.ends_with("/data.pkl")).collect();
+    if pkl.len() != 1 {
+        return pth_bad();
+    }
+    let prefix = pkl[0].0[..pkl[0].0.len() - "data.pkl".len()].to_string();
+    let entry = |k: &str| ents.iter().find(|(n, _, _)| n == k).map(|(_, a, n)| (*a, *n));
+    if let Some((a, n)) = entry(&format!("{}byteorder", prefix)) {
+        let b = &data[a..a + n];
+        if b != b"little" && b != b"little\n" {
+            return Err(("this .pth file stores its numbers big-endian, which Nunn does not read".into(), None));
+        }
+    }
+    let (pa, pn) = (pkl[0].1, pkl[0].2);
+    let p = &data[pa..pa + pn];
+    let bad = || -> TErr { ("a damaged data.pkl in this .pth file".into(), Some(PTH_BAD.1.into())) };
+    let mut stack: Vec<Pv> = vec![];
+    let mut memo: std::collections::HashMap<u64, Pv> = std::collections::HashMap::new();
+    let mut marks: Vec<usize> = vec![];
+    let mut i = 0usize;
+    macro_rules! take {
+        ($k:expr) => {{
+            let k: usize = $k;
+            if i + k > p.len() {
+                return Err(bad());
+            }
+            let b = &p[i..i + k];
+            i += k;
+            b
+        }};
+    }
+    macro_rules! pop {
+        () => {
+            match stack.pop() {
+                Some(v) => v,
+                None => return Err(bad()),
+            }
+        };
+    }
+    let le = |b: &[u8]| b.iter().rev().fold(0u64, |a, x| a << 8 | *x as u64);
+    let glob = |module: &str, nm: &str| -> Result<Pv, TErr> {
+        match (module, nm) {
+            ("collections", "OrderedDict") => return Ok(Pv::Glob("dict")),
+            ("torch._utils", "_rebuild_tensor_v2") => return Ok(Pv::Glob("tensor")),
+            ("torch._utils", "_rebuild_parameter") => return Ok(Pv::Glob("parameter")),
+            _ => {}
+        }
+        if module == "torch" {
+            if let Some((t, _, _)) = PTH_TYPES.iter().find(|(t, _, _)| *t == nm) {
+                return Ok(Pv::Glob(t));
+            }
+        }
+        Err((format!("this .pth file would run code ({}.{}): refused", module, nm),
+             Some("Nunn reads only the tensors of a checkpoint torch.save wrote".into())))
+    };
+    let tensor_of = |args: &[Pv]| -> Result<Pv, TErr> {
+        if args.len() < 4 {
+            return Err(bad());
+        }
+        let Pv::Storage(kind, key, numel) = &args[0] else { return Err(bad()) };
+        let (Pv::Int(off), Pv::Tuple(size), Pv::Tuple(stride)) = (&args[1], &args[2], &args[3]) else { return Err(bad()) };
+        if size.len() != stride.len() {
+            return Err(bad());
+        }
+        let mut dims = vec![];
+        let mut strides = vec![];
+        for (s, st) in size.iter().zip(stride.iter()) {
+            let (Pv::Int(s), Pv::Int(st)) = (s, st) else { return Err(bad()) };
+            if *s < 0 || *st < 0 {
+                return Err(bad());
+            }
+            dims.push(*s as u64);
+            strides.push(*st as u64);
+        }
+        let mut want = vec![0u64; dims.len()];
+        let mut acc = 1u64;
+        for k in (0..dims.len()).rev() {
+            want[k] = acc;
+            acc = acc.saturating_mul(dims[k]);
+        }
+        let count = acc;
+        if count > 1 << 34 {
+            return Err((format!("a tensor in {} is too large", name), Some("a tensor holds at most 2^34 values".into())));
+        }
+        if (0..dims.len()).any(|k| dims[k] > 1 && strides[k] != want[k]) {
+            let st: Vec<String> = strides.iter().map(|x| x.to_string()).collect();
+            return Err((format!("a tensor in {} is not stored in order (strides [{}])", name, st.join(", ")),
+                        Some("save it with .contiguous() first".into())));
+        }
+        let (_, width, dt) = *PTH_TYPES.iter().find(|(t, _, _)| t == kind).unwrap();
+        let Some((sa, sn)) = entry(&format!("{}data/{}", prefix, key)) else {
+            return Err((format!("the storage {} of a tensor is missing from {}", key, name), Some(PTH_BAD.1.into())));
+        };
+        let (off, numel, count) = (*off, *numel, count as i64);
+        if off < 0 || off.saturating_add(count) > numel || (numel as u64).saturating_mul(width as u64) > sn as u64 {
+            return Err((format!("a tensor in {} does not fit its storage", name), Some(PTH_BAD.1.into())));
+        }
+        let (off, count) = (off as usize, count as usize);
+        let bytes = &data[sa + off * width..sa + (off + count) * width];
+        let at = |i: usize| &bytes[i * width..(i + 1) * width];
+        let u16_at = |i: usize| u16::from_le_bytes(at(i).try_into().unwrap());
+        let (ntype, d) = match dt {
+            "F64" => (DType::F64, Data::F64((0..count).map(|i| f64::from_le_bytes(at(i).try_into().unwrap())).collect())),
+            "F32" => (DType::F32, Data::F32((0..count).map(|i| f32::from_le_bytes(at(i).try_into().unwrap())).collect())),
+            "BF16" => (DType::F32, Data::F32((0..count).map(|i| f32::from_bits((u16_at(i) as u32) << 16)).collect())),
+            "F16" => (DType::F16, Data::F32((0..count).map(|i| f16_to_f64(u16_at(i)) as f32).collect())),
+            "I64" => (DType::I64, Data::I64((0..count).map(|i| i64::from_le_bytes(at(i).try_into().unwrap())).collect())),
+            "I32" => (DType::I32, Data::I32((0..count).map(|i| i32::from_le_bytes(at(i).try_into().unwrap())).collect())),
+            "I16" => (DType::I32, Data::I32((0..count).map(|i| i16::from_le_bytes(at(i).try_into().unwrap()) as i32).collect())),
+            "U8" => (DType::I32, Data::I32((0..count).map(|i| at(i)[0] as i32).collect())),
+            _ => (DType::I8, Data::I8((0..count).map(|i| at(i)[0] as i8).collect())),
+        };
+        Ok(Pv::Tensor(wrap(Tensor::from_data(ntype, dims.iter().map(|x| *x as usize).collect(), d))))
+    };
+    let key_ok = |k: &Pv| matches!(k, Pv::Str(_) | Pv::Int(_));
+    let set = |d: &Rc<std::cell::RefCell<Vec<(Pv, Pv)>>>, k: Pv, v: Pv| {
+        let mut m = d.borrow_mut();
+        match m.iter_mut().find(|(x, _)| pv_key_eq(x, &k)) {
+            Some(slot) => slot.1 = v,
+            None => m.push((k, v)),
+        }
+    };
+    loop {
+        let op = take!(1)[0];
+        match op {
+            0x80 => {
+                take!(1);
+            }
+            0x95 => {
+                take!(8);
+            }
+            b'.' => break,
+            b'(' => marks.push(stack.len()),
+            b'}' => stack.push(Pv::Dict(Rc::new(std::cell::RefCell::new(vec![])))),
+            b']' => stack.push(Pv::List(Rc::new(std::cell::RefCell::new(vec![])))),
+            b')' => stack.push(Pv::Tuple(Rc::new(vec![]))),
+            b'N' => stack.push(Pv::None),
+            0x88 => stack.push(Pv::Bool(true)),
+            0x89 => stack.push(Pv::Bool(false)),
+            b'J' => {
+                let b = take!(4);
+                stack.push(Pv::Int(i32::from_le_bytes(b.try_into().unwrap()) as i64));
+            }
+            b'K' => {
+                let b = take!(1)[0];
+                stack.push(Pv::Int(b as i64));
+            }
+            b'M' => {
+                let b = take!(2);
+                stack.push(Pv::Int(u16::from_le_bytes(b.try_into().unwrap()) as i64));
+            }
+            0x8a => {
+                let k = take!(1)[0] as usize;
+                if k > 8 {
+                    return Err(bad());
+                }
+                let b = take!(k);
+                let mut v = le(b);
+                if k > 0 && k < 8 && b[k - 1] & 0x80 != 0 {
+                    v |= u64::MAX << (8 * k); // negative: the sign extended
+                }
+                stack.push(Pv::Int(if k == 0 { 0 } else { v as i64 }));
+            }
+            b'G' => {
+                let b = take!(8);
+                stack.push(Pv::Float(f64::from_be_bytes(b.try_into().unwrap())));
+            }
+            b'X' | 0x8c | 0x8d => {
+                let k = match op { b'X' => 4, 0x8c => 1, _ => 8 };
+                let n = le(take!(k));
+                if n > p.len() as u64 {
+                    return Err(bad());
+                }
+                let s = take!(n as usize);
+                stack.push(Pv::Str(String::from_utf8_lossy(s).to_string()));
+            }
+            b'q' | b'r' => {
+                let k = le(take!(if op == b'q' { 1 } else { 4 }));
+                let Some(v) = stack.last() else { return Err(bad()) };
+                memo.insert(k, v.clone());
+            }
+            0x94 => {
+                let Some(v) = stack.last() else { return Err(bad()) };
+                memo.insert(memo.len() as u64, v.clone());
+            }
+            b'h' | b'j' => {
+                let k = le(take!(if op == b'h' { 1 } else { 4 }));
+                let Some(v) = memo.get(&k) else { return Err(bad()) };
+                stack.push(v.clone());
+            }
+            b't' => {
+                let Some(at) = marks.pop() else { return Err(bad()) };
+                if at > stack.len() {
+                    return Err(bad());
+                }
+                let items = stack.split_off(at);
+                stack.push(Pv::Tuple(Rc::new(items)));
+            }
+            0x85..=0x87 => {
+                let k = (op - 0x84) as usize;
+                if stack.len() < k {
+                    return Err(bad());
+                }
+                let items = stack.split_off(stack.len() - k);
+                stack.push(Pv::Tuple(Rc::new(items)));
+            }
+            b'c' => {
+                let rest = &p[i..];
+                let Some(j) = rest.iter().position(|b| *b == b'\n') else { return Err(bad()) };
+                let Some(j2) = rest[j + 1..].iter().position(|b| *b == b'\n') else { return Err(bad()) };
+                let module = String::from_utf8_lossy(&rest[..j]).to_string();
+                let nm = String::from_utf8_lossy(&rest[j + 1..j + 1 + j2]).to_string();
+                i += j + 1 + j2 + 1;
+                stack.push(glob(&module, &nm)?);
+            }
+            0x93 => {
+                let nm = pop!();
+                let module = pop!();
+                let (Pv::Str(module), Pv::Str(nm)) = (module, nm) else { return Err(bad()) };
+                stack.push(glob(&module, &nm)?);
+            }
+            b'Q' => {
+                let pid = pop!();
+                let Pv::Tuple(t) = pid else { return Err(bad()) };
+                let ok = t.len() == 5;
+                let (Some(Pv::Str(tag)), Some(Pv::Glob(kind)), Some(Pv::Str(key)), Some(Pv::Int(numel))) =
+                    (t.first(), t.get(1), t.get(2), t.get(4)) else { return Err(bad()) };
+                if !ok || tag != "storage" || !PTH_TYPES.iter().any(|(x, _, _)| x == kind) || *numel < 0 {
+                    return Err(bad());
+                }
+                stack.push(Pv::Storage(kind, key.clone(), *numel));
+            }
+            b'R' => {
+                let args = pop!();
+                let f = pop!();
+                let (Pv::Tuple(args), Pv::Glob(f)) = (args, f) else { return Err(bad()) };
+                match f {
+                    "dict" if args.is_empty() => stack.push(Pv::Dict(Rc::new(std::cell::RefCell::new(vec![])))),
+                    "tensor" => stack.push(tensor_of(&args)?),
+                    "parameter" if matches!(args.first(), Some(Pv::Tensor(_))) => stack.push(args[0].clone()),
+                    _ => return Err(bad()),
+                }
+            }
+            b'b' => {
+                pop!();
+                if !matches!(stack.last(), Some(Pv::Dict(_)) | Some(Pv::Tensor(_))) {
+                    return Err(bad());
+                }
+            }
+            b's' => {
+                let v = pop!();
+                let k = pop!();
+                let Some(Pv::Dict(d)) = stack.last() else { return Err(bad()) };
+                if !key_ok(&k) {
+                    return Err(bad());
+                }
+                set(d, k, v);
+            }
+            b'u' => {
+                let Some(at) = marks.pop() else { return Err(bad()) };
+                if at > stack.len() {
+                    return Err(bad());
+                }
+                let items = stack.split_off(at);
+                let Some(Pv::Dict(d)) = stack.last() else { return Err(bad()) };
+                if items.len() % 2 != 0 {
+                    return Err(bad());
+                }
+                for kv in items.chunks(2) {
+                    if !key_ok(&kv[0]) {
+                        return Err(bad());
+                    }
+                }
+                for kv in items.chunks(2) {
+                    set(d, kv[0].clone(), kv[1].clone());
+                }
+            }
+            b'a' => {
+                let v = pop!();
+                let Some(Pv::List(l)) = stack.last() else { return Err(bad()) };
+                l.borrow_mut().push(v);
+            }
+            b'e' => {
+                let Some(at) = marks.pop() else { return Err(bad()) };
+                if at > stack.len() {
+                    return Err(bad());
+                }
+                let items = stack.split_off(at);
+                let Some(Pv::List(l)) = stack.last() else { return Err(bad()) };
+                l.borrow_mut().extend(items);
+            }
+            _ => {
+                return Err((format!("data.pkl in {} uses pickle opcode {}, which Nunn does not read", name, op),
+                            Some(PTH_BAD.1.into())))
+            }
+        }
+        if stack.len() > 1_000_000 || memo.len() > 1_000_000 {
+            return Err(bad());
+        }
+    }
+    let (1, Some(Pv::Dict(d))) = (stack.len(), stack.first()) else {
+        return Err((format!("{} does not hold a map of tensors (a state_dict)", name), Some(PTH_BAD.1.into())));
+    };
+    let mut out = vec![];
+    for (k, v) in d.borrow().iter() {
+        let Pv::Str(k) = k else { continue };
+        match v {
+            Pv::Tensor(t) => out.push((Value::text(k), t.clone())),
+            Pv::Int(x) => out.push((Value::text(k), Value::Int(*x))),
+            Pv::Float(x) => out.push((Value::text(k), Value::Float(*x))),
+            _ => {}
+        }
+    }
+    Ok(Value::map(out))
+}

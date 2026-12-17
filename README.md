@@ -92,6 +92,7 @@ python3 tests/compare_prefill.py --native        # long prompts through the laye
 python3 tests/compare_train.py --native          # training in Nunn (train.nn): loss, every gradient, Adam, SFT, LoRA and DPO = numpy's
 python3 tests/compare_tune.py --native           # LoRA on Llama/Qwen2/Qwen3 models (tune.nn): scores = numpy's, gradients = finite differences; end to end
 python3 tests/compare_pool.py --native           # device pooling (pool.nn): layers on another device over a sealed channel, the same bits as one machine
+python3 tests/compare_pth.py                     # PyTorch .pth checkpoints read without running them; malicious pickles refused
 python3 tests/attack/fuzz_tcp.py                 # attack lab: TCP sockets reach only this machine and the owner's own network
 python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: apps cannot decide, hide data, reuse "once"; a changed log stops it
 python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: hostile paths, links and injected commands never reach outside

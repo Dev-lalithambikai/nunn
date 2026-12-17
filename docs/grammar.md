@@ -182,7 +182,9 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     "attributes", graph attributes as maps of the same kind), "tensors" (the
     initializers; one of no sizes is a plain number) and "types" (each initializer's
     ONNX type, "float", "uint8", "int8"...); values kept in another file and string
-    tensors are refused.
+    tensors are refused. `read("model.pth")` (or .pt) gives a PyTorch checkpoint's
+    tensors (and numbers) by name, without running anything in it: only the names
+    torch.save uses are accepted (any other refuses the file).
     `exists(path)` says whether a file or folder is there,
     `files(folder)` lists a folder's files in order and `folders(folder)` its folders,
     `delete(path)` removes a file and

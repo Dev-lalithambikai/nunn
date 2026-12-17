@@ -63,6 +63,7 @@ jobs:
       - run: python3 tests/compare_paging.py --native
       - run: python3 tests/compare_train.py --native && python3 tests/compare_tune.py --native
       - run: python3 tests/compare_pool.py --native && python3 tests/attack/fuzz_tcp.py
+      - run: python3 tests/compare_pth.py
       - run: python3 tests/attack/fuzz_toolcall.py
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:

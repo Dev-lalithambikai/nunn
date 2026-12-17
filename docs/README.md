@@ -2318,6 +2318,27 @@ Key decisions so far:
     devices (the founder's), the channel's ChaCha20 in Nunn (about 4 ms a KB natively: a
     576-wide row costs ~20 ms a hop), GPU (hot/cold neurons).
 
+133. PyTorch checkpoints read without running them (17 Dec 2026; tracker row 40: MiniMind's
+    agent weights are published only as .pth). A pickle can call any Python function, so
+    Nunn never unpickles: read("model.pth") (or .pt), in the interpreter and the runtime
+    alike, reads torch.save's zip layout (stored entries; zip64 and big-endian files
+    refused) and runs data.pkl on a small pickle machine of its own that knows only the
+    opcodes torch.save writes (protocol 2 to 5 framing) and only these names:
+    collections.OrderedDict, torch._utils._rebuild_tensor_v2 and _rebuild_parameter, and
+    torch's ten storage types; any other name (os.system, builtins.eval, ...) refuses the
+    whole file before anything is made. Tensors must be stored in order (contiguous) and
+    fit their storage; the top-level map's tensors and numbers come back by name, in the
+    file's order (a state_dict's _metadata and any other value left out). BF16 loads as
+    f32, F16 as f16, like .safetensors. read(path, sha512: h) works on them too.
+    tests/compare_pth.py (no torch needed: stand-in torch classes make pickle write
+    torch's own opcodes): every storage type, views sharing a storage, a parameter, a
+    scalar, numbers, BUILD of _metadata, read exactly, interpreter = nunnc run; pickles
+    naming os.system (protocols 2 and 4), builtins.eval or subprocess refused with nothing
+    run; compressed, non-contiguous, too-small and missing storages refused; 300 mutated
+    files give the same answer or message in both, no crash (the fuzzing found that the
+    two decoded broken UTF-8 names differently; both now replace as Python does). Not yet:
+    the real MiniMind .pth files (to try in CI), zip64 (checkpoints over 4 GB).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

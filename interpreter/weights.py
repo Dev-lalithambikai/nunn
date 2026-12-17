@@ -648,3 +648,311 @@ def read_onnx_bytes(data, name):
         raise WeightsError(*ONNX_BAD)
     model.update(r.graph(graph))
     return model
+
+# ------------------------------------------------------------------ PyTorch .pth files
+#
+# read("model.pth") reads a PyTorch checkpoint (torch.save's zip layout: data.pkl and
+# data/<key> for each storage) without running anything in it (decision 133). A pickle
+# can call any Python function, so Nunn does not use Python's pickle: its own small
+# machine runs only the opcodes torch.save writes and knows only these names:
+# collections.OrderedDict, torch._utils._rebuild_tensor_v2 and _rebuild_parameter, and
+# torch's storage types; any other name refuses the whole file. The result is a map of
+# the top-level map's tensors (and numbers) by name, in the file's order. ZIP entries
+# must be stored (torch.save does not compress); zip64 and big-endian files are refused.
+
+PTH_BAD = ("this is not a PyTorch .pth file", "a .pth file is a zip archive with data.pkl and data/ inside")
+PTH_TYPES = {"FloatStorage": ("<f4", "float32", 4), "DoubleStorage": ("<f8", "float64", 8),
+             "HalfStorage": ("<f2", "float16", 2), "BFloat16Storage": ("bf16", "float32", 2),
+             "LongStorage": ("<i8", "int64", 8), "IntStorage": ("<i4", "int32", 4), "ShortStorage": ("<i2", "int32", 2),
+             "CharStorage": ("i1", "int8", 1), "ByteStorage": ("u1", "int32", 1), "BoolStorage": ("u1", "int32", 1)}
+
+
+def read_pth(path, name):
+    with open(path, "rb") as f:
+        data = f.read()
+    return read_pth_bytes(data, name)
+
+
+def _zip_entries(d):
+    """{name: (start, size)} of a zip archive's stored entries."""
+    u16 = lambda i: d[i] | d[i + 1] << 8
+    u32 = lambda i: u16(i) | u16(i + 2) << 16
+    end = -1
+    i = len(d) - 22
+    while i >= max(0, len(d) - 22 - 65535):
+        if d[i:i + 4] == b"PK\x05\x06":
+            end = i
+            break
+        i -= 1
+    if end < 0:
+        raise WeightsError(*PTH_BAD)
+    count, cd_size, cd_at = u16(end + 10), u32(end + 12), u32(end + 16)
+    if count == 0xFFFF or cd_at == 0xFFFFFFFF:
+        raise WeightsError("this .pth file is in zip64 form, which Nunn does not read yet", PTH_BAD[1])
+    if cd_at + cd_size > end:
+        raise WeightsError(*PTH_BAD)
+    out, at = {}, cd_at
+    for _ in range(count):
+        if at + 46 > end or d[at:at + 4] != b"PK\x01\x02":
+            raise WeightsError(*PTH_BAD)
+        method, csize, usize = u16(at + 10), u32(at + 20), u32(at + 24)
+        n, e, c, local = u16(at + 28), u16(at + 30), u16(at + 32), u32(at + 42)
+        if at + 46 + n > end:
+            raise WeightsError(*PTH_BAD)
+        entry = d[at + 46:at + 46 + n].decode("utf-8", "replace")
+        if csize == 0xFFFFFFFF or usize == 0xFFFFFFFF or local == 0xFFFFFFFF:
+            raise WeightsError("this .pth file is in zip64 form, which Nunn does not read yet", PTH_BAD[1])
+        if method != 0 or csize != usize:
+            raise WeightsError(f"entry {entry} of this .pth file is compressed", "torch.save writes them stored")
+        if local + 30 > len(d) or d[local:local + 4] != b"PK\x03\x04":
+            raise WeightsError(*PTH_BAD)
+        start = local + 30 + u16(local + 26) + u16(local + 28)
+        if start + usize > len(d):
+            raise WeightsError(*PTH_BAD)
+        out[entry] = (start, usize)
+        at += 46 + n + e + c
+    return out
+
+
+class _Glob:
+    """A name data.pkl may use: "dict", "tensor", "parameter" or a storage type's name."""
+    def __init__(self, what):
+        self.what = what
+
+
+class _Storage:
+    def __init__(self, kind, key, numel):
+        self.kind, self.key, self.numel = kind, key, numel
+
+
+def _key_ok(k):
+    return isinstance(k, str) or (isinstance(k, int) and not isinstance(k, bool))
+
+
+def read_pth_bytes(data, name):
+    ents = _zip_entries(data)
+    pkl = [k for k in ents if k == "data.pkl" or k.endswith("/data.pkl")]
+    if len(pkl) != 1:
+        raise WeightsError(*PTH_BAD)
+    prefix = pkl[0][:-len("data.pkl")]
+    if prefix + "byteorder" in ents:
+        a, n = ents[prefix + "byteorder"]
+        if data[a:a + n] not in (b"little", b"little\n"):
+            raise WeightsError("this .pth file stores its numbers big-endian, which Nunn does not read")
+    a, n = ents[pkl[0]]
+    p = data[a:a + n]
+    refuse = lambda what: WeightsError(f"this .pth file would run code ({what}): refused",
+                                       "Nunn reads only the tensors of a checkpoint torch.save wrote")
+    bad = lambda: WeightsError("a damaged data.pkl in this .pth file", PTH_BAD[1])
+    stack, memo, marks = [], {}, []
+    i = 0
+
+    def need(k):
+        if i + k > len(p):
+            raise bad()
+
+    def take(k):
+        nonlocal i
+        need(k)
+        b = p[i:i + k]
+        i += k
+        return b
+
+    def top():
+        if not stack:
+            raise bad()
+        return stack[-1]
+
+    def pop():
+        if not stack:
+            raise bad()
+        return stack.pop()
+
+    def pop_mark():
+        if not marks:
+            raise bad()
+        at = marks.pop()
+        if at > len(stack):
+            raise bad()
+        items = stack[at:]
+        del stack[at:]
+        return items
+
+    def glob(module, nm):
+        if (module, nm) == ("collections", "OrderedDict"):
+            return _Glob("dict")
+        if (module, nm) == ("torch._utils", "_rebuild_tensor_v2"):
+            return _Glob("tensor")
+        if (module, nm) == ("torch._utils", "_rebuild_parameter"):
+            return _Glob("parameter")
+        if module == "torch" and nm in PTH_TYPES:
+            return _Glob(nm)
+        raise refuse(f"{module}.{nm}")
+
+    def tensor_of(args):
+        if len(args) < 4 or not isinstance(args[0], _Storage):
+            raise bad()
+        kind, key, numel = args[0].kind, args[0].key, args[0].numel
+        off, size, stride = args[1], args[2], args[3]
+        if (not isinstance(off, int) or isinstance(off, bool) or not isinstance(size, tuple)
+                or not isinstance(stride, tuple) or len(size) != len(stride)
+                or any(not isinstance(x, int) or isinstance(x, bool) or x < 0 for x in size + stride)):
+            raise bad()
+        want, acc = [], 1
+        for s in reversed(size):
+            want.append(acc)
+            acc *= s
+        want.reverse()
+        count = acc
+        if count > 2 ** 34:
+            raise WeightsError(f"a tensor in {name} is too large", "a tensor holds at most 2^34 values")
+        if any(st != w for st, w, s in zip(stride, want, size) if s > 1):
+            raise WeightsError(f"a tensor in {name} is not stored in order (strides {list(stride)})",
+                               "save it with .contiguous() first")
+        fmt, dt, width = PTH_TYPES[kind]
+        entry = prefix + "data/" + key
+        if entry not in ents:
+            raise WeightsError(f"the storage {key} of a tensor is missing from {name}", PTH_BAD[1])
+        sa, sn = ents[entry]
+        if off < 0 or off + count > numel or numel * width > sn:
+            raise WeightsError(f"a tensor in {name} does not fit its storage", PTH_BAD[1])
+        raw = data[sa + off * width:sa + (off + count) * width]
+        if fmt == "bf16":
+            arr = (np.frombuffer(raw, dtype="<u2").astype("uint32") << 16).view("<f4").astype("float32")
+        else:
+            arr = np.frombuffer(raw, dtype=fmt).astype(dt)
+        return Tensor(arr.reshape(size).copy())
+
+    while True:
+        need(1)
+        op = p[i]
+        i += 1
+        if op == 0x80:                      # PROTO
+            take(1)
+        elif op == 0x95:                    # FRAME
+            take(8)
+        elif op == ord("."):                # STOP
+            break
+        elif op == ord("("):                # MARK
+            marks.append(len(stack))
+        elif op == ord("}"):
+            stack.append({})
+        elif op == ord("]"):
+            stack.append([])
+        elif op == ord(")"):
+            stack.append(())
+        elif op == ord("N"):
+            stack.append(None)
+        elif op == 0x88:
+            stack.append(True)
+        elif op == 0x89:
+            stack.append(False)
+        elif op == ord("J"):
+            stack.append(struct.unpack("<i", take(4))[0])
+        elif op == ord("K"):
+            stack.append(take(1)[0])
+        elif op == ord("M"):
+            stack.append(struct.unpack("<H", take(2))[0])
+        elif op == 0x8a:                    # LONG1
+            k = take(1)[0]
+            if k > 8:
+                raise bad()
+            stack.append(int.from_bytes(take(k), "little", signed=True) if k else 0)
+        elif op == ord("G"):
+            stack.append(struct.unpack(">d", take(8))[0])
+        elif op in (ord("X"), 0x8c, 0x8d):  # BINUNICODE, SHORT_BINUNICODE, BINUNICODE8
+            k = {ord("X"): 4, 0x8c: 1, 0x8d: 8}[op]
+            n2 = int.from_bytes(take(k), "little")
+            stack.append(take(n2).decode("utf-8", "replace"))
+        elif op in (ord("q"), ord("r")):    # BINPUT, LONG_BINPUT
+            memo[int.from_bytes(take(1 if op == ord("q") else 4), "little")] = top()
+        elif op == 0x94:                    # MEMOIZE
+            memo[len(memo)] = top()
+        elif op in (ord("h"), ord("j")):    # BINGET, LONG_BINGET
+            k = int.from_bytes(take(1 if op == ord("h") else 4), "little")
+            if k not in memo:
+                raise bad()
+            stack.append(memo[k])
+        elif op == ord("t"):
+            stack.append(tuple(pop_mark()))
+        elif op in (0x85, 0x86, 0x87):      # TUPLE1-3
+            k = op - 0x84
+            if len(stack) < k:
+                raise bad()
+            items = stack[-k:]
+            del stack[-k:]
+            stack.append(tuple(items))
+        elif op == ord("c"):                # GLOBAL
+            j = p.find(b"\n", i)
+            j2 = p.find(b"\n", j + 1) if j >= 0 else -1
+            if j < 0 or j2 < 0:
+                raise bad()
+            module, nm = p[i:j].decode("utf-8", "replace"), p[j + 1:j2].decode("utf-8", "replace")
+            i = j2 + 1
+            stack.append(glob(module, nm))
+        elif op == 0x93:                    # STACK_GLOBAL
+            nm, module = pop(), pop()
+            if not isinstance(nm, str) or not isinstance(module, str):
+                raise bad()
+            stack.append(glob(module, nm))
+        elif op == ord("Q"):                # BINPERSID
+            pid = pop()
+            if (not isinstance(pid, tuple) or len(pid) != 5 or pid[0] != "storage" or not isinstance(pid[1], _Glob)
+                    or pid[1].what not in PTH_TYPES or not isinstance(pid[2], str) or not isinstance(pid[4], int)
+                    or isinstance(pid[4], bool) or pid[4] < 0):
+                raise bad()
+            stack.append(_Storage(pid[1].what, pid[2], pid[4]))
+        elif op == ord("R"):                # REDUCE
+            args, f = pop(), pop()
+            if not isinstance(args, tuple) or not isinstance(f, _Glob):
+                raise bad()
+            if f.what == "dict" and args == ():
+                stack.append({})
+            elif f.what == "tensor":
+                stack.append(tensor_of(args))
+            elif f.what == "parameter" and args and isinstance(args[0], Tensor):
+                stack.append(args[0])
+            else:
+                raise bad()
+        elif op == ord("b"):                # BUILD: a state for a map or a tensor is left out
+            pop()
+            if not isinstance(top(), (dict, Tensor)):
+                raise bad()
+        elif op == ord("s"):                # SETITEM
+            v, k = pop(), pop()
+            d = top()
+            if not isinstance(d, dict) or not _key_ok(k):
+                raise bad()
+            d[k] = v
+        elif op == ord("u"):                # SETITEMS
+            items = pop_mark()
+            d = top()
+            if not isinstance(d, dict) or len(items) % 2:
+                raise bad()
+            for k2 in range(0, len(items), 2):
+                if not _key_ok(items[k2]):
+                    raise bad()
+                d[items[k2]] = items[k2 + 1]
+        elif op == ord("a"):                # APPEND
+            v = pop()
+            if not isinstance(top(), list):
+                raise bad()
+            top().append(v)
+        elif op == ord("e"):                # APPENDS
+            items = pop_mark()
+            if not isinstance(top(), list):
+                raise bad()
+            top().extend(items)
+        else:
+            raise WeightsError(f"data.pkl in {name} uses pickle opcode {op}, which Nunn does not read", PTH_BAD[1])
+        if len(stack) > 1000000 or len(memo) > 1000000:
+            raise bad()
+    if len(stack) != 1 or not isinstance(stack[0], dict):
+        raise WeightsError(f"{name} does not hold a map of tensors (a state_dict)", PTH_BAD[1])
+    out = {}
+    for k, v in stack[0].items():
+        if isinstance(k, str) and isinstance(v, Tensor):
+            out[k] = v if v.shape else v.a.item()
+        elif isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[k] = v
+    return out
