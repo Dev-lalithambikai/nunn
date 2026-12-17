@@ -1018,15 +1018,24 @@ def _tcp_addr(p):
         return None
     host, _, port = p[4:].rpartition(":")
     parts = host.split(".")
-    ok = (len(parts) == 4 and all(x.isdigit() and len(x) <= 3 and int(x) <= 255 for x in parts)
-          and port.isdigit() and len(port) <= 5 and 1 <= int(port) <= 65535)
+
+    def num(x, most, digits):
+        # plain decimal only: ASCII digits, no leading zero (the C library would read
+        # "010" as octal, 8), no signs or spaces
+        if not (1 <= len(x) <= digits) or any(c not in "0123456789" for c in x) or (len(x) > 1 and x[0] == "0"):
+            return None
+        v = int(x)
+        return v if v <= most else None
+    o = [num(x, 255, 3) for x in parts] if len(parts) == 4 else [None]
+    pt = num(port, 65535, 5)
+    ok = None not in o and pt is not None and pt >= 1
     if ok:
-        a, b = int(parts[0]), int(parts[1])
-        ok = a == 127 or a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+        ok = o[0] == 127 or o[0] == 10 or (o[0] == 172 and 16 <= o[1] <= 31) or (o[0] == 192 and o[1] == 168)
     if not ok:
         raise TensorError(f"{p} is not an address on this machine or the owner's own network",
                           "use tcp:HOST:PORT with HOST 127.x, 10.x, 172.16-31.x or 192.168.x")
-    return host, int(port)
+    # the address as numbers, never the text given: nothing is left for a resolver to read
+    return "%d.%d.%d.%d" % tuple(o), pt
 
 def _listen(p):
     import os, socket, stat

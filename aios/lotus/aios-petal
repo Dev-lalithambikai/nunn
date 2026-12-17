@@ -34,6 +34,9 @@ tool() {
 
 if [ "${1:-}" = --inside ]; then
     # Inside the new namespaces (process 1 of its own process namespace): build the root.
+    # Only the petal's own second step may get here: anywhere else (a caller passing
+    # "--inside" as the name) it would change the host's mounts, so it is refused.
+    [ "$$" = 1 ] || die "--inside is aios-petal's own step inside the new namespaces"
     shift
     NAME=$1 UID_=$2 HOME_=$3 MEM=$4 PROCS=$5 FILES=$6 CPU=$7 SOCKS=$8 SETPRIV=$9
     shift 9
@@ -98,7 +101,8 @@ case $HOME_ in /*) ;; *) die "HOME must be an absolute path" ;; esac
 [ ! -L "$HOME_" ] && [ -d "$HOME_" ] || die "HOME must be a folder, not a symbolic link"
 [ "$(stat -c %u "$HOME_")" = "$UID_" ] || die "HOME must belong to uid $UID_"
 MEM=1024 PROCS=64 FILES=256 CPU=0 SOCKS=
-num() { case $2 in ''|*[!0-9]*) die "$1 needs a whole number" ;; esac; [ "$2" -ge 1 ] || die "$1 needs 1 or more"; }
+# (no leading zero: the shell's arithmetic would read 010 as octal, 8)
+num() { case $2 in ''|*[!0-9]*|0*) die "$1 needs a whole number of 1 or more, without a leading 0" ;; esac; }
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
     [ $# -ge 2 ] || die "$1 needs a value"
     case $1 in
@@ -132,7 +136,14 @@ mkdir -p /run/aios/petal
 # unshare (exec), so a signal reaches the petal at once; an ended petal's group is empty
 # and is removed by the next aios-petal (rmdir removes only empty groups).
 for d in /sys/fs/cgroup/aios-petal-* /sys/fs/cgroup/memory/aios-petal-* /sys/fs/cgroup/pids/aios-petal-*; do
-    [ -d "$d" ] && rmdir "$d" 2>/dev/null
+    [ -d "$d" ] || continue
+    # a group's name ends with the process number of the aios-petal that made it, which
+    # becomes the petal's unshare and lives as long as the petal: only groups whose
+    # process is gone are removed (another petal may be running, or just starting)
+    pid=${d##*-}
+    case $pid in ''|*[!0-9]*) continue ;; esac
+    [ -d "/proc/$pid" ] && continue
+    rmdir "$d" 2>/dev/null || true
 done
 CGS=""
 cg_make() {   # $1: hierarchy root; makes aios-petal-NAME-PID there, as $G
@@ -140,7 +151,7 @@ cg_make() {   # $1: hierarchy root; makes aios-petal-NAME-PID there, as $G
     mkdir "$G" || die "could not make the control group $G"
     CGS="$CGS $G"
 }
-if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+if [ -f /sys/fs/cgroup/cgroup.controllers ] && [ -w /sys/fs/cgroup ]; then
     for c in memory pids; do
         grep -qw "$c" /sys/fs/cgroup/cgroup.controllers || die "cgroup v2 without the $c controller"
         grep -qw "$c" /sys/fs/cgroup/cgroup.subtree_control || echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control \
@@ -151,15 +162,21 @@ if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
     [ ! -f "$G/memory.swap.max" ] || echo 0 > "$G/memory.swap.max" || die "could not set memory.swap.max"
     echo "$PROCS" > "$G/pids.max" || die "could not set pids.max"
     echo $$ > "$G/cgroup.procs" || die "could not join the control group"
-elif [ -d /sys/fs/cgroup/memory ] && [ -d /sys/fs/cgroup/pids ]; then
-    cg_make /sys/fs/cgroup/memory
-    echo $((MEM * 1048576)) > "$G/memory.limit_in_bytes" || die "could not set memory.limit_in_bytes"
-    [ ! -f "$G/memory.memsw.limit_in_bytes" ] || echo $((MEM * 1048576)) > "$G/memory.memsw.limit_in_bytes" \
-        || die "could not set memory.memsw.limit_in_bytes"
-    echo $$ > "$G/cgroup.procs" || die "could not join the control group"
-    cg_make /sys/fs/cgroup/pids
-    echo "$PROCS" > "$G/pids.max" || die "could not set pids.max"
-    echo $$ > "$G/cgroup.procs" || die "could not join the control group"
+else
+    # cgroup v1: each hierarchy the kernel offers (writable: a read-only one, as in some
+    # containers, is as good as none, and the rlimits stay)
+    if [ -d /sys/fs/cgroup/memory ] && [ -w /sys/fs/cgroup/memory ]; then
+        cg_make /sys/fs/cgroup/memory
+        echo $((MEM * 1048576)) > "$G/memory.limit_in_bytes" || die "could not set memory.limit_in_bytes"
+        [ ! -f "$G/memory.memsw.limit_in_bytes" ] || echo $((MEM * 1048576)) > "$G/memory.memsw.limit_in_bytes" \
+            || die "could not set memory.memsw.limit_in_bytes"
+        echo $$ > "$G/cgroup.procs" || die "could not join the control group"
+    fi
+    if [ -d /sys/fs/cgroup/pids ] && [ -w /sys/fs/cgroup/pids ]; then
+        cg_make /sys/fs/cgroup/pids
+        echo "$PROCS" > "$G/pids.max" || die "could not set pids.max"
+        echo $$ > "$G/cgroup.procs" || die "could not join the control group"
+    fi
 fi
 exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
     /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$@"
