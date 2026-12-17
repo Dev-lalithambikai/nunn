@@ -9,6 +9,9 @@ mkdir -p /proc /sys /dev /run /tmp
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
+# control groups (v2), so each app petal gets a memory and process limit of its own
+# (aios-petal, decision 130); a kernel without them leaves the petals on rlimits alone
+mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null || true
 echo
 echo "=== AIOS: booted (Linux $(uname -r) on $(uname -m), $(grep -c ^processor /proc/cpuinfo) cores) ==="
 mkdir -p /run/aios/ai/ask /run/aios/ai/answers

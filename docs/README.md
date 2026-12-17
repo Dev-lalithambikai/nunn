@@ -2267,6 +2267,20 @@ Key decisions so far:
     numpy's within 6e-16, adapter gradients = finite differences within 1e-9 (2e-9 on
     8-bit weights); with the router's part of the gradient left out it fails (0.97).
 
+130. A control group for each petal (17 Dec 2026; tracker row 43). An app petal's limits
+    were rlimits only: RLIMIT_AS counts address space, not memory used (a petal's files in
+    its /tmp, which is memory, were not counted), and RLIMIT_NPROC counts the uid's
+    processes anywhere. aios-petal now also makes a control group of its own when the
+    kernel has them (cgroup v2 at /sys/fs/cgroup, or v1's memory and pids hierarchies):
+    --mem as the memory it may really use (no swap), --procs as its processes, every
+    process of the petal in it; once the group is being made any failure stops the petal
+    before the app runs (fails closed), and the group is removed when the app ends (the
+    script now waits for unshare instead of becoming it, and gives the app's exit status).
+    The AIOS image mounts cgroup2 at boot. tests/attack/fuzz_petal.py (as root): the probe
+    is in its own group, and no group is left after it; every earlier check still passes
+    (here: cgroup v1). Not yet: seccomp and Landlock (util-linux 2.39's setpriv has
+    neither; they need a small helper of our own or a newer setpriv), the network edge.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

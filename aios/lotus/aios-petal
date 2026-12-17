@@ -17,7 +17,8 @@
 #     no extra groups, a clean environment;
 #   - limits: address space (--mem, default 1024 MiB), processes for UID (--procs,
 #     default 64), open files (--files, default 256), CPU time (--cpu, default none),
-#     no core files;
+#     no core files; and, when the kernel has control groups, a group of its own with
+#     --mem as the memory it may really use and --procs as its processes (decision 130);
 #   - when the program ends, every process it started ends with it (it is process 1).
 # It fails closed: an argument it does not accept, a missing tool or a step that fails
 # stops it before the program runs. Uses the kernel's namespaces through util-linux's
@@ -122,5 +123,51 @@ SETPRIV=$(tool setpriv)
 tool prlimit > /dev/null
 "$SETPRIV" --help 2>&1 | grep -q -- --reuid || die "$SETPRIV cannot change the uid (util-linux's setpriv is needed)"
 mkdir -p /run/aios/petal
-exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
+# A control group of its own when the kernel has them (decision 130): RLIMIT_AS limits
+# address space, not memory used, and RLIMIT_NPROC counts the uid's processes anywhere;
+# the group counts what the petal's processes really use (its /tmp too), children
+# included, with --mem as its memory limit (no swap) and --procs as its process limit.
+# cgroup v2 (/sys/fs/cgroup) or v1 (memory and pids hierarchies). Once the group is
+# being made, any failure stops the petal (fails closed); the group is removed after.
+CGS=""
+cg_make() {   # $1: hierarchy root; makes aios-petal-NAME-PID there, as $G
+    G="$1/aios-petal-$NAME-$$"
+    mkdir "$G" || die "could not make the control group $G"
+    CGS="$CGS $G"
+}
+if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+    for c in memory pids; do
+        grep -qw "$c" /sys/fs/cgroup/cgroup.controllers || die "cgroup v2 without the $c controller"
+        grep -qw "$c" /sys/fs/cgroup/cgroup.subtree_control || echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control \
+            || die "could not turn on the $c controller"
+    done
+    cg_make /sys/fs/cgroup
+    echo $((MEM * 1048576)) > "$G/memory.max" || die "could not set memory.max"
+    [ ! -f "$G/memory.swap.max" ] || echo 0 > "$G/memory.swap.max" || die "could not set memory.swap.max"
+    echo "$PROCS" > "$G/pids.max" || die "could not set pids.max"
+    echo $$ > "$G/cgroup.procs" || die "could not join the control group"
+elif [ -d /sys/fs/cgroup/memory ] && [ -d /sys/fs/cgroup/pids ]; then
+    cg_make /sys/fs/cgroup/memory
+    echo $((MEM * 1048576)) > "$G/memory.limit_in_bytes" || die "could not set memory.limit_in_bytes"
+    [ ! -f "$G/memory.memsw.limit_in_bytes" ] || echo $((MEM * 1048576)) > "$G/memory.memsw.limit_in_bytes" \
+        || die "could not set memory.memsw.limit_in_bytes"
+    echo $$ > "$G/cgroup.procs" || die "could not join the control group"
+    cg_make /sys/fs/cgroup/pids
+    echo "$PROCS" > "$G/pids.max" || die "could not set pids.max"
+    echo $$ > "$G/cgroup.procs" || die "could not join the control group"
+fi
+if [ -z "$CGS" ]; then
+    exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
+        /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$@"
+fi
+set +e
+"$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
     /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$@"
+status=$?
+# out of the groups (back to each hierarchy's root) and remove them; every process of the
+# petal ended with it (--kill-child)
+for d in $CGS; do
+    echo $$ > "$(dirname "$d")/cgroup.procs" 2>/dev/null
+    rmdir "$d" 2>/dev/null || echo "aios-petal: could not remove $d" >&2
+done
+exit $status

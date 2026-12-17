@@ -79,6 +79,10 @@ tried("given socket", gate)
 def eat():
     b = bytearray(1536 * 1048576)
 tried("memory 1.5 GiB", eat)
+try:
+    r["cgroup"] = open("/proc/self/cgroup").read()
+except OSError as e:
+    r["cgroup"] = "unreadable: " + str(e)
 def forks():
     kids = []
     try:
@@ -178,6 +182,13 @@ def main():
         time.sleep(0.3)
         left = subprocess.run(["pgrep", "-u", str(UID)], capture_output=True, text=True).stdout.split()
         check("nothing it started outlives it", left == [], left)
+        # a control group of its own, removed after it (decision 130), where the kernel has them
+        v2, v1 = pathlib.Path("/sys/fs/cgroup/cgroup.controllers").exists(), pathlib.Path("/sys/fs/cgroup/memory").is_dir()
+        if v2 or v1:
+            check("in a control group of its own (memory and processes)", "aios-petal-probe-" in p.get("cgroup", ""), p.get("cgroup"))
+            roots = [pathlib.Path("/sys/fs/cgroup")] if v2 else [pathlib.Path("/sys/fs/cgroup/memory"), pathlib.Path("/sys/fs/cgroup/pids")]
+            stale = [str(d) for r_ in roots for d in r_.glob("aios-petal-*")]
+            check("its control groups are removed after it", stale == [], stale)
         check("not slow to start", took < 30, took)
         # a Nunn program built natively runs inside a petal
         if NUNNC.exists():
