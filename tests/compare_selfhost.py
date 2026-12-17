@@ -79,7 +79,8 @@ def same(a, b):
 
 
 def main():
-    files = sorted(p for d in ("examples", "tests/cases", "aios", "aios/ai", "quantum", "selfhost") for p in (ROOT / d).glob("*.nn"))
+    files = sorted(p for d in ("examples", "tests/cases", "aios", "aios/ai", "quantum", "selfhost") for p in (ROOT / d).glob("*.nn")
+                   if not p.name.startswith("."))   # not other checks' scratch copies
     tmp = pathlib.Path(tempfile.mkdtemp())
     sources = []
     for f in files:

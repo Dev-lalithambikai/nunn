@@ -11,3 +11,7 @@ aios/ai/out/
 aios/image/out/
 tests/attack/findings/
 aios/lotus/out/
+# scratch copies the selfhost checks write beside the sources while they run
+.irv*_*.nn
+.ir_driver_*.nn
+.asm_driver_*.nn
