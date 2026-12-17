@@ -17,7 +17,9 @@ weight) on q_proj, v_proj, o_proj, gate_proj and down_proj. Checked in the inter
   - the three runs write the same bits;
   - end to end: aios-tune --answers teaches a small random chat model (BF16, ChatML) one
     note, and llama.nn, loading the folder it wrote, then answers with it (not before),
-    also when trained on 8-bit frozen weights (--bits 8).
+    also when trained on 8-bit frozen weights (--bits 8); the published model with
+    llama.add_adapter() gives the merged model's scores exactly, and answers on 8-bit
+    weights too.
 A mutation check makes sure the comparison can fail.
 
     python3 tests/compare_tune.py [--native]
@@ -257,18 +259,31 @@ def end_to_end(tmp):
         print("  " + "\n  ".join((r.stdout + r.stderr).strip().splitlines()[-2:]))
     prog = tmp / "ask_tuned.nn"
     prog.write_text(f"""import llama
+let ask = "What is the cat called?"
+let note = "Answer briefly, using this note: The owner's cat is called Tilu."
 for f in ["{model}", "{out}", "{out8}"] {{
     llama.use(f)
-    print(llama.complete_turn(llama.chat_prompt("Answer briefly, using this note: The owner's cat is called Tilu.", "What is the cat called?"), 8))
+    print(llama.complete_turn(llama.chat_prompt(note, ask), 8))
 }}
+llama.use("{out}")
+let whole = llama.next_scores(llama.M[0], [1, 2, 3, 4])
+// the published model with the adapters added as it loads (aios-ai --adapter)
+llama.use("{model}")
+print(llama.add_adapter("{out}/lora.safetensors"), llama.next_scores(llama.M[0], [1, 2, 3, 4]) == whole)
+print(llama.complete_turn(llama.chat_prompt(note, ask), 8))
+llama.use_bits("{model}", 8)
+print(llama.add_adapter("{out}/lora.safetensors"), llama.complete_turn(llama.chat_prompt(note, ask), 8))
 """, encoding="utf-8")
     r = subprocess.run([str(NUNNC), "run", str(prog)], capture_output=True, text=True, timeout=600, cwd=tmp)
     got = r.stdout.splitlines()
-    ok = len(got) == 3 and got[1] == "Tilu." and got[2] == "Tilu." and got[0] != "Tilu."
+    ok = len(got) == 6 and got[1] == "Tilu." and got[2] == "Tilu." and got[0] != "Tilu."
     print(f"{'ok  ' if ok else 'FAIL'} end to end: before {got[0]!r}, after {got[1]!r}, after with 8-bit frozen weights {got[2]!r}"
-          if len(got) == 3
+          if len(got) == 6 else f"FAIL end to end:\n{(r.stdout + r.stderr)[-2000:]}")
+    ok2 = len(got) == 6 and got[3] == "8 true" and got[4] == "Tilu." and got[5] == "8 Tilu."
+    print(f"{'ok  ' if ok2 else 'FAIL'} adapters added as the published model loads (llama.add_adapter): the same scores "
+          f"as the merged model, the answer {got[4]!r}; on its 8-bit weights {got[5]!r}" if len(got) == 6
           else f"FAIL end to end:\n{(r.stdout + r.stderr)[-2000:]}")
-    return 0 if ok else 1
+    return 0 if ok and ok2 else 1
 
 
 if __name__ == "__main__":

@@ -2236,6 +2236,18 @@ Key decisions so far:
     published weights read again in f32). Not yet: writing the merged model a tensor at a
     time, or the service adding the adapters itself, so the end needs no full copy.
 
+128. The service adds the owner's adapters itself (17 Dec 2026; tracker row 40).
+    llama.add_adapter(path) adds aios-tune's lora.safetensors (now with its "lora.scale")
+    to the model in use as it loads: W + (A · B × scale)ᵀ, the very numbers tune.merged()
+    writes; a matrix kept in 8 or 4 bits is dequantized, added to and quantized again.
+    aios-ai --adapter file does it for the service's model (one model: not with the
+    router, which keeps other copies); with trusted keys installed the adapter file must be
+    signed with aios-sign like a model, and is read only as signed. So an owner keeps the
+    published model and a small signed adapter instead of a second full model, and the
+    merged copy (decision 127's 1.8 GiB peak) is not needed. compare_tune.py: the
+    published model with the adapter gives exactly the merged model's scores and answers
+    "Tilu."; on its 8-bit weights too.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

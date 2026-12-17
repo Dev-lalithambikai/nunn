@@ -1789,6 +1789,40 @@ fn use(folder: text) {
     use_bits(folder, 0)
 }
 
+// LoRA adapters (aios-tune's lora.safetensors: for a weight W, W.A and W.B, and the
+// scale as "lora.scale") added into the model in use: W + (A · B × scale)ᵀ, the same
+// numbers tune.merged() writes; a matrix kept in fewer bits is dequantized, added to
+// and quantized again in its bits. The owner's adapters can so stay small and signed
+// apart from the model (decision 128). Gives how many matrices changed, or -1 when the
+// file is not adapters for this model (nothing is changed then).
+fn add_adapter(path: text) -> int {
+    let lo = checked.file(path)
+    var scale = 1.0
+    if has(lo, "lora.scale") { scale = float(lo["lora.scale"][0]) }
+    var names = []
+    for k in keys(lo) {
+        if len(k) > 2 and k[len(k) - 2] == "." and k[len(k) - 1] == "A" {
+            let name = substring(k, 0, len(k) - 2)
+            if not has(M[0].w, name) or not has(lo, name + ".B") { return -1 }
+            push(names, name)
+        }
+    }
+    var m = M[0]
+    for name in names {
+        let d = transpose(lo[name + ".A"] · lo[name + ".B"] * scale)
+        let W = m.w[name]
+        if W.dtype == "i8" {
+            m.w[name] = quantize(dequantize(W) + d, 8, per_row: true)
+        } else if W.dtype == "i4" {
+            m.w[name] = quantize(dequantize(W) + d, 4, per_row: true)
+        } else {
+            m.w[name] = W + d
+        }
+    }
+    M = [m]
+    return len(names)
+}
+
 // Several models kept loaded at once (for the model router): keep_loaded() keeps the
 // model in use and gives its number; select(k) makes model k the one in use. Nothing is
 // copied: the model, its tokenizer and line ends are the same values.

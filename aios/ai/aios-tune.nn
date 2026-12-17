@@ -12,7 +12,8 @@
 // (default 8) on the --targets projections of every layer learn (default q_proj,v_proj);
 // the published weights are never changed. out-folder gets the model with the adapters
 // added in (model.safetensors, config.json and the tokenizer files, so llama.nn and the
-// AI service load it as any model), and the adapters alone (lora.safetensors). Nothing
+// AI service load it as any model), and the adapters alone (lora.safetensors, which the
+// service can add to the published model itself: aios-ai --adapter). Nothing
 // leaves the machine. --bits 8 (or 4) keeps the frozen weights in that many bits per
 // row while the adapters learn (QLoRA's idea): a quarter of the memory; the model written
 // at the end is the published weights, read again in full, with the adapters added in. The service loads the new model only once the owner has signed it
@@ -93,7 +94,9 @@ if len(a) < 3 {
     }
     let t0 = clock()
     lo = tune.fit(m, lo, scale, qa, ids, starts, ctx, batch, steps, rate, 10)
-    write(out + "/lora.safetensors", lo)
+    var saved = lo
+    saved["lora.scale"] = tensor([scale], "f32")
+    write(out + "/lora.safetensors", saved)
     if bits == 0 {
         write(out + "/model.safetensors", tune.merged(m, lo, scale))
     } else {

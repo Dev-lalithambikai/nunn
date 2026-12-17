@@ -39,6 +39,16 @@ fn use_model(path: text) -> text {
 // use_model() with a Llama-family model's matrices kept in `bits` (8 or 4) per row, or
 // 0 for the published width (llama.use_bits); 2 keeps a GGUF file's ternary matrices
 // in 2 bits and the rest as published. The tiny model is always kept as it is.
+// Adds LoRA adapters (aios-tune's lora.safetensors) to the Llama-family model in use
+// (llama.add_adapter). Gives a line saying what happened.
+fn use_adapter(path: text) -> text {
+    if KIND != "llama" { return "adapters work with Llama-family models only: " + path + " not used" }
+    if len(llama.LOADED) > 0 { return "adapters work with one model (--no-router): " + path + " not used" }
+    let n = llama.add_adapter(path)
+    if n < 0 { return "refused " + path + ": not adapters for this model" }
+    return "adapters added from " + path + " (" + text(n) + " matrices)"
+}
+
 fn use_model_bits(path: text, bits: int) -> text {
     SIZES = []
     if exists(path + "/config.json") or llama.is_gguf(path) {
