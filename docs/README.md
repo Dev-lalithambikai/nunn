@@ -2312,7 +2312,8 @@ Key decisions so far:
     is slow interpreted): a 4-layer model, layers 2-3 on the worker: every id and every
     score's bits the same as the whole model; a head with another key is refused; a proxy
     that flips one bit of a message makes the worker refuse it and stop; no plaintext on
-    the wire. Not yet: several workers in a chain, measured speed between two real
+    the wire; a chain of three devices (layer 1 on one worker, 2-3 on another; aios-ai
+    takes --pool once for each) gives the same bits too. Not yet: measured speed between two real
     devices (the founder's), the channel's ChaCha20 in Nunn (about 4 ms a KB natively: a
     576-wide row costs ~20 ms a hop), GPU (hot/cold neurons).
 

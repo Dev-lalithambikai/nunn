@@ -112,7 +112,9 @@ def main():
         (full / "tokenizer.json").write_text(json.dumps(tokenizer, ensure_ascii=False), encoding="utf-8")
         split = tmp / "split.nn"
         split.write_text(f'import pool\nprint(pool.split_layers("{full}", "{tmp / "head"}", 0, 2, true), '
-                         f'pool.split_layers("{full}", "{tmp / "worker"}", 2, 4, false))\n', encoding="utf-8")
+                         f'pool.split_layers("{full}", "{tmp / "worker"}", 2, 4, false), '
+                         f'pool.split_layers("{full}", "{tmp / "head1"}", 0, 1, true), '
+                         f'pool.split_layers("{full}", "{tmp / "worker1"}", 1, 2, false))\n', encoding="utf-8")
         r = subprocess.run([str(NUNNC), "run", str(split)], capture_output=True, text=True, cwd=tmp)
         print(f"split: {r.stdout.strip()} tensors (head, worker)")
         prompts = cl.PROMPTS[:3]
@@ -124,19 +126,21 @@ def main():
         whole.write_text(f'import llama\nllama.use("{full}")\nvar out = []\n' + ask, encoding="utf-8")
         want = subprocess.run(nunn(whole, native, tmp, "whole"), capture_output=True, text=True, cwd=tmp, timeout=900)
 
-        def worker(port, k):
+        def worker(port, k, folder="worker", a=2, b=4):
             prog = tmp / f"worker{port}.nn"
-            prog.write_text(f'import llama\nimport pool\nllama.use("{tmp / "worker"}")\n'
-                            f'print(pool.serve("tcp:127.0.0.1:{port}", "{k}", 2, 4, 1))\n', encoding="utf-8")
+            prog.write_text(f'import llama\nimport pool\nllama.use("{tmp / folder}")\n'
+                            f'print(pool.serve("tcp:127.0.0.1:{port}", "{k}", {a}, {b}, 1))\n', encoding="utf-8")
             wp = subprocess.Popen(nunn(prog, native, tmp, f"worker{port}"), stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, cwd=tmp)
             PROCS.append(wp)
             return wp
 
-        def head(port, k, name):
+        def head(port, k, name, folder="head", joins=None):
+            joins = joins or [(port, 2, 4)]
             prog = tmp / f"{name}.nn"
-            prog.write_text(f'import llama\nimport pool\nllama.use("{tmp / "head"}")\n'
-                            f'let why = pool.join("tcp:127.0.0.1:{port}", "{k}", 2, 4)\nprint("joined:", why == "", why)\n'
+            j = "".join(f'why = why + pool.join("tcp:127.0.0.1:{pt}", "{k}", {a}, {b})\n' for pt, a, b in joins)
+            prog.write_text(f'import llama\nimport pool\nllama.use("{tmp / folder}")\nvar why = ""\n' + j +
+                            f'print("joined:", why == "", why)\n'
                             f'var out = []\nif why == "" {{\n' + ask + '}\nprint("error:", pool.pool_error())\npool.leave()\n',
                             encoding="utf-8")
             return subprocess.run(nunn(prog, native, tmp, name), capture_output=True, text=True, cwd=tmp, timeout=900)
@@ -155,6 +159,20 @@ def main():
         print(f"{'ok  ' if ok else 'FAIL'} {len(prompts)} prompts on a pool of two (layers 2-3 on the worker): the same ids "
               f"and the same bits of every score as the whole model ({took:.1f} s; worker: {wout.strip()})"
               + ("" if ok else f"\n  head: {got.stdout[-1500:]}{got.stderr[-800:]}\n  whole: {want.stdout[-500:]}"))
+
+        # a chain of three devices: layer 0 and the ends on the head, layer 1 on one
+        # worker, layers 2-3 on another
+        wa = worker(47305, key, "worker1", 1, 2)
+        wb = worker(47306, key)
+        time.sleep(2)
+        got = head(0, key, "chain", "head1", [(47305, 1, 2), (47306, 2, 4)])
+        outs = [wa.communicate(timeout=120)[0].strip(), wb.communicate(timeout=120)[0].strip()]
+        lines = got.stdout.splitlines()
+        ok = (lines[0] == "joined: true " and lines[1:-1] == want.stdout.splitlines() and lines[-1] == "error: "
+              and outs == ['[1, "the head left"]'] * 2)
+        bad += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} a chain of three devices (layer 1 on one worker, 2-3 on another): the same bits "
+              f"as the whole model (workers: {outs})" + ("" if ok else f"\n  head: {got.stdout[-1200:]}{got.stderr[-600:]}"))
 
         # a head with another pool key is refused
         wp = worker(47302, key)

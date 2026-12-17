@@ -15,8 +15,7 @@
 //     // on the worker:  pool.serve("tcp:192.168.1.20:7300", key, 12, 24)  (after llama.use(folder))
 //     // on the head:    llama.use(folder); pool.join("tcp:192.168.1.20:7300", key, 12, 24)
 //
-// Not yet: several workers in a chain at once (each join() adds one range), the KV
-// caches' pages on the worker, speculation and prefix reuse while pooled.
+// Not yet: the KV caches' pages on a worker, speculation and prefix reuse while pooled.
 
 import llama
 import lotus.chacha as cc
@@ -214,16 +213,22 @@ fn matrix_at(b: list, at: int, dtype: text) -> list {
 
 // ---- the head: one range of layers on another device
 
-var LINK = []       // [Channel] while joined
+var LINKS = []      // a Channel for each device joined
 
 // Layers from .. to - 1 of the model in use (llama.use() first) run on the device at
-// `address` (pool.serve there, with the same pool key). Gives "" or what went wrong.
+// `address` (pool.serve there, with the same pool key). Several devices can be joined,
+// each for a range of its own: the head sends the rows to each in turn. Gives "" or what
+// went wrong.
 fn join(address: text, key_hex: text, from: int, to: int) -> text {
     let psk = key_bytes(key_hex)
     if len(psk) != 32 { return "the pool key must be 64 hexadecimal digits" }
+    for rg in llama.REMOTE {
+        if from < rg[1] and rg[0] < to { return "those layers already run on another device" }
+    }
     let ch = dial_channel(connect(address), psk)
     if ch.error != "" { return ch.error }
-    LINK = [ch]
+    let i = len(LINKS)
+    push(LINKS, ch)
     fn forward(rows: list, X: Tensor) -> Tensor {
         var flat = []
         for r in rows {
@@ -231,11 +236,11 @@ fn join(address: text, key_hex: text, from: int, to: int) -> text {
             push(flat, r[1])
             push(flat, r[2])
         }
-        var c = put(LINK[0], by.concat(by.utf8("F"), by.concat(int_bytes(flat), matrix_bytes(X))))
+        var c = put(LINKS[i], by.concat(by.utf8("F"), by.concat(int_bytes(flat), matrix_bytes(X))))
         let got = take(c)
-        LINK = [got[0]]
-        if LINK[0].error != "" or len(got[1]) == 0 or got[1][0] != 88 {
-            print("pool: " + LINK[0].error + " (the worker's layers were skipped)")
+        LINKS[i] = got[0]
+        if LINKS[i].error != "" or len(got[1]) == 0 or got[1][0] != 88 {
+            print("pool: " + LINKS[i].error + " (the worker's layers were skipped)")
             return X
         }
         return matrix_at(got[1], 1, X.dtype)[0]
@@ -244,29 +249,34 @@ fn join(address: text, key_hex: text, from: int, to: int) -> text {
         var m = by.utf8("S")
         m = by.concat(m, int_bytes(ns))
         for p in prompts { m = by.concat(m, int_bytes(p)) }
-        LINK = [put(LINK[0], m)]
+        LINKS[i] = put(LINKS[i], m)
     }
     fn finish(prompts: list) {
         var m = by.utf8("E")
         for p in prompts { m = by.concat(m, int_bytes(p)) }
-        LINK = [put(LINK[0], m)]
+        LINKS[i] = put(LINKS[i], m)
     }
-    llama.set_remote([[from, to, forward, begin, finish]])
+    var rs = llama.REMOTE
+    push(rs, [from, to, forward, begin, finish])
+    llama.set_remote(rs)
     return ""
 }
 
 fn leave() {
-    if len(LINK) > 0 {
-        LINK = [put(LINK[0], by.utf8("Q"))]
-        close(LINK[0].conn)
+    for ch in LINKS {
+        let c = put(ch, by.utf8("Q"))
+        close(c.conn)
     }
-    LINK = []
+    LINKS = []
     llama.set_remote([])
 }
 
+// What went wrong on the first device whose channel failed ("" while all are good).
 fn pool_error() -> text {
-    if len(LINK) == 0 { return "" }
-    return LINK[0].error
+    for ch in LINKS {
+        if ch.error != "" { return ch.error }
+    }
+    return ""
 }
 
 // ---- the worker
