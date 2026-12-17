@@ -97,6 +97,18 @@ waits for you.
     mkdir /tmp/me; chown 2000 /tmp/me; aios-petal me 2000 /tmp/me -- /bin/sh
                                     a shell inside a sandbox (a petal): try  ls /etc  or  ls /proc
     free -m                         memory used and free
+
+Teaching a model something on the laptop itself (nothing leaves it; it is all lost at
+power-off). The tiny built-in model, then the real model with LoRA adapters on its 8-bit
+weights; each prints its loss as it goes and the seconds it took at the end:
+
+    echo "My cat is called Tilu.|What is my cat called?|It is called Tilu." > /tmp/me.txt
+    cat /usr/share/aios/ai/notes.txt >> /tmp/me.txt
+    aios-train /tmp/me.txt /tmp/tiny2.safetensors --from /usr/share/aios/ai/tiny.safetensors --answers --lora 4 --steps 100 --batch 8 --rate 0.01
+    aios-tune /usr/share/aios/models/SmolLM2-135M-Instruct /tmp/me.txt /tmp/tuned --answers --steps 10 --batch 1 --bits 8 --adapter-only
+
+While `aios-tune` runs, `free -m` in a second console (Alt+F2, if there is one) shows the
+memory it takes. Please report both times, and whether either stopped with a message.
     poweroff -f                     switch off; then take the stick out
 
 Writing your own Nunn program: `vi /tmp/mine.nn` (i to type, Esc then :wq to save), then
@@ -116,6 +128,8 @@ Please write down, or photograph the screen:
        free -m
 
 4. How long the model took to answer `aios-ask 'What is the capital of France?'`.
+5. If you tried the training lines in section 5: the seconds each printed at the end, and
+   what `free -m` showed while `aios-tune` ran.
 
 Send it as a new issue on GitHub (Issues, New issue) with the photos attached, or in
 whatever way is easiest for you; the next session will pick it up.
