@@ -11,8 +11,12 @@ from stand-in torch modules, so the bytes are pickle's own. Checked in the inter
 parameters, a scalar, numbers kept and other values left out, the _metadata a state_dict
 carries (BUILD); and refused, with the same message in both and nothing run: pickles
 that name os.system, builtins.eval, subprocess, a compressed entry, a non-contiguous
-tensor, a storage too small, a missing storage. Then 300 mutated files: neither ever
-stops with anything but its own error message, and both give the same result.
+tensor, a storage too small, a missing storage; and the attacks of the review of 18 Dec
+2026 (decision 135: nesting 3 million deep, 4.1 million opcodes, a storage made into 1000
+tensors, a string taken from the memo 5000 times, 40000 and 65 sizes, 2^40 x 0 values,
+100000 keys, control characters in a name), each the same message in both, within 2 GiB
+and two minutes; a tensor under two names is two tensors. Then 300 mutated files:
+neither ever stops with anything but its own error message, and both give the same result.
 
     python3 tests/compare_pth.py
 """
@@ -237,6 +241,97 @@ def main():
             bad += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {label} is refused: {texts[0].splitlines()[0][:110] if texts[0] else ''}"
                   + ("" if ok else f"\n  {texts}"))
+
+        # attacks found by the review of 18 Dec 2026 (decision 135): each must end with the
+        # same message in both, quickly, within 2 GiB, without a crash
+        import resource
+
+        def limited():
+            resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+
+        def stored_zip(f, pkl, storages=()):
+            with zipfile.ZipFile(f, "w", zipfile.ZIP_STORED) as z:
+                z.writestr("archive/data.pkl", pkl)
+                z.writestr("archive/byteorder", "little")
+                for k, raw in storages:
+                    z.writestr(f"archive/data/{k}", raw)
+
+        def unicode(t):
+            b = t.encode()
+            return b"X" + struct.pack("<I", len(b)) + b
+
+        def tensor_call(key, n, shape):
+            # _rebuild_tensor_v2(storage key, offset 0, shape, strides in order, False, OrderedDict())
+            pid = (b"(" + unicode("storage") + b"ctorch\nFloatStorage\n" + unicode(key) + unicode("cpu")
+                   + b"J" + struct.pack("<i", n) + b"tQ")
+            strides, acc = [], 1
+            for d in reversed(shape):
+                strides.append(acc)
+                acc *= d
+            strides.reverse()
+            tup = lambda xs: b"(" + b"".join(b"J" + struct.pack("<i", x) for x in xs) + b"t"
+            return (b"ctorch._utils\n_rebuild_tensor_v2\n(" + pid + b"K\x00" + tup(shape) + tup(strides)
+                    + b"\x89ccollections\nOrderedDict\n)Rt" + b"R")
+        mb4 = np.zeros(1 << 20, "<f4").tobytes()
+        attacks = {
+            "a tuple nested 3 million deep": (b"\x80\x02N" + b"\x85" * 3_000_000 + b".", ()),
+            "4.1 million opcodes": (b"\x80\x02" * 4_100_000 + b"}.", ()),
+            "one 4 MB storage made into 1000 tensors": (
+                b"\x80\x02}q\x00" + unicode("w") + tensor_call("0", 1 << 20, [1 << 20]) + b"q\x01s"
+                + b"".join(unicode(f"w{k}") + b"h\x01s" for k in range(1000)) + b".", [("0", mb4)]),
+            "a 1 MB string taken from the memo 5000 times": (
+                b"\x80\x02" + unicode("x" * (1 << 20)) + b"q\x00" + b"h\x00" * 5000 + b".", ()),
+            "a tensor of 40000 sizes": (
+                b"\x80\x02}" + unicode("w") + b"ctorch._utils\n_rebuild_tensor_v2\n((" + unicode("storage")
+                + b"ctorch\nFloatStorage\n" + unicode("0") + unicode("cpu") + b"K\x01tQK\x00(" + b"J\xff\xff\xff\x7f" * 40000
+                + b"t(" + b"K\x00" * 40000 + b"t\x89ccollections\nOrderedDict\n)RtRs.", [("0", b"\0" * 4)]),
+            "a tensor of 65 sizes of 1": (
+                b"\x80\x02}" + unicode("w") + tensor_call("0", 1, [1] * 65) + b"s.", [("0", b"\0" * 4)]),
+            "a tensor of 2^40 x 0 values": (
+                b"\x80\x02}" + unicode("w") + b"ctorch._utils\n_rebuild_tensor_v2\n((" + unicode("storage")
+                + b"ctorch\nFloatStorage\n" + unicode("0") + unicode("cpu") + b"K\x01tQK\x00(\x8a\x06\x00\x00\x00\x00\x00\x01K\x00t"
+                + b"(K\x00K\x01t\x89ccollections\nOrderedDict\n)RtRs.", [("0", b"\0" * 4)]),
+            "100000 different whole-number keys": (
+                b"\x80\x02}(" + b"".join(b"J" + struct.pack("<i", k) + b"N" for k in range(100000)) + b"u.", ()),
+            "a name with a line break and ESC": (b"\x80\x02cos\x1b[2J\nsys\rError: forged\n.", ()),
+        }
+        import time as _t
+        for label, (pkl, storages) in attacks.items():
+            f = tmp / "attack.pth"
+            stored_zip(f, pkl, storages)
+            prog = tmp / "attack.nn"
+            prog.write_text(f'let m = read("{f}")\nprint(len(keys(m)))\n', encoding="utf-8")
+            t0 = _t.time()
+            outs = [subprocess.run(c + [str(prog)], capture_output=True, text=True, timeout=300, preexec_fn=limited)
+                    for c in runs]
+            took = _t.time() - t0
+            texts = [o.stdout + o.stderr for o in outs]
+            crashed = any("Traceback" in t or "panicked" in t or "overflow" in t or o.returncode < 0 or "memory" in t.lower()
+                          for t, o in zip(texts, outs))
+            one_line = all(t.count("\n") <= 4 for t in texts)
+            ok = not crashed and texts[0] == texts[1] and took < 120 and one_line
+            bad += not ok
+            print(f"{'ok  ' if ok else 'FAIL'} {label}: {texts[0].strip().splitlines()[0][:100] if texts[0].strip() else '(nothing)'} "
+                  f"({took:.1f} s for both)" + ("" if ok else f"\n  interpreter: {texts[0][-400:]!r}\n  nunnc run: {texts[1][-400:]!r}"))
+        # a tensor under two names is two tensors: changing one leaves the other
+        sd2 = cp_sd = collections.OrderedDict()
+        one = T(Storage("FloatStorage", "0", [1.0, 2.0]), 0, (2,))
+        f = tmp / "alias.pth"
+        buf = io.BytesIO()
+
+        class P2(pickle.Pickler):
+            def persistent_id(self, obj):
+                return ("storage", getattr(torch, obj.kind), obj.key, "cpu", len(obj.values)) if isinstance(obj, Storage) else None
+        cp_sd["a"] = one
+        cp_sd["b"] = one
+        P2(buf, protocol=2).dump(cp_sd)
+        stored_zip(f, buf.getvalue(), [("0", raw_of(one.storage))])
+        prog = tmp / "alias.nn"
+        prog.write_text(f'var m = read("{f}")\nvar a = m["a"]\na[0] = 5.0\nm["a"] = a\nprint(m["a"], m["b"])\n', encoding="utf-8")
+        outs = [subprocess.run(c + [str(prog)], capture_output=True, text=True, timeout=120) for c in runs]
+        ok = outs[0].stdout == outs[1].stdout == "[5, 2] [1, 2]\n"
+        bad += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} a tensor under two names is two tensors: {outs[0].stdout.strip()!r}, {outs[1].stdout.strip()!r}")
 
         # mutated files: only Nunn's own errors, the same in both
         base = good.read_bytes()

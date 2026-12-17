@@ -2371,6 +2371,27 @@ Key decisions so far:
     fixed in 41ec2b5. Not yet: a busy attacker on the home network can still make the
     worker spend ~0.6 s of key generation per connection (one at a time).
 
+135. The .pth reader hardened (18 Dec 2026; tracker row 40). The same review found that a
+    small crafted .pth could still cost far more than its size, though it could run
+    nothing: nesting a few million deep overflowed the runtime's stack when freed; one
+    storage named in a thousand tensors (or one tensor under a thousand names) made a
+    thousand copies; a string fetched from the memo again and again was copied each
+    time; a tensor of 40000 sizes took quadratic time; the runtime searched maps and the
+    zip directory linearly (100000 keys: minutes); offsets could wrap on 32-bit builds;
+    and a name with control characters could write lines of its own into an error.
+    Now, the same in the interpreter and the runtime, with the same messages: at most 4
+    million opcodes; a tensor has at most 64 sizes and 2^34 values, each size checked
+    before they are multiplied; the tensor values made (each rebuilt tensor, and each
+    extra name of the same tensor) come to at most 4 times the bytes the storages hold,
+    plus 16 MiB ("... makes far more tensor values than it stores"); offsets in 64-bit
+    arithmetic; strings shared, not copied; maps and the zip directory indexed; deep
+    values freed without recursion; names shown with control characters as \xNN. A
+    tensor under two names is two tensors (changing one leaves the other). compare_pth.py
+    adds each attack (3 million deep, 4.1 million opcodes, 1000 tensors of one 4 MB
+    storage, a 1 MB string fetched 5000 times, 40000 and 65 sizes, 2^40 x 0 values,
+    100000 keys, a forged error line): the same message in both, each within 2 GiB and
+    a few seconds.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
