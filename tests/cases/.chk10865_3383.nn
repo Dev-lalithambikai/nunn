@@ -1,4 +1,0 @@
-print(from_json("[1, 2]"))
-print(from_json("[1, 2,]"))
-
-let zz_t: int = "seven"

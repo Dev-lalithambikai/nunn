@@ -1,4 +1,0 @@
-let v: Vector<f64, 4> = tensor([1, 2, 3])
-
-if len([1]) + 1 { print(1) }
-while 0 { }

@@ -1,4 +1,0 @@
-let s = store()
-add(s, "text")
-
-record ZzR { a: int = zz_nope }

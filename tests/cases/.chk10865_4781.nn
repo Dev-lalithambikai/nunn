@@ -1,2 +1,0 @@
-print(m)
-let m = read("data/not_weights.safetensors")

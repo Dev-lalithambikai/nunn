@@ -1,5 +1,0 @@
-print("start")
-return 5
-
-let zz_s = "a"
-print(zz_s - 1)

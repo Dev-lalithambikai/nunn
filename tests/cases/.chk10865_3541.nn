@@ -1,3 +1,0 @@
-print(m)
-var m: map<text, int> = {"a": 1}
-m[5] = 2

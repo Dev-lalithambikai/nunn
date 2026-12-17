@@ -1,4 +1,0 @@
-let ages: map<text, int> = {"ravi": 30, "meena": 25.5}
-
-if len([1]) + 1 { print(1) }
-while 0 { }

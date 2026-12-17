@@ -1,2 +1,0 @@
-var grid: Length> = [[1, 2]]
-grid[0][1] = 2.5

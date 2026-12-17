@@ -1,6 +1,0 @@
-var s = store()
-add(s, "x")
-print(search(s, "x", top: 0))
-
-if len([1]) + 1 { print(1) }
-while 0 { }

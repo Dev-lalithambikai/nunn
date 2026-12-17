@@ -1,4 +1,0 @@
-var xs: list<f64> = [1.0]
-push(xs, "two")
-
-for zz_k in 5 { }

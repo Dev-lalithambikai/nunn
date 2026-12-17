@@ -1,4 +1,0 @@
-var xs: list<f64> = [1.0, 2.0]
-xs[1] = "two"
-
-let zz_l: list<f64> = [1, 2.5, "x"]

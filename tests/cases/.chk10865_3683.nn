@@ -1,4 +1,0 @@
-var grid: list<list<int>> = [[1, 2]]
-grid[0][1] = 2.5
-
-let zz_l: list<f64> = [1, 2.5, "x"]

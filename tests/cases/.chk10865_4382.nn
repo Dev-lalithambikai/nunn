@@ -1,3 +1,0 @@
-let S: Matrix<f64, n, n> = zeros(2, 3)
-
-push(S, 1)

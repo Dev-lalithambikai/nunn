@@ -1,4 +1,0 @@
-let a = tone(440 Hz, 1 s)
-print(trim(a, 0 s, 2 s))
-
-let a = 0

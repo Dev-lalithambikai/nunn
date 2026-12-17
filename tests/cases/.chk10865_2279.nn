@@ -1,8 +1,0 @@
-var a = [1, 2]
-fn get() { return a }
-var b = get()
-push(b, 3)
-print(a, b)
-
-if len([1]) + 1 { print(1) }
-while 0 { }

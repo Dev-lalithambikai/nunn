@@ -1,0 +1,42 @@
+// records.nn - records, maps and modules
+
+// --- modules: code from another file, under a short name
+import lib.geometry as geo
+
+let a = geo.Point(0, 0)
+let b = geo.Point(x: 3, y: 4)              // named fields
+print("a to b:", geo.distance(a, b))         // 5
+
+let wheel = geo.Circle(centre: a, radius: 30 cm)
+print(wheel)
+print("Wheel area:", geo.area(wheel) to cm²)
+
+// --- record follow value semantics too
+var moved = b
+moved.x = 10
+print("b:", b, "| moved:", moved)
+
+// --- your own record, with a default value
+record Stock {
+    symbol: text
+    price: f64
+    qty: int = 1
+}
+let holdings = [Stock("TCS", 4100.5, qty: 10), Stock("INFY", 1850.0, 25), Stock("ITC", 470.25)]
+var total = 0
+for s in holdings {
+    total = total + s.price * s.qty
+}
+print("Portfolio value:", total)
+
+// --- maps: look things up by a key
+var ages = {"ravi": 30, "meena": 25}
+ages["arjun"] = 19
+print(ages, "| size:", len(ages))
+print("meena is", ages["meena"])
+print("has priya?", has(ages, "priya"))
+remove(ages, "ravi")
+for name in ages {
+    print(" ", name, "->", ages[name])
+}
+print("sizeof ages:", sizeof(ages))

@@ -1,4 +1,0 @@
-let q = quantize(tensor([0.5, -1.0]), 8)
-write("out/q.safetensors", {"q": q})
-
-let zz_t: int = "seven"

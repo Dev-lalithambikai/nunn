@@ -1,7 +1,0 @@
-var s = store()
-add(s, "x")
-print(search(s, "x", top: 0))
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

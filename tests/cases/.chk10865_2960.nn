@@ -1,5 +1,0 @@
-write("out/checked/note2.txt", "first")
-print(read("out/checked/note2.txt", sha512: "abc"))
-
-if len([1]) + 1 { print(1) }
-while 0 { }

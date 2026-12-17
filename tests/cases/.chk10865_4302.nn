@@ -1,3 +1,0 @@
-let s = listen("out/no_such_folder/s.sock")
-
-record ZzR { a: int = zz_nope }

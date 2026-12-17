@@ -1,4 +1,0 @@
-let xs = [1, 2, 3]
-push(xs, 4)
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

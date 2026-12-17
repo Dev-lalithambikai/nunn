@@ -1,4 +1,0 @@
-let m = {"ravi": 30}
-print(m["ravy"])
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

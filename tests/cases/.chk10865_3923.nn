@@ -1,3 +1,0 @@
-let x = read("no_such_file.txt")
-
-for zz_i in 1..2 { zz_i = 3 }

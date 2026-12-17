@@ -1,8 +1,0 @@
-var i = 0
-while i < 3 {
-    i = i + 1
-}
-continue
-
-if len([1]) + 1 { print(1) }
-while 0 { }

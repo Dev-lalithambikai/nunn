@@ -1,3 +1,0 @@
-print(s)
-var s = store(dim: 3)
-add(s, "x", vector: tensor([1, 2]))

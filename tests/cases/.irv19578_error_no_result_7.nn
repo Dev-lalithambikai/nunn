@@ -1,0 +1,5 @@
+fn sign(x: bool) -> int {
+    if x > 0 { return 1 }
+}
+print(sign(5))
+print(sign(-5))

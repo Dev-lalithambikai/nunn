@@ -1,4 +1,0 @@
-var xs: list<f64> = [1.0, 2.0]
-xs[1] = "two"
-
-for zz_i in 1..2 { zz_i = 3 }

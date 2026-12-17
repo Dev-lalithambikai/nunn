@@ -1,5 +1,0 @@
-let s = store()
-add(s, "text")
-
-let zz_s = "a"
-print(zz_s - 1)

@@ -1,3 +1,0 @@
-print(read("model.gguf", key: random_bytes(32)))
-
-for zz_i in 1..2 { zz_i = 3 }

@@ -1,3 +1,0 @@
-let x = read("no_such_file.txt")
-
-x[0] = 1

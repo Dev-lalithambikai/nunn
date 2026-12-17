@@ -1,8 +1,0 @@
-var i = 0
-while i < 3 {
-    i = i + 1
-}
-continue
-
-let zz_s = "a"
-print(zz_s - 1)

@@ -2115,8 +2115,12 @@ Key decisions so far:
     told to prefer "A language." to its "A programming language for mathematics,
     science and AI." answers "A language." after 60 steps (28 s) and still "It is called
     nunnc."; its free text after "Nunn is" frays, as that sentence is the one it was told
-    to avoid. Not yet: the service loading adapters apart from the model, a tokenizer
-    trainer (Llama-family models: decision 122).
+    to avoid. The tokenizer step of the recipe: train.train_bpe(text, n) learns byte-level
+    BPE merges (GPT-2's bytes and pieces, llama.pieces) and tokenizer_json() writes them
+    as tokenizer.json, which llama.tokenizer() reads (aios-train --bpe N text.txt
+    tokenizer.json; 500 merges of the notes in 0.7 s with nunnc run); compare_train.py:
+    the 300 merges compare_llama.train_bpe() learns from the notes, exactly, and the
+    encodings of every test prompt. (Llama-family models: decisions 122, 127, 128.)
 
 122. LoRA fine-tuning of Llama-family models on the device (17 Dec 2026; tracker row 40,
     MiniMind (b)). aios/ai/tune.nn has its own forward pass over a whole sequence (every

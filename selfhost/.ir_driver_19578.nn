@@ -1,0 +1,7 @@
+import lower as lw
+for path in lines(read("/tmp/tmph3kbpk9w/files.txt")) {
+    if path != "" {
+        print("#FILE " + path)
+        print(lw.ir_file(path))
+    }
+}

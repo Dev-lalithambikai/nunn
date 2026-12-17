@@ -1,4 +1,0 @@
-var s = store()
-add(s, 42)
-
-let zz_l: list<f64> = [1, 2.5, "x"]

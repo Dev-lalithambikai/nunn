@@ -1,5 +1,0 @@
-let a = tone(440 Hz, 1 s)
-let i = image(zeros(2, 2))
-print(a + i)
-
-let zz_l: list<f64> = [1, 2.5, "x"]

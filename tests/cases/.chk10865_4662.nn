@@ -1,4 +1,0 @@
-let a = tone(440 Hz, 1 s)
-let b = tone(440, 1 s)
-
-let zz_l: list<f64> = [1, 2.5, "x"]

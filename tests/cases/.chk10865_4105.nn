@@ -1,4 +1,0 @@
-write("out/sealed/plain.txt", "not sealed")
-print(read("out/sealed/plain.txt", key: random_bytes(32)))
-
-for zz_k in 5 { }

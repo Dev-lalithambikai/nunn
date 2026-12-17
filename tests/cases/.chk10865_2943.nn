@@ -1,5 +1,0 @@
-let word = "ab"
-print(char_kind(word))
-
-let zz_n = 4
-print(zz_n % 0)

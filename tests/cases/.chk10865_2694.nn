@@ -1,4 +1,0 @@
-let speed = 10 m
-speed = 20 m
-
-for zz_i in 1..2 { zz_i = 3 }

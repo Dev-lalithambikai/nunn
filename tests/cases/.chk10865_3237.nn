@@ -1,4 +1,0 @@
-record P { x: f64 }
-let p = P("one")
-
-p = p

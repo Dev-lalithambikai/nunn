@@ -1,3 +1,0 @@
-print(from_json(42))
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

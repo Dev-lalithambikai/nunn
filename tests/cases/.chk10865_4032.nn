@@ -1,3 +1,0 @@
-print(read("model.gguf", key: random_bytes(32)))
-
-let zz_t: int = "seven"

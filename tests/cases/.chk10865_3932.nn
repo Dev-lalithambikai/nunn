@@ -1,3 +1,0 @@
-let x = read("no_such_file.txt")
-
-print(1 < 2 < 3)

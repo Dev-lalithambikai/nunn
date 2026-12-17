@@ -1,4 +1,0 @@
-let s = store()
-add(s, "text")
-
-let zz_t: int = "seven"

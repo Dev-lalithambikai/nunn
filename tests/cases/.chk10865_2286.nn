@@ -1,7 +1,0 @@
-var a = [1, 2]
-fn get() { return a }
-var b = get()
-push(b, 3)
-print(a, b)
-
-for zz_k in 5 { }

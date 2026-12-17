@@ -1,4 +1,0 @@
-let x = read("no_such_file.txt")
-
-var zz_v: bool = true
-zz_v = none

@@ -1,4 +1,0 @@
-write("out/x.safetensors", {"a": tensor([1]), "b": [1, 2]})
-
-let zz_s = "a"
-print(zz_s - 1)

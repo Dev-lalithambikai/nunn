@@ -4,6 +4,7 @@
 //     aios-train notes.txt out.safetensors [--from model.safetensors] [--steps N]
 //                [--batch N] [--rate R] [--dim D] [--layers L] [--heads H] [--context C]
 //                [--answers] [--lora R] [--prefer prefs.txt] [--beta B]
+//     aios-train --bpe N text.txt tokenizer.json
 //
 // notes.txt holds lines "fact|question|answer" (as aios/ai/notes.txt) or plain lines.
 // With --from, that model (llm.nn's tiny model) learns the text further with its own
@@ -18,6 +19,8 @@
 // model as it was (--beta, default 0.1), with the preferred answers' own loss and
 // --batch windows of the notes' text a step, so the rest is not forgotten. The AI service loads a model only when the owner has signed it
 // (aios/lotus/aios-sign.nn), so sign out.safetensors before giving it to the service.
+// --bpe N text.txt tokenizer.json learns a byte-level BPE tokenizer (GPT-2's scheme,
+// N merges) from the text, with ChatML's added tokens, as tokenizer.json.
 
 import train
 import llm
@@ -39,7 +42,13 @@ fn has_flag(a: list, name: text) -> bool {
 }
 
 let a = args()
-if len(a) < 2 {
+if len(a) == 4 and a[0] == "--bpe" {
+    // a byte-level BPE tokenizer of N merges learnt from the owner's text (llama.nn reads it)
+    let t0 = clock()
+    let ms = train.train_bpe(read(a[2]), int(a[1]))
+    write(a[3], train.tokenizer_json(ms, ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]))
+    print("wrote " + a[3] + ": " + text(256 + len(ms)) + " tokens and 3 added ones (" + text(round(value(clock() - t0), 1)) + " s)")
+} else if len(a) < 2 {
     print("usage: aios-train notes.txt out.safetensors [--from model.safetensors] [--steps N] [--batch N] [--rate R]")
     print("                  [--dim D] [--layers L] [--heads H] [--context C]")
 } else {

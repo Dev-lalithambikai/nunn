@@ -1,9 +1,0 @@
-task t() -> int
-    memory <= 5 s
-{
-    return 1
-}
-print(t())
-
-let zz_n = 4
-print(zz_n % 0)

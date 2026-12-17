@@ -18,6 +18,8 @@
 // tests/compare_train.py checks loss, every gradient and Adam steps against
 // train_tiny.py (numpy), in the interpreter, `nunnc run` and native code.
 
+import llama
+
 let EPS = 0.00001
 let TINY = 0.1 ^ 300
 
@@ -81,11 +83,11 @@ fn rms_bwd(dY: Tensor, X: Tensor, r: Tensor, g: Tensor) -> list {
 }
 
 // T × d -> heads × T × (d / heads), and back.
-fn split(Q: Tensor, heads: int) -> Tensor {
+fn split_heads(Q: Tensor, heads: int) -> Tensor {
     return permute(reshape(Q, [len(Q), heads, len(Q[0]) / heads]), [1, 0, 2])
 }
 
-fn join(Z: Tensor) -> Tensor {
+fn join_heads(Z: Tensor) -> Tensor {
     let s = Z.shape
     return reshape(permute(Z, [1, 0, 2]), [s[1], s[0] * s[2]])
 }
@@ -136,16 +138,16 @@ fn logits(p: map, X: list, heads: int) -> Tensor {
     while l < layers_of(p) {
         let k = "l" + text(l) + "."
         let a = rms_fwd(h, p[k + "norm1"])[0]
-        let qh = split(a · p[k + "wq"], heads)
-        let kh = split(a · p[k + "wk"], heads)
-        let vh = split(a · p[k + "wv"], heads)
+        let qh = split_heads(a · p[k + "wq"], heads)
+        let kh = split_heads(a · p[k + "wk"], heads)
+        let vh = split_heads(a · p[k + "wv"], heads)
         var oh = zeros(heads, T, hd)
         var i = 0
         while i < heads {
             oh[i] = softmax(qh[i] · transpose(kh[i]) / sqrt(hd) + mask) · vh[i]
             i = i + 1
         }
-        h = h + join(oh) · p[k + "wo"]
+        h = h + join_heads(oh) · p[k + "wo"]
         let b = rms_fwd(h, p[k + "norm2"])[0]
         h = h + relu(b · p[k + "up"]) · p[k + "down"]
         l = l + 1
@@ -176,9 +178,9 @@ fn grads_w(p: map, X: list, Y: list, wts: list, layers: int, heads: int, n: f64)
         let h0 = h
         let n1 = rms_fwd(h, p[k + "norm1"])
         let a = n1[0]
-        let qh = split(a · p[k + "wq"], heads)
-        let kh = split(a · p[k + "wk"], heads)
-        let vh = split(a · p[k + "wv"], heads)
+        let qh = split_heads(a · p[k + "wq"], heads)
+        let kh = split_heads(a · p[k + "wk"], heads)
+        let vh = split_heads(a · p[k + "wv"], heads)
         var att = zeros(heads, T, T)
         var oh = zeros(heads, T, hd)
         var i = 0
@@ -187,7 +189,7 @@ fn grads_w(p: map, X: list, Y: list, wts: list, layers: int, heads: int, n: f64)
             oh[i] = att[i] · vh[i]
             i = i + 1
         }
-        let o = join(oh)
+        let o = join_heads(oh)
         h = h + o · p[k + "wo"]
         let h1 = h
         let n2 = rms_fwd(h, p[k + "norm2"])
@@ -230,7 +232,7 @@ fn grads_w(p: map, X: list, Y: list, wts: list, layers: int, heads: int, n: f64)
         dh = dh + bb[0]
         g[k + "norm2"] = bb[1]
         g[k + "wo"] = transpose(c["o"]) · dh
-        let dout = split(dh · transpose(p[k + "wo"]), heads)
+        let dout = split_heads(dh · transpose(p[k + "wo"]), heads)
         var dq = zeros(heads, T, hd)
         var dk = zeros(heads, T, hd)
         var dv = zeros(heads, T, hd)
@@ -249,9 +251,9 @@ fn grads_w(p: map, X: list, Y: list, wts: list, layers: int, heads: int, n: f64)
             i = i + 1
         }
         let a = c["a"]
-        let dqj = join(dq)
-        let dkj = join(dk)
-        let dvj = join(dv)
+        let dqj = join_heads(dq)
+        let dkj = join_heads(dk)
+        let dvj = join_heads(dv)
         g[k + "wq"] = transpose(a) · dqj
         g[k + "wk"] = transpose(a) · dkj
         g[k + "wv"] = transpose(a) · dvj
@@ -735,4 +737,138 @@ fn fit_dpo(p: map, prefs: list, d: Corpus, ctx: int, batch: int, heads: int, ste
         step = step + 1
     }
     return a.p
+}
+
+// ---- a tokenizer of the owner's own text (byte-level BPE, GPT-2's scheme)
+
+// The merges byte-level BPE learns from `s` (Sennrich et al. 2016; GPT-2's bytes and
+// pieces, as llama.nn reads them): each round the pair of symbols seen most often (by
+// pieces, the most frequent pair first; of pairs seen as often, the smallest) becomes
+// one symbol. Gives up to n merges as [a, b] pairs, in order. The same merges as
+// compare_llama.train_bpe() (tests/compare_train.py).
+fn train_bpe(s: text, n: int) -> list {
+    let bc = llama.byte_chars()
+    // each different piece once, as its symbols, with how often it comes
+    var at = {}
+    var words = []
+    var counts = []
+    for piece in llama.pieces(s) {
+        var syms = []
+        for c in chars(piece) {
+            for b in llama.utf8(c) { push(syms, bc[b]) }
+        }
+        let key = join(syms, " ")
+        if has(at, key) {
+            counts[at[key]] = counts[at[key]] + 1
+        } else {
+            at[key] = len(words)
+            push(words, syms)
+            push(counts, 1)
+        }
+    }
+    var out = []
+    while len(out) < n {
+        var pairs = {}
+        var i = 0
+        while i < len(words) {
+            let w = words[i]
+            var j = 0
+            while j + 1 < len(w) {
+                let k = w[j] + " " + w[j + 1]
+                if has(pairs, k) { pairs[k] = pairs[k] + counts[i] } else { pairs[k] = counts[i] }
+                j = j + 1
+            }
+            i = i + 1
+        }
+        if len(keys(pairs)) == 0 { break }
+        var best = ""
+        var most = 0
+        var ba = ""
+        var bb = ""
+        for k in keys(pairs) {
+            let ab = split(k, " ")
+            if pairs[k] > most or (pairs[k] == most and (before(ab[0], ba) or (ab[0] == ba and before(ab[1], bb)))) {
+                best = k
+                most = pairs[k]
+                ba = ab[0]
+                bb = ab[1]
+            }
+        }
+        push(out, [ba, bb])
+        i = 0
+        while i < len(words) {
+            let w = words[i]
+            var nw = []
+            var j = 0
+            while j < len(w) {
+                if j + 1 < len(w) and w[j] == ba and w[j + 1] == bb {
+                    push(nw, ba + bb)
+                    j = j + 2
+                } else {
+                    push(nw, w[j])
+                    j = j + 1
+                }
+            }
+            words[i] = nw
+            i = i + 1
+        }
+    }
+    return out
+}
+
+// Whether a comes before b in Unicode order (as Python compares strings).
+fn before(a: text, b: text) -> bool {
+    var i = 0
+    while i < len(a) and i < len(b) {
+        if a[i] != b[i] { return code(a[i]) < code(b[i]) }
+        i = i + 1
+    }
+    return len(a) < len(b)
+}
+
+fn chars(s: text) -> list {
+    var out = []
+    var i = 0
+    while i < len(s) {
+        push(out, s[i])
+        i = i + 1
+    }
+    return out
+}
+
+// tokenizer.json (Hugging Face's layout, which llama.tokenizer() reads) for merges from
+// train_bpe(): the 256 byte symbols, then each merge's symbol, then the added tokens.
+fn tokenizer_json(merges: list, added: list) -> text {
+    var vocab = []
+    var seen = {}
+    for c in llama.byte_chars() {
+        push(vocab, c)
+        seen[c] = true
+    }
+    for m in merges {
+        if not has(seen, m[0] + m[1]) {
+            push(vocab, m[0] + m[1])
+            seen[m[0] + m[1]] = true
+        }
+    }
+    var parts = []
+    var i = 0
+    while i < len(vocab) {
+        push(parts, json_text(vocab[i]) + ": " + text(i))
+        i = i + 1
+    }
+    var adds = []
+    for t in added {
+        push(adds, "{\"id\": " + text(len(vocab) + len(adds)) + ", \"content\": " + json_text(t) + ", \"special\": true}")
+        push(parts, json_text(t) + ": " + text(len(vocab) + len(adds) - 1))
+    }
+    var ms = []
+    for m in merges { push(ms, json_text(m[0] + " " + m[1])) }
+    return "{\"version\": \"1.0\", \"added_tokens\": [" + join(adds, ", ") + "], \"pre_tokenizer\": {\"type\": \"ByteLevel\"}, " +
+           "\"model\": {\"type\": \"BPE\", \"vocab\": {" + join(parts, ", ") + "}, \"merges\": [" + join(ms, ", ") + "]}}"
+}
+
+// s as a JSON string ("\"" and "\\" escaped; byte-level symbols hold no control characters).
+fn json_text(s: text) -> text {
+    return "\"" + replace(replace(s, "\\", "\\\\"), "\"", "\\\"") + "\""
 }

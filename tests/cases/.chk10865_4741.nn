@@ -1,4 +1,0 @@
-print("this line never runs")
-fn never(x: flaot) { return x }
-
-let zz_l: list<f64> = [1, 2.5, "x"]

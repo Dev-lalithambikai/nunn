@@ -1,5 +1,0 @@
-let r = tensor([[1, 2], [3]])
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

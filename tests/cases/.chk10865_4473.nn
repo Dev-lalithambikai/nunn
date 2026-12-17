@@ -1,3 +1,0 @@
-print(s)
-let s = store()
-add(s, "text")

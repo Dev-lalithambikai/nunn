@@ -1,5 +1,0 @@
-let m = read("data/bad_shape.safetensors")
-print(m)
-
-if len([1]) + 1 { print(1) }
-while 0 { }

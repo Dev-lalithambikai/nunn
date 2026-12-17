@@ -1,4 +1,0 @@
-print(read("model.gguf", key: random_bytes(32)))
-
-let zz_s = "a"
-print(zz_s - 1)

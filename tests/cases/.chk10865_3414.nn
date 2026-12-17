@@ -1,4 +1,0 @@
-print(from_json(42))
-
-var zz_v: bool = true
-zz_v = none

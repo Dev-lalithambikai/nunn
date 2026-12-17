@@ -1,4 +1,0 @@
-let m = read("data/not_weights.safetensors")
-
-let zz_s = "a"
-print(zz_s - 1)

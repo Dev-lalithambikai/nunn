@@ -1,5 +1,0 @@
-// quantize: is for model weights (.safetensors), not other files
-let notes = read("data/../quantize_rows.nn", quantize: 8)
-
-let zz_n = 4
-print(zz_n % 0)

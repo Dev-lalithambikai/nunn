@@ -1,4 +1,0 @@
-let v = vectors("no_such_folder")
-
-var zz_v: bool = true
-zz_v = none

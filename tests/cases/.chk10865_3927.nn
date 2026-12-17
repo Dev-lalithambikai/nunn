@@ -1,4 +1,0 @@
-let x = read("no_such_file.txt")
-
-let zz_s = "a"
-print(zz_s - 1)

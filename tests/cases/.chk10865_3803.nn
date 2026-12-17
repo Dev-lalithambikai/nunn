@@ -1,4 +1,0 @@
-import mods.priv
-print(priv._secret)
-
-print(lenn([1]))

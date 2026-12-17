@@ -1,5 +1,0 @@
-let i = image(zeros(4, 4))
-print(crop(i, 2, 2, 4, 4))
-
-let zz_n = 4
-print(zz_n % 0)

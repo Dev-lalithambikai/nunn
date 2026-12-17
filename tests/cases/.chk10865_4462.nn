@@ -1,4 +1,0 @@
-let v = vectors("no_such_folder")
-
-let zz_n = 4
-print(zz_n % 0)

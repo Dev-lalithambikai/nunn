@@ -1,6 +1,0 @@
-print(from_json("[1, 2]"))
-print(from_json("[1, 2,]"))
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

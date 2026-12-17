@@ -1,3 +1,0 @@
-import nothing_here
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

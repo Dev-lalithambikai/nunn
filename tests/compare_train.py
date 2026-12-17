@@ -82,7 +82,8 @@ def main():
         tmp = pathlib.Path(tmp)
         save_f64(tmp / "start.safetensors", p)
         save_f64(tmp / "lora.safetensors", lora)
-        (tmp / "train.nn").write_text((ROOT / "aios" / "ai" / "train.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        for f in ("train.nn", "llama.nn", "checked.nn"):
+            (tmp / f).write_text((ROOT / "aios" / "ai" / f).read_text(encoding="utf-8"), encoding="utf-8")
         xs, ys = json.dumps(X.tolist()), json.dumps(Y.tolist())
         prog = tmp / "train_check.nn"
         prog.write_text(f"""import train
@@ -202,8 +203,56 @@ print("done")
         if len(set(bits.values())) > 1:
             print("FAIL: the runs wrote different bits: " + ", ".join(bits))
             bad += 1
+    bad += bpe_check(native)
     print("compare_train: " + ("all agree" if not bad else f"{bad} problems"))
     sys.exit(1 if bad else 0)
+
+
+def bpe_check(native):
+    """train.train_bpe() learns exactly compare_llama.train_bpe()'s 300 merges from the
+    notes, and the tokenizer.json train.tokenizer_json() writes encodes text as
+    compare_llama.encode() does with them (added tokens too)."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import compare_llama as cl
+    want = cl.train_bpe(cl.CORPUS, 300)
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        for f in ("train.nn", "llama.nn", "checked.nn"):
+            (tmp / f).write_text((ROOT / "aios" / "ai" / f).read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "corpus.txt").write_text(cl.CORPUS, encoding="utf-8")
+        (tmp / "tok").mkdir()
+        prompts = cl.PROMPTS
+        prog = tmp / "bpe_check.nn"
+        prog.write_text("import train\nimport llama\n"
+                        f'let ms = train.train_bpe(read("{tmp / "corpus.txt"}"), 300)\n'
+                        "for m in ms { print(m[0] + \" \" + m[1]) }\n"
+                        f'write("{tmp / "tok" / "tokenizer.json"}", train.tokenizer_json(ms, {json.dumps(cl.SPECIAL)}))\n'
+                        f'let tok = llama.tokenizer("{tmp / "tok"}")\n'
+                        + "".join(f"print(llama.encode(tok, {json.dumps(p, ensure_ascii=False)}))\n" for p in prompts),
+                        encoding="utf-8")
+        runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
+                "nunnc run": [str(NUNNC), "run", str(prog)]}
+        if native:
+            subprocess.run([str(NUNNC), "build", str(prog), "-o", str(tmp / "bpe_check")], check=True, capture_output=True)
+            runs["native"] = [str(tmp / "bpe_check")]
+        outs = {k: subprocess.run(c, capture_output=True, text=True, timeout=1800, cwd=tmp) for k, c in runs.items()}
+        vocab = {c: i for i, c in enumerate(cl.byte_chars())}
+        for a, b in want:
+            vocab.setdefault(a + b, len(vocab))
+        for t in cl.SPECIAL:
+            vocab[t] = len(vocab)
+        ranks = {m: i for i, m in enumerate(want)}
+        expect = [f"{a} {b}" for a, b in want] + [str(cl.encode(p, vocab, ranks)) for p in prompts]
+        for k, r in outs.items():
+            got = r.stdout.splitlines()
+            ok = got == expect
+            bad += not ok
+            first = next((i for i, (x, y) in enumerate(zip(got + [""] * len(expect), expect)) if x != y), None)
+            print(f"{'ok  ' if ok else 'FAIL'} tokenizer training {k}: 300 merges and {len(prompts)} encodings as "
+                  "compare_llama's" + ("" if ok else f"; first difference at line {first}: {got[first:first + 1]} vs "
+                                       f"{expect[first:first + 1]}\n{r.stderr[-800:]}"))
+    return bad
 
 
 if __name__ == "__main__":

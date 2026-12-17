@@ -1,9 +1,0 @@
-task t() -> int
-    memory <= 5 s
-{
-    return 1
-}
-print(t())
-
-if len([1]) + 1 { print(1) }
-while 0 { }

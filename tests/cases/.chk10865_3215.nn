@@ -1,5 +1,0 @@
-record Bag { items: list<text> }
-var bag = Bag(["pen"])
-push(bag.items, 3)
-
-record ZzR { a: int = zz_nope }

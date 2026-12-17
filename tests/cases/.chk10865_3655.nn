@@ -1,4 +1,0 @@
-record P { x: f64, y: f64 }
-let p = P(x: 1)
-
-for zz_i in 1..2 { zz_i = 3 }

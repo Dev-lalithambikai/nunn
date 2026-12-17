@@ -1,5 +1,0 @@
-let A = tensor([[1, 2, 3], [4, 5, 6]])
-print(A · A)
-
-let zz_s = "a"
-print(zz_s - 1)

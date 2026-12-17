@@ -1,7 +1,0 @@
-write("out/sockerr2/keep.txt", "")
-let s = listen("out/sockerr2/s.sock")
-let c = connect("out/sockerr2/s.sock")
-close(c)
-print(receive(c))
-
-let s = 0

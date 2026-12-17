@@ -1,4 +1,0 @@
-let s = store()
-add(s, "text")
-
-print(lenn([1]))

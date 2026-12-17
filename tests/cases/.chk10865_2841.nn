@@ -1,4 +1,0 @@
-print(bit_xor(5, 3))
-print(bit_xor(5, "3"))
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

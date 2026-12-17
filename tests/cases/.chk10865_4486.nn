@@ -1,4 +1,0 @@
-let s = store()
-add(s, "text")
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

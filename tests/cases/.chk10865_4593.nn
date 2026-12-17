@@ -1,7 +1,0 @@
-task t() -> int
-    speed fast
-{
-    return 1
-}
-
-let zz_l: list<f64> = [1, 2.5, "x"]

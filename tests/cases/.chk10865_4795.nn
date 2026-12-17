@@ -1,5 +1,0 @@
-let m = read("data/not_weights.safetensors")
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

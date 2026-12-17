@@ -1,7 +1,0 @@
-fn name() -> text {
-    return 42
-}
-print(name())
-
-if len([1]) + 1 { print(1) }
-while 0 { }

@@ -1,3 +1,0 @@
-let xs: list<f64> = [1.0, 2.0, "three"]
-
-xs[0] = 1

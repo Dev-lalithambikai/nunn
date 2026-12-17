@@ -1,4 +1,0 @@
-let m = {"ravi": 30}
-print(m["ravy"])
-
-for zz_i in 1..2 { zz_i = 3 }

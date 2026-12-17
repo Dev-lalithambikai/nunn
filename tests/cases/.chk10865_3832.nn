@@ -1,4 +1,0 @@
-var xs: list<f64> = [1.0]
-push(xs, "two")
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

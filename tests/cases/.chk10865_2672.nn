@@ -1,3 +1,0 @@
-let F: Force = 5 kg * 3 m
-
-let zz_l: list<f64> = [1, 2.5, "x"]

@@ -1,3 +1,0 @@
-let v = vectors("no_such_folder")
-
-let zz_l: list<f64> = [1, 2.5, "x"]

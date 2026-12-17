@@ -1,9 +1,0 @@
-var i = 0
-while i < 3 {
-    i = i + 1
-}
-continue
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

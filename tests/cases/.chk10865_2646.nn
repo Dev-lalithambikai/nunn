@@ -1,4 +1,0 @@
-let x = 5 kg + 3 m
-
-let zz_n = 4
-print(zz_n % 0)

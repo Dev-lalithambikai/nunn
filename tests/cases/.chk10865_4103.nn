@@ -1,6 +1,0 @@
-write("out/sealed/plain.txt", "not sealed")
-print(read("out/sealed/plain.txt", key: random_bytes(32)))
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

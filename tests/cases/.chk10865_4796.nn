@@ -1,3 +1,0 @@
-let m = read("data/not_weights.safetensors")
-
-print(1 < 2 < 3)

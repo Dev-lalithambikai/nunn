@@ -1,4 +1,0 @@
-let S: Matrix<f64, n, n> = zeros(2, 3)
-
-let zz_s = "a"
-print(zz_s - 1)

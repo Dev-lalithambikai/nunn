@@ -1,3 +1,0 @@
-print(read("model.gguf", key: random_bytes(32)))
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

@@ -1,5 +1,0 @@
-var s = store()
-add(s, 42)
-
-var zz_v: bool = true
-zz_v = none

@@ -1,5 +1,0 @@
-let x = read("no_such_file.txt")
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

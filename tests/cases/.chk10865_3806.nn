@@ -1,4 +1,0 @@
-import mods.priv
-print(priv._secret)
-
-let zz_t: int = "seven"

@@ -1,2 +1,0 @@
-print(v)
-let v: Vector<f64, 4> = tensor([1, 2, 3])

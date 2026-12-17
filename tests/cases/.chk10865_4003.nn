@@ -1,5 +1,0 @@
-print("start")
-return 5
-
-var zz_v: bool = true
-zz_v = none

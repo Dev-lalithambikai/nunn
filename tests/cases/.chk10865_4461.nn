@@ -1,4 +1,0 @@
-let v = vectors("no_such_folder")
-
-let zz_s = "a"
-print(zz_s - 1)

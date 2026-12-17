@@ -1,2 +1,0 @@
-var s = store(dim: 2.5)
-add(s, "x", vector: tensor([1, 2]))

@@ -1,5 +1,0 @@
-record P { x: f64 }
-let p = P(1)
-print(p.y)
-
-let zz_l: list<f64> = [1, 2.5, "x"]

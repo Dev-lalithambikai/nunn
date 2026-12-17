@@ -1,0 +1,14 @@
+// aios/aios.nn - probe this machine and print the plan for running a local LLM.
+//
+//     python3 interpreter/nunn.py aios/aios.nn
+//     compiler/target/release/nunnc build aios/aios.nn -o aios-plan && ./aios-plan
+import planner as p
+
+let hw = p.probe()
+print("=== Hardware ===")
+print("RAM   :", p.gb(hw.ram_total), "total,", p.gb(hw.ram_avai), "free")
+print("CPU   :", hw.cores, "cores")
+for g in hw.gpus { print("GPU   :", g.name, "[" + g.backend + "]") }
+print("")
+print("=== Plan ===")
+print(p.describe(p.plan(hw, "", "balanced")))

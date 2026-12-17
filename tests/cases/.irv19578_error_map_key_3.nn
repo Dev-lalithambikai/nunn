@@ -1,0 +1,2 @@
+let m = {"ravi": "x"}
+print(m["ravy"])

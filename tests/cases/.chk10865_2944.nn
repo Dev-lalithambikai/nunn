@@ -1,4 +1,0 @@
-let word = "ab"
-print(char_kind(word))
-
-let zz_l: list<f64> = [1, 2.5, "x"]

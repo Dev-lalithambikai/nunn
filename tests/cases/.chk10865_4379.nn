@@ -1,2 +1,0 @@
-print(S)
-let S: Matrix<f64, n, n> = zeros(2, 3)

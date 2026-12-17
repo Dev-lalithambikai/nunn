@@ -1,4 +1,0 @@
-let m = read("data/not_weights.safetensors")
-
-var zz_v: bool = true
-zz_v = none

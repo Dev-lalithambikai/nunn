@@ -1,6 +1,0 @@
-fn name() -> text {
-    return 42
-}
-print(name())
-
-let zz_l: list<f64> = [1, 2.5, "x"]

@@ -1,6 +1,0 @@
-let t = tensor([1.0, 2.0])
-print(t * 2)
-print(t / len)
-
-let zz_n = 4
-print(zz_n % 0)

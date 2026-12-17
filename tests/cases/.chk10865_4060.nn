@@ -1,7 +1,0 @@
-var k = random_bytes(32)
-k[5] = 256
-write("out/sealed/v.txt", "x", key: k)
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

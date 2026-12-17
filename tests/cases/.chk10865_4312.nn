@@ -1,4 +1,0 @@
-let s = listen("out/no_such_folder/s.sock")
-
-var zz_v: bool = true
-zz_v = none

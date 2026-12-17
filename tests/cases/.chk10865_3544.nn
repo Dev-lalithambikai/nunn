@@ -1,4 +1,0 @@
-var m: map<text, int> = {"a": 1}
-m[5] = 2
-
-for zz_i in 1..2 { zz_i = 3 }

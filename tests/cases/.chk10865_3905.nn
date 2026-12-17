@@ -1,4 +1,0 @@
-print(read("../cases"))
-
-let zz_s = "a"
-print(zz_s - 1)

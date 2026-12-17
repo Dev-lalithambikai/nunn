@@ -1,0 +1,36 @@
+// Tensors behave the same interpreted, compiled to Nunn IR and as native code:
+// number types, rounding, random numbers, quantization and value semantics.
+seed(3)
+let W: Matrix<f32, 2, 3> = rand(2, 3)          // stored as f32, as the type says
+print(W, W.dtype)
+let x = tensor([1, -2, 0.5])
+print(W · x, softmax(W · x))
+let h = tensor([1.5, 2.25, 3.0], "f16")
+print(h * 3.1, sqrt(h), exp(h), h ^ 2.5)
+let n = tensor([100, 120, -128], "i8")
+print(n + 100, n * 2, abs(n), n / 3)          // whole numbers wrap, '/' gives decimals
+var m = zeros(2, 2, "i32")
+m[0] = tensor([7, 8])
+m[1] = tensor([2.9, -2.9])                     // cut to whole numbers
+let keep = m
+m[0] = tensor([0, 0])
+print(m, keep, sum(m), mean(m), max(m), argmax(tensor([3, 9, 9, 1])))
+for row in keep {
+    print(row, row · row)
+}
+let big = rand(130, "f32")
+print(sum(big), mean(big), norm(big), min(big))
+let q = quantize(W, 4)
+print(q, dequantize(q), sizeof(q))
+print(transpose(tensor([[[1, 2], [3, 4]], [[5, 6], [7, 8]]])))
+print(tensor([1, [1]]) == tensor([1.0, 2.0]), -tensor([1, 2], "i64"))
+var px = zeros(2, 3, 2)
+for y in 0..1 {
+    for x in 0..2 {
+        px[y][x] = tensor([x, y])                // t[i] is a view: this changes px
+    }
+}
+let row = px[1]                                  // binding makes a copy
+px[1][0] = tensor([9, 9])
+print(px, row)
+print(tensor([1, 2, 300], "i8"))

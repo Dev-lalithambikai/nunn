@@ -1,2 +1,0 @@
-let xs = [1, 2, true]
-push(xs, 4)

@@ -1,5 +1,0 @@
-import mods.bad
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

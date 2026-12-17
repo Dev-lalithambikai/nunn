@@ -1,5 +1,0 @@
-write("out/sealed/plain.txt", "not sealed")
-print(read("out/sealed/plain.txt", key: random_bytes(32)))
-
-var zz_v: bool = true
-zz_v = none

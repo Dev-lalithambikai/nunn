@@ -1,5 +1,0 @@
-var n: int = 1
-n = "hello"
-
-let zz_s = "a"
-print(zz_s - 1)

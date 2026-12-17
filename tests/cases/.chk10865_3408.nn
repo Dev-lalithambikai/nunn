@@ -1,4 +1,0 @@
-print(from_json(42))
-
-let zz_n = 4
-print(zz_n % 0)

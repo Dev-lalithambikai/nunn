@@ -1,4 +1,0 @@
-print(1 / 0)
-
-var zz_v: bool = true
-zz_v = none

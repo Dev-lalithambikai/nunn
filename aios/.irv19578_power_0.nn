@@ -1,0 +1,177 @@
+// aios/power.nn - AIOS acting on power modes, written in Nunn.
+//
+// A Nunn task can declare `power eco`, `power balanced` or `power max`. This module
+// turns a mode into what Linux can do about it on this machine:
+//   - the cpufreq governor (and, with intel_pstate / amd-pstate, the energy-performance
+//     preference),
+//   - a frequency cap in eco mode,
+//   - which cores the AI work runs on: the efficiency cores of a big.LITTLE or hybrid
+//     CPU in eco mode, every core otherwise.
+// script() writes it as shell commands for root to run (aios/aios-power.nn,
+// aios/aios-power.service); nothing here changes the machine by itself.
+
+record Cpu {
+    id: int
+    max_khz: int         // cpuinfo_max_fre; 0 when unknown
+}
+
+record CpuInfo {
+    cpus: list           // Cpu records, by id
+    governors: list      // scaling_available_governors
+    epp: list            // energy_performance_available_preferences ([] if none)
+    driver: text         // scaling_driver: intel_pstate, amd-pstate-epp, cpufreq-dt, ...
+}
+
+record PowerPolicy {
+    mode: text
+    governor: text       // "" when the machine has no cpufreq (virtual machines, containers)
+    epp: text            // "" when the driver has no preferences
+    cores: list          // cpu ids for the AI work
+    max_khz: int         // frequency cap for every core; 0 = each core's own maximum
+}
+
+let SYS = "/sys/devices/system/cpu/"
+
+// Drivers whose "powersave" governor still scales with load (the preference does the work).
+fn pstate(driver: text) -> bool {
+    return driver == "intel_pstate" or driver == "amd-pstate" or driver == "amd-pstate-epp"
+}
+
+// The first of the wanted governors this machine has, else its first one.
+fn first_of(wanted: list, have: list) -> text {
+    for g in wanted {
+        if has(have, g) { return g }
+    }
+    if len(have) > 0 { return have[0] }
+    return ""
+}
+
+// The cores of the slowest cluster, when the CPU has clusters of different speeds.
+fn little_cores(cpus: list) -> list {
+    var lowest = 0
+    var highest = 0
+    for c in cpus {
+        if c.max_khz > 0 and (lowest == 0 or c.max_khz < lowest) { lowest = c.max_khz }
+        if c.max_khz > highest { highest = c.max_khz }
+    }
+    var out = []
+    if lowest > 0 and lowest < highest {
+        for c in cpus {
+            if c.max_khz == lowest { push(out, c.id) }
+        }
+    }
+    return out
+}
+
+fn all_cores(cpus: list) -> list {
+    var out = []
+    for c in cpus { push(out, c.id) }
+    return out
+}
+
+fn policy(info: CpuInfo, mode: text) -> PowerPolicy {
+    let pst = pstate(info.driver)
+    var governor = ""
+    var epp = ""
+    var cores = all_cores(info.cpus)
+    var cap = 0
+    if mode == "eco" {
+        governor = first_of(["conservative", "schedutil", "ondemand", "powersave"], info.governors)
+        if pst { governor = first_of(["powersave"], info.governors) }
+        epp = "power"
+        let little = little_cores(info.cpus)
+        if len(little) > 0 {
+            cores = little
+        } else {
+            // the same CPU everywhere: half of it, like the planner's eco threads
+            var half = []
+            for c in cores {
+                if len(half) < max(1, floor(len(cores) / 2)) { push(half, c) }
+            }
+            cores = half
+        }
+        // without a preference to ask for, cap the clock at 70% of the eco cores' fastest
+        if not pst {
+            var top = 0
+            for c in info.cpus {
+                if has(cores, c.id) and c.max_khz > top { top = c.max_khz }
+            }
+            cap = floor(top * 7 / 10 / 1000) * 1000
+        }
+    } else if mode == "balanced" {
+        governor = first_of(["schedutil", "ondemand", "conservative"], info.governors)
+        if pst { governor = first_of(["powersave"], info.governors) }
+        epp = "balance_performance"
+    } else {
+        governor = first_of(["performance"], info.governors)
+        epp = "performance"
+    }
+    if not has(info.epp, epp) { epp = "" }
+    return PowerPolicy(mode, governor, epp, cores, cap)
+}
+
+// Core ids as taskset writes them: [0, 1, 2, 3, 6] -> "0-3,6"
+fn cores_text(cores: list) -> text {
+    var parts = []
+    var k = 0
+    while k < len(cores) {
+        var j = k
+        while j + 1 < len(cores) and cores[j + 1] == cores[j] + 1 { j = j + 1 }
+        if j > k {
+            push(parts, text(cores[k]) + "-" + text(cores[j]))
+        } else {
+            push(parts, text(cores[k]))
+        }
+        k = j + 1
+    }
+    return join(parts, ",")
+}
+
+// Shell commands (for root) that put the machine in this power mode.
+fn script(info: CpuInfo, p: PowerPolicy) -> text {
+    var out = ["# AIOS power mode: " + p.mode]
+    if p.governor == "" {
+        push(out, "# no cpufreq on this machine: nothing to set")
+    }
+    for c in info.cpus {
+        let dir = SYS + "cpu" + text(c.id) + "/cpufreq/"
+        if p.governor != "" {
+            push(out, "echo " + p.governor + " > " + dir + "scaling_governor")
+        }
+        if p.epp != "" {
+            push(out, "echo " + p.epp + " > " + dir + "energy_performance_preference")
+        }
+        if p.governor != "" and c.max_khz > 0 {
+            var limit = c.max_khz
+            if p.max_khz > 0 { limit = min(c.max_khz, p.max_khz) }
+            push(out, "echo " + text(limit) + " > " + dir + "scaling_max_freq")
+        }
+    }
+    push(out, "# run AI work with: taskset -c " + cores_text(p.cores))
+    return join(out, "\n")
+}
+
+// ------------------------------------------------------------ probing this machine (Linux)
+
+fn read_words(path: text) -> list {
+    if exists(path) { return words(read(path)) }
+    return []
+}
+
+fn probe_cpus() -> CpuInfo {
+    var cpus = []
+    var i = 0
+    while exists(SYS + "cpu" + text(i)) {
+        let f = SYS + "cpu" + text(i) + "/cpufreq/cpuinfo_max_freq"
+        var khz = 0
+        if exists(f) { khz = int(trim(read(f))) }
+        push(cpus, Cpu(i, khz))
+        i = i + 1
+    }
+    if len(cpus) == 0 { push(cpus, Cpu(0, 0)) }
+    let base = SYS + "cpu0/cpufreq/"
+    var driver = ""
+    if exists(base + "scaling_driver") { driver = trim(read(base + "scaling_driver")) }
+    return CpuInfo(cpus, read_words(base + "scaling_available_governors"),
+                   read_words(base + "energy_performance_available_preferences"), driver)
+}

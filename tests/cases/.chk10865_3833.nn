@@ -1,6 +1,0 @@
-var xs: list<f64> = [1.0]
-push(xs, "two")
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

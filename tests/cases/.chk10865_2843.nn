@@ -1,4 +1,0 @@
-print(bit_xor(5, 3))
-print(bit_xor(5, "3"))
-
-print(1 < 2 < 3)

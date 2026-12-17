@@ -1,9 +1,0 @@
-fn sign(x: f64) -> int {
-    if x > 0 { return 1 }
-}
-print(sign(5))
-print(sign(-5))
-
-fn zz_probe2() {
-    nothing_here = 1
-}

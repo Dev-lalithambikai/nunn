@@ -1,0 +1,2 @@
+var m: map<text, int> = {"a": 1}
+m[none] = 2

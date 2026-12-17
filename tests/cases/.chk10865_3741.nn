@@ -1,5 +1,0 @@
-fn area(r: f64) -> f64 { return π * r² }
-print(area("five"))
-
-var zz_v: bool = true
-zz_v = none

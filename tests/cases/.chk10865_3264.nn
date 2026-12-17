@@ -1,3 +1,0 @@
-print(files("no/such/folder"))
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

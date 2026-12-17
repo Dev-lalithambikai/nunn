@@ -1,3 +1,0 @@
-let m: map<text> = {}
-
-print(1 < 2 < 3)

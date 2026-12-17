@@ -1,4 +1,0 @@
-let xs = [1, 2]
-print(xs[2])
-
-push(xs, 1)

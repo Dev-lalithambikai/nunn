@@ -1,0 +1,2 @@
+var grid: list<list<int>> = [[1, 2]]
+grid[none][1] = 2.5

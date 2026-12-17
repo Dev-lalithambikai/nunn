@@ -1,5 +1,0 @@
-write("out/sockerr3/keep.txt", "")
-let c = connect("out/sockerr3/nobody.sock")
-
-var zz_v: bool = true
-zz_v = none

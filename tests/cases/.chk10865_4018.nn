@@ -1,6 +1,0 @@
-fn name() -> text {
-    return 42
-}
-print(name())
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

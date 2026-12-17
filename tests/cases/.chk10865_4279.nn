@@ -1,5 +1,0 @@
-write("out/sockerr3/keep.txt", "")
-let c = connect("out/sockerr3/nobody.sock")
-
-let zz_n = 4
-print(zz_n % 0)

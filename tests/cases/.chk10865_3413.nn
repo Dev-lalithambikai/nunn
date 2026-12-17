@@ -1,3 +1,0 @@
-print(from_json(42))
-
-for zz_k in 5 { }

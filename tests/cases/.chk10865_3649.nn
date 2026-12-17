@@ -1,3 +1,0 @@
-print(p)
-record P { x: f64, y: f64 }
-let p = P(x: 1)

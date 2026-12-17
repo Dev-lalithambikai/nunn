@@ -1,2 +1,0 @@
-let a = tone(440 Hz, true s)
-let b = tone(440, 1 s)

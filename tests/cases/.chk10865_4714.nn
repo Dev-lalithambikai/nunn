@@ -1,3 +1,0 @@
-let m: map<text> = {}
-
-m[0] = 1

@@ -1,3 +1,0 @@
-print(5 kg > 3)
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

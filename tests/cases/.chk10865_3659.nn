@@ -1,5 +1,0 @@
-record P { x: f64, y: f64 }
-let p = P(x: 1)
-
-let zz_s = "a"
-print(zz_s - 1)

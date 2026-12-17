@@ -1,4 +1,0 @@
-var m: map<text, int> = {"a": 1}
-m[5] = 2
-
-let zz_l: list<f64> = [1, 2.5, "x"]

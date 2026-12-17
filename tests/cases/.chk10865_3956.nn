@@ -1,5 +1,0 @@
-// quantize: is for model weights (.safetensors), not other files
-let notes = read("data/../quantize_rows.nn", quantize: 8)
-
-var zz_v: bool = true
-zz_v = none

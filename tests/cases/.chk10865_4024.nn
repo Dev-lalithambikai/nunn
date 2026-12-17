@@ -1,4 +1,0 @@
-fn name() -> text {
-    return 2.5
-}
-print(name())

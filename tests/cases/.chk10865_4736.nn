@@ -1,4 +1,0 @@
-print("this line never runs")
-fn never(x: flaot) { return x }
-
-record ZzR { a: int = zz_nope }

@@ -1,5 +1,0 @@
-write("out/x.safetensors", {"a": tensor([1]), "b": [1, 2]})
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

@@ -1,4 +1,0 @@
-print(bit_xor(5, 3))
-print(bit_xor(5, "3"))
-
-let zz_l: list<f64> = [1, 2.5, "x"]

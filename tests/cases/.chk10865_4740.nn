@@ -1,5 +1,0 @@
-print("this line never runs")
-fn never(x: flaot) { return x }
-
-let zz_n = 4
-print(zz_n % 0)

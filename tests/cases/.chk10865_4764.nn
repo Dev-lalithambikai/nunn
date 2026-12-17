@@ -1,5 +1,0 @@
-print("reading")
-let m = read("data/bad_fields.safetensors")
-
-if len([1]) + 1 { print(1) }
-while 0 { }

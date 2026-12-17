@@ -1,4 +1,0 @@
-var n: int = 1
-n = "hello"
-
-let zz_l: list<f64> = [1, 2.5, "x"]

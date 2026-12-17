@@ -1,4 +1,0 @@
-var s = store()
-add(s, 42)
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

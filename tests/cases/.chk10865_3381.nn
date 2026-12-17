@@ -1,4 +1,0 @@
-print(from_json("[1, 2]"))
-print(from_json("[1, 2,]"))
-
-for zz_i in 1..2 { zz_i = 3 }

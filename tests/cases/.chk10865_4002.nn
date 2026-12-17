@@ -1,4 +1,0 @@
-print("start")
-return 5
-
-for zz_k in 5 { }

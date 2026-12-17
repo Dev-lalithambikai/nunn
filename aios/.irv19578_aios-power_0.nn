@@ -1,0 +1,18 @@
+// aios/aios-power.nn - print the shell commands that put this machine in the AIOS
+// power mode named in /etc/aios/power-mode (eco, balanced or max; balanced if the
+// file is missing). aios-power.service runs them as root at boot.
+//
+//     python3 interpreter/nunn.py aios/aios-power.nn
+//     compiler/target/release/nunnc build aios/aios-power.nn -o aios-power && ./aios-power | sudo sh
+import power as pw
+
+var mode = "balanced"
+if exists("/etc/aios/power-mode") {
+    mode = trim(read("/etc/aios/power-mode"))
+}
+if not has(["eco", "balanced", "max"], mode) {
+    print("# unknown power mode '" + mode + "' in /etc/aios/power-mod (use eco, balanced or max): using balanced")
+    mode = "balanced"
+}
+let info = pw.probe_cpus()
+print(pw.script(info, pw.policy(info, mode)))

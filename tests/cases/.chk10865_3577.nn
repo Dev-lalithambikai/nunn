@@ -1,5 +1,0 @@
-let ages: map<text, int> = {"ravi": 30, "meena": 25.5}
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

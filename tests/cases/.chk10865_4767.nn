@@ -1,4 +1,0 @@
-print("reading")
-let m = read("data/bad_fields.safetensors")
-
-let zz_l: list<f64> = [1, 2.5, "x"]

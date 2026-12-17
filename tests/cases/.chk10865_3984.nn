@@ -1,4 +1,0 @@
-var n: int = 1
-n = "hello"
-
-for zz_k in 5 { }

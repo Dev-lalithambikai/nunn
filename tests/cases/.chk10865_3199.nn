@@ -1,5 +1,0 @@
-record P { x: f64 }
-let p = P(1)
-print(p.y)
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

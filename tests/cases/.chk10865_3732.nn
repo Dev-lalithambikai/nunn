@@ -1,4 +1,0 @@
-fn area(r: f64) -> f64 { return π * r² }
-print(area("five"))
-
-let zz_t: int = "seven"

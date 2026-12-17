@@ -1,6 +1,0 @@
-write("out/sockerr/keep.txt", "")
-let s = listen("out/sockerr/s.sock")
-let c = connect("out/sockerr/s.sock")
-send(c, "two\nlines")
-
-let zz_l: list<f64> = [1, 2.5, "x"]

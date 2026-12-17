@@ -1,3 +1,0 @@
-import nothing_here
-
-record ZzR { a: int = zz_nope }

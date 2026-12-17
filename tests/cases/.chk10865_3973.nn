@@ -1,4 +1,0 @@
-var n: int = 1
-n = "hello"
-
-print(lenn([1]))

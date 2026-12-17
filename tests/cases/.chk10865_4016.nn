@@ -1,7 +1,0 @@
-fn name() -> text {
-    return 42
-}
-print(name())
-
-let zz_n = 4
-print(zz_n % 0)

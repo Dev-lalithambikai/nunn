@@ -1,3 +1,0 @@
-print(1 / 0)
-
-record ZzR { a: int = zz_nope }

@@ -1,7 +1,0 @@
-write("out/del/start.txt", "")
-for f in files("out/del") { delete("out/del/" + f) }
-write("out/del/gone.txt", "x")
-delete("out/del/gone.txt")
-delete("out/del/gone.txt")
-
-for zz_i in 1..2 { zz_i = 3 }

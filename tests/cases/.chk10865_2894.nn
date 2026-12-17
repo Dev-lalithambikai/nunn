@@ -1,5 +1,0 @@
-let a = tensor([1, 2, 3])
-print(a + tensor([1, 2]))
-
-let zz_n = 4
-print(zz_n % 0)

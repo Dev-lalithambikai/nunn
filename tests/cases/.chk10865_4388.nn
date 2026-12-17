@@ -1,4 +1,0 @@
-let S: Matrix<f64, n, n> = zeros(2, 3)
-
-if len([1]) + 1 { print(1) }
-while 0 { }

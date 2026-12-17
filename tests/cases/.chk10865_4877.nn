@@ -1,3 +1,0 @@
-print(m)
-let m = read("data/bad_type.safetensors")
-print(m)

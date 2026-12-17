@@ -1,4 +1,0 @@
-let m = read("data/not_weights.safetensors")
-
-if len([1]) + 1 { print(1) }
-while 0 { }

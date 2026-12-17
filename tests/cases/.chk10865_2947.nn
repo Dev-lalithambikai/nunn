@@ -1,4 +1,0 @@
-let word = "ab"
-print(char_kind(word))
-
-print(1 < 2 < 3)

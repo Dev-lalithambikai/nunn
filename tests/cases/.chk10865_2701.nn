@@ -1,4 +1,0 @@
-let speed = 10 m
-speed = 20 m
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

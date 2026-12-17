@@ -1,5 +1,0 @@
-var xs: list<f64> = [1.0]
-push(xs, "two")
-
-var zz_v: bool = true
-zz_v = none

@@ -1,4 +1,0 @@
-let s = store()
-add(s, "text")
-
-print(1 < 2 < 3)

@@ -1,3 +1,0 @@
-let s = listen("out/no_such_folder/s.sock")
-
-push(s, 1)

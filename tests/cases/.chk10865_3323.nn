@@ -1,3 +1,0 @@
-import mods.bad
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

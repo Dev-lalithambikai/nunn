@@ -1,5 +1,0 @@
-var xs: list<f64> = [1.0, 2.0]
-xs[1] = "two"
-
-let zz_n = 4
-print(zz_n % 0)

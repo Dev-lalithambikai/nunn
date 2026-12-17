@@ -1,4 +1,0 @@
-print("this line never runs")
-fn never(x: flaot) { return x }
-
-for zz_i in 1..2 { zz_i = 3 }

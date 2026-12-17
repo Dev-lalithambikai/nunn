@@ -1,3 +1,0 @@
-let m = read("data/not_weights.safetensors")
-
-record ZzR { a: int = zz_nope }

@@ -1,5 +1,0 @@
-print(bit_xor(5, 3))
-print(bit_xor(5, "3"))
-
-if len([1]) + 1 { print(1) }
-while 0 { }

@@ -1,6 +1,0 @@
-record P { x: f64 }
-let p = P(1)
-p.x = 2
-
-let zz_n = 4
-print(zz_n % 0)

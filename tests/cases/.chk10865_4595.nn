@@ -1,9 +1,0 @@
-task t() -> int
-    speed fast
-{
-    return 1
-}
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

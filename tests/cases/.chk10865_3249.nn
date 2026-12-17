@@ -1,6 +1,0 @@
-record P { x: f64 }
-let p = P("one")
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

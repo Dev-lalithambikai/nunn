@@ -1,6 +1,0 @@
-var k = random_bytes(32)
-k[5] = 256
-write("out/sealed/v.txt", "x", key: k)
-
-let zz_n = 4
-print(zz_n % 0)

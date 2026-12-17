@@ -1,5 +1,0 @@
-print(read("model.gguf", key: random_bytes(32)))
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

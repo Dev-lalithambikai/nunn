@@ -1,4 +1,0 @@
-let S: Matrix<f64, n, n> = zeros(2, 3)
-
-var zz_v: bool = true
-zz_v = none

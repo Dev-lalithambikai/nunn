@@ -1,4 +1,0 @@
-let m = {"ravi": 30}
-print(m["ravy"])
-
-print(1 < 2 < 3)

@@ -1,5 +1,0 @@
-var grid: list<list<int>> = [[1, 2]]
-grid[0][1] = 2.5
-
-let zz_s = "a"
-print(zz_s - 1)

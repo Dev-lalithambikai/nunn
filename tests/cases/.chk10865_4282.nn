@@ -1,6 +1,0 @@
-write("out/sockerr3/keep.txt", "")
-let c = connect("out/sockerr3/nobody.sock")
-
-fn zz_r(a: int) -> text {
-    return a * 2
-}

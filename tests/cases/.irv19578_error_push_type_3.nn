@@ -1,0 +1,2 @@
+var xs: list<int> = [1.0]
+push(xs, "two")

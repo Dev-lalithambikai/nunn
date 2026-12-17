@@ -1,3 +1,0 @@
-let i = image(tensor([[0.5, 2.0]]))
-
-var zz_m: map<text,int> = {"a": 1, "b": true}

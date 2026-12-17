@@ -1,4 +1,0 @@
-print(1 / 0)
-
-let zz_n = 4
-print(zz_n % 0)
