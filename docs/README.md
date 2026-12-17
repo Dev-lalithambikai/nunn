@@ -2336,8 +2336,11 @@ Key decisions so far:
     naming os.system (protocols 2 and 4), builtins.eval or subprocess refused with nothing
     run; compressed, non-contiguous, too-small and missing storages refused; 300 mutated
     files give the same answer or message in both, no crash (the fuzzing found that the
-    two decoded broken UTF-8 names differently; both now replace as Python does). Not yet:
-    the real MiniMind .pth files (to try in CI), zip64 (checkpoints over 4 GB).
+    two decoded broken UTF-8 names differently; both now replace as Python does). CI's
+    real-model job reads MiniMind2's published full_sft_512.pth (jingyaogong/MiniMind2-
+    Pytorch; tests/check_real_pth.py, informative until its first green run). Not yet:
+    zip64 (checkpoints over 4 GB), running MiniMind2's own layout (its names differ from
+    the Hugging Face ones llama.nn reads).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

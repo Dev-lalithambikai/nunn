@@ -317,6 +317,15 @@ jobs:
           ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt --once --no-router --adapter $PWD/tuned/lora.safetensors | tail -4
           echo "answer after tuning: $(cat ai/answers/9.txt)"
           grep -q "Tilu" ai/answers/9.txt
+      # MiniMind's weights as published, a PyTorch .pth (decision 133): read without running
+      # the pickle; informative until its first green run
+      - continue-on-error: true
+        run: |
+          mkdir -p pth
+          curl -sSfL --retry 3 -o pth/full_sft_512.pth \
+            https://huggingface.co/jingyaogong/MiniMind2-Pytorch/resolve/main/full_sft_512.pth
+          python3 tests/check_real_pth.py pth/full_sft_512.pth
+          rm -rf pth
       # the same model as llama.cpp publishes it (GGUF, Q4_K_M: Q4_K and Q6_K blocks);
       # informative until the first green run shows the file name is right
       - continue-on-error: true
