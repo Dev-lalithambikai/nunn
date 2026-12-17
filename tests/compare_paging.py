@@ -6,7 +6,10 @@ greedily with whole key/value caches and again with pages of 3 rows (all but the
 page sealed to disk with a key made for the run): the same ids, the scores within 1e-4 of
 numpy's (relative), every page deleted when the run ends, nothing refused. Several
 prompts at once page each their own caches. Then a page's file is changed while a run
-holds it: attention refuses it (llama.page_error()) instead of using it.
+holds it: attention refuses it (llama.page_error()) instead of using it. Last, every
+cache setting pages (decision 123): keys and values in 8 or 4 bits, kept around their
+midpoints or not, with and without the f32 window: paged runs give the same ids as whole
+caches with the same setting, scores within 1e-5.
 
     python3 tests/compare_paging.py [--native]
 """
@@ -22,6 +25,8 @@ from compare_llama import (CORPUS, SPECIAL, PROMPTS, byte_chars, train_bpe, enco
 
 N = 10
 PAGE = 3
+# (key bits, value bits, f32 window, midpoints)
+SETTINGS = [(8, 8, 0, True), (8, 4, 3, True), (4, 4, 0, False), (4, 4, 2, False), (0, 8, 4, True)]
 
 
 def main():
@@ -109,6 +114,15 @@ def main():
                   'print(llama.page_error() != "")',
                   "llama.end_run([[1, 2, 3, 4, 5, 6, 7]])",
                   f'print(len(files("{pages}")))']
+        # every cache setting pages (decision 123): fewer-bit caches, midpoints, the f32 window
+        lines += ["llama.kv_page_rotate(900.0)"]
+        for k, v, win, mid in SETTINGS:
+            lines += [f"llama.kv_bits({k}, {v})", f"llama.kv_window({win})", f"llama.kv_mid({str(mid).lower()})",
+                      'llama.kv_paging(0, "")', f"let wa{k}{v}{win} = llama.run_all(m, [ids1], [{N}], [{{}}])[0]",
+                      f'llama.kv_paging({PAGE}, "{pages}")', f"let wb{k}{v}{win} = llama.run_all(m, [ids1], [{N}], [{{}}])[0]",
+                      f'print(wa{k}{v}{win}[0] == wb{k}{v}{win}[0], llama.page_error() == "", len(files("{pages}")))',
+                      "out = []", f"for x in wa{k}{v}{win}[1] {{ push(out, text(x)) }}", 'print(join(out, " "))',
+                      "out = []", f"for x in wb{k}{v}{win}[1] {{ push(out, text(x)) }}", 'print(join(out, " "))']
         prog = tmp / "paging.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -124,7 +138,7 @@ def main():
                 bad += 1
                 print(f"DIFF: {k} prints otherwise than the interpreter:\n{o[-1500:]}")
         got = outs["interpreter"].splitlines()
-        if len(got) != 4 * len(prompts) + 6:
+        if len(got) != 4 * len(prompts) + 6 + 3 * len(SETTINGS):
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at, worst = 0, 0.0
@@ -157,6 +171,17 @@ def main():
         bad += not tamper
         print(f"{'ok  ' if tamper else 'DIFF'} a page changed during the run is refused, also after the key is "
               f"replaced; every page deleted after it ({got[at + 1:at + 5]})")
+        at += 5
+        for k, v, win, mid in SETTINGS:
+            sa = np.array([float(x) for x in got[at + 1].split()])
+            sb = np.array([float(x) for x in got[at + 2].split()])
+            err = float(np.abs(sa - sb).max() / max(1.0, np.abs(sa).max()))
+            ok = got[at] == "true true 0" and err < 1e-5
+            bad += not ok
+            print(f"{'ok  ' if ok else 'DIFF'} keys {k or 32} bits, values {v or 32} bits, f32 window {win}, midpoints "
+                  f"{'on' if mid else 'off'}: paged = whole caches (ids the same, scores within {err:.1e}), "
+                  f"pages deleted ({got[at]})")
+            at += 3
     print(f"paging: {len(prompts)} prompts, {len(runs)} ways of running Nunn, scores within {worst:.1e}: {bad} differ")
     sys.exit(1 if bad else 0)
 

@@ -14,3 +14,10 @@ budget 0.7 GB: router asks small in 0 bits first, then qwen
 budget 4 GB: router asks small in 0 bits first, then qwen
 0 smaller instruction-tuned models
 moe: 155944704 weights, 0.7 GB loaded, 0.2 GB in 8 bits
+split: 7 MoE layers, 4 experts, 4.97 MiB an expert in 8 bits
+budget 1 GB: moe in 0 bits, every expert, 0.7 GB
+budget 0.2 GB: split in 8 bits keeping 21 experts, 0.2 GB
+budget 0.15 GB: split in 8 bits keeping 14 experts, 0.1 GB
+budget 0.12 GB: split in 8 bits keeping 7 experts, 0.1 GB
+budget 0.1 GB: nothing fits
+budget 0.08 GB: nothing fits

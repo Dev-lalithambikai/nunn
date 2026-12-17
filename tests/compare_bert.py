@@ -29,6 +29,9 @@ TEXTS = ["Water boils at 100 degrees Celsius.", "When does water boil?", "Café 
          "Hello, world! (x²+y) — fine… don't", "我爱北京天安门 and 東京", "  tabs\tand\nlines   sep  nbsp ",
          "zero​width soft­hyphen ctrl\x07char", "[MASK] is a token [SEP] here", "தமிழ் is old; हिन्दी भी",
          "a" * 120 + " long", "qqqq xyzzy unknownish", "The Sun is a star and the Moon is not " * 3, ""]
+MEMORY_LINES = ["Water boils at 100 degrees Celsius.", "The Sun is a star.", "Ice melts at 0 degrees.",
+                "The Moon goes round the Earth.", "Cafe resume fine"]
+MEMORY_QUESTION = "how hot steam"     # shares no word with any line: only meaning finds them
 QUESTIONS = ["How hot is boiling water?", "a cafe resume", "Beijing", "tamil", "unknown words", "[MASK]"]
 SPECIAL = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"]
 
@@ -263,6 +266,17 @@ def main():
             lines.append(f'print(search(notes, {json.dumps(q, ensure_ascii=False)}, top: 1, mode: "meaning", '
                          f'vector: bert.vector({json.dumps(q, ensure_ascii=False)}))[0]["value"])')
         lines.append(f'print(len(rag.find_notes(notes, {json.dumps(QUESTIONS[0])}, 2)))')
+        # the memory petal with the embedding model in use (decision 124): lines that share
+        # no word with the question, recalled when their cosine reaches memory.NEAR_MODEL
+        (tmp / "lotus").mkdir()
+        for f in (ROOT / "aios" / "lotus").glob("*.nn"):
+            (tmp / "lotus" / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "memory.nn").write_text((ROOT / "aios" / "ai" / "memory.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        lines += ["import memory", "var master = []", "var mi = 0", "while mi < 32 {", "    push(master, mi)",
+                  "    mi = mi + 1", "}", f'var mm = memory.open_memory("{tmp / "mem"}", master)',
+                  f'mm = memory.put(mm, "uid-1", "n.md", {json.dumps(chr(10).join(MEMORY_LINES))})',
+                  f'let rec = memory.recall(mm, "uid-1", {json.dumps(MEMORY_QUESTION)}, 3)',
+                  'print(memory.modelled(), len(rec))', 'for r in rec { print(r) }']
         # models.nn: embedding models are told apart from language models
         lines += ["import models", f'print(models.embedder("{tmp}") == "{tmp / "cased"}", len(models.installed("{tmp}")))']
         prog = tmp / "bert_check.nn"
@@ -283,7 +297,7 @@ def main():
                       f"  {k}: {o.splitlines()[first:first + 2]}\n  interpreter: {outs['interpreter'].splitlines()[first:first + 2]}")
                 bad += 1
         got = outs["interpreter"].splitlines()
-        if len(got) != (2 * len(TEXTS) + 1) * len(models) + len(QUESTIONS) + 3:
+        if len(got) < (2 * len(TEXTS) + 1) * len(models) + len(QUESTIONS) + 4:
             print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
             sys.exit(1)
         at = 0
@@ -320,9 +334,22 @@ def main():
         ok = got[at] == "2"
         bad += not ok
         print(f"{'ok  ' if ok else 'DIFF'} rag.find_notes (hybrid search with the model's vectors): {got[at]} notes")
-        ok = got[at + 1] == "true 0"
+        at += 1
+        mv = np.array([forward(cfg, w, prefix, encode(n, vocab, lower, max_len), pool, normalize) for n in MEMORY_LINES])
+        sims = mv @ forward(cfg, w, prefix, encode(MEMORY_QUESTION, vocab, lower, max_len), pool, normalize)
+        order = [i for i in np.argsort(-sims) if sims[i] >= 0.4][:3]
+        k = int(got[at].split()[1]) if got[at].startswith("true ") else -1
+        recalled = [x.split(": ", 1)[1] for x in got[at + 1:at + 1 + max(k, 0)]]
+        unsure = [MEMORY_LINES[i] for i in range(len(sims)) if abs(sims[i] - 0.4) < 0.01]   # 8-bit/f16 vectors near the bar
+        ok = (k >= 0 and [x for x in recalled if x not in unsure] == [MEMORY_LINES[i] for i in order if MEMORY_LINES[i] not in unsure])
         bad += not ok
-        print(f"{'ok  ' if ok else 'DIFF'} models.embedder() finds an embedding model; installed() leaves them out: {got[at + 1]}")
+        print(f"{'ok  ' if ok else 'DIFF'} memory petal with the embedder: {k} lines recalled by meaning "
+              f"(cosines {', '.join(f'{x:.2f}' for x in sorted(sims, reverse=True))}; bar 0.4)"
+              + ("" if ok else f"\n  nunn: {recalled}\n  numpy: {[MEMORY_LINES[i] for i in order]}"))
+        at += 1 + max(k, 0)
+        ok = got[at] == "true 0"
+        bad += not ok
+        print(f"{'ok  ' if ok else 'DIFF'} models.embedder() finds an embedding model; installed() leaves them out: {got[at]}")
     print(f"{len(TEXTS)} texts on 2 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
 

@@ -104,7 +104,7 @@ fn use_expert_cache(n: int) -> text {
 fn use_kv_paging(rows: int, folder: text) -> text {
     llama.kv_paging(rows, folder)
     if KIND != "llama" or rows <= 0 or folder == "" { return "" }
-    if not llama.paging_on() { return "key/value pages need f32 caches without the f32 window: caches stay whole" }
+    if not llama.paging_on() { return "key/value pages cannot be used while caches are kept for reuse: caches stay whole" }
     return "key/value caches paged: " + text(rows) + " rows of each in memory, older ones sealed to " + folder + " (a key for each request, deleted when answered)"
 }
 

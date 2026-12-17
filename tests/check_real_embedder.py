@@ -117,6 +117,11 @@ def main():
     unrel = [float(vec(a) @ vec(b)) for a, b in UNRELATED]
     print(f"     memory bar: related pairs {min(rel):.2f}-{max(rel):.2f}, unrelated {min(unrel):.2f}-{max(unrel):.2f}"
           f" (a bar between {max(unrel):.2f} and {min(rel):.2f} separates them)")
+    # memory.NEAR_MODEL (decision 124), taken before this ran: does it separate them?
+    bar = 0.4
+    split = max(unrel) < bar <= min(rel)
+    print(f"{'ok  ' if split else 'NOTE'} memory.NEAR_MODEL = {bar} {'separates' if split else 'does NOT separate'}"
+          " related from unrelated pairs" + ("" if split else ": set it between the two ranges above"))
     print(f"{len(TEXTS)} texts, {len(QUESTIONS)} questions: {bad} differ")
     sys.exit(1 if bad else 0)
 

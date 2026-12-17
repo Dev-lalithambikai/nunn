@@ -12,7 +12,8 @@ compare_qwen3.check holds each prompt's scores (within 1e-4), greedy text and 8-
 (numpy with the same per-row quantization) against compare_llama.forward, whose moe() follows transformers' Qwen3MoeSparseMoeBlock,
 and needs a prompt sent through the layers 3 rows at a time to give the same bits, and
 the model with each expert in a file of its own (llama.split_experts), run with 1 expert
-kept in memory (expert offload), to give the same bits too.
+kept in memory (expert offload), to give the same bits too. Last, a Qwen3-MoE model in
+llama.cpp's GGUF layout (qwen3moe: stacked experts) gives numpy's scores (decision 126).
 
     python3 tests/compare_moe.py [--native]
 """
@@ -55,7 +56,132 @@ def main():
         b, _ = q3.check(make, label, native, seed, split=True)
         bad += b
     bad += tampered_expert()
+    bad += gguf_moe(native)
     sys.exit(1 if bad else 0)
+
+
+def save_gguf_moe(path, cfg, w, vocab, merges):
+    """A Qwen3-MoE model as llama.cpp's converter writes it (arch qwen3moe, F32 tensors):
+    each layer's experts stacked in one tensor of three sizes, the router ffn_gate_inp,
+    each head's q and k norms; settings and tokenizer in the metadata."""
+    import struct
+    cl = q3.cl
+    names = {"model.embed_tokens.weight": "token_embd.weight", "model.norm.weight": "output_norm.weight",
+             "lm_head.weight": "output.weight"}
+    parts = {"input_layernorm.weight": "attn_norm.weight", "self_attn.q_proj.weight": "attn_q.weight",
+             "self_attn.k_proj.weight": "attn_k.weight", "self_attn.v_proj.weight": "attn_v.weight",
+             "self_attn.o_proj.weight": "attn_output.weight", "post_attention_layernorm.weight": "ffn_norm.weight",
+             "self_attn.q_norm.weight": "attn_q_norm.weight", "self_attn.k_norm.weight": "attn_k_norm.weight",
+             "mlp.gate.weight": "ffn_gate_inp.weight"}
+    tensors = []
+    for k, v in w.items():
+        if ".mlp.experts." in k:
+            continue
+        if k in names:
+            g = names[k]
+        else:
+            l, part = k[len("model.layers."):].split(".", 1)
+            g = f"blk.{l}.{parts[part]}"
+        tensors.append((g, np.ascontiguousarray(v, dtype="<f4")))
+    E = cfg["num_experts"]
+    for l in range(cfg["num_hidden_layers"]):
+        for hf, gg in (("gate_proj", "ffn_gate_exps"), ("up_proj", "ffn_up_exps"), ("down_proj", "ffn_down_exps")):
+            stack = np.stack([w[f"model.layers.{l}.mlp.experts.{e}.{hf}.weight"] for e in range(E)])
+            tensors.append((f"blk.{l}.{gg}.weight", np.ascontiguousarray(stack, dtype="<f4")))
+    toks = [t for t, _ in sorted(vocab.items(), key=lambda kv: kv[1])]
+    u = lambda x: struct.pack("<I", x)
+    a = "qwen3moe."
+    kv = [("general.architecture", 8, cl.gguf_str("qwen3moe")),
+          (a + "block_count", 4, u(cfg["num_hidden_layers"])), (a + "embedding_length", 4, u(cfg["hidden_size"])),
+          (a + "attention.head_count", 4, u(cfg["num_attention_heads"])),
+          (a + "attention.head_count_kv", 4, u(cfg["num_key_value_heads"])),
+          (a + "attention.key_length", 4, u(cfg["head_dim"])), (a + "attention.value_length", 4, u(cfg["head_dim"])),
+          (a + "attention.layer_norm_rms_epsilon", 6, struct.pack("<f", cfg["rms_norm_eps"])),
+          (a + "rope.freq_base", 6, struct.pack("<f", cfg["rope_theta"])),
+          (a + "expert_count", 4, u(E)), (a + "expert_used_count", 4, u(cfg["num_experts_per_tok"])),
+          (a + "expert_feed_forward_length", 4, u(cfg["moe_intermediate_size"])),
+          ("tokenizer.ggml.model", 8, cl.gguf_str("gpt2")),
+          ("tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, len(toks)) + b"".join(cl.gguf_str(t) for t in toks)),
+          ("tokenizer.ggml.token_type", 9, struct.pack("<IQ", 5, len(toks))
+           + b"".join(struct.pack("<i", 3 if t in cl.SPECIAL else 1) for t in toks)),
+          ("tokenizer.ggml.merges", 9, struct.pack("<IQ", 8, len(merges)) + b"".join(cl.gguf_str(f"{x} {y}") for x, y in merges)),
+          ("tokenizer.ggml.eos_token_id", 4, u(cfg["eos_token_id"]))]
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kv))
+    for k, t, b in kv:
+        out += cl.gguf_str(k) + struct.pack("<I", t) + b
+    blobs, at = [], 0
+    for g, v in tensors:
+        out += cl.gguf_str(g) + struct.pack("<I", v.ndim) + b"".join(struct.pack("<Q", d) for d in reversed(v.shape))
+        out += struct.pack("<IQ", 0, at)
+        raw = v.tobytes()
+        raw += b"\0" * (-len(raw) % 32)
+        blobs.append(raw)
+        at += len(raw)
+    out += b"\0" * (-len(out) % 32)
+    path.write_bytes(out + b"".join(blobs))
+
+
+def gguf_moe(native):
+    """A Qwen3-MoE model (6 experts, top 2, renormalised, every layer MoE) in llama.cpp's
+    GGUF layout (decision 126): llama.load_gguf() splits each layer's stacked experts
+    into their matrices; the scores after each prompt = compare_llama.forward on the
+    Hugging Face weights (within 1e-4), in the interpreter, nunnc run (and native); in 8
+    bits the greedy next token is numpy's too."""
+    cl = q3.cl
+    rng = np.random.default_rng(47)
+    merges = cl.train_bpe(cl.CORPUS, 300)
+    vocab = {c: i for i, c in enumerate(cl.byte_chars())}
+    for x, y in merges:
+        vocab.setdefault(x + y, len(vocab))
+    eos = len(vocab)
+    for t in cl.SPECIAL:
+        vocab[t] = len(vocab)
+    ranks = {m: i for i, m in enumerate(merges)}
+    cfg, w = moe_maker(6, 2, True, [])(rng, len(vocab), eos)
+    bad = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        for f in ("llama.nn", "checked.nn"):
+            (tmp / f).write_text((cl.ROOT / "aios" / "ai" / f).read_text(encoding="utf-8"), encoding="utf-8")
+        save_gguf_moe(tmp / "moe.gguf", cfg, w, vocab, merges)
+        prompts = cl.PROMPTS[:3]
+        lines = ["import llama", f'let both = llama.load_gguf("{tmp / "moe.gguf"}", 0)', "let m = both[0]", "let t = both[1]",
+                 f'let eight = llama.load_gguf("{tmp / "moe.gguf"}", 8)[0]', "var out = []"]
+        for p in prompts:
+            lit = json.dumps(p, ensure_ascii=False)
+            lines += [f"print(llama.encode(t, {lit}))", "out = []",
+                      f"for x in llama.next_scores(m, llama.encode(t, {lit})) {{ push(out, text(x)) }}", 'print(join(out, " "))',
+                      f"print(argmax(llama.next_scores(eight, llama.encode(t, {lit}))))"]
+        prog = tmp / "gguf_moe.nn"
+        prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        runs = {"interpreter": [sys.executable, str(cl.ROOT / "interpreter" / "nunn.py"), str(prog)],
+                "nunnc run": [str(q3.NUNNC), "run", str(prog)]}
+        if native:
+            exe = tmp / "gguf_moe"
+            subprocess.run([str(q3.NUNNC), "build", str(prog), "-o", str(exe)], check=True, capture_output=True)
+            runs["native"] = [str(exe)]
+        outs = {k: subprocess.run(c, capture_output=True, text=True, timeout=1800) for k, c in runs.items()}
+        outs = {k: r.stdout + r.stderr for k, r in outs.items()}
+        for k, o in outs.items():
+            if o != outs["interpreter"]:
+                bad += 1
+                print(f"DIFF: {k} prints otherwise than the interpreter:\n{o[-1500:]}")
+        got = outs["interpreter"].splitlines()
+        if len(got) != 3 * len(prompts):
+            print("the Nunn program failed:\n" + outs["interpreter"][-3000:])
+            return bad + 1
+        for i, p in enumerate(prompts):
+            ids = cl.encode(p, vocab, ranks)
+            want = cl.forward(cfg, w, ids)
+            mine = np.array([float(x) for x in got[3 * i + 1].split()])
+            err = float(np.abs(mine - want).max() / max(1.0, np.abs(want).max()))
+            near = np.sort(want)[-2:]
+            eight_ok = int(got[3 * i + 2]) == int(np.argmax(want)) or near[1] - near[0] < 0.05 * max(1.0, abs(near[1]))
+            ok = got[3 * i] == str(ids) and err < 1e-4 and eight_ok
+            bad += not ok
+            print(f"{'ok  ' if ok else 'DIFF'} GGUF qwen3moe {p[:30]!r}: scores within {err:.1e} of numpy's, "
+                  f"8-bit greedy {'the same' if eight_ok else 'differs'}")
+    return bad
 
 
 def tampered_expert():

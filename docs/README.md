@@ -2071,6 +2071,154 @@ Key decisions so far:
     tokens; compare_qwen3.check now holds 8-bit scores to numpy with the same per-row
     quantization within 1e-4 (they were held loosely to the f32 scores).
 
+121. Training in Nunn, on the device (17 Dec 2026; tracker row 40, MiniMind (b)). The first
+    step of MiniMind's recipe rebuilt in Nunn: aios/ai/train.nn trains the tiny model
+    llm.nn runs (and train_tiny.py first made in numpy), with its gradients written out by
+    hand, layer by layer (reverse mode: RMSNorm, causal multi-head attention, ReLU MLP,
+    embeddings, softmax cross-entropy), and Adam. No autodiff engine yet: hand-written
+    backward passes are what train_tiny.py already checks against finite differences, and
+    they are easy to compare to the last bit. tests/compare_train.py: train.init() after
+    seed(n) gives exactly numpy's default_rng(n) weights; logits, loss and every gradient
+    of a random batch = train_tiny.py's within 2e-15 (relative); five Adam steps move the
+    weights as numpy's loop within 2e-13; interpreter, nunnc run and native write the
+    same bits; a changed gradient is caught. aios/ai/aios-train.nn is the owner's tool:
+    `aios-train notes.txt out.safetensors [--from model.safetensors] [--steps N]` reads
+    lines "fact|question|answer" (or plain lines), makes the same two blocks per note
+    train_tiny.py does, and trains a new model or the given one further (its own
+    vocabulary; an unknown character becomes a space). Nothing leaves the machine, and
+    the service loads the result only once the owner has signed it (aios-sign), as every
+    model. llm.load() now takes "heads" as a tensor of one too (write() saves tensors
+    only). Windows are picked by a fixed stride through the blocks (shortcut, marked),
+    not at random. Measured (native, 2 shared cores, while other checks ran): the
+    built-in model's shape (64 wide, 2 layers, 176 characters) about 0.08 s a sequence,
+    1.9 s a step of 24; the built-in model taught one new owner note beside its 40
+    (400 steps of 8, rate 0.001): 245 s, after which it answers "What is the owner's
+    cat called?" with "It is called Tilu." and still "It is called nunnc." (before: noise).
+    Found on the way and fixed in the runtime, the same bits as before: f64 products were
+    worked out one result at a time down b's columns on one thread (now a row at a time,
+    each sum still in order, rows split among threads), and + - * / on plain f64 or f32
+    tensors went value by value through generic numbers (now read straight from storage;
+    quantized and mixed types take the old way). Also in train.nn, each checked against
+    numpy in compare_train.py (within 3e-15): answer-only training (SFT; grads_w and
+    batch_grads_w weigh each position's loss, pair() makes a prompt + answer sequence
+    weighted 1 on the answer), LoRA (lora_init/merge/grads: W + A·B×scale, only A and B
+    learn; B starts at zero), and DPO (dpo_grads: one preference pair against the frozen
+    starting weights, -log σ(β(Δ log π - Δ log ref))). aios-train --answers trains on the
+    notes' answers only, --lora R (with --from) trains rank-R adapters on every layer's
+    wq and wv and writes the model with them added in: the built-in model with the
+    owner's note, --answers --lora 4, 200 steps of 8, rate 0.01: 83 s, answers "It is
+    called Tilu." and "It is called nunnc." (free text after "Nunn is" frays, as expected
+    of answer-only training). aios-train --prefer prefs.txt (lines "prompt|preferred|
+    rejected", \n for a line break) trains by DPO with, each step, the preferred
+    answer's own loss (as RPO: DPO alone on one pair lifted nothing and frayed every
+    answer) and --batch windows of the notes (so the rest is kept): the built-in model
+    told to prefer "A language." to its "A programming language for mathematics,
+    science and AI." answers "A language." after 60 steps (28 s) and still "It is called
+    nunnc."; its free text after "Nunn is" frays, as that sentence is the one it was told
+    to avoid. Not yet: the service loading adapters apart from the model, a tokenizer
+    trainer (Llama-family models: decision 122).
+
+122. LoRA fine-tuning of Llama-family models on the device (17 Dec 2026; tracker row 40,
+    MiniMind (b)). aios/ai/tune.nn has its own forward pass over a whole sequence (every
+    position's scores, as training needs) and its backward pass, written out by hand, for
+    the dense models llama.nn runs from a Hugging Face folder: Llama, SmolLM, TinyLlama,
+    Qwen2 (q/k/v biases), Qwen3 and MiniMind-3 (each head's q and k normed); grouped-query
+    attention, rotary positions (rope_scaling's frequencies too), SwiGLU, tied or untied
+    output. The published weights never change: only LoRA adapters learn (W + (A·B ×
+    scale)ᵀ on any of q/k/v/o/gate/up/down_proj; B starts at zero), with train.nn's Adam,
+    answer-only weights and pairs. A projection is worked out as (W · Xᵀ)ᵀ so a weight
+    matrix is never transposed or copied, and everything stays in the weights' own number
+    type (f32 for published models). tests/compare_tune.py, on random Llama (grouped-query,
+    untied), Qwen2 (biases, tied) and Qwen3 (q/k norms) models in f64 with random
+    adapters on five projections: every position's scores = compare_llama.forward()
+    (transformers' way) within 1.1e-15, the loss within 5e-16, the adapters' gradients =
+    numpy central differences within 3.4e-8 (the differences' own error), merged weights
+    within 2e-16; interpreter, nunnc run and native the same bits; a changed gradient is
+    caught. End to end: aios-tune --answers teaches a random BF16 chat model (ChatML) one
+    note in 60 steps (0.8 s), and llama.nn loading the folder it wrote then answers
+    "Tilu." (before: noise). aios/ai/aios-tune.nn is the owner's tool: `aios-tune
+    model-folder notes.txt out-folder [--answers] [--steps N] [--rank R] [--targets ...]`;
+    --answers asks as the AI service does (the chat form with the note as background, the
+    turn ended with the form's end token, or rag.nn's line); it writes the model with the
+    adapters added in (with config and tokenizer, so the service loads it like any model
+    once the owner signs it) and the adapters alone. llama.chat_prompt_of(chat, system,
+    user) gives the chat form of a tokenizer without loading its model. Measured on a
+    random model of SmolLM2-135M's shape (30 layers, 576 wide, 49 152 tokens; native, 2
+    shared cores): a 40-token answer pair takes 13 s a step, peak memory 1.85 GiB with
+    the f32 weights (0.54 GiB) and the merged copy written at the end. CI's real-model job
+    teaches the real SmolLM2-135M-Instruct one note and asks the AI service (informative
+    until its first green run). Not yet: memory-saving (activations recomputed, 8-bit
+    base weights), Gemma, mixture-of-experts layers and Qwen3.5 (Bonsai), the service
+    loading adapters apart from the model.
+
+123. Every cache setting pages (17 Dec 2026; tracker row 41). Paging one long live context
+    (decision 108) worked with f32 caches only; now llama.kv_paging() also pages caches
+    kept in 8 or 4 bits (kv_bits), kept around their midpoints (kv_mid) and with the f32
+    window (kv_window). The page in memory is a fewer-bit matrix like the whole caches
+    (cache_matrix(p, ...)); a full page is sealed as the f32 values its rows stand for,
+    because write() keeps no quantized tensors and a quantized product gives exactly the
+    numbers of its dequantized values (shortcut, marked: a sealed page takes f32's room on
+    disk; memory is what paging saves). The midpoints (4 bytes a row) stay in memory,
+    indexed by position. Rows leaving the f32 window go into the page (store_row), and the
+    window's rows join the running softmax over the pages. paging_on() now only refuses
+    while caches are kept for prefix reuse (and speculation, as before); aios-ai's
+    --kv-page-rows works with any --kv-bits and --kv-window. tests/compare_paging.py:
+    five settings (8/8 bits with midpoints, 8/4 with a 3-row window, 4/4 without
+    midpoints, 4/4 with a 2-row window, f32 keys and 8-bit values with a 4-row window):
+    paged runs give the same ids as whole caches with the same setting, scores within
+    5.7e-7, every page deleted, interpreter = nunnc run (= native with --native); with
+    the values' midpoints left out of the sealed pages three settings fail. Memory
+    (worked out, Llama-3.2-1B, 4096 tokens, pages of 128 rows): whole 8/8 caches 68 MiB,
+    paged 8/8 6.2 MiB (2.1 MiB of pages + 4 MiB of midpoints), paged f32 8 MiB. Still
+    not: keys surviving restarts (ring 1), measurements on a real model.
+
+124. The memory petal finds lines by meaning with the embedding model (17 Dec 2026;
+    tracker row 46). With an embedding model in use (bert.use(); the AI service's
+    --embedder or the quickest one installed), memory.nn stores each app's lines with
+    that model's vectors and searches with the question's, instead of the built-in
+    embedder's word parts, so synonyms that share no letters can be found; each app's
+    store is still its own and rebuilt from its sealed notes, and a line is given only
+    while its note holds it. The bar for such a line is memory.NEAR_MODEL = 0.4 (the
+    built-in embedder keeps 0.2): taken from all-MiniLM-L6-v2's usual range (unrelated
+    sentences mostly below 0.3, paraphrases above 0.5) because this session cannot run
+    the real model; check_real_embedder.py (CI's real-model job) now says whether 0.4
+    separates its related and unrelated memory pairs, and the bar is to be moved to what
+    it prints if not. tests/compare_bert.py: with a random BERT model in use, a question
+    sharing no word with five lines recalls the three numpy's cosines rank first (above
+    the bar), interpreter = nunnc run (= native with --native); memory_test.nn (built-in
+    embedder) unchanged.
+
+125. The planner keeps as many experts as fit (17 Dec 2026; tracker row 50). An expert-
+    offloaded mixture-of-experts model (llama.split_experts, decision 118) was chosen by
+    its whole size, so on a machine where only part of it fits it was never chosen, and
+    --experts N had to be given by hand. Now models.size() of a split model (its expert
+    files are there) also gives each expert's bytes (as published and in 8 bits), the
+    MoE layers, experts a layer and top_k; models.choose() takes such a model when it
+    does not fit whole (nor whole in 8 bits) but does with only some experts in memory, in
+    8 bits, keeping experts_fitting(): as many as fit beside everything else, a whole
+    number for each MoE layer (decision 118 measured that fewer for some layers only
+    makes them read again sooner), at least top_k a layer. aios-ai uses that number for
+    --experts when it is not given and says so. models_test.nn: a made-up MiniMind-3-MoE-
+    shaped model (7 MoE layers, 4 experts, 4.97 MiB an expert in 8 bits): 1 GB takes it
+    whole, 0.2 GB keeps 21 experts, 0.15 GB 14, 0.12 GB 7 (one a layer), 0.1 GB nothing
+    (worked out by hand from the formulas). Not yet: GGUF MoE files.
+
+126. Mixture-of-experts models from GGUF files (17 Dec 2026; tracker row 50). llama.cpp
+    keeps each MoE layer's experts stacked in one tensor of three sizes ([experts, rows,
+    columns]: blk.N.ffn_{gate,up,down}_exps.weight) beside the router ffn_gate_inp.
+    llama.load_gguf() now gives each expert's matrix its Hugging Face name (a view of the
+    stacked tensor, nothing copied; in 8 or 4 bits each slice is quantized again row by
+    row, shortcut, marked), names the router mlp.gate.weight, and for arch "qwen3moe"
+    sets top-k from expert_used_count and renormalises the chosen experts' weights as
+    llama.cpp does (expert_weights_norm when the file says otherwise). Heads are
+    attention.key_length wide when the file says so (Qwen3's 128 need not be dim /
+    heads). tests/compare_moe.py: a random Qwen3-MoE model (6 experts, top 2, every layer
+    MoE) written as llama.cpp's converter writes it: each prompt's scores = numpy's
+    forward on the Hugging Face weights within 1.7e-6, the 8-bit model's greedy token the
+    same, interpreter = nunnc run (= native with --native). Not yet: offloading a GGUF
+    model's experts (split_experts reads Hugging Face folders), MoE GGUF files of other
+    architectures.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

@@ -863,8 +863,103 @@ fn int_op(op: &str, dt: DType, x: i64, y: i64) -> TRes<i64> {
     }))
 }
 
+/// One side of a quick elementwise operation: a float tensor's own values, or a number.
+enum Side<'a> {
+    F64(std::cell::Ref<'a, [f64]>, Vec<usize>),
+    F32(std::cell::Ref<'a, [f32]>, Vec<usize>),
+    Num(Num),
+}
+
+fn quick_side<'a>(r: &'a Option<std::cell::Ref<'_, Tensor>>, v: &Value, dt: DType) -> Option<Side<'a>> {
+    match r {
+        Some(t) => {
+            if t.scale.is_some() || t.rows.is_some() || t.dtype != dt {
+                return None;
+            }
+            let (from, to) = (t.offset, t.offset + t.size());
+            let shape = t.shape.clone();
+            if dt == F64 {
+                std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
+                    Data::F64(v) => Some(&v[from..to]),
+                    _ => None,
+                }).ok().map(|r| Side::F64(r, shape))
+            } else {
+                std::cell::Ref::filter_map(t.store.borrow(), |d| match d {
+                    Data::F32(v) => Some(&v[from..to]),
+                    _ => None,
+                }).ok().map(|r| Side::F32(r, shape))
+            }
+        }
+        None => num_of(v).map(Side::Num),
+    }
+}
+
+/// elementwise() for + - * / when every tensor side is plain (not quantized) f64, or
+/// every one plain f32: the same results, read straight from the storage instead of
+/// value by value (decision 121: training and inference spend their time here).
+fn quick_elementwise(op: &str, a: &Value, b: &Value) -> Option<TRes<Value>> {
+    if !matches!(op, "+" | "-" | "*" | "/") {
+        return None;
+    }
+    let ra = match a { Value::Tensor(t) => Some(t.borrow()), _ => None };
+    let rb = match b { Value::Tensor(t) => Some(t.borrow()), _ => None };
+    let dt = match (&ra, &rb) {
+        (Some(x), Some(y)) if x.dtype == y.dtype => x.dtype,
+        (Some(x), None) | (None, Some(x)) => x.dtype,
+        _ => return None,
+    };
+    if dt != F64 && dt != F32 {
+        return None;
+    }
+    let (sa, sb) = (quick_side(&ra, a, dt)?, quick_side(&rb, b, dt)?);
+    let shape_of = |s: &Side| match s {
+        Side::F64(_, sh) | Side::F32(_, sh) => sh.clone(),
+        Side::Num(_) => vec![],
+    };
+    let (sha, shb) = (shape_of(&sa), shape_of(&sb));
+    let out = broadcast(&sha, &shb)?;
+    let total: usize = out.iter().product();
+    // where each side's value k comes from: None when it is read in order
+    let place = |sh: &[usize], s: &Side| -> Option<Vec<usize>> {
+        if matches!(s, Side::Num(_)) || sh == &out[..] { None } else { Some(positions(sh, &out)) }
+    };
+    let (pa, pb) = (place(&sha, &sa), place(&shb, &sb));
+    macro_rules! run {
+        ($t:ty, $variant:ident, $wrap:ident) => {{
+            let get = |s: &Side, p: &Option<Vec<usize>>, k: usize| -> $t {
+                match s {
+                    Side::$variant(v, _) => match p { Some(p) => v[p[k]], None => v[k] },
+                    Side::Num(n) => n.f() as $t,
+                    _ => unreachable!(),
+                }
+            };
+            let mut vals: Vec<$t> = Vec::with_capacity(total);
+            for k in 0..total {
+                let (x, y) = (get(&sa, &pa, k), get(&sb, &pb, k));
+                vals.push(match op {
+                    "+" => x + y,
+                    "-" => x - y,
+                    "*" => x * y,
+                    _ => {
+                        if y == 0.0 && x.is_finite() && x != 0.0 {
+                            return Some(terr("division by zero inside a tensor"));
+                        }
+                        x / y
+                    }
+                });
+            }
+            Data::$wrap(vals)
+        }};
+    }
+    let data = if dt == F64 { run!(f64, F64, F64) } else { run!(f32, F32, F32) };
+    Some(Ok(wrap(Tensor::from_data(dt, out, data))))
+}
+
 /// a (op) b where at least one side is a tensor and the other a tensor or a number.
 pub fn elementwise(op: &str, a: &Value, b: &Value) -> TRes<Value> {
+    if let Some(r) = quick_elementwise(op, a, b) {
+        return r;
+    }
     let side = |v: &Value| -> (Option<Tensor>, Option<Num>) {
         match v {
             Value::Tensor(t) => (Some(t.borrow().real()), None),
@@ -1016,9 +1111,9 @@ static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 
 /// The result rows 0..n of a product, `f(lo, hi)` giving rows lo..hi: split among the
 /// threads when there is enough work (`work` multiply-adds per row), in order.
-fn par_rows<F>(n: usize, work: usize, f: F) -> Vec<f32>
+fn par_rows<T: Send, F>(n: usize, work: usize, f: F) -> Vec<T>
 where
-    F: Fn(usize, usize) -> Vec<f32> + Sync,
+    F: Fn(usize, usize) -> Vec<T> + Sync,
 {
     let t = threads().min(n / 4).max(1);
     if t == 1 || n * work < (1 << 18) {
@@ -1231,6 +1326,25 @@ fn f32_times_matrix(ra: &[f32], k: usize, rb: &[f32], m: usize, lo: usize, hi: u
     out
 }
 
+/// Rows lo..hi of a · b in f64: each result is the plain sum of its products in order
+/// (0 + a0·b0 + a1·b1 + ...), as the loop over one result at a time gives it, but worked
+/// out a row at a time so b is read along its rows (decision 121: training in f64).
+fn f64_times(ra: &[f64], k: usize, rb: &[f64], m: usize, lo: usize, hi: usize) -> Vec<f64> {
+    let mut out = vec![0f64; (hi - lo) * m];
+    for i in lo..hi {
+        let o = &mut out[(i - lo) * m..(i - lo + 1) * m];
+        let row = &ra[i * k..(i + 1) * k];
+        for p in 0..k {
+            let x = row[p];
+            let br = &rb[p * m..(p + 1) * m];
+            for (oj, bj) in o.iter_mut().zip(br) {
+                *oj = *oj + x * *bj;
+            }
+        }
+    }
+    out
+}
+
 /// a · b with the inner sizes checked.
 pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     let (sa, sb) = (a.shape.clone(), b.shape.clone());
@@ -1300,7 +1414,11 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     } else if dt.is_float() {
         // a plain sum of products in order: no fused multiply-add, no reordering
         let (xa, xb) = (floats_as(a, dt), floats_as(b, dt));
-        for i in 0..n {
+        if dt == F64 {
+            let (fa, fb): (&[f64], &[f64]) = (&xa[..], &xb[..]);
+            vals.extend(par_rows(n, k * m, |lo, hi| f64_times(fa, k, fb, m, lo, hi)).into_iter().map(Num::F));
+        }
+        for i in (if dt == F64 { n } else { 0 })..n {
             let row = &xa[i * k..(i + 1) * k];
             for j in 0..m {
                 let s = match dt {

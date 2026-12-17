@@ -57,8 +57,10 @@ def rms_bwd(dy, cache):
     dx = (dn - n * (dn * n).mean(-1, keepdims=True)) / r
     return dx, dg
 
-def forward(p, X, Y=None, layers=L, heads=H):
-    """X, Y: (B, T) character ids. Gives the loss and the gradients (when Y is given)."""
+def forward(p, X, Y=None, layers=L, heads=H, weights=None):
+    """X, Y: (B, T) character ids. Gives the loss and the gradients (when Y is given).
+    weights (B, T): a weight for each position's loss (answer-only training); the loss is
+    then the weighted mean (aios/ai/train.nn's grads_w, checked by tests/compare_train.py)."""
     B, T = X.shape
     d = p["embed"].shape[1]
     hd = d // heads
@@ -89,12 +91,16 @@ def forward(p, X, Y=None, layers=L, heads=H):
     prob = np.exp(z)
     prob /= prob.sum(-1, keepdims=True)
     n = B * T
-    loss = -np.log(prob.reshape(n, -1)[np.arange(n), Y.reshape(-1)]).mean()
+    nll = -np.log(prob.reshape(n, -1)[np.arange(n), Y.reshape(-1)])
+    loss = nll.mean() if weights is None else (nll * weights.reshape(-1)).sum() / weights.sum()
     # ---- backward
     g = {k: np.zeros_like(v) for k, v in p.items()}
     dl = prob.copy().reshape(n, -1)
     dl[np.arange(n), Y.reshape(-1)] -= 1
-    dl = dl.reshape(B, T, -1) / n
+    if weights is None:
+        dl = dl.reshape(B, T, -1) / n
+    else:
+        dl = (dl * weights.reshape(n, 1)).reshape(B, T, -1) / weights.sum()
     g["out"] = f.reshape(n, d).T @ dl.reshape(n, -1)
     dh, g["norm"] = rms_bwd(dl @ p["out"].T, cf)
     for l in reversed(range(layers)):

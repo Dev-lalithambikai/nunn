@@ -194,6 +194,21 @@ fn load_gguf(path: text, bits: int) -> list {
     for k in keys(g["tensors"]) {
         let name = gguf_name(k)
         if name != "" { w[name] = g["tensors"][k] }
+        // a mixture-of-experts layer keeps all its experts in one tensor of three sizes
+        // ([experts, rows, columns]): each expert's matrix under its Hugging Face name
+        let e3 = experts_of(k)
+        if e3 != "" {
+            let t = g["tensors"][k]
+            var e = 0
+            while e < len(t) {
+                var x = t[e]
+                // shortcut: a quantized tensor's slice comes as its f32 values, so it is
+                // quantized again row by row (the same rows, the same number of bits)
+                if bits == 8 or bits == 4 { x = quantize(x, bits, per_row: true) }
+                w[replace(e3, "#", text(e))] = x
+                e = e + 1
+            }
+        }
     }
     var eos = -1
     if has(meta, "tokenizer.ggml.eos_token_id") { eos = meta["tokenizer.ggml.eos_token_id"] }
@@ -217,9 +232,29 @@ fn load_gguf(path: text, bits: int) -> list {
                       cfg_or(meta, a + "rope.dimension_count", hd), ssm, hadamard_of(meta))
         return [m, tokenizer_from_gguf(meta)]
     }
-    let m = Llama(w, meta[a + "block_count"], heads, kv, cfg_or(meta, a + "rope.dimension_count", floor(dim / heads)),
-                  dim, eps, theta, tied, eos, arch == "llama")
+    // Qwen3 and Qwen3-MoE heads are key_length wide (not always dim / heads)
+    let hd = cfg_or(meta, a + "attention.key_length", cfg_or(meta, a + "rope.dimension_count", floor(dim / heads)))
+    if arch == "qwen3moe" {
+        // llama.cpp's qwen3moe renormalises the chosen experts' weights (Qwen3-MoE's
+        // norm_topk_prob) unless the file says otherwise
+        let m = Llama(w, meta[a + "block_count"], heads, kv, hd, dim, eps, theta, tied, eos, false, [],
+                      moe: [cfg_or(meta, a + "expert_used_count", 1), cfg_or(meta, a + "expert_weights_norm", true), "", bits])
+        return [m, tokenizer_from_gguf(meta)]
+    }
+    let m = Llama(w, meta[a + "block_count"], heads, kv, hd, dim, eps, theta, tied, eos, arch == "llama")
     return [m, tokenizer_from_gguf(meta)]
+}
+
+// For a GGUF tensor of all a layer's experts ("blk.N.ffn_gate_exps.weight"), the Hugging
+// Face name of one expert's matrix with # for its number; "" for any other tensor.
+fn experts_of(k: text) -> text {
+    if find(k, "blk.") != 0 { return "" }
+    let rest = substring(k, 4, len(k))
+    let dot = find(rest, ".")
+    let part = substring(rest, dot + 1, len(rest))
+    let parts = {"ffn_gate_exps.weight": "gate_proj", "ffn_up_exps.weight": "up_proj", "ffn_down_exps.weight": "down_proj"}
+    if not has(parts, part) { return "" }
+    return "model.layers." + substring(rest, 0, dot) + ".mlp.experts.#." + parts[part] + ".weight"
 }
 
 // The Hugging Face name of a GGUF tensor ("" for one not used here).
@@ -230,7 +265,7 @@ fn gguf_name(k: text) -> text {
                  "attn_k.weight": "self_attn.k_proj.weight", "attn_v.weight": "self_attn.v_proj.weight",
                  "attn_output.weight": "self_attn.o_proj.weight", "ffn_norm.weight": "post_attention_layernorm.weight",
                  "ffn_gate.weight": "mlp.gate_proj.weight", "ffn_up.weight": "mlp.up_proj.weight",
-                 "ffn_down.weight": "mlp.down_proj.weight",
+                 "ffn_down.weight": "mlp.down_proj.weight", "ffn_gate_inp.weight": "mlp.gate.weight",
                  // Qwen3.5
                  "post_attention_norm.weight": "post_attention_layernorm.weight",
                  "attn_q_norm.weight": "self_attn.q_norm.weight", "attn_k_norm.weight": "self_attn.k_norm.weight",
@@ -964,21 +999,32 @@ fn mids(bits: int) -> bool {
 
 // Token t's key and value rows of cache c of prompt b into the caches.
 fn put_row(b: int, c: int, t: int, k: Tensor, v: Tensor) {
+    put_row_at(b, c, t, t, k, v)
+}
+
+// put_row() into row `slot` of the cache matrices (t itself with whole caches, t's row of
+// the page in memory when paging); the midpoints are kept by t.
+fn put_row_at(b: int, c: int, slot: int, t: int, k: Tensor, v: Tensor) {
     let n = M[0].layers * M[0].kv_heads
     if mids(KV_BITS[0]) {
         let m = (max(k) + min(k)) / 2
-        KEYS[b][c][t] = k - m
+        KEYS[b][c][slot] = k - m
         KEYS[b][n][c][t] = m
     } else {
-        KEYS[b][c][t] = k
+        KEYS[b][c][slot] = k
     }
     if mids(KV_BITS[1]) {
         let m = (max(v) + min(v)) / 2
-        VALS[b][c][t] = v - m
+        VALS[b][c][slot] = v - m
         VALS[b][n][c][t] = m
     } else {
-        VALS[b][c][t] = v
+        VALS[b][c][slot] = v
     }
+}
+
+// A row leaving the f32 window: into the fewer-bit caches, or their page when paging.
+fn store_row(b: int, c: int, t: int, k: Tensor, v: Tensor) {
+    if PAGED[0] { page_put(b, c, t, k, v) } else { put_row(b, c, t, k, v) }
 }
 
 // A new prompt's (the next in KEYS) empty windows, for a context of ctx tokens.
@@ -1021,7 +1067,7 @@ fn new_window(ctx: int) {
 fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
     let nk = M[0].kv_heads
     var h = 0
-    if PAGED[0] {
+    if PAGED[0] and not windowed() {
         while h < nk {
             page_put(b, l * nk + h, t, k[h], v[h])
             h = h + 1
@@ -1039,7 +1085,7 @@ fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
     let old = RPOS[b][l][s]
     while h < nk {
         let c = l * nk + h
-        if old >= 0 { put_row(b, c, old, RKEYS[b][c][s], RVALS[b][c][s]) }
+        if old >= 0 { store_row(b, c, old, RKEYS[b][c][s], RVALS[b][c][s]) }
         RKEYS[b][c][s] = k[h]
         RVALS[b][c][s] = v[h]
         h = h + 1
@@ -1104,10 +1150,13 @@ fn flush_windows() {
 // the page in memory by a running softmax (the largest score so far and the sums rescaled
 // to it), so memory holds one page a cache whatever the context. A page whose file was
 // changed, swapped or removed is refused: the run then gives nothing (PAGE_ERR says why).
-// When the run ends its pages are deleted and its key forgotten. Pages are used with f32
-// caches only, without the f32 window, without keeping the caches for prefix reuse and
-// without speculation (those need every row in memory); otherwise caches stay whole.
-// Scores differ from whole caches only by the order of the sums (within ~1e-6).
+// When the run ends its pages are deleted and its key forgotten. Pages work with every
+// cache setting (decision 123): fewer-bit caches page their fewer-bit rows (the page in
+// memory is quantized; a sealed page holds the f32 values its rows stand for, which give
+// the same numbers), the rows' midpoints (4 bytes a row) stay in memory, and the f32
+// window's rows join the running softmax. Pages are not used while caches are kept for
+// prefix reuse or with speculation (those need every row in memory); otherwise caches
+// stay whole. Scores differ from whole caches only by the order of the sums (~1e-6).
 var PAGE_SET = [0, ""]
 var PAGED = [false]
 var NPAGES = []
@@ -1132,7 +1181,7 @@ fn kv_page_rotate(seconds: f64) {
 }
 
 fn paging_on() -> bool {
-    return PAGE_SET[0] > 0 and PAGE_SET[1] != "" and KV_BITS[0] == 0 and KV_BITS[1] == 0 and not windowed() and not KEEP[0]
+    return PAGE_SET[0] > 0 and PAGE_SET[1] != "" and not KEEP[0]
 }
 
 fn page_error() -> text {
@@ -1170,15 +1219,22 @@ fn page_put(b: int, c: int, t: int, k: Tensor, v: Tensor) {
         if value(clock()) - PAGE_BORN[0] >= PAGE_ROTATE[0] { page_rekey() }
         let i = NPAGES[b][c]
         let file = page_file(b, c, i)
-        write(file, {"k": KEYS[b][c], "v": VALS[b][c]}, key: PAGE_KEY[0])
+        // a fewer-bit page is sealed as the f32 values its rows stand for (write() keeps
+        // no quantized tensors), which give attention exactly the same numbers
+        // shortcut: on disk such a page takes f32's room, not its bits'
+        write(file, {"k": as_f32(KEYS[b][c]), "v": as_f32(VALS[b][c])}, key: PAGE_KEY[0])
         push(PAGE_HASH[b][c], file_sha512(file))
-        KEYS[b][c] = zeros(p, M[0].head_dim, "f32")
-        VALS[b][c] = zeros(p, M[0].head_dim, "f32")
+        KEYS[b][c] = cache_matrix(p, M[0].head_dim, KV_BITS[0])
+        VALS[b][c] = cache_matrix(p, M[0].head_dim, KV_BITS[1])
         NPAGES[b][c] = i + 1
         PAGE_STATS["sealed"] = PAGE_STATS["sealed"] + 1
     }
-    KEYS[b][c][t % p] = k
-    VALS[b][c][t % p] = v
+    put_row_at(b, c, t % p, t, k, v)
+}
+
+fn as_f32(t: Tensor) -> Tensor {
+    if t.dtype == "f32" { return t }
+    return dequantize(t)
 }
 
 // A new paging key: each sealed page is checked against its SHA-512 (a changed page is
@@ -1213,21 +1269,39 @@ fn page_rekey() {
 
 // Attention over the sealed pages and the page in memory: one softmax, computed as it
 // goes (scores rescaled whenever a larger one comes).
+// With fewer-bit caches the rows' midpoints are added back as kv_attend() does, and with
+// the f32 window its rows join the same softmax.
 fn page_attend(b: int, c: int, q: Tensor, scale: f64) -> Tensor {
     let p = PAGE_SET[0]
     let np = NPAGES[b][c]
+    let n = M[0].layers * M[0].kv_heads
+    let l = floor(c / M[0].kv_heads)
+    let km = mids(KV_BITS[0])
+    let vm = mids(KV_BITS[1])
+    let sq = sum(q)
     var at = []
     var i = 0
     while i < p {
         push(at, np * p + i)
         i = i + 1
     }
-    let s = soft_cap(KEYS[b][c] · q * scale, M[0].attn_cap) + take(HIDES[b], at, 0)
-    if np == 0 { return softmax(s) · VALS[b][c] }
+    var sc = KEYS[b][c] · q
+    if km { sc = sc + take(KEYS[b][n][c], at, 0) * sq }
+    var hide = HIDES[b]
+    if windowed() { hide = QHIDE[b][l] }
+    let s = soft_cap(sc * scale, M[0].attn_cap) + take(hide, at, 0)
+    if np == 0 and not windowed() and not vm { return softmax(s) · VALS[b][c] }
     var top = max(s)
+    if windowed() { top = max(top, max(soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l])) }
     var e = exp(s - top)
     var z = sum(e)
     var acc = e · VALS[b][c]
+    if vm { acc = acc + e · take(VALS[b][n][c], at, 0) }
+    if windowed() {
+        let e2 = exp(soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l] - top)
+        z = z + sum(e2)
+        acc = acc + e2 · RVALS[b][c]
+    }
     i = 0
     while i < np {
         let file = page_file(b, c, i)
@@ -1237,7 +1311,15 @@ fn page_attend(b: int, c: int, q: Tensor, scale: f64) -> Tensor {
         }
         let m = read(file, key: PAGE_KEY[0])
         PAGE_STATS["read"] = PAGE_STATS["read"] + 1
-        let si = soft_cap(m["k"] · q * scale, M[0].attn_cap)
+        var rows = []
+        var j = 0
+        while j < p {
+            push(rows, i * p + j)
+            j = j + 1
+        }
+        var ki = m["k"] · q
+        if km { ki = ki + take(KEYS[b][n][c], rows, 0) * sq }
+        let si = soft_cap(ki * scale, M[0].attn_cap)
         let mi = max(si)
         if mi > top {
             let f = exp(top - mi)
@@ -1248,6 +1330,7 @@ fn page_attend(b: int, c: int, q: Tensor, scale: f64) -> Tensor {
         let ei = exp(si - top)
         z = z + sum(ei)
         acc = acc + ei · m["v"]
+        if vm { acc = acc + ei · take(VALS[b][n][c], rows, 0) }
         i = i + 1
     }
     return acc / z
@@ -1817,23 +1900,29 @@ fn chat_model() -> bool {
 // A chat prompt in the form of the model in use: Llama 3's headers when its tokenizer
 // has them, else ChatML.
 fn chat_prompt(system: text, user: text) -> text {
-    if T[0].chat == "gemma" {
+    return chat_prompt_of(T[0].chat, system, user)
+}
+
+// chat_prompt() in the chat form `chat` (a Tokenizer's chat: tune.nn asks without
+// loading the model a second time).
+fn chat_prompt_of(chat: text, system: text, user: text) -> text {
+    if chat == "gemma" {
         // Gemma has no system turn: the system text opens the user's
         var said = user
         if system != "" { said = system + "\n\n" + user }
         return "<start_of_turn>user\n" + said + "<end_of_turn>\n<start_of_turn>model\n"
     }
-    if T[0].chat == "zephyr" {
+    if chat == "zephyr" {
         var z = ""
         if system != "" { z = "<|system|>\n" + system + "</s>\n" }
         return z + "<|user|>\n" + user + "</s>\n<|assistant|>\n"
     }
-    if T[0].chat == "inst" {
+    if chat == "inst" {
         // (the tokenizer puts <s> first)
         if system == "" { return "[INST] " + user + " [/INST]" }
         return "[INST] <<SYS>>\n" + system + "\n<</SYS>>\n\n" + user + " [/INST]"
     }
-    if T[0].chat != "llama3" { return chatml(system, user) }
+    if chat != "llama3" { return chatml(system, user) }
     var out = ""
     if system != "" { out = "<|start_header_id|>system<|end_header_id|>\n\n" + system + "<|eot_id|>" }
     return out + "<|start_header_id|>user<|end_header_id|>\n\n" + user +

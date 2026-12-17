@@ -30,6 +30,7 @@
 import lotus.sha2 as sha2
 import lotus.bytes as by
 import lotus.gate as gt
+import bert
 
 record Memory {
     root: text          // the folder holding one folder per app
@@ -43,6 +44,29 @@ record Memory {
 // question to be recalled without a shared word: related lines measured 0.24-0.62,
 // unrelated ones at most 0.13 (decision 100).
 let NEAR = 0.2
+
+// The same with an embedding model in use (bert.use(); rag.use_embedder() in the AI
+// service): its lines and questions get that model's vectors, which tell synonyms apart
+// from words that only look alike (decision 124). For all-MiniLM-L6-v2 sentences on
+// unrelated subjects mostly fall below 0.3 and paraphrases lie above 0.5; 0.4 is taken
+// until the CI's real-model job (check_real_embedder.py, which checks this bar) has run.
+let NEAR_MODEL = 0.4
+
+// Whether an embedding model gives the vectors (one is loaded with bert.use()).
+fn modelled() -> bool {
+    return len(bert.B) > 0
+}
+
+fn bar() -> f64 {
+    if modelled() { return NEAR_MODEL }
+    return NEAR
+}
+
+// An empty store for an app's lines, with the embedding model's width when one is in use.
+fn new_store() {
+    if modelled() { return store(dim: bert.dim()) }
+    return store()
+}
 
 let KINDS = ["decision", "cause", "warning", "fact", "preference"]
 
@@ -117,7 +141,7 @@ fn one_line(t: text) -> text {
 fn reindex(m: Memory, app: text) -> Memory {
     var s = m
     s.index[app] = {}
-    s.found[app] = store()
+    s.found[app] = new_store()
     s.stored[app] = {}
     if not good_app(app) or not exists(folder(s, app) + "/.") { return s }
     for name in files(folder(s, app)) {
@@ -143,14 +167,14 @@ fn index_note(m: Memory, app: text, name: text, body: text) -> Memory {
     s.index[app] = idx
     // the lines into the app's store (each once; a line no longer in its note is never
     // given back: recall() checks)
-    var st = store()
+    var st = new_store()
     if has(s.found, app) { st = s.found[app] }
     var seen = {}
     if has(s.stored, app) { seen = s.stored[app] }
     for line in lines(body) {
         let t = trim(line)
         if t != "" and find(t, "#") != 0 and not has(seen, name + "|" + t) {
-            add(st, t, {"note": name})
+            if modelled() { add(st, t, {"note": name}, vector: bert.vector(t)) } else { add(st, t, {"note": name}) }
             seen[name + "|" + t] = true
         }
     }
@@ -227,10 +251,16 @@ fn recall(m: Memory, app: text, question: text, n: int) -> list {
     // the places left: lines close in meaning, while their note still holds them
     if len(out) < n and has(m.found, app) and len(m.found[app]) > 0 {
         var bodies = {}
-        for hit in search(m.found[app], question, top: n * 2, mode: "meaning") {
+        var hits = []
+        if modelled() {
+            hits = search(m.found[app], question, top: n * 2, vector: bert.vector(question))
+        } else {
+            hits = search(m.found[app], question, top: n * 2, mode: "meaning")
+        }
+        for hit in hits {
             let name = hit["note"]
             let entry = name + ": " + hit["value"]
-            if len(out) < n and hit["score"] >= NEAR and not has(out, entry) {
+            if len(out) < n and hit["score"] >= bar() and not has(out, entry) {
                 if not has(bodies, name) { bodies[name] = note(m, app, name) }
                 var still = false
                 for line in lines(bodies[name]) {

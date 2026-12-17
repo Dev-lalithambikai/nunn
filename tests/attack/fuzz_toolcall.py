@@ -85,7 +85,7 @@ def main():
                         '    if ok { line = agent.call_line("<tool_call>" + t + "</tool_call>") }\n'
                         "    print(ok, line)\n"
                         "}\n", encoding="utf-8")
-        for f in ("agent.nn", "memory.nn", "savers.nn"):
+        for f in ("agent.nn", "memory.nn", "savers.nn", "bert.nn", "bert_unicode.nn", "checked.nn"):
             (tmp / f).write_text((ROOT / "aios" / "ai" / f).read_text(encoding="utf-8"), encoding="utf-8")
         (tmp / "lotus").mkdir()
         for f in (ROOT / "aios" / "lotus").glob("*.nn"):

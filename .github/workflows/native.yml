@@ -61,6 +61,7 @@ jobs:
       - run: python3 tests/attack/fuzz_lock.py
       - run: python3 tests/compare_qwen3.py --native && python3 tests/compare_moe.py --native
       - run: python3 tests/compare_paging.py --native
+      - run: python3 tests/compare_train.py --native && python3 tests/compare_tune.py --native
       - run: python3 tests/attack/fuzz_toolcall.py
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
@@ -301,6 +302,19 @@ jobs:
           ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/aios/ai/notes.txt --once --bits 8 | tee service8.log
           echo "answer 3 (8-bit weights): $(cat ai/answers/3.txt)"
           grep -q "8-bit weights" service8.log && test -s ai/answers/3.txt
+      # LoRA on the device (tune.nn, decision 122): SmolLM2-135M-Instruct taught one new
+      # note's answer; time and memory measured; informative until its first green run
+      - continue-on-error: true
+        timeout-minutes: 45
+        run: |
+          compiler/target/release/nunnc build aios/ai/aios-tune.nn -o aios-tune
+          echo "The owner's cat is called Tilu.|What is the owner's cat called?|It is called Tilu." > own.txt
+          /usr/bin/time -v ./aios-tune models/SmolLM2-135M-Instruct own.txt tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 2> tune.time
+          grep -E "Maximum resident|Elapsed" tune.time
+          echo "What is the owner's cat called?" > ai/ask/9.txt
+          ./aios-ai $PWD/ai $PWD/tuned $PWD/own.txt --once --no-router | tail -3
+          echo "answer after tuning: $(cat ai/answers/9.txt)"
+          grep -q "Tilu" ai/answers/9.txt
       # the same model as llama.cpp publishes it (GGUF, Q4_K_M: Q4_K and Q6_K blocks);
       # informative until the first green run shows the file name is right
       - continue-on-error: true

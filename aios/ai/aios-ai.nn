@@ -30,8 +30,9 @@
 // instruct, MiniMind-3) for tool calls in that form, in its chat template (decision 120).
 // --experts N: a mixture-of-experts model split with llama.split_experts (each expert in
 // a signed file of its own) reads an expert when a token is first routed to it and keeps
-// only the N most recently used in memory (0, the default: every expert it has read).
-// --kv-page-rows N (with --kv-pages folder, f32 caches and --kv-window 0) keeps only the
+// only the N most recently used in memory (0, the default: every expert it has read, or,
+// when the model was chosen from a folder and fits only that way, as many as fit).
+// --kv-page-rows N (with --kv-pages folder; with any --kv-bits and --kv-window) keeps only the
 // newest N rows of each request's caches in memory and seals older pages of N rows to
 // that folder with a key made for the request (diskllm's idea), replaced every 15 minutes
 // (every page sealed again); prefix caches are then off, since they need every row in memory.
@@ -264,6 +265,11 @@ if is_folder and len(models.installed(model)) > 0 {
         }
         model = pick["path"]
         if bits == 0 { bits = pick["bits"] }
+        if experts_kept == 0 and has(pick, "keep_experts") {
+            // a split mixture-of-experts model that fits only with some experts on disk
+            experts_kept = pick["keep_experts"]
+            print("keeping", experts_kept, "of its", pick["moe_layers"] * pick["experts"], "experts in memory (the rest read from their signed files when routed)")
+        }
     }
 }
 

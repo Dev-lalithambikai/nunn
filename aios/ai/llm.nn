@@ -32,7 +32,11 @@ fn load(path: text) -> Model {
     for c in w["vocab"] { push(vocab, char(c)) }
     var layers = 0
     while has(w, "l" + text(layers) + ".wq") { layers = layers + 1 }
-    return Model(w, vocab, layers, w["heads"], w["embed"].shape[1], w["position"].shape[0])
+    // "heads" is a single I32 (train_tiny.py) or a tensor of one (train.nn: write() saves tensors only)
+    var heads = 0
+    let hv = w["heads"]
+    if type(hv) == "int" { heads = hv } else { heads = int(hv[0]) }
+    return Model(w, vocab, layers, heads, w["embed"].shape[1], w["position"].shape[0])
 }
 
 // Text to character ids; a character the model does not know becomes a space.
