@@ -1,0 +1,6 @@
+var a = [[1, 2], [[1]]]
+var b = a
+b[0][0] = 99
+print(a, b)
+let m = [a, a]
+print(sizeof(m))

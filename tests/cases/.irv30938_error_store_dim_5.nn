@@ -1,0 +1,2 @@
+var s = store(dim: "x")
+add(s, "x", vector: tensor([1, 2]))

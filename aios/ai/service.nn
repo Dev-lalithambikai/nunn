@@ -194,6 +194,8 @@ fn plan(request: text) -> list {
 }
 
 fn finish(p: list, made: text) -> text {
+    // a device of the pool failed (pool.nn): no answer rather than a wrong one
+    if KIND == "llama" and llama.remote_error() != "" { return "(not answered: " + llama.remote_error() + ")" }
     if p[2] == "" { return trim(made) }
     return p[2] + made
 }

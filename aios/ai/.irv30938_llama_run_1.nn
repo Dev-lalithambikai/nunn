@@ -1,0 +1,17 @@
+// aios/ai/llama_run.nn - continue a prompt with a Llama-family model from its folder
+// (config.json, model.safetensors or its split files, tokenizer.json).
+//
+//     nunnc build aios/ai/llama_run.nn -o llama-run
+//     ./llama-run /models/SmolLM-135M "The capital of France is" 20
+import llama
+
+let a = args()
+if len(a) < 2 {
+    print("usage: llama_run <model folder> <prompt> [new tokens, 30 if left out]")
+} else {
+    var n = 30
+    if len(a) > 2 { n = int(a[2]) }
+    let m = llama.load(a[0])
+    let tok = llama.tokenizer(a[0])
+    print(llam.generate(m, tok, a[1], n))
+}

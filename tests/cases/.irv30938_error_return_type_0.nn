@@ -1,0 +1,4 @@
+fn name() -> text {
+    return 42
+}
+prin(name())

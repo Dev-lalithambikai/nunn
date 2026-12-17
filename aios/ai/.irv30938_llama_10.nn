@@ -1,0 +1,2910 @@
+// aios/ai/llama.nn - run Llama-family language models (Llama, SmolLM, TinyLlama, Qwen2-style
+// without biases...) from the folder a model is published in: config.json,
+// model.safetensors and tokenizer.json, the Hugging Face layout.
+//
+//     import llama
+//     let m = llama.load("models/SmolLM-135M")
+//     let tok = llama.tokenizer("models/SmolLM-135M")
+//     print(llama.generate(m, tok, "The capital of France is", 20))
+//
+// The model: token embedding, then per layer RMSNorm, attention with rotary positions
+// (RoPE) and grouped-query attention (fewer key/value heads than query heads), a
+// residual, RMSNorm, the SwiGLU MLP (down(silu(gate(x)) * up(x))) and a residual; a last
+// RMSNorm and the output matrix (the embedding again when tie_word_embeddings is true).
+// Weight matrices are stored [outputs, inputs] as Hugging Face stores them, so a layer
+// is W · x. Generation is greedy. The tokenizer is byte-level BPE (GPT-2's scheme), read
+// from tokenizer.json, with GPT-2's way of cutting text into pieces, or Llama 3's or
+// Qwen2's (numbers cut into runs of up to 3 digits or into single digits, a mark before
+// a word kept with it) when tokenizer.json gives their pattern. Qwen2 models have a bias
+// on the query, key and value matrices; it is added when the weights have one.
+//
+// load_gguf("model.gguf", bits) runs a model from llama.cpp's GGUF file instead (the
+// settings and tokenizer come from its metadata); use_bits() takes a .gguf path too.
+// GGUF files of Qwen3.5 models ("qwen35") run too, PrismML's ternary Bonsai models
+// among them, whose weights are stored Hadamard-rotated (see the end of this file);
+// load_gguf(path, 2) keeps their ternary matrices in 2 bits (exactly the same answers).
+//
+// Qwen3-MoE models (MiniMind-3-MoE) run too: a layer with a router (mlp.gate) sends each
+// token through its best experts (experts() below).
+//
+// load_bits(folder, 8) (or use_bits) keeps every weight matrix in 8 bits with one scale
+// per row (read(file, quantize: 8)): a quarter of the memory, the matrices quantized as
+// they are read, so the full-width weights are never all in memory at once.
+
+import checked
+
+record Llama {
+    w: map
+    layers: int
+    heads: int
+    kv_heads: int
+    head_dim: int
+    dim: int
+    eps: f64
+    theta: f64
+    tied: bool
+    eos: int
+    interleaved: bool   // rotary positions on pairs (2i, 2i+1), as llama.cpp's GGUF files
+                        // of Llama models store q and k; false: on halves (Hugging Face)
+    freqs: list = []    // the rotary frequency of each pair when config.json scales them
+                        // (rope_scaling: Llama 3.1/3.2, linear); empty: theta^(-2i/n)
+    family: text = ""   // "gemma" or "gemma2" for Google's Gemma models, else ""
+    act: text = "silu"  // the MLP's activation: "silu", or "gelu_tanh" (Gemma)
+    query_scale: f64 = 0.0  // what attention scores are multiplied by; 0: 1/sqrt(head_dim)
+    attn_cap: f64 = 0.0     // attention scores soft-capped to (-cap, cap) (Gemma 2); 0: none
+    final_cap: f64 = 0.0    // the same for the output scores
+    // Qwen3.5 / Qwen3.8 (family "qwen35", Bonsai's base): every full_every-th layer is
+    // gated attention (rotary positions on the first rot_dims values of each head only),
+    // the others gated delta-net linear attention with ssm = [key heads, value heads,
+    // key size, value size, conv kernel]
+    full_every: int = 0
+    rot_dims: int = 0
+    ssm: list = []
+    // a model stored in a Hadamard-rotated basis (Bonsai): [block size, 0 (was the dense
+    // Hadamard matrix; hadamard() needs none), signs (input width as text -> ±1 vector), the rotated
+    // weights (name -> true), embeddings stored rotated (true/false)]; empty: none
+    had: list = []
+    // a mixture-of-experts model (Qwen3-MoE: MiniMind-3-MoE, Qwen3-30B-A3B): [experts a
+    // token goes through, norm_topk_prob, its folder, bits]; layers with mlp.gate.weight
+    // route each token (the folder and bits find experts kept in files of their own)
+    moe: list = []
+}
+
+fn cfg_or(cfg: map, key: text, default) {
+    if has(cfg, key) and type(cfg[key]) != "none" { return cfg[key] }
+    return default
+}
+
+fn load(folder: text) -> Llama {
+    return load_bits(folder, 0)
+}
+
+// load() with the weight matrices quantized to `bits` (8 or 4) per row; 0 keeps them as
+// they are published.
+fn load_bits(folder: text, bits: int) -> Llama {
+    let cfg = from_json(checked.file(folder + "/config.json"))
+    let heads = cfg["num_attention_heads"]
+    let dim = cfg["hidden_size"]
+    var eos = cfg_or(cfg, "eos_token_id", -1)
+    if type(eos) == "list" { eos = eos[0] }
+    let family = cfg_or(cfg, "model_type", "")
+    if family == "gemma" or family == "gemma2" {
+        // Gemma: norms multiply by 1 + weight, embeddings are scaled by sqrt(dim), the MLP
+        // uses GELU (tanh form), output tied to the embeddings; Gemma 2 also soft-caps
+        // attention and output scores and scales queries by query_pre_attn_scalar
+        let hd = cfg_or(cfg, "head_dim", floor(dim / heads))
+        var qs = 1 / sqrt(hd)
+        if has(cfg, "query_pre_attn_scalar") { qs = 1 / sqrt(cfg["query_pre_attn_scalar"]) }
+        return Llama(gemma_weights(weights(folder, bits)), cfg["num_hidden_layers"], heads,
+                     cfg_or(cfg, "num_key_value_heads", heads), hd, dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
+                     float(cfg_or(cfg, "rope_theta", 10000.0)), true, eos, false, [], family, "gelu_tanh", qs,
+                     float(cfg_or(cfg, "attn_logit_softcapping", 0.0)), float(cfg_or(cfg, "final_logit_softcapping", 0.0)))
+    }
+    // the weights go straight into the record: binding them to a name first would copy them
+    return Llama(weights(folder, bits), cfg["num_hidden_layers"], heads, cfg_or(cfg, "num_key_value_heads", heads),
+                 cfg_or(cfg, "head_dim", floor(dim / heads)), dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
+                 float(cfg_or(cfg, "rope_theta", 10000.0)),
+                 cfg_or(cfg, "tie_word_embeddings", false), eos, false,
+                 rope_freqs(cfg, cfg_or(cfg, "head_dim", floor(dim / heads))),
+                 moe: [cfg_or(cfg, "num_experts_per_tok", 1), cfg_or(cfg, "norm_topk_prob", false), folder, bits])
+}
+
+// Gemma's norm weights are stored as offsets from 1 (it multiplies by 1 + weight): add
+// the 1 once here, so the norms are the same as every other model's.
+fn gemma_weights(w: map) -> map {
+    var out = w
+    for k in keys(w) {
+        if find(k, "norm.weight") >= 0 and find(k, "norm.weight") == len(k) - 11 { out[k] = w[k] + 1 }
+    }
+    return out
+}
+
+// tanh(x) on a tensor, from exp (a large x gives exp = inf, and so 1).
+fn tanh_t(x: Tensor) -> Tensor {
+    return 1 - 2 / (exp(x * 2) + 1)
+}
+
+// GELU in its tanh form: 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))).
+fn gelu_tanh(x: Tensor) -> Tensor {
+    return x * 0.5 * (tanh_t((x + x * x * x * 0.044715) * 0.7978845608028654) + 1)
+}
+
+// x soft-capped to (-cap, cap): cap tanh(x / cap); x itself when cap is 0.
+fn soft_cap(x: Tensor, cap: f64) -> Tensor {
+    if cap <= 0.0 { return x }
+    return tanh_t(x / cap) * cap
+}
+
+// The rotary frequencies config.json's rope_scaling asks for (one per pair of a head of
+// n values), or [] when it asks for none. "llama3" (Llama 3.1 and 3.2): pairs that turn
+// slower than the original context are slowed by `factor`, fast ones kept, the ones in
+// between blended; "linear": all slowed by `factor`. Other kinds are left out (no
+// scaling), which only matters for prompts longer than the original context.
+fn rope_freqs(cfg: map, n: int) -> list {
+    let sc = cfg_or(cfg, "rope_scaling", {})
+    if type(sc) != "map" { return [] }
+    let kind = cfg_or(sc, "rope_type", cfg_or(sc, "type", ""))
+    if kind != "llama3" and kind != "linear" { return [] }
+    let theta = float(cfg_or(cfg, "rope_theta", 10000.0))
+    let factor = float(sc["factor"])
+    var out = []
+    var i = 0
+    while i < floor(n / 2) {
+        let inv = 1 / theta ^ (2.0 * i / n)
+        if kind == "linear" {
+            push(out, inv / factor)
+        } else {
+            let low = float(cfg_or(sc, "low_freq_factor", 1.0))
+            let high = float(cfg_or(sc, "high_freq_factor", 4.0))
+            let old = float(cfg_or(sc, "original_max_position_embeddings", 8192))
+            let wavelen = 2 * π / inv
+            if wavelen < old / high {
+                push(out, inv)
+            } else if wavelen > old / low {
+                push(out, inv / factor)
+            } else {
+                let smooth = (old / wavelen - low) / (high - low)
+                push(out, (1 - smooth) * inv / factor + smooth * inv)
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ GGUF files
+
+// A model and its tokenizer from one GGUF file (llama.cpp's format): [Llama, Tokenizer].
+// The settings come from the metadata (<arch>.block_count, ...), the tensors are renamed
+// to the Hugging Face names the rest of this file uses, and the tokenizer is built from
+// tokenizer.ggml.tokens, .merges and .token_type (control and user-defined tokens are
+// the added ones). bits (8 or 4) quantizes the matrices per row as they are read.
+// llama.cpp stores a Llama model's q and k rows in pairs for its rotary positions, so
+// such a model runs with interleaved rotary positions (the same numbers as the
+// original's, in another order).
+fn load_gguf(path: text, bits: int) -> list {
+    var g = {}
+    g = checked.weights(path, bits)
+    let meta = g["metadata"]
+    let arch = meta["general.architecture"]
+    let a = arch + "."
+    let heads = meta[a + "attention.head_count"]
+    let dim = meta[a + "embedding_length"]
+    var w = {}
+    for k in keys(g["tensors"]) {
+        let name = gguf_name(k)
+        if name != "" { w[name] = g["tensors"][k] }
+        // a mixture-of-experts layer keeps all its experts in one tensor of three sizes
+        // ([experts, rows, columns]): each expert's matrix under its Hugging Face name
+        let e3 = experts_of(k)
+        if e3 != "" {
+            let t = g["tensors"][k]
+            var e = 0
+            while e < len(t) {
+                var x = t[e]
+                // shortcut: a quantized tensor's slice comes as its f32 values, so it is
+                // quantized again row by row (the same rows, the same number of bits)
+                if bits == 8 or bits == 4 { x = quantize(x, bits, per_row: true) }
+                w[replace(e3, "#", text(e))] = x
+                e = e + 1
+            }
+        }
+    }
+    var eos = -1
+    if has(meta, "tokenizer.ggml.eos_token_id") { eos = meta["tokenizer.ggml.eos_token_id"] }
+    let tied = not has(g["tensors"], "output.weight")
+    let eps = float(cfg_or(meta, a + "attention.layer_norm_rms_epsilon", 0.000001))
+    let theta = float(cfg_or(meta, a + "rope.freq_base", 10000.0))
+    let kv = cfg_or(meta, a + "attention.head_count_kv", heads)
+    if arch == "qwen35" {
+        // the norms' weights are stored with Qwen's +1 already added (llama.cpp's
+        // converter does), ssm_a as -exp(A_log); a head is key_length values, of which
+        // the first rope.dimension_count turn
+        let hd = meta[a + "attention.key_length"]
+        let dk = meta[a + "ssm.state_size"]
+        let vh = meta[a + "ssm.time_step_rank"]
+        let dv = floor(meta[a + "ssm.inner_size"] / vh)
+        // (every Qwen3.5 has key size = value size (128); delta_net() cuts q, k and v
+        // out of one vector by that size, so another model stops there on a shape)
+        let ssm = [cfg_or(meta, a + "ssm.group_count", vh), vh, dk, dv, cfg_or(meta, a + "ssm.conv_kernel", 4)]
+        let m = Llama(w, meta[a + "block_count"], heads, kv, hd, dim, eps, theta, tied, eos, false, [], "qwen35",
+                      "silu", 0.0, 0.0, 0.0, cfg_or(meta, a + "full_attention_interval", 4),
+                      cfg_or(meta, a + "rope.dimension_count", hd), ssm, hadamard_of(meta))
+        return [m, tokenizer_from_gguf(meta)]
+    }
+    // Qwen3 and Qwen3-MoE heads are key_length wide (not always dim / heads)
+    let hd = cfg_or(meta, a + "attention.key_length", cfg_or(meta, a + "rope.dimension_count", floor(dim / heads)))
+    if arch == "qwen3moe" {
+        // llama.cpp's qwen3moe renormalises the chosen experts' weights (Qwen3-MoE's
+        // norm_topk_prob) unless the file says otherwise
+        let m = Llama(w, meta[a + "block_count"], heads, kv, hd, dim, eps, theta, tied, eos, false, [],
+                      moe: [cfg_or(meta, a + "expert_used_count", 1), cfg_or(meta, a + "expert_weights_norm", true), "", bits])
+        return [m, tokenizer_from_gguf(meta)]
+    }
+    let m = Llama(w, meta[a + "block_count"], heads, kv, hd, dim, eps, theta, tied, eos, arch == "llama")
+    return [m, tokenizer_from_gguf(meta)]
+}
+
+// For a GGUF tensor of all a layer's experts ("blk.N.ffn_gate_exps.weight"), the Hugging
+// Face name of one expert's matrix with # for its number; "" for any other tensor.
+fn experts_of(k: text) -> text {
+    if find(k, "blk.") != 0 { return "" }
+    let rest = substring(k, 4, len(k))
+    let dot = find(rest, ".")
+    let part = substring(rest, dot + 1, len(rest))
+    let parts = {"ffn_gate_exps.weight": "gate_proj", "ffn_up_exps.weight": "up_proj", "ffn_down_exps.weight": "down_proj"}
+    if not has(parts, part) { return "" }
+    return "model.layers." + substring(rest, 0, dot) + ".mlp.experts.#." + parts[part] + ".weight"
+}
+
+// The Hugging Face name of a GGUF tensor ("" for one not used here).
+fn gguf_name(k: text) -> text {
+    let names = {"token_embd.weight": "model.embed_tokens.weight", "output_norm.weight": "model.norm.weight",
+                 "output.weight": "lm_head.weight"}
+    let parts = {"attn_norm.weight": "input_layernorm.weight", "attn_q.weight": "self_attn.q_proj.weight",
+                 "attn_k.weight": "self_attn.k_proj.weight", "attn_v.weight": "self_attn.v_proj.weight",
+                 "attn_output.weight": "self_attn.o_proj.weight", "ffn_norm.weigh": "post_attention_layernorm.weight",
+                 "ffn_gate.weight": "mlp.gate_proj.weight", "ffn_up.weight": "mlp.up_proj.weight",
+                 "ffn_down.weight": "mlp.down_proj.weight", "ffn_gate_inp.weight": "mlp.gate.weight",
+                 // Qwen3.5
+                 "post_attention_norm.weight": "post_attention_layernorm.weight",
+                 "attn_q_norm.weight": "self_attn.q_norm.weight", "attn_k_norm.weight": "self_attn.k_norm.weight",
+                 "attn_qkv.weight": "linear_attn.in_proj_qkv.weight", "attn_gate.weight": "linear_attn.in_proj_z.weight",
+                 "ssm_beta.weight": "linear_attn.in_proj_b.weight", "ssm_alpha.weight": "linear_attn.in_proj_a.weight",
+                 "ssm_conv1d.weight": "linear_attn.conv1d.weight", "ssm_dt.bias": "linear_attn.dt_bias",
+                 "ssm_dt": "linear_attn.dt_bias", "ssm_a": "linear_attn.A", "ssm_norm.weight": "linear_attn.norm.weight",
+                 "ssm_out.weight": "linear_attn.out_proj.weight"}
+    if has(names, k) { return names[k] }
+    if find(k, "blk.") != 0 { return "" }
+    let rest = substring(k, 4, len(k))
+    let dot = find(rest, ".")
+    let part = substring(rest, dot + 1, len(rest))
+    if has(parts, part) { return "model.layers." + substring(rest, 0, dot) + "." + parts[part] }
+    return ""
+}
+
+// Bonsai's rotation from the GGUF metadata (prism.hadamard.*): the weights named in
+// weight_names were stored as W · (1/sqrt(n)) S H (H the Sylvester Hadamard matrix of
+// the block size n, S the ±1 signs of the input width, block by block along each row),
+// so x goes in as (1/sqrt(n)) H S x; a matrix in inverse_weight_names (the token
+// embedding) was stored the same way and its rows are turned back as they are read.
+// gdn_v_grouped: the delta net's ssm_out was rotated with its value heads grouped (head
+// k * rep + r reading key head k), while the file keeps them tiled (head k + nk * r), so
+// that input is put back in grouped order before the signs (PrismML's fork does the
+// same). Empty when the model has no rotation.
+fn hadamard_of(meta: map) -> list {
+    let a = "prism.hadamard."
+    if not has(meta, a + "block_size") { return [] }
+    let n = meta[a + "block_size"]
+    let widths = meta[a + "sign_widths"]
+    let values = meta[a + "sign_values"]
+    var signs = {}
+    var at = 0
+    for wd in widths {
+        var s = zeros(wd, "f32")
+        var i = 0
+        while i < wd {
+            if values[at + i] < 0 { s[i] = -1.0 } else { s[i] = 1.0 }
+            i = i + 1
+        }
+        signs[text(wd)] = s
+        at = at + wd
+    }
+    var rotated = {}
+    for k in cfg_or(meta, a + "weight_names", []) { rotated[gguf_name(k)] = true }
+    var embedded = false
+    for k in cfg_or(meta, a + "inverse_weight_names", []) {
+        if k == "token_embd.weight" { embedded = true } else { rotated[gguf_name(k)] = true }
+    }
+    return [n, 0, signs, rotated, embedded, cfg_or(meta, a + "gdn_v_grouped", false)]
+}
+
+// Each row x of A as (1/sqrt(n)) H S x, for the rotated weights (A itself when the
+// model has no rotation). hadamard() is the fast Walsh-Hadamard transform (n log n
+// steps a block instead of the n x n product with the dense matrix).
+fn had_rows(A: Tensor) -> Tensor {
+    if len(M[0].had) == 0 { return A }
+    return hadamard(A * M[0].had[2][text(len(A[0]))], M[0].had[0])
+}
+
+// A rotated embedding row turned back: S (1/sqrt(n)) H e.
+fn unhad(e: Tensor) -> Tensor {
+    return hadamard(e, M[0].had[0]) * M[0].had[2][text(len(e))]
+}
+
+// The rows of A (or, for a rotated weight, of its rotation Ah) through weight `name`.
+fn lin(name: text, A: Tensor, Ah: Tensor) -> Tensor {
+    if len(M[0].had) > 0 and has(M[0].had[3], name) { return transpose(M[0].w[name] · transpose(Ah)) }
+    return transpose(M[0].w[name] · transpose(A))
+}
+
+fn tokenizer_from_gguf(meta: map) -> Tokenizer {
+    let toks = meta["tokenizer.ggml.tokens"]
+    var types = []
+    if has(meta, "tokenizer.ggml.token_type") { types = meta["tokenizer.ggml.token_type"] }
+    var vocab = {}
+    var tokens = {}
+    var special = []
+    var i = 0
+    while i < len(toks) {
+        vocab[toks[i]] = i
+        tokens[i] = toks[i]
+        // 3: control (<|endoftext|>...), 4: user-defined: matched whole, as added tokens
+        if i < len(types) and (types[i] == 3 or types[i] == 4) { push(special, toks[i]) }
+        i = i + 1
+    }
+    var ranks = {}
+    var r = 0
+    if has(meta, "tokenizer.ggml.merges") {
+        for mg in meta["tokenizer.ggml.merges"] {
+            ranks[mg] = r
+            r = r + 1
+        }
+    }
+    let bc = byte_chars()
+    var cb = {}
+    var b = 0
+    while b < 256 {
+        cb[bc[b]] = b
+        b = b + 1
+    }
+    // how text is cut: llama.cpp names the pre-tokenizer ("llama-bpe" is Llama 3's)
+    var steps = ["gpt2"]
+    var whole = false
+    let pre = cfg_or(meta, "tokenizer.ggml.pre", "default")
+    if pre == "llama-bpe" or pre == "llama3" {
+        steps = ["llama3"]
+        whole = true
+    }
+    // Qwen3.5's pattern also keeps combining marks with letters; for text without them
+    // it cuts as Qwen2's does (shortcut: Qwen2's is used until marks matter)
+    if pre == "qwen2" or pre == "qwen35" { steps = ["qwen2"] }
+    var start = []
+    if cfg_or(meta, "tokenizer.ggml.add_bos_token", false) and has(meta, "tokenizer.ggml.bos_token_id") {
+        push(start, meta["tokenizer.ggml.bos_token_id"])
+    }
+    return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special), steps, whole, start, "", "never", false,
+                     chat_from(special, cfg_or(meta, "tokenizer.chat_template", "")))
+}
+
+// The weights: model.safetensors, or the files model.safetensors.index.json lists
+// when a large model is split into several.
+fn weights(folder: text, bits: int) -> map {
+    if exists(folder + "/model.safetensors") { return read_weights(folder + "/model.safetensors", bits) }
+    let index = from_json(checked.file(folder + "/model.safetensors.index.json"))["weight_map"]
+    var w = {}
+    var done = []
+    for name in keys(index) {
+        let file = index[name]
+        if not has(done, file) {
+            let part = read_weights(folder + "/" + file, bits)
+            for k in keys(part) { w[k] = part[k] }
+            push(done, file)
+        }
+    }
+    return w
+}
+
+fn rms_norm(x: Tensor, g: Tensor, eps: f64) -> Tensor {
+    return x / sqrt(mean(x * x) + eps) * g
+}
+
+fn silu(x: Tensor) -> Tensor {
+    return x / (exp(0 - x) + 1)
+}
+
+// The matrix R with v · R = the rotation's partner of each value: rotate_half_matrix,
+// or with interleaved pairs [-v1, v0, -v3, v2, ...].
+fn rotate_matrix(n: int, interleaved: bool) -> Tensor {
+    if not interleaved { return rotate_half_matrix(n) }
+    var r = zeros(n, n, "f32")
+    var j = 0
+    while j + 1 < n {
+        r[j + 1][j] = -1
+        r[j][j + 1] = 1
+        j = j + 2
+    }
+    return r
+}
+
+// The matrix R with v · R = rotate_half(v): [-v[h:], v[:h]] for h = half the size.
+fn rotate_half_matrix(n: int) -> Tensor {
+    var r = zeros(n, n, "f32")
+    let h = floor(n / 2)
+    var j = 0
+    while j < h {
+        r[j + h][j] = -1
+        r[j][j + h] = 1
+        j = j + 1
+    }
+    return r
+}
+
+// cos and sin of the rotary angles at position t: [n] each (the halves repeat).
+fn rope_at(t: int, n: int, theta: f64) -> list {
+    return rope_for(t, n, theta, false)
+}
+
+// rope_at(), or with interleaved pairs each angle twice in a row.
+fn rope_for(t: int, n: int, theta: f64, interleaved: bool) -> list {
+    return rope_scaled(t, n, theta, interleaved, [])
+}
+
+// rope_for() with the frequencies of rope_freqs() when there are any.
+fn rope_scaled(t: int, n: int, theta: f64, interleaved: bool, freqs: list) -> list {
+    var c = []
+    var s = []
+    var k = 0
+    while k < n {
+        var i = k % floor(n / 2)
+        if interleaved { i = floor(k / 2) }
+        var angle = 0.0
+        if len(freqs) > 0 { angle = t * freqs[i] } else { angle = t / theta ^ (2.0 * i / n) }
+        push(c, cos(angle))
+        push(s, sin(angle))
+        k = k + 1
+    }
+    return [tensor(c, "f32"), tensor(s, "f32")]
+}
+
+// The model in use: run_on() reads it from here, so a large model is not copied for
+// each call (passing a value to a function gives the function its own copy).
+fn read_weights(path: text, bits: int) -> map {
+    return checked.weights(path, bits)
+}
+
+var M = []
+var T = []
+// Device pooling (pool.nn, decision 132): ranges of layers another of the owner's devices
+// runs, each [from, to, forward(rows, X) -> X, start(prompts, ns), end(prompts)]; and,
+// on such a device, the layers it owns ([from, to]; empty: all), whose caches alone are
+// kept (the others get one row).
+var REMOTE = []
+var OWN = []
+
+fn set_remote(r: list) {
+    REMOTE = r
+}
+
+fn set_own(r: list) {
+    OWN = r
+}
+
+fn owned(l: int) -> bool {
+    if len(OWN) == 2 and (l < OWN[0] or l >= OWN[1]) { return false }
+    for rg in REMOTE {
+        if l >= rg[0] and l < rg[1] { return false }
+    }
+    return true
+}
+var NEWLINES = {}
+
+// Runs the model over ids and continues for up to n tokens (greedy), stopping at the
+// end-of-text token. Gives the new ids, or with n = 0 the last logits as the one item.
+fn run(m: Llama, ids: list, n: int) -> list {
+    M = [m]
+    return run_on(ids, n, {})
+}
+
+// run_many() for the model m.
+fn run_all(m: Llama, prompts: list, ns: list, stops: list) -> list {
+    M = [m]
+    return run_many(prompts, ns, stops)
+}
+
+// run() for the model in M, stopping also after a token in `stop` (id -> true).
+fn run_on(ids: list, n: int, stop: map) -> list {
+    let r = run_many([ids], [n], [stop])[0]
+    if n == 0 { return [r[1]] }
+    return r[0]
+}
+
+// Several prompts at once (several apps asking the AI service together): prompt i
+// continues for up to ns[i] tokens and stops after a token in stops[i] or the
+// end-of-text token. Gives [new ids, last scores] for each. Every step sends the rows
+// of all the prompts still going through each layer together, so each weight matrix is
+// read once a step for all of them: a whole prompt at first (its tokens are rows), then
+// one token each. Attention goes row by row over each prompt's own cache as it stands
+// after that row's token, and the norms row by row, so each prompt's numbers are the
+// same to the last bit as when it runs alone; only the time differs.
+fn run_many(prompts: list, ns: list, stops: list) -> list {
+    if can_speculate(prompts, ns) { return run_spec(prompts[0], ns[0], stops[0]) }
+    var rows = prefill(start(prompts, ns))
+    var b = 0
+    var outs = []
+    var logits = []
+    var done = []
+    var conf = []
+    for p in prompts {
+        push(outs, [])
+        push(logits, zeros(1, "f32"))
+        push(done, false)
+        push(conf, 0.0)
+    }
+    while len(rows) > 0 {
+        let X = forward_rows(rows)
+        // the rows that end a prompt or are its newest token: their scores, all at once
+        var last = []
+        var r = 0
+        while r < len(rows) {
+            if r == len(rows) - 1 or rows[r + 1][0] != rows[r][0] { push(last, r) }
+            r = r + 1
+        }
+        let L = scores_of(X, last)
+        var next = []
+        var i = 0
+        while i < len(last) {
+            let row = rows[last[i]]
+            b = row[0]
+            logits[b] = L[i]
+            if len(outs[b]) < ns[b] {
+                let id = choose(L[i])
+                conf[b] = conf[b] + softmax(L[i])[id]
+                push(outs[b], id)
+                if id == M[0].eos or has(stops[b], id) { done[b] = true }
+                if not done[b] and len(outs[b]) < ns[b] { push(next, [b, row[1] + 1, id]) }
+            }
+            i = i + 1
+        }
+        rows = next
+    }
+    var res = []
+    CONF = []
+    b = 0
+    while b < len(prompts) {
+        // a sealed page that was changed or swapped: nothing of this run is given
+        if PAGE_ERR[0] != "" {
+            outs[b] = []
+            logits[b] = zeros(1, "f32")
+        }
+        push(res, [outs[b], logits[b]])
+        if len(outs[b]) > 0 { push(CONF, conf[b] / len(outs[b])) } else { push(CONF, 1.0) }
+        b = b + 1
+    }
+    end_run(prompts)
+    return res
+}
+
+// Rows to go through the layers at most at once (decision 113): a longer prompt goes
+// through in chunks, each chunk through every layer before the next, so the working
+// matrices of a step (a row each) stay this size however long the prompt. The same
+// numbers to the last bit: each row's products do not depend on the rows beside it, and
+// attention goes row by row over the cache as it stands after that row's token.
+var PREFILL = [256]
+
+fn prefill_chunk(n: int) {
+    PREFILL = [max(n, 1)]
+}
+
+// Sends all but each prompt's last row through the layers, PREFILL rows at a time, when
+// there are more than PREFILL; gives the rows still to go (the last ones, whose scores
+// are wanted).
+fn prefill(rows: list) -> list {
+    if len(rows) <= PREFILL[0] { return rows }
+    var body = []
+    var last = []
+    var r = 0
+    while r < len(rows) {
+        if r == len(rows) - 1 or rows[r + 1][0] != rows[r][0] { push(last, rows[r]) } else { push(body, rows[r]) }
+        r = r + 1
+    }
+    var a = 0
+    while a < len(body) {
+        var chunk = []
+        while len(chunk) < PREFILL[0] and a < len(body) {
+            push(chunk, body[a])
+            a = a + 1
+        }
+        let X = forward_rows(chunk)
+    }
+    return last
+}
+
+// The caches of a run of these prompts (each for its tokens and ns[i] more), with any
+// start REUSE gives copied in; gives the rows still to go through the layers.
+fn start(prompts: list, ns: list) -> list {
+    let hd = M[0].head_dim
+    KEYS = []
+    VALS = []
+    HIDES = []
+    page_start()
+    for rg in REMOTE {
+        let f = rg[3]
+        f(prompts, ns)
+    }
+    var rows = []
+    var b = 0
+    while b < len(prompts) {
+        var ctx = len(prompts[b]) + ns[b]
+        var rows_kept = ctx
+        if PAGED[0] {
+            // one page of rows in memory; the hidden positions over whole pages
+            rows_kept = PAGE_SET[0]
+            ctx = (floor((ctx - 1) / rows_kept) + 1) * rows_kept
+            var counts = []
+            var hashes = []
+            var c = 0
+            while c < M[0].layers * M[0].kv_heads {
+                push(counts, 0)
+                push(hashes, [])
+                c = c + 1
+            }
+            push(NPAGES, counts)
+            push(PAGE_HASH, hashes)
+        }
+        var keys = []
+        var vals = []
+        var c = 0
+        while c < M[0].layers * M[0].kv_heads {
+            // (a layer another device runs keeps its caches there: one row here)
+            var kept = rows_kept
+            if not owned(floor(c / M[0].kv_heads)) { kept = 1 }
+            push(keys, cache_matrix(kept, hd, KV_BITS[0]))
+            push(vals, cache_matrix(kept, hd, KV_BITS[1]))
+            c = c + 1
+        }
+        let n = M[0].layers * M[0].kv_heads
+        if mids(KV_BITS[0]) { push(keys, zeros(n, ctx, "f32")) }
+        if mids(KV_BITS[1]) { push(vals, zeros(n, ctx, "f32")) }
+        push(KEYS, keys)
+        push(VALS, vals)
+        push(HIDES, zeros(ctx, "f32") - 1000000000.0)
+        if windowed() { new_window(ctx) }
+        if M[0].family == "qwen35" { push(STATES, delta_states()) }
+        // the start this prompt shares with an earlier one of the same app: its key and
+        // value rows are copied, not worked out again (REUSE, below)
+        var t = 0
+        // (a Qwen3.5 model's linear layers keep a state, not rows: nothing is reused)
+        // (rows kept around their midpoints are only of use with the same setting)
+        let same = len(REUSE) > b and len(REUSE[b]) == 3 and (len(REUSE[b][1]) > n) == mids(KV_BITS[0]) and (len(REUSE[b][2]) > n) == mids(KV_BITS[1])
+        if same and M[0].family != "qwen35" and not PAGED[0] and len(REMOTE) == 0 and len(OWN) == 0 {
+            t = min(REUSE[b][0], len(prompts[b]) - 1)
+            c = 0
+            while c < n {
+                var i = 0
+                while i < t {
+                    KEYS[b][c][i] = REUSE[b][1][c][i]
+                    VALS[b][c][i] = REUSE[b][2][c][i]
+                    if mids(KV_BITS[0]) { KEYS[b][n][c][i] = REUSE[b][1][n][c][i] }
+                    if mids(KV_BITS[1]) { VALS[b][n][c][i] = REUSE[b][2][n][c][i] }
+                    i = i + 1
+                }
+                c = c + 1
+            }
+            var i = 0
+            while i < t {
+                HIDES[b][i] = 0
+                i = i + 1
+            }
+            if windowed() {
+                // the copied rows are all in the fewer-bit caches; the window starts empty
+                var l = 0
+                while l < M[0].layers {
+                    i = 0
+                    while i < t {
+                        QHIDE[b][l][i] = 0
+                        i = i + 1
+                    }
+                    l = l + 1
+                }
+            }
+        }
+        while t < len(prompts[b]) {
+            push(rows, [b, t, prompts[b][t]])
+            t = t + 1
+        }
+        b = b + 1
+    }
+    return rows
+}
+
+// The scores (one row each, after the final norm, the output matrix and its soft cap)
+// of rows `last` of X, all at once.
+fn scores_of(X: Tensor, last: list) -> Tensor {
+    let first = rms_norm(X[last[0]], M[0].w["model.norm.weight"], M[0].eps)
+    var F = zeros(len(last), len(first), first.dtype)
+    var i = 0
+    while i < len(last) {
+        F[i] = rms_norm(X[last[i]], M[0].w["model.norm.weight"], M[0].eps)
+        i = i + 1
+    }
+    // the output matrix: lm_head, or the embedding again (read in place: a function
+    // giving it back would copy it)
+    var L = F
+    if len(M[0].had) > 0 {
+        // a rotated output matrix (or the rotated embedding again) takes F rotated
+        let embedded = M[0].tied or not has(M[0].w, "lm_head.weight")
+        if (embedded and M[0].had[4]) or (not embedded and has(M[0].had[3], "lm_head.weight")) { F = had_rows(F) }
+    }
+    if M[0].tied or not has(M[0].w, "lm_head.weight") {
+        L = transpose(M[0].w["model.embed_tokens.weight"] · transpose(F))
+    } else {
+        L = transpose(M[0].w["lm_head.weight"] · transpose(F))
+    }
+    return soft_cap(L, M[0].final_cap)
+}
+
+// After a run: the caches belong to these requests only, so nothing of them is left for
+// the next (each app's KV cache lives in its own petal, never shared; spec, the Lotus).
+// When KEEP asks for them, they go to the caller (prefix.nn keeps them for the same app).
+fn end_run(prompts: list) {
+    var b = 0
+    page_end()
+    for rg in REMOTE {
+        let f = rg[4]
+        f(prompts)
+    }
+    KEPT = []
+    if KEEP[0] {
+        if windowed() { flush_windows() }
+        b = 0
+        while b < len(prompts) {
+            push(KEPT, [prompts[b], KEYS[b], VALS[b]])
+            b = b + 1
+        }
+    }
+    REUSE = []
+    KEYS = []
+    VALS = []
+    HIDES = []
+    STATES = []
+    RKEYS = []
+    RVALS = []
+    RPOS = []
+    RHIDE = []
+    QHIDE = []
+}
+
+// Speculative decoding (tracker row 47, decision 101). speculate(d, k): a small draft
+// model d (with the same tokens) guesses the next k tokens one by one; the model in use
+// then reads all k in one pass, as it reads a prompt, keeps the guesses it would have
+// chosen itself and adds its own next token. Greedy only, so the text is exactly the
+// text the model in use writes alone (the same scores to the last bit: a pass over
+// several rows gives each row what one row alone gives); llama.CONF too. Only the time
+// differs. Used
+// for one prompt at a time, without the f32 window and not for Qwen3.5 (a delta net's
+// state cannot be taken back); otherwise run_many() runs as before. Guesses the model
+// did not keep are hidden again in both caches and written over later. The draft's
+// cache is its own and, like the model's, belongs to the one request only.
+var DRAFT = []
+var DRAFT_TOKENS = [4]
+var SPEC = {"rounds": 0, "drafted": 0, "kept": 0}
+
+fn speculate(d: Llama, k: int) {
+    DRAFT = [d]
+    DRAFT_TOKENS = [max(k, 1)]
+}
+
+fn no_speculation() {
+    DRAFT = []
+}
+
+fn can_speculate(prompts: list, ns: list) -> bool {
+    if paging_on() or len(REMOTE) > 0 { return false }
+    if len(DRAFT) == 0 or len(prompts) != 1 or ns[0] < 2 or TEMPERATURE > 0.0 or windowed() { return false }
+    if M[0].family == "qwen35" or DRAFT[0].family == "qwen35" or DRAFT[0].eos != M[0].eos { return false }
+    // the same vocabulary: as many rows in both embeddings (read in place, not copied)
+    return len(DRAFT[0].w["model.embed_tokens.weight"]) == len(M[0].w["model.embed_tokens.weight"])
+}
+
+// The caches of the two models while one of them runs: PARKED[0] the model's, [1] the
+// draft's ([model, keys, vals, hides]). Moved, not copied: the caches are handed over
+// whole, so writing into them never copies a matrix.
+var PARKED = [[], []]
+
+fn park(slot: int) {
+    PARKED[slot] = [M[0], KEYS, VALS, HIDES]
+    KEYS = []
+    VALS = []
+    HIDES = []
+}
+
+fn unpark(slot: int) {
+    let s = PARKED[slot]
+    PARKED[slot] = []
+    M = [s[0]]
+    KEYS = s[1]
+    VALS = s[2]
+    HIDES = s[3]
+}
+
+// Hides positions a to b - 1 of the one prompt's cache again (guesses not kept).
+fn hide_from(a: int, b: int) {
+    var t = a
+    while t < b {
+        HIDES[0][t] = -1000000000.0
+        t = t + 1
+    }
+}
+
+// run_many() for one prompt with the draft guessing ahead: [[new ids, last scores]].
+fn run_spec(ids: list, n: int, stop: map) -> list {
+    let k = DRAFT_TOKENS[0]
+    // caches as long as a plain run's (no position goes past len(ids) + n - 1), so that
+    // attention sums over the same length, in the same order, to the same bits
+    let room = n
+    let eos = M[0].eos
+    // the model reads the prompt and chooses its first token
+    var rows = start([ids], [room])
+    var X = forward_rows(rows)
+    var L = scores_of(X, [len(rows) - 1])
+    var out = []
+    var conf = 0.0
+    var last = L[0]
+    var g = choose(L[0])
+    conf = conf + softmax(L[0])[g]
+    push(out, g)
+    var done = g == eos or has(stop, g)
+    park(0)
+    // the draft reads the prompt too (into its own cache; nothing reused)
+    M = [DRAFT[0]]
+    let reuse = REUSE
+    REUSE = []
+    let drows = start([ids], [room])
+    REUSE = reuse
+    X = forward_rows(drows)
+    var pending = [[0, len(ids), g]]   // rows the draft has not read yet
+    park(1)
+    var pos = len(ids)                 // where g, the newest token, goes
+    while not done and len(out) < n {
+        // the draft guesses up to k tokens (no more than are still wanted)
+        let kk = min(k, n - len(out))
+        unpark(1)
+        var guesses = []
+        var feed = pending
+        var i = 0
+        while i < kk {
+            X = forward_rows(feed)
+            let D = scores_of(X, [len(feed) - 1])
+            let d = argmax(D[0])
+            push(guesses, d)
+            feed = [[0, pos + 1 + i, d]]
+            i = i + 1
+        }
+        park(1)
+        // the model reads g and the guesses in one pass
+        unpark(0)
+        var vrows = [[0, pos, g]]
+        i = 0
+        while i < kk {
+            push(vrows, [0, pos + 1 + i, guesses[i]])
+            i = i + 1
+        }
+        X = forward_rows(vrows)
+        var all = []
+        i = 0
+        while i <= kk {
+            push(all, i)
+            i = i + 1
+        }
+        L = scores_of(X, all)
+        // keep the guesses it would have chosen itself, then add its own next token
+        var j = 0
+        var next = -1
+        while next < 0 and not done and len(out) < n {
+            let c = choose(L[j])
+            last = L[j]
+            conf = conf + softmax(L[j])[c]
+            push(out, c)
+            if c == eos or has(stop, c) { done = true }
+            if j < kk and c == guesses[j] { j = j + 1 } else { next = c }
+        }
+        SPEC["rounds"] = SPEC["rounds"] + 1
+        SPEC["drafted"] = SPEC["drafted"] + kk
+        SPEC["kept"] = SPEC["kept"] + j
+        // guesses past the kept ones: hidden again in the model's cache
+        hide_from(pos + j + 1, pos + kk + 1)
+        park(0)
+        unpark(1)
+        hide_from(pos + j + 1, pos + kk + 1)
+        if next < 0 { next = out[len(out) - 1] }
+        if j == kk {
+            // every guess kept: the draft has not read the last one yet
+            pending = [[0, pos + kk, guesses[kk - 1]], [0, pos + kk + 1, next]]
+        } else {
+            pending = [[0, pos + j + 1, next]]
+        }
+        park(1)
+        pos = pos + j + 1
+        g = next
+    }
+    PARKED[1] = []
+    unpark(0)
+    CONF = [conf / len(out)]
+    end_run([ids])
+    return [[out, last]]
+}
+
+// Prefix reuse (AI engine step 4, decision 84). Before run_many(), REUSE[i] may give
+// prompt i the key and value rows of an earlier prompt it starts with: [count, keys,
+// vals], the matrices as KEPT gave them; the first `count` rows are copied (at most all
+// but the prompt's last token, whose scores are needed). With f32 caches the result is
+// the same to the last bit as working the prompt out whole. With KEEP[0] true,
+// run_many() leaves each prompt's [ids, keys, vals] in KEPT. Only prefix.nn uses these,
+// and only for prompts of one app (never across apps: a shared cache leaks through
+// timing what other apps asked).
+// How sure the model was of each prompt's text in the last run_many(): the mean
+// probability its softmax gave each token it chose (1.0 for no tokens). The model router
+// (router.nn) asks a larger model when this is low.
+var CONF = []
+
+var REUSE = []
+var KEPT = []
+var KEEP = [false]
+
+fn set_reuse(r: list) {
+    REUSE = r
+}
+
+fn keep_caches(on: bool) {
+    KEEP = [on]
+}
+
+// The caches KEPT holds, handed over once (none are left behind here).
+fn take_kept() -> list {
+    let k = KEPT
+    KEPT = []
+    return k
+}
+
+// Each prompt's key and value cache (one matrix per layer and key/value head) and which
+// positions its attention may see, while run_many() runs.
+var KEYS = []
+var VALS = []
+var HIDES = []
+// Qwen3.5: each prompt's linear-attention state per layer, [the conv inputs of the last
+// kernel - 1 tokens (a matrix, oldest first), [one key x value matrix per value head]]
+// ([] for a full-attention layer); like the caches, they belong to one request only
+var STATES = []
+
+// The precision of the key and the value cache: 0 keeps f32; 8 or 4 keeps each token's
+// row in that many bits with its own scale (quantize per row, rounded as quantize()
+// rounds), written a token at a time. Keys are the more sensitive, so the two are set
+// separately (ideas: KIVI, ik_llama.cpp). Changes the scores slightly; 0, 0 is exact.
+var KV_BITS = [0, 0]
+
+fn kv_bits(k: int, v: int) {
+    KV_BITS = [k, v]
+}
+
+// KIVI's f32 window: kv_window(n) keeps each prompt's newest n tokens' key and value
+// rows in f32 while the older ones are in the fewer bits kv_bits() sets (0: no window;
+// nothing changes when both caches are f32). A row goes into the fewer-bit cache when it
+// leaves the window, quantized as it would have been when written, so only the
+// newest tokens - those attention weighs most - read exactly. Per prompt and cache,
+// RKEYS/RVALS hold the window's rows (slot t % n for position t); per prompt and layer,
+// RPOS the position in each slot (-1: none), RHIDE which slots attention may see and
+// QHIDE which positions of the fewer-bit caches it may see. They belong to one request
+// only, like the caches.
+var KV_WINDOW = [0]
+var RKEYS = []
+var RVALS = []
+var RPOS = []
+var RHIDE = []
+var QHIDE = []
+
+fn kv_window(n: int) {
+    KV_WINDOW = [max(n, 0)]
+}
+
+fn windowed() -> bool {
+    return KV_WINDOW[0] > 0 and (KV_BITS[0] > 0 or KV_BITS[1] > 0)
+}
+
+// Rows around their midpoint (decision 97): keys carry a large offset in some channels
+// (KIVI's observation), and one symmetric scale per row spends half its codes on values
+// the row never takes. With kv_mid(true) (the default) a row of a fewer-bit cache is kept
+// as row - m, m = (its largest + its smallest value) / 2, with m in f32 beside it; that
+// half-range is never larger than the row's largest size, so the rounding is never
+// coarser. Attention adds m back: q · k = q · (k - m) + m * sum(q), and a value's m
+// adds att · m to every element. The m of a prompt's cache c, row t, is KEYS[b][n][c][t]
+// (VALS likewise; n = layers x key/value heads): one matrix after the caches, so a kept
+// prefix cache carries it. f32 caches are kept as they are.
+var KV_MID = [true]
+
+fn kv_mid(on: bool) {
+    KV_MID = [on]
+}
+
+fn mids(bits: int) -> bool {
+    return KV_MID[0] and (bits == 8 or bits == 4)
+}
+
+// Token t's key and value rows of cache c of prompt b into the caches.
+fn put_row(b: int, c: int, t: int, k: Tensor, v: Tensor) {
+    put_row_at(b, c, t, t, k, v)
+}
+
+// put_row() into row `slot` of the cache matrices (t itself with whole caches, t's row of
+// the page in memory when paging); the midpoints are kept by t.
+fn put_row_at(b: int, c: int, slot: int, t: int, k: Tensor, v: Tensor) {
+    let n = M[0].layers * M[0].kv_heads
+    if mids(KV_BITS[0]) {
+        let m = (max(k) + min(k)) / 2
+        KEYS[b][c][slot] = k - m
+        KEYS[b][n][c][t] = m
+    } else {
+        KEYS[b][c][slot] = k
+    }
+    if mids(KV_BITS[1]) {
+        let m = (max(v) + min(v)) / 2
+        VALS[b][c][slot] = v - m
+        VALS[b][n][c][t] = m
+    } else {
+        VALS[b][c][slot] = v
+    }
+}
+
+// A row leaving the f32 window: into the fewer-bit caches, or their page when paging.
+fn store_row(b: int, c: int, t: int, k: Tensor, v: Tensor) {
+    if PAGED[0] { page_put(b, c, t, k, v) } else { put_row(b, c, t, k, v) }
+}
+
+// A new prompt's (the next in KEYS) empty windows, for a context of ctx tokens.
+fn new_window(ctx: int) {
+    let w = KV_WINDOW[0]
+    let hd = M[0].head_dim
+    var ks = []
+    var vs = []
+    var c = 0
+    while c < M[0].layers * M[0].kv_heads {
+        push(ks, zeros(w, hd, "f32"))
+        push(vs, zeros(w, hd, "f32"))
+        c = c + 1
+    }
+    var pos = []
+    var rh = []
+    var qh = []
+    var l = 0
+    while l < M[0].layers {
+        var slots = []
+        var i = 0
+        while i < w {
+            push(slots, -1)
+            i = i + 1
+        }
+        push(pos, slots)
+        push(rh, zeros(w, "f32") - 1000000000.0)
+        push(qh, zeros(ctx, "f32") - 1000000000.0)
+        l = l + 1
+    }
+    push(RKEYS, ks)
+    push(RVALS, vs)
+    push(RPOS, pos)
+    push(RHIDE, rh)
+    push(QHIDE, qh)
+}
+
+// Token t's key and value rows (one per key/value head) of layer l of prompt b, into
+// the caches (or the window, whose oldest row then moves into the caches).
+fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
+    let nk = M[0].kv_heads
+    var h = 0
+    if PAGED[0] and not windowed() {
+        while h < nk {
+            page_put(b, l * nk + h, t, k[h], v[h])
+            h = h + 1
+        }
+        return
+    }
+    if not windowed() {
+        while h < nk {
+            put_row(b, l * nk + h, t, k[h], v[h])
+            h = h + 1
+        }
+        return
+    }
+    let s = t % KV_WINDOW[0]
+    let old = RPOS[b][l][s]
+    while h < nk {
+        let c = l * nk + h
+        if old >= 0 { store_row(b, c, old, RKEYS[b][c][s], RVALS[b][c][s]) }
+        RKEYS[b][c][s] = k[h]
+        RVALS[b][c][s] = v[h]
+        h = h + 1
+    }
+    if old >= 0 { QHIDE[b][l][old] = 0 }
+    RPOS[b][l][s] = t
+    RHIDE[b][l][s] = 0
+}
+
+// Attention of query q over cache c (of layer l) of prompt b: the softmax of the scores
+// (q · each key, times scale), times the values.
+fn kv_attend(b: int, l: int, c: int, q: Tensor, scale: f64) -> Tensor {
+    if PAGED[0] { return page_attend(b, c, q, scale) }
+    let n = M[0].layers * M[0].kv_heads
+    var sc = KEYS[b][c] · q
+    if mids(KV_BITS[0]) { sc = sc + KEYS[b][n][c] * sum(q) }
+    if not windowed() {
+        let att = softmax(soft_cap(sc * scale, M[0].attn_cap) + HIDES[b])
+        if mids(KV_BITS[1]) { return att · VALS[b][c] + att · VALS[b][n][c] }
+        return att · VALS[b][c]
+    }
+    // one softmax over the fewer-bit positions and the window's together
+    let s1 = soft_cap(sc * scale, M[0].attn_cap) + QHIDE[b][l]
+    let s2 = soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l]
+    let top = max(max(s1), max(s2))
+    let e1 = exp(s1 - top)
+    let e2 = exp(s2 - top)
+    if mids(KV_BITS[1]) { return (e1 · VALS[b][c] + e2 · RVALS[b][c] + e1 · VALS[b][n][c]) / (sum(e1) + sum(e2)) }
+    return (e1 · VALS[b][c] + e2 · RVALS[b][c]) / (sum(e1) + sum(e2))
+}
+
+// Every window's rows into the caches (before the caches are handed to prefix.nn).
+fn flush_windows() {
+    var b = 0
+    while b < len(KEYS) {
+        var l = 0
+        while l < M[0].layers {
+            var s = 0
+            while s < KV_WINDOW[0] {
+                let t = RPOS[b][l][s]
+                if t >= 0 {
+                    var h = 0
+                    while h < M[0].kv_heads {
+                        let c = l * M[0].kv_heads + h
+                        put_row(b, c, t, RKEYS[b][c][s], RVALS[b][c][s])
+                        h = h + 1
+                    }
+                }
+                s = s + 1
+            }
+            l = l + 1
+        }
+        b = b + 1
+    }
+}
+
+// Paging one long live context (tracker row 41, decision 108; idea: diskllm). With
+// kv_paging(p, folder), a run keeps only the newest page of p rows of each key and value
+// cache in memory; each full page is sealed to a file in `folder` (AES-256-GCM, with a
+// key made for this run alone from random bytes, kept only in memory) and its SHA-512
+// recorded. Attention reads the sealed pages back one at a time and combines them with
+// the page in memory by a running softmax (the largest score so far and the sums rescaled
+// to it), so memory holds one page a cache whatever the context. A page whose file was
+// changed, swapped or removed is refused: the run then gives nothing (PAGE_ERR says why).
+// When the run ends its pages are deleted and its key forgotten. Pages work with every
+// cache setting (decision 123): fewer-bit caches page their fewer-bit rows (the page in
+// memory is quantized; a sealed page holds the f32 values its rows stand for, which give
+// the same numbers), the rows' midpoints (4 bytes a row) stay in memory, and the f32
+// window's rows join the running softmax. Pages are not used while caches are kept for
+// prefix reuse or with speculation (those need every row in memory); otherwise caches
+// stay whole. Scores differ from whole caches only by the order of the sums (~1e-6).
+var PAGE_SET = [0, ""]
+var PAGED = [false]
+var NPAGES = []
+var PAGE_HASH = []
+var PAGE_KEY = [[]]
+var PAGE_RUN = [""]
+var PAGE_ERR = [""]
+var PAGE_STATS = {"sealed": 0, "read": 0, "rekeyed": 0}
+// the paging key is replaced once it is this many seconds old (the spec's 15 minutes for
+// per-app keys): every sealed page is opened with the old key and sealed again with the
+// new one, and the old key forgotten, so a long run never leaves pages under an old key
+var PAGE_ROTATE = [900.0]
+var PAGE_BORN = [0.0]
+
+fn kv_paging(rows: int, folder: text) {
+    PAGE_SET = [max(rows, 0), folder]
+}
+
+// How old (in seconds) the paging key may get before it is replaced (900 by default).
+fn kv_page_rotate(seconds: f64) {
+    PAGE_ROTATE = [seconds]
+}
+
+fn paging_on() -> bool {
+    return PAGE_SET[0] > 0 and PAGE_SET[1] != "" and not KEEP[0]
+}
+
+fn page_error() -> text {
+    return PAGE_ERR[0]
+}
+
+// How many pages were sealed and read back since the program started.
+fn page_stats() -> map {
+    return PAGE_STATS
+}
+
+fn page_start() {
+    PAGED = [paging_on()]
+    NPAGES = []
+    PAGE_HASH = []
+    PAGE_ERR = [""]
+    if PAGED[0] {
+        PAGE_KEY = [random_bytes(32)]
+        PAGE_BORN = [value(clock())]
+        let hex = "0123456789abcdef"
+        var run = ""
+        for x in random_bytes(8) { run = run + hex[floor(x / 16)] + hex[x % 16] }
+        PAGE_RUN = [run]
+    }
+}
+
+fn page_file(b: int, c: int, i: int) -> text {
+    return PAGE_SET[1] + "/kv-" + PAGE_RUN[0] + "-" + text(b) + "-" + text(c) + "-" + text(i) + ".safetensors"
+}
+
+// Token t's rows into cache c of prompt b; a full page is sealed first.
+fn page_put(b: int, c: int, t: int, k: Tensor, v: Tensor) {
+    let p = PAGE_SET[0]
+    while NPAGES[b][c] < floor(t / p) {
+        if value(clock()) - PAGE_BORN[0] >= PAGE_ROTATE[0] { page_rekey() }
+        let i = NPAGES[b][c]
+        let file = page_file(b, c, i)
+        // a fewer-bit page is sealed as the f32 values its rows stand for (write() keeps
+        // no quantized tensors), which give attention exactly the same numbers
+        // shortcut: on disk such a page takes f32's room, not its bits'
+        write(file, {"k": as_f32(KEYS[b][c]), "v": as_f32(VALS[b][c])}, key: PAGE_KEY[0])
+        push(PAGE_HASH[b][c], file_sha512(file))
+        KEYS[b][c] = cache_matrix(p, M[0].head_dim, KV_BITS[0])
+        VALS[b][c] = cache_matrix(p, M[0].head_dim, KV_BITS[1])
+        NPAGES[b][c] = i + 1
+        PAGE_STATS["sealed"] = PAGE_STATS["sealed"] + 1
+    }
+    put_row_at(b, c, t % p, t, k, v)
+}
+
+fn as_f32(t: Tensor) -> Tensor {
+    if t.dtype == "f32" { return t }
+    return dequantize(t)
+}
+
+// A new paging key: each sealed page is checked against its SHA-512 (a changed page is
+// never sealed again under the new key: it stays as it is, and attention refuses it),
+// opened with the old key and sealed with the new one; then the old key is forgotten.
+fn page_rekey() {
+    let old = PAGE_KEY[0]
+    let new = random_bytes(32)
+    var b = 0
+    while b < len(NPAGES) {
+        var c = 0
+        while c < len(NPAGES[b]) {
+            var i = 0
+            while i < NPAGES[b][c] {
+                let file = page_file(b, c, i)
+                if exists(file) and file_sha512(file) == PAGE_HASH[b][c][i] {
+                    write(file, read(file, key: old), key: new)
+                    PAGE_HASH[b][c][i] = file_sha512(file)
+                } else {
+                    PAGE_ERR = ["a sealed page of the key/value cache was changed, swapped or removed: " + file]
+                }
+                i = i + 1
+            }
+            c = c + 1
+        }
+        b = b + 1
+    }
+    PAGE_KEY = [new]
+    PAGE_BORN = [value(clock())]
+    PAGE_STATS["rekeyed"] = PAGE_STATS["rekeyed"] + 1
+}
+
+// Attention over the sealed pages and the page in memory: one softmax, computed as it
+// goes (scores rescaled whenever a larger one comes).
+// With fewer-bit caches the rows' midpoints are added back as kv_attend() does, and with
+// the f32 window its rows join the same softmax.
+fn page_attend(b: int, c: int, q: Tensor, scale: f64) -> Tensor {
+    let p = PAGE_SET[0]
+    let np = NPAGES[b][c]
+    let n = M[0].layers * M[0].kv_heads
+    let l = floor(c / M[0].kv_heads)
+    let km = mids(KV_BITS[0])
+    let vm = mids(KV_BITS[1])
+    let sq = sum(q)
+    var at = []
+    var i = 0
+    while i < p {
+        push(at, np * p + i)
+        i = i + 1
+    }
+    var sc = KEYS[b][c] · q
+    if km { sc = sc + take(KEYS[b][n][c], at, 0) * sq }
+    var hide = HIDES[b]
+    if windowed() { hide = QHIDE[b][l] }
+    let s = soft_cap(sc * scale, M[0].attn_cap) + take(hide, at, 0)
+    if np == 0 and not windowed() and not vm { return softmax(s) · VALS[b][c] }
+    var top = max(s)
+    if windowed() { top = max(top, max(soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l])) }
+    var e = exp(s - top)
+    var z = sum(e)
+    var acc = e · VALS[b][c]
+    if vm { acc = acc + e · take(VALS[b][n][c], at, 0) }
+    if windowed() {
+        let e2 = exp(soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l] - top)
+        z = z + sum(e2)
+        acc = acc + e2 · RVALS[b][c]
+    }
+    i = 0
+    while i < np {
+        let file = page_file(b, c, i)
+        if not exists(file) or file_sha512(file) != PAGE_HASH[b][c][i] {
+            PAGE_ERR = ["a sealed page of the key/value cache was changed, swapped or removed: " + file]
+            return acc / z
+        }
+        let m = read(file, key: PAGE_KEY[0])
+        PAGE_STATS["read"] = PAGE_STATS["read"] + 1
+        var rows = []
+        var j = 0
+        while j < p {
+            push(rows, i * p + j)
+            j = j + 1
+        }
+        var ki = m["k"] · q
+        if km { ki = ki + take(KEYS[b][n][c], rows, 0) * sq }
+        let si = soft_cap(ki * scale, M[0].attn_cap)
+        let mi = max(si)
+        if mi > top {
+            let f = exp(top - mi)
+            acc = acc * f
+            z = z * f
+            top = mi
+        }
+        let ei = exp(si - top)
+        z = z + sum(ei)
+        acc = acc + ei · m["v"]
+        if vm { acc = acc + ei · take(VALS[b][n][c], rows, 0) }
+        i = i + 1
+    }
+    return acc / z
+}
+
+// After a run: its pages deleted, its key forgotten.
+fn page_end() {
+    if PAGED[0] {
+        var b = 0
+        while b < len(NPAGES) {
+            var c = 0
+            while c < len(NPAGES[b]) {
+                var i = 0
+                while i < NPAGES[b][c] {
+                    let file = page_file(b, c, i)
+                    if exists(file) { delete(file) }
+                    i = i + 1
+                }
+                c = c + 1
+            }
+            b = b + 1
+        }
+    }
+    PAGED = [false]
+    NPAGES = []
+    PAGE_HASH = []
+    PAGE_KEY = [[]]
+}
+
+fn cache_matrix(ctx: int, hd: int, bits: int) -> Tensor {
+    if bits == 8 or bits == 4 { return quantize(zeros(ctx, hd, "f32"), bits, per_row: true) }
+    return zeros(ctx, hd, "f32")
+}
+
+// Bytes of key and value cache one token of one prompt takes with these settings.
+fn kv_bytes_per_token(m: Llama, k: int, v: int) -> int {
+    var per = 0
+    for bits in [k, v] {
+        if bits == 8 {
+            per = per + m.head_dim + 4
+        } else if bits == 4 {
+            per = per + floor((m.head_dim + 1) / 2) + 4
+        } else {
+            per = per + 4 * m.head_dim
+        }
+        if mids(bits) { per = per + 4 }
+    }
+    return per * m.layers * m.kv_heads
+}
+
+// The rows ([prompt, position, token id], a prompt's rows in order) through every layer:
+// row r of the result is that token's vector after the last layer.
+fn forward_rows(rows: list) -> Tensor {
+    let hd = M[0].head_dim
+    let n = len(rows)
+    var ropes = []
+    let first = M[0].w["model.embed_tokens.weight"][rows[0][2]]
+    var X = zeros(n, len(first), first.dtype)
+    var r = 0
+    while r < n {
+        X[r] = M[0].w["model.embed_tokens.weight"][rows[r][2]]
+        r = r + 1
+    }
+    if M[0].family == "qwen35" {
+        if len(M[0].had) > 0 and M[0].had[4] {
+            r = 0
+            while r < n {
+                X[r] = unhad(X[r])
+                r = r + 1
+            }
+        }
+        ropes = []
+        for row in rows { push(ropes, rope_partial(row[1], hd, M[0].rot_dims, M[0].theta)) }
+        let prot = partial_rotate_matrix(hd, M[0].rot_dims)
+        var ql = 0
+        while ql < M[0].layers {
+            X = qwen_layer(rows, X, ql, ropes, prot)
+            ql = ql + 1
+        }
+        return X
+    }
+    if M[0].family != "" { X = X * sqrt(M[0].dim) }
+    // the layers in order; a range another device runs (pool.nn: REMOTE) goes there
+    var l = 0
+    while l < M[0].layers {
+        var next = M[0].layers
+        var done = false
+        for rg in REMOTE {
+            if rg[0] == l and not done {
+                let f = rg[2]
+                X = f(rows, X)
+                l = rg[1]
+                done = true
+            } else if rg[0] > l and rg[0] < next {
+                next = rg[0]
+            }
+        }
+        if not done {
+            X = forward_layers(rows, X, l, next)
+            l = next
+        }
+    }
+    return X
+}
+
+// Layers from .. to - 1 of the model in use for rows (each [prompt, position, token])
+// whose hidden values are X (one row each): their caches filled, X through the layers.
+fn forward_layers(rows: list, X_in: Tensor, from: int, to: int) -> Tensor {
+    var X = X_in
+    let hd = M[0].head_dim
+    let group = floor(M[0].heads / M[0].kv_heads)
+    var scale = 1 / sqrt(hd)
+    if M[0].query_scale > 0.0 { scale = M[0].query_scale }
+    let rot = rotate_matrix(hd, M[0].interleaved)
+    let n = len(rows)
+    var ropes = []
+    for row in rows { push(ropes, rope_scaled(row[1], hd, M[0].theta, M[0].interleaved, M[0].freqs)) }
+    var r = 0
+    let gemma2 = M[0].family == "gemma2"
+    var l = from
+    while l < to {
+        let p = "model.layers." + text(l) + "."
+        let At = transpose(norm_rows(X, M[0].w[p + "input_layernorm.weight"], M[0].eps))
+        // Phi-3 keeps q, k and v in one matrix (qkv_proj): its rows are q's, then k's,
+        // then v's, so each token's result is cut into those heads below
+        let fused = has(M[0].w, p + "self_attn.qkv_proj.weight")
+        let qk_norm = has(M[0].w, p + "self_attn.q_norm.weight")
+        var Q = zeros(1, 1, "f32")
+        var K = Q
+        var V = Q
+        var QKV = Q
+        if fused {
+            QKV = transpose(M[0].w[p + "self_attn.qkv_proj.weight"] · At)
+        } else {
+            Q = transpose(M[0].w[p + "self_attn.q_proj.weight"] · At)
+            K = transpose(M[0].w[p + "self_attn.k_proj.weight"] · At)
+            V = transpose(M[0].w[p + "self_attn.v_proj.weight"] · At)
+        }
+        if has(M[0].w, p + "self_attn.q_proj.bias") {
+            Q = Q + M[0].w[p + "self_attn.q_proj.bias"]
+            K = K + M[0].w[p + "self_attn.k_proj.bias"]
+            V = V + M[0].w[p + "self_attn.v_proj.bias"]
+        }
+        var O = zeros(n, M[0].heads * hd, "f32")
+        // the positions these rows fill are hidden until their row comes
+        for row in rows { HIDES[row[0]][row[1]] = -1000000000.0 }
+        r = 0
+        while r < n {
+            let b = rows[r][0]
+            let t = rows[r][1]
+            HIDES[b][t] = 0
+            let cs = ropes[r]
+            var q = Q
+            var k = Q
+            var v = Q
+            if fused {
+                let all = reshape(QKV[r], [M[0].heads + 2 * M[0].kv_heads, hd])
+                q = rows_of(all, 0, M[0].heads)
+                k = rows_of(all, M[0].heads, M[0].kv_heads)
+                v = rows_of(all, M[0].heads + M[0].kv_heads, M[0].kv_heads)
+            } else {
+                q = reshape(Q[r], [M[0].heads, hd])
+                k = reshape(K[r], [M[0].kv_heads, hd])
+                v = reshape(V[r], [M[0].kv_heads, hd])
+            }
+            // Qwen3 (and MiniMind-3, which is one): each head's query and key are
+            // normalised (RMSNorm over the head) before the rotation
+            if qk_norm {
+                q = norm_rows(q, M[0].w[p + "self_attn.q_norm.weight"], M[0].eps)
+                k = norm_rows(k, M[0].w[p + "self_attn.k_norm.weight"], M[0].eps)
+            }
+            q = q * cs[0] + (q · rot) * cs[1]
+            k = k * cs[0] + (k · rot) * cs[1]
+            kv_put(b, l, t, k, v)
+            var o = zeros(M[0].heads, hd, "f32")
+            var h = 0
+            while h < M[0].heads {
+                o[h] = kv_attend(b, l, l * M[0].kv_heads + floor(h / group), q[h], scale)
+                h = h + 1
+            }
+            O[r] = reshape(o, [M[0].heads * hd])
+            r = r + 1
+        }
+        let attn = transpose(M[0].w[p + "self_attn.o_proj.weight"] · transpose(O))
+        // Gemma 2 normalises the attention's and the MLP's results before adding them,
+        // and calls the norm before the MLP pre_feedforward_layernorm
+        var Bt = At
+        if gemma2 {
+            X = X + norm_rows(attn, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps)
+            Bt = transpose(norm_rows(X, M[0].w[p + "pre_feedforward_layernorm.weight"], M[0].eps))
+        } else {
+            X = X + attn
+            Bt = transpose(norm_rows(X, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps))
+        }
+        var mlp = X
+        if has(M[0].w, p + "mlp.gate_up_proj.weight") {
+            // Phi-3: gate and up in one matrix, gate's rows first
+            let GU = transpose(M[0].w[p + "mlp.gate_up_proj.weight"] · Bt)
+            let half = floor(len(GU[0]) / 2)
+            var G = zeros(n, half, "f32")
+            var U = zeros(n, half, "f32")
+            r = 0
+            while r < n {
+                let both = reshape(GU[r], [2, half])
+                G[r] = both[0]
+                U[r] = both[1]
+                r = r + 1
+            }
+            mlp = transpose(M[0].w[p + "mlp.down_proj.weight"] · (activate(transpose(G)) * transpose(U)))
+        } else if has(M[0].w, p + "mlp.gate.weight") {
+            mlp = experts(p, Bt)
+        } else {
+            let gate = activate(M[0].w[p + "mlp.gate_proj.weight"] · Bt)
+            mlp = transpose(M[0].w[p + "mlp.down_proj.weight"] · (gate * (M[0].w[p + "mlp.up_proj.weight"] · Bt)))
+        }
+        if gemma2 { mlp = norm_rows(mlp, M[0].w[p + "post_feedforward_layernorm.weight"], M[0].eps) }
+        X = X + mlp
+        l = l + 1
+    }
+    return X
+}
+
+
+// A mixture-of-experts MLP (Qwen3-MoE, as transformers' Qwen3MoeSparseMoeBlock): the
+// router (mlp.gate) scores each token for every expert, the softmax of those scores
+// gives each expert's weight, the token goes through the moe[0] experts weighted most
+// (their weights scaled to add up to 1 when moe[1], norm_topk_prob), and its result is
+// their SwiGLU MLPs' results times their weights, added in the experts' order. Each
+// expert runs once over all the rows routed to it; a row's result depends on that row
+// alone, so chunked prompts give the same bits.
+fn experts(p: text, Bt: Tensor) -> Tensor {
+    let B = transpose(Bt)
+    let n = len(B)
+    let R = transpose(M[0].w[p + "mlp.gate.weight"] · Bt)
+    let E = len(R[0])
+    var k = M[0].moe[0]
+    if k > E { k = E }
+    var routed = []      // routed[e]: [row, weight] of each row expert e takes
+    var e = 0
+    while e < E {
+        push(routed, [])
+        e = e + 1
+    }
+    var r = 0
+    while r < n {
+        var prob = softmax(R[r])
+        var chosen = []
+        var total = 0.0
+        var j = 0
+        while j < k {
+            let best = argmax(prob)
+            push(chosen, [best, float(prob[best])])
+            total = total + float(prob[best])
+            prob[best] = -1.0
+            j = j + 1
+        }
+        for c in chosen {
+            var wt = c[1]
+            if M[0].moe[1] { wt = wt / total }
+            push(routed[c[0]], [r, wt])
+        }
+        r = r + 1
+    }
+    var out = zeros(n, len(B[0]), "f32")
+    e = 0
+    while e < E {
+        let m = len(routed[e])
+        if m > 0 {
+            let x = expert(p, e)
+            var Xe = zeros(m, len(B[0]), "f32")
+            var i = 0
+            while i < m {
+                Xe[i] = B[routed[e][i][0]]
+                i = i + 1
+            }
+            let Xt = transpose(Xe)
+            let gate = activate(x["gate_proj.weight"] · Xt)
+            let Y = transpose(x["down_proj.weight"] · (gate * (x["up_proj.weight"] · Xt)))
+            i = 0
+            while i < m {
+                let row = routed[e][i][0]
+                out[row] = out[row] + Y[i] * routed[e][i][1]
+                i = i + 1
+            }
+        }
+        e = e + 1
+    }
+    return out
+}
+
+// Expert offload (tracker row 50; ideas: ik_llama.cpp, Strata). split_experts() keeps
+// each expert of a Qwen3-MoE model in a file of its own, expert-L-E.safetensors beside
+// model.safetensors (which then holds the rest), so the model's signature covers them
+// like any file. A run then reads an expert only when a token is routed to it (checked
+// against its signed hash, as every model file) and keeps the expert_cache(n) most
+// recently used in memory (0: all it has read), so a model whose experts do not fit
+// runs in the memory of its shared weights and n experts. The answers are the same to
+// the last bit: the same matrices, only read later. EXPERT_STATS counts the reads.
+var EXPERTS = {}        // "folder|layer prefix|expert" -> its three matrices
+var EXPERT_USE = []     // those keys, the least recently used first
+var EXPERT_KEEP = [0]
+var EXPERT_STATS = {"reads": 0}
+
+fn expert_cache(n: int) {
+    EXPERT_KEEP = [max(n, 0)]
+    while EXPERT_KEEP[0] > 0 and len(EXPERT_USE) > EXPERT_KEEP[0] { drop_expert() }
+}
+
+fn expert_stats() -> map {
+    return EXPERT_STATS
+}
+
+fn drop_expert() {
+    remove(EXPERTS, EXPERT_USE[0])
+    var rest = []
+    var i = 1
+    while i < len(EXPERT_USE) {
+        push(rest, EXPERT_USE[i])
+        i = i + 1
+    }
+    EXPERT_USE = rest
+}
+
+// Expert e of the layer whose names start with p: from the weights when they hold it,
+// else from its own file (read now if it is not in memory).
+fn expert(p: text, e: int) -> map {
+    let q = p + "mlp.experts." + text(e) + "."
+    if has(M[0].w, q + "gate_proj.weight") {
+        return {"gate_proj.weight": M[0].w[q + "gate_proj.weight"], "up_proj.weight": M[0].w[q + "up_proj.weight"],
+                "down_proj.weight": M[0].w[q + "down_proj.weight"]}
+    }
+    let layer = substring(p, 13, len(p) - 1)    // "model.layers.3." -> "3"
+    let name = M[0].moe[2] + "|" + layer + "|" + text(e)
+    if has(EXPERTS, name) {
+        var rest = []
+        for k in EXPERT_USE {
+            if k != name { push(rest, k) }
+        }
+        push(rest, name)
+        EXPERT_USE = rest
+        return EXPERTS[name]
+    }
+    while EXPERT_KEEP[0] > 0 and len(EXPERT_USE) >= EXPERT_KEEP[0] { drop_expert() }
+    let x = checked.weights(M[0].moe[2] + "/expert-" + layer + "-" + text(e) + ".safetensors", M[0].moe[3])
+    EXPERT_STATS["reads"] = EXPERT_STATS["reads"] + 1
+    EXPERTS[name] = x
+    push(EXPERT_USE, name)
+    return x
+}
+
+// Copies the Qwen3-MoE model in folder `src` (Hugging Face layout) to folder `dst` with
+// each expert in a file of its own (expert-L-E.safetensors: gate_proj, up_proj and
+// down_proj .weight) and the other weights in model.safetensors; config.json and the
+// tokenizer's files are copied as they are. Sign `dst` afterwards. Gives the number of
+// expert files. (It reads the whole model once: done where the model is installed.)
+fn split_experts(src: text, dst: text) -> int {
+    let w = weights(src, 0)
+    var rest = {}
+    var parts = {}
+    for k in keys(w) {
+        let at = find(k, ".mlp.experts.")
+        if at < 0 {
+            rest[k] = w[k]
+        } else {
+            let tail = substring(k, at + 13, len(k))           // "E.gate_proj.weight"
+            let dot = find(tail, ".")
+            let file = "expert-" + substring(k, 13, at) + "-" + substring(tail, 0, dot) + ".safetensors"
+            if not has(parts, file) { parts[file] = {} }
+            parts[file][substring(tail, dot + 1, len(tail))] = w[k]
+        }
+    }
+    write(dst + "/model.safetensors", rest)
+    for f in keys(parts) { write(dst + "/" + f, parts[f]) }
+    for f in ["config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json", "special_tokens_map.json"] {
+        if exists(src + "/" + f) { write(dst + "/" + f, read(src + "/" + f)) }
+    }
+    return len(keys(parts))
+}
+
+// The MLP's activation of the model in use.
+fn activate(x: Tensor) -> Tensor {
+    if M[0].act == "gelu_tanh" { return gelu_tanh(x) }
+    return silu(x)
+}
+
+// Rows a .. a + count - 1 of a matrix, as a matrix.
+fn rows_of(m: Tensor, a: int, count: int) -> Tensor {
+    var out = zeros(count, len(m[0]), "f32")
+    var i = 0
+    while i < count {
+        out[i] = m[a + i]
+        i = i + 1
+    }
+    return out
+}
+
+// rms_norm() of each row of X, as one row at a time would give it.
+fn norm_rows(X: Tensor, g: Tensor, eps: f64) -> Tensor {
+    let first = rms_norm(X[0], g, eps)
+    var out = zeros(len(X), len(first), first.dtype)
+    var t = 0
+    while t < len(X) {
+        out[t] = rms_norm(X[t], g, eps)
+        t = t + 1
+    }
+    return out
+}
+
+
+fn next_scores(m: Llama, ids: list) -> Tensor {
+    return run(m, ids, 0)[0]
+}
+
+fn generate(m: Llama, tok: Tokenizer, prompt: text, n: int) -> text {
+    var ids = []
+    for id in run(m, encode(tok, prompt), n) {
+        if id != m.eos { push(ids, id) }     // the end-of-text token is not text
+    }
+    return prompt + continuation(tok, ids)
+}
+
+// ------------------------------------------------------------------ choosing the next token
+
+// temperature 0 (the default) takes the likeliest token; above 0, a token is drawn from
+// the top_k likeliest, with probabilities softmax(logits / temperature).
+var TEMPERATURE = 0.0
+var TOP_K = 40
+var RNG = 1
+
+// Sampling instead of the likeliest token: the same seed gives the same text.
+fn sampling(temperature: f64, top_k: int, seed: int) {
+    TEMPERATURE = temperature
+    TOP_K = top_k
+    RNG = seed % 2147483646 + 1
+}
+
+fn uniform() -> f64 {
+    RNG = RNG * 48271 % 2147483647
+    return RNG / 2147483647.0
+}
+
+fn choose(logits: Tensor) -> int {
+    if TEMPERATURE <= 0.0 { return argmax(logits) }
+    // the top_k largest scores, largest first (the lower id first on a tie)
+    var vals = []
+    for x in logits { push(vals, x) }
+    var picked = {}
+    var best = []
+    var k = 0
+    while k < min(TOP_K, len(vals)) {
+        var b = -1
+        var i = 0
+        while i < len(vals) {
+            if not has(picked, i) and (b < 0 or vals[i] > vals[b]) { b = i }
+            i = i + 1
+        }
+        picked[b] = true
+        push(best, b)
+        k = k + 1
+    }
+    var weights = []
+    var total = 0.0
+    for i in best {
+        let w = exp((vals[i] - vals[best[0]]) / TEMPERATURE)
+        push(weights, w)
+        total = total + w
+    }
+    let u = uniform() * total
+    var acc = 0.0
+    var j = 0
+    while j < len(best) {
+        acc = acc + weights[j]
+        if u < acc { return best[j] }
+        j = j + 1
+    }
+    return best[len(best) - 1]
+}
+
+// True for a path ending in .gguf (a model in one GGUF file rather than a folder).
+fn is_gguf(path: text) -> bool {
+    return len(path) > 5 and substring(path, len(path) - 5, len(path)) == ".gguf"
+}
+
+// Makes the model and tokenizer in `folder` (or a .gguf file) the ones in use (for
+// complete_line).
+fn use(folder: text) {
+    use_bits(folder, 0)
+}
+
+// LoRA adapters (aios-tune's lora.safetensors: for a weight W, W.A and W.B, and the
+// scale as "lora.scale") added into the model in use: W + (A · B × scale)ᵀ, the same
+// numbers tune.merged() writes; a matrix kept in fewer bits is dequantized, added to
+// and quantized again in its bits. The owner's adapters can so stay small and signed
+// apart from the model (decision 128). Gives how many matrices changed, or -1 when the
+// file is not adapters for this model (nothing is changed then).
+fn add_adapter(path: text) -> int {
+    let lo = checked.file(path)
+    var scale = 1.0
+    if has(lo, "lora.scale") { scale = float(lo["lora.scale"][0]) }
+    var names = []
+    for k in keys(lo) {
+        if len(k) > 2 and k[len(k) - 2] == "." and k[len(k) - 1] == "A" {
+            let name = substring(k, 0, len(k) - 2)
+            if not has(M[0].w, name) or not has(lo, name + ".B") { return -1 }
+            push(names, name)
+        }
+    }
+    var m = M[0]
+    for name in names {
+        let d = transpose(lo[name + ".A"] · lo[name + ".B"] * scale)
+        let W = m.w[name]
+        if W.dtype == "i8" {
+            m.w[name] = quantize(dequantize(W) + d, 8, per_row: true)
+        } else if W.dtype == "i4" {
+            m.w[name] = quantize(dequantize(W) + d, 4, per_row: true)
+        } else {
+            m.w[name] = W + d
+        }
+    }
+    M = [m]
+    return len(names)
+}
+
+// Several models kept loaded at once (for the model router): keep_loaded() keeps the
+// model in use and gives its number; select(k) makes model k the one in use. Nothing is
+// copied: the model, its tokenizer and line ends are the same values.
+var LOADED = []
+
+fn keep_loaded() -> int {
+    push(LOADED, [M, T, NEWLINES])
+    return len(LOADED) - 1
+}
+
+fn select(k: int) {
+    M = LOADED[k][0]
+    T = LOADED[k][1]
+    NEWLINES = LOADED[k][2]
+}
+
+// use() with the weight matrices quantized to `bits` (8 or 4) per row, or 0 for none.
+fn use_bits(folder: text, bits: int) {
+    if is_gguf(folder) {
+        let both = load_gguf(folder, bits)
+        M = [both[0]]
+        T = [both[1]]
+    } else {
+        M = [load_bits(folder, bits)]
+        T = [tokenizer(folder)]
+    }
+    // the tokens that hold a line break (byte 10), where a line ends
+    NEWLINES = {}
+    var nl = T[0].byte_char[10]
+    if T[0].sp != "" { nl = "\n" }
+    for id in keys(T[0].tokens) {
+        if has(T[0].tokens[id], nl) or T[0].tokens[id] == "<0x0A>" { NEWLINES[id] = true }
+    }
+}
+
+// What the model in use writes after `prompt`, up to n tokens and up to the end of the
+// line (the line break left out).
+fn complete_line(prompt: text, n: int) -> text {
+    return complete_many([prompt], ["line"], [n])[0]
+}
+
+// What the model in use writes after `prompt` until it writes an added token (such as
+// <|im_end|> or <|endoftext|>), up to n tokens; the added token left out.
+fn complete_turn(prompt: text, n: int) -> text {
+    return complete_many([prompt], ["turn"], [n])[0]
+}
+
+// complete_line() ("line") or complete_turn() ("turn") for several prompts at once, as
+// kinds[i] says, up to ns[i] tokens each: the model reads its weights once a step for
+// all of them (run_many), and each text is what it would be alone.
+fn complete_many(prompts: list, kinds: list, ns: list) -> list {
+    var ids = []
+    for p in prompts { push(ids, encode(T[0], p)) }
+    return complete_ids(ids, kinds, ns)
+}
+
+// complete_many() for prompts already turned into token ids (prefix.nn looks at the ids
+// first, to find the start an earlier prompt of the same app had).
+fn complete_ids(ids: list, kinds: list, ns: list) -> list {
+    let turn_stop = turn_stops()
+    var stops = []
+    var i = 0
+    while i < len(ids) {
+        if kinds[i] == "turn" { push(stops, turn_stop) } else { push(stops, NEWLINES) }
+        i = i + 1
+    }
+    let runs = run_many(ids, ns, stops)
+    var out = []
+    i = 0
+    while i < len(ids) {
+        var kept = []
+        for id in runs[i][0] {
+            if id != M[0].eos and (kinds[i] != "turn" or not has(turn_stop, id)) { push(kept, id) }
+        }
+        let made = continuation(T[0], kept)
+        let cut = find(made, "\n")
+        if kinds[i] != "turn" and cut >= 0 {
+            push(out, substring(made, 0, cut))
+        } else {
+            push(out, made)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// The tokens that end a turn: the tokenizer's added tokens, but for <tool_call> and
+// </tool_call>, which are part of the turn (the agent reads the call), not its end.
+fn turn_stops() -> map {
+    var stops = {}
+    for sp in T[0].special {
+        if sp != "<tool_call>" and sp != "</tool_call>" { stops[T[0].vocab[sp]] = true }
+    }
+    return stops
+}
+
+// True for a chat model trained to call tools as <tool_call>{json}</tool_call> (its
+// tokenizer has the token: Qwen2.5 and Qwen3 instruct models, MiniMind-3).
+fn tool_calls() -> bool {
+    return T[0].chat != "" and has(T[0].vocab, "<tool_call>")
+}
+
+// True when the tokenizer in use knows ChatML's <|im_start|> or Llama 3's
+// <|start_header_id|> (an instruction-tuned model).
+fn chat_model() -> bool {
+    return T[0].chat != ""
+}
+
+// A chat prompt in the form of the model in use: Llama 3's headers when its tokenizer
+// has them, else ChatML.
+fn chat_prompt(system: text, user: text) -> text {
+    return chat_prompt_of(T[0].chat, system, user)
+}
+
+// chat_prompt() in the chat form `chat` (a Tokenizer's chat: tune.nn asks without
+// loading the model a second time).
+fn chat_prompt_of(chat: text, system: text, user: text) -> text {
+    if chat == "gemma" {
+        // Gemma has no system turn: the system text opens the user's
+        var said = user
+        if system != "" { said = system + "\n\n" + user }
+        return "<start_of_turn>user\n" + said + "<end_of_turn>\n<start_of_turn>model\n"
+    }
+    if chat == "zephyr" {
+        var z = ""
+        if system != "" { z = "<|system|>\n" + system + "</s>\n" }
+        return z + "<|user|>\n" + user + "</s>\n<|assistant|>\n"
+    }
+    if chat == "inst" {
+        // (the tokenizer puts <s> first)
+        if system == "" { return "[INST] " + user + " [/INST]" }
+        return "[INST] <<SYS>>\n" + system + "\n<</SYS>>\n\n" + user + " [/INST]"
+    }
+    if chat != "llama3" { return chatml(system, user) }
+    var out = ""
+    if system != "" { out = "<|start_header_id|>system<|end_header_id|>\n\n" + system + "<|eot_id|>" }
+    return out + "<|start_header_id|>user<|end_header_id|>\n\n" + user +
+           "<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
+}
+
+// ------------------------------------------------------------------ the tokenizer
+
+record Tokenizer {
+    vocab: map          // token -> id
+    tokens: map         // id -> token
+    ranks: map          // "a b" -> merge rank (lower merges first)
+    byte_char: list     // byte -> the character GPT-2's scheme shows it as
+    char_byte: map      // and back
+    special: list       // the added tokens (<|endoftext|>, <|im_start|>...), longest first
+    steps: list         // how text is cut into pieces, in order: "gpt2", "llama3", "qwen2"
+                        // (a pattern), "digits" or "digit" (numbers apart, or each digit)
+    whole: bool         // a piece in the vocabulary is one token, merges or not (Llama 3)
+    start: list         // ids put before every text (Llama 3's <|begin_of_text|>)
+    sp: text            // SentencePiece-style BPE (Llama 2, TinyLlama, Mistral): "" for
+                        // byte-level BPE; "whole" (each text one piece) or "words" (cut
+                        // before each "▁"): spaces are "▁", a piece is characters, and a
+                        // character not in the vocabulary is its bytes as <0xXX> tokens
+    prepend: text       // where "▁" goes before a text: "always" (each text between added
+                        // tokens), "first" (only at the very start) or "never"
+    strip: bool         // decoding drops one space at the start (SentencePiece decoders)
+    chat: text          // the chat form: "chatml", "llama3", "zephyr", "inst" or ""
+}
+
+// GPT-2's map from bytes to printable characters: printable bytes stand for
+// themselves, the others get the characters from 256 up.
+fn byte_chars() -> list {
+    var out = []
+    var extra = 0
+    var b = 0
+    while b < 256 {
+        if (b >= 33 and b <= 126) or (b >= 161 and b <= 172) or (b >= 174 and b <= 255) {
+            push(out, char(b))
+        } else {
+            push(out, char(256 + extra))
+            extra = extra + 1
+        }
+        b = b + 1
+    }
+    return out
+}
+
+fn tokenizer(folder: text) -> Tokenizer {
+    let spec = from_json(checked.file(folder + "/tokenizer.json"))
+    let model = spec["model"]
+    var vocab = model["vocab"]
+    var tokens = {}
+    for k in keys(vocab) { tokens[vocab[k]] = k }
+    var special = []
+    if has(spec, "added_tokens") {
+        for a in spec["added_tokens"] {
+            vocab[a["content"]] = a["id"]
+            tokens[a["id"]] = a["content"]
+            push(special, a["content"])
+        }
+    }
+    var ranks = {}
+    var r = 0
+    for mg in model["merges"] {
+        if type(mg) == "list" { ranks[mg[0] + " " + mg[1]] = r } else { ranks[mg] = r }
+        r = r + 1
+    }
+    let bc = byte_chars()
+    var cb = {}
+    var b = 0
+    while b < 256 {
+        cb[bc[b]] = b
+        b = b + 1
+    }
+    var steps = pre_steps(cfg_or(spec, "pre_tokenizer", {}))
+    if len(steps) == 0 { steps = ["gpt2"] }
+    // ids the post-processor puts before every text
+    var start = []
+    let post = cfg_or(spec, "post_processor", {})
+    if type(post) == "map" and cfg_or(post, "type", "") == "TemplateProcessing" {
+        for item in post["single"] {
+            if has(item, "Sequence") { break }
+            if has(item, "SpecialToken") { push(start, vocab[item["SpecialToken"]["id"]]) }
+        }
+    }
+    // SentencePiece-style: a normalizer that writes spaces as "▁" (Prepend + Replace),
+    // or the Metaspace pre-tokenizer
+    var sp = ""
+    var strip = false
+    var prepend = "always"
+    let norm = cfg_or(spec, "normalizer", {})
+    if uses_metaspace(norm) {
+        sp = "whole"
+        // Llama 2's normalizer puts "▁" first (Prepend); Gemma's only writes spaces as "▁"
+        if not has_kind(norm, "Prepend") { prepend = "never" }
+    }
+    let ms = metaspace(cfg_or(spec, "pre_tokenizer", {}))
+    if len(ms) > 0 {
+        sp = "words"
+        if not cfg_or(ms, "split", true) { sp = "whole" }
+        prepend = cfg_or(ms, "prepend_scheme", "always")
+        if not cfg_or(ms, "add_prefix_space", true) { prepend = "never" }
+    }
+    if sp != "" {
+        steps = []
+        // decoding drops the space the "▁" in front became: a Strip step (Llama 2), or
+        // the Metaspace decoder when "▁" was put in front; Gemma's decoder keeps it
+        let dec = cfg_or(spec, "decoder", {})
+        strip = has_kind(dec, "Strip") or (has_kind(dec, "Metaspace") and prepend != "never")
+    }
+    return Tokenizer(vocab, tokens, ranks, bc, cb, longest_first(special), steps,
+                     cfg_or(model, "ignore_merges", false), start, sp, prepend, strip, chat_form(folder, special))
+}
+
+// Whether a normalizer, pre-tokenizer or decoder (or a Sequence of them) has a step of
+// this kind.
+fn has_kind(x, kind: text) -> bool {
+    if type(x) != "map" { return false }
+    if cfg_or(x, "type", "") == kind { return true }
+    for key in ["normalizers", "pretokenizers", "decoders"] {
+        if has(x, key) {
+            for p in x[key] {
+                if has_kind(p, kind) { return true }
+            }
+        }
+    }
+    return false
+}
+
+// The Metaspace step of a pre-tokenizer (alone or in a Sequence), or an empty map.
+fn metaspace(x) -> map {
+    if type(x) != "map" { return {} }
+    if cfg_or(x, "type", "") == "Metaspace" { return x }
+    if cfg_or(x, "type", "") == "Sequence" {
+        for p in x["pretokenizers"] {
+            let m = metaspace(p)
+            if len(m) > 0 { return m }
+        }
+    }
+    return {}
+}
+
+// Whether a normalizer or pre-tokenizer (or a Sequence of them) writes spaces as "▁".
+fn uses_metaspace(x) -> bool {
+    if type(x) != "map" { return false }
+    let kind = cfg_or(x, "type", "")
+    if kind == "Sequence" {
+        var parts = []
+        if has(x, "normalizers") { parts = x["normalizers"] }
+        if has(x, "pretokenizers") { parts = x["pretokenizers"] }
+        for p in parts {
+            if uses_metaspace(p) { return true }
+        }
+        return false
+    }
+    if kind == "Metaspace" or (kind == "Prepend" and cfg_or(x, "prepend", "") == "▁") { return true }
+    return kind == "Replace" and cfg_or(x, "content", "") == "▁"
+}
+
+// The chat form a model was tuned on: from its added tokens, else from the chat template
+// in tokenizer_config.json.
+fn chat_form(folder: text, special: list) -> text {
+    var template = ""
+    if exists(folder + "/tokenizer_config.json") {
+        template = cfg_or(from_json(checked.file(folder + "/tokenizer_config.json")), "chat_template", "")
+    }
+    return chat_from(special, template)
+}
+
+// chat_form() from the added tokens and a chat template (text, or anything else for none).
+fn chat_from(special: list, template) -> text {
+    if has(special, "<start_of_turn>") { return "gemma" }
+    if has(special, "<|im_start|>") { return "chatml" }
+    if has(special, "<|start_header_id|>") { return "llama3" }
+    if type(template) != "text" { return "" }
+    if find(template, "<|im_start|>") >= 0 { return "chatml" }
+    if find(template, "<|start_header_id|>") >= 0 { return "llama3" }
+    if find(template, "<|assistant|>") >= 0 { return "zephyr" }
+    if find(template, "[INST]") >= 0 { return "inst" }
+    return ""
+}
+
+// The steps of a pre-tokenizer (one, or a Sequence of them): ByteLevel with its regex
+// is GPT-2's pattern ("gpt2"); a Split with Llama 3's regex (numbers in runs of up to 3
+// digits) is "llama3", with Qwen2's (single digits) "qwen2"; Digits is "digit" (each
+// digit apart) or "digits" (runs of digits apart). Other kinds are left out.
+fn pre_steps(pre) -> list {
+    var out = []
+    if type(pre) != "map" { return out }
+    let kind = cfg_or(pre, "type", "")
+    if kind == "Sequence" {
+        for p in pre["pretokenizers"] {
+            for st in pre_steps(p) { push(out, st) }
+        }
+    } else if kind == "ByteLevel" {
+        if cfg_or(pre, "use_regex", true) { push(out, "gpt2") }
+    } else if kind == "Digits" {
+        if cfg_or(pre, "individual_digits", false) { push(out, "digit") } else { push(out, "digits") }
+    } else if kind == "Split" and has(pre, "pattern") and has(pre["pattern"], "Regex") {
+        let rx = pre["pattern"]["Regex"]
+        if find(rx, "\\p{N}{1,3}") >= 0 {
+            push(out, "llama3")
+        } else if find(rx, "\\p{N}|") >= 0 {
+            push(out, "qwen2")
+        } else {
+            push(out, "gpt2")
+        }
+    }
+    return out
+}
+
+// The pieces of `s` after one step of the pre-tokenizer.
+fn cut(s: text, step: text) -> list {
+    if step == "gpt2" { return pieces(s) }
+    if step == "llama3" { return pieces_v3(s, 3) }
+    if step == "qwen2" { return pieces_v3(s, 1) }
+    // digits apart: each digit (or each run of digits) a piece, the text between them too
+    var out = []
+    var cur = ""
+    var i = 0
+    while i < len(s) {
+        if class_of(s[i]) == "number" {
+            if cur != "" { push(out, cur) }
+            cur = ""
+            var j = i + 1
+            if step == "digits" { j = run_end(s, i, "number") }
+            push(out, substring(s, i, j))
+            i = j
+        } else {
+            cur = cur + s[i]
+            i = i + 1
+        }
+    }
+    if cur != "" { push(out, cur) }
+    return out
+}
+
+// The UTF-8 bytes of one character.
+fn utf8(c: text) -> list {
+    let n = code(c)
+    if n < 128 { return [n] }
+    if n < 2048 { return [192 + floor(n / 64), 128 + n % 64] }
+    if n < 65536 { return [224 + floor(n / 4096), 128 + floor(n / 64) % 64, 128 + n % 64] }
+    return [240 + floor(n / 262144), 128 + floor(n / 4096) % 64, 128 + floor(n / 64) % 64, 128 + n % 64]
+}
+
+// The classes of GPT-2's pattern: letters (\p{L}), numbers (\p{N}), spaces (\s) and the
+// rest; a combining mark is not a letter there, so it counts as "other".
+fn class_of(c: text) -> text {
+    if c == "\r" or c == "\n" { return "space" }
+    let k = char_kind(c)
+    if k == "mark" { return "other" }
+    return k
+}
+
+fn run_end(s: text, from: int, k: text) -> int {
+    var j = from
+    while j < len(s) and class_of(s[j]) == k { j = j + 1 }
+    return j
+}
+
+// GPT-2's pre-tokenizer, the pattern
+//     's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
+// written out: a contraction; else a run of one class, with one space in front of it
+// if there is one; a run of spaces before a word leaves its last space to the word.
+fn pieces(s: text) -> list {
+    var out = []
+    let n = len(s)
+    var i = 0
+    while i < n {
+        let c = s[i]
+        var taken = false
+        if c == "'" {
+            for suffix in ["s", "t", "re", "ve", "m", "ll", "d"] {
+                if not taken and substring(s, i + 1, min(n, i + 1 + len(suffix))) == suffix {
+                    push(out, "'" + suffix)
+                    i = i + 1 + len(suffix)
+                    taken = true
+                }
+            }
+        }
+        if not taken {
+            let k = class_of(c)
+            if k != "space" {
+                let j = run_end(s, i, k)
+                push(out, substring(s, i, j))
+                i = j
+            } else if c == " " and i + 1 < n and class_of(s[i + 1]) != "space" {
+                let j = run_end(s, i + 1, class_of(s[i + 1]))
+                push(out, substring(s, i, j))
+                i = j
+            } else {
+                var j = run_end(s, i, "space")
+                if j < n and j - i >= 2 { j = j - 1 }
+                push(out, substring(s, i, j))
+                i = j
+            }
+        }
+    }
+    return out
+}
+
+// Llama 3's and Qwen2's pre-tokenizer, the pattern
+//     (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,D}| ?[^\s\p{L}\p{N}]+[\r\n]*|
+//     \s*[\r\n]+|\s+(?!\S)|\s+
+// written out, with D = `digits` (3 for Llama 3, 1 for Qwen2): at each place the first
+// of these that matches, as a regex tries them.
+fn pieces_v3(s: text, digits: int) -> list {
+    var out = []
+    let n = len(s)
+    var i = 0
+    while i < n {
+        let c = s[i]
+        let k = class_of(c)
+        var j = -1
+        // a contraction, in any case
+        if c == "'" {
+            for suffix in ["s", "t", "re", "ve", "m", "ll", "d"] {
+                if j < 0 and lower(substring(s, i + 1, min(n, i + 1 + len(suffix)))) == suffix { j = i + 1 + len(suffix) }
+            }
+        }
+        // letters, with one character before them that is not a line break, letter or number
+        if j < 0 {
+            var at = i
+            if k != "letter" and k != "number" and c != "\r" and c != "\n" { at = i + 1 }
+            if at < n and class_of(s[at]) == "letter" { j = run_end(s, at, "letter") }
+        }
+        // up to `digits` numbers
+        if j < 0 and k == "number" {
+            j = i + 1
+            while j < n and j - i < digits and class_of(s[j]) == "number" { j = j + 1 }
+        }
+        // a space, then other characters, then line breaks
+        if j < 0 {
+            var at = i
+            if c == " " { at = i + 1 }
+            if at < n and class_of(s[at]) == "other" {
+                j = run_end(s, at, "other")
+                while j < n and (s[j] == "\r" or s[j] == "\n") { j = j + 1 }
+            }
+        }
+        if j < 0 {
+            // spaces: up to the last line break among them, if there is one
+            let end = run_end(s, i, "space")
+            var last = -1
+            var m = i
+            while m < end {
+                if s[m] == "\r" or s[m] == "\n" { last = m }
+                m = m + 1
+            }
+            if last >= 0 {
+                j = last + 1
+            } else if end < n and end - i >= 2 {
+                j = end - 1        // the last space goes with what follows
+            } else {
+                j = end
+            }
+        }
+        push(out, substring(s, i, j))
+        i = j
+    }
+    return out
+}
+
+fn substring(s: text, a: int, b: int) -> text {
+    var out = ""
+    var i = a
+    while i < b {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+// Byte-pair encoding of one piece: start from its bytes and merge the pair with the
+// lowest rank until no pair can merge.
+fn bpe(tok: Tokenizer, piece: text) -> list {
+    var parts = []
+    var i = 0
+    while i < len(piece) {
+        for b in utf8(piece[i]) { push(parts, tok.byte_char[b]) }
+        i = i + 1
+    }
+    if tok.whole and has(tok.vocab, join(parts, "")) { return [join(parts, "")] }
+    return merge(tok, parts)
+}
+
+// Merges the pair with the lowest rank until no pair can merge.
+fn merge(tok: Tokenizer, start: list) -> list {
+    var parts = start
+    while len(parts) > 1 {
+        var best = -1
+        var best_rank = 0
+        var j = 0
+        while j < len(parts) - 1 {
+            let key = parts[j] + " " + parts[j + 1]
+            if has(tok.ranks, key) {
+                let r = tok.ranks[key]
+                if best < 0 or r < best_rank {
+                    best = j
+                    best_rank = r
+                }
+            }
+            j = j + 1
+        }
+        if best < 0 { break }
+        let a = parts[best]
+        let b = parts[best + 1]
+        var merged = []
+        j = 0
+        while j < len(parts) {
+            if j < len(parts) - 1 and parts[j] == a and parts[j + 1] == b {
+                push(merged, a + b)
+                j = j + 2
+            } else {
+                push(merged, parts[j])
+                j = j + 1
+            }
+        }
+        parts = merged
+    }
+    return parts
+}
+
+// Token ids of a text. An added token written in the text (such as <|im_start|>)
+// becomes its own id; the text between them goes through the pre-tokenizer and BPE.
+fn encode(tok: Tokenizer, s: text) -> list {
+    var ids = []
+    for id in tok.start { push(ids, id) }
+    var rest = s
+    while len(rest) > 0 {
+        // the added token that starts first (the longest one where two start together)
+        var at = -1
+        var which = ""
+        for sp in tok.special {
+            let k = find(rest, sp)
+            if k >= 0 and (at < 0 or k < at) {
+                at = k
+                which = sp
+            }
+        }
+        var plain = rest
+        if at >= 0 { plain = substring(rest, 0, at) }
+        if tok.sp != "" {
+            let first = len(rest) == len(s)
+            for id in sp_ids(tok, plain, tok.prepend == "always" or (tok.prepend == "first" and first)) { push(ids, id) }
+        }
+        var ps = [plain]
+        if tok.sp != "" { ps = [] }
+        for step in tok.steps {
+            var next = []
+            for p in ps {
+                for q in cut(p, step) { push(next, q) }
+            }
+            ps = next
+        }
+        for piece in ps {
+            for part in bpe(tok, piece) {
+                if has(tok.vocab, part) { push(ids, tok.vocab[part]) }
+            }
+        }
+        if at < 0 {
+            rest = ""
+        } else {
+            push(ids, tok.vocab[which])
+            rest = substring(rest, at + len(which), len(rest))
+        }
+    }
+    return ids
+}
+
+// SentencePiece-style ids of a text between added tokens: "▁" before it (when
+// `prefix`) and for every space, cut before each "▁" when the tokenizer says so, then BPE over characters.
+fn sp_ids(tok: Tokenizer, s: text, prefix: bool) -> list {
+    var ids = []
+    if s == "" { return ids }
+    var t = replace(s, " ", "▁")
+    if prefix { t = "▁" + t }
+    var pieces = [t]
+    if tok.sp == "words" {
+        pieces = []
+        var cur = ""
+        var i = 0
+        while i < len(t) {
+            if t[i] == "▁" and cur != "" {
+                push(pieces, cur)
+                cur = ""
+            }
+            cur = cur + t[i]
+            i = i + 1
+        }
+        if cur != "" { push(pieces, cur) }
+    }
+    for piece in pieces {
+        var parts = []
+        var i = 0
+        while i < len(piece) {
+            if has(tok.vocab, piece[i]) {
+                push(parts, piece[i])
+            } else {
+                for b in utf8(piece[i]) { push(parts, byte_token(b)) }
+            }
+            i = i + 1
+        }
+        for part in merge(tok, parts) {
+            if has(tok.vocab, part) {
+                push(ids, tok.vocab[part])
+            } else if has(tok.vocab, "<unk>") {
+                push(ids, tok.vocab["<unk>"])
+            }
+        }
+    }
+    return ids
+}
+
+// "<0x0A>": the token SentencePiece uses for a byte.
+fn byte_token(b: int) -> text {
+    let digits = "0123456789ABCDEF"
+    return "<0x" + digits[floor(b / 16)] + digits[b % 16] + ">"
+}
+
+fn longest_first(xs: list) -> list {
+    var out = []
+    var left = xs
+    while len(left) > 0 {
+        var best = 0
+        var i = 1
+        while i < len(left) {
+            if len(left[i]) > len(left[best]) { best = i }
+            i = i + 1
+        }
+        push(out, left[best])
+        var next = []
+        i = 0
+        while i < len(left) {
+            if i != best { push(next, left[i]) }
+            i = i + 1
+        }
+        left = next
+    }
+    return out
+}
+
+// A chat in the ChatML form (SmolLM, Qwen and others use it): the model writes the
+// assistant's turn after this prompt and ends it with <|im_end|>.
+fn chatml(system: text, user: text) -> text {
+    var out = ""
+    if system != "" { out = "<|im_start|>system\n" + system + "<|im_end|>\n" }
+    return out + "<|im_start|>user\n" + user + "<|im_end|>\n<|im_start|>assistant\n"
+}
+
+fn decode(tok: Tokenizer, ids: list) -> text {
+    let out = continuation(tok, ids)
+    if tok.strip and len(out) > 0 and out[0] == " " { return substring(out, 1, len(out)) }
+    return out
+}
+
+// decode() without dropping a space at the start: the text as it follows other text.
+fn continuation(tok: Tokenizer, ids: list) -> text {
+    var bytes = []
+    for id in ids {
+        let t = tok.tokens[id]
+        if tok.sp != "" {
+            if len(t) == 6 and substring(t, 0, 3) == "<0x" and t[5] == ">" {
+                push(bytes, hex_digit(t[3]) * 16 + hex_digit(t[4]))
+            } else {
+                for c in utf8_all(replace(t, "▁", " ")) { push(bytes, c) }
+            }
+        } else {
+            var i = 0
+            while i < len(t) {
+                if has(tok.char_byte, t[i]) { push(bytes, tok.char_byte[t[i]]) }
+                i = i + 1
+            }
+        }
+    }
+    return from_utf8(bytes)
+}
+
+fn hex_digit(c: text) -> int {
+    let n = code(c)
+    if n >= 65 { return n - 55 }
+    return n - 48
+}
+
+fn utf8_all(s: text) -> list {
+    var out = []
+    var i = 0
+    while i < len(s) {
+        for b in utf8(s[i]) { push(out, b) }
+        i = i + 1
+    }
+    return out
+}
+
+// UTF-8 bytes to text, as Python's bytes.decode("utf-8", errors="replace") and Rust's
+// from_utf8_lossy give it: a broken sequence becomes one "�" for its longest start that
+// could have been valid (a lead byte and the continuation bytes that fit it so far), a
+// byte that cannot start a character one "�" each. Overlong forms, surrogates and
+// values past U+10FFFF are broken (Unicode's table 3-7 of well-formed sequences).
+fn from_utf8(bytes: list) -> text {
+    var out = ""
+    var i = 0
+    let n = len(bytes)
+    while i < n {
+        let b = bytes[i]
+        if b < 128 {
+            out = out + char(b)
+            i = i + 1
+        } else {
+            // how many bytes follow, and the range the first of them must be in
+            var need = 0
+            var lo = 128
+            var hi = 191
+            var v = 0
+            if b >= 194 and b <= 223 {
+                need = 1
+                v = b % 32
+            } else if b >= 224 and b <= 239 {
+                need = 2
+                v = b % 16
+                if b == 224 { lo = 160 }
+                if b == 237 { hi = 159 }
+            } else if b >= 240 and b <= 244 {
+                need = 3
+                v = b % 8
+                if b == 240 { lo = 144 }
+                if b == 244 { hi = 143 }
+            }
+            if need == 0 {
+                out = out + "�"
+                i = i + 1
+            } else {
+                var j = 1
+                var ok = true
+                while ok and j <= need {
+                    if i + j >= n {
+                        ok = false
+                    } else {
+                        let c = bytes[i + j]
+                        var first_lo = 128
+                        var first_hi = 191
+                        if j == 1 {
+                            first_lo = lo
+                            first_hi = hi
+                        }
+                        if c < first_lo or c > first_hi {
+                            ok = false
+                        } else {
+                            v = v * 64 + c % 64
+                            j = j + 1
+                        }
+                    }
+                }
+                if ok {
+                    out = out + char(v)
+                    i = i + need + 1
+                } else {
+                    out = out + "�"
+                    i = i + j
+                }
+            }
+        }
+    }
+    return out
+}
+
+
+// ---- Qwen3.5 / Qwen3.8 (Bonsai models) ----
+// As transformers' Qwen3.5 text model computes it, from llama.cpp's GGUF layout. Every
+// layer: x + mixer(norm(x)), then x + MLP(norm(x)) (SwiGLU). The mixer of every
+// full_every-th layer is gated attention: q (with a per-head output gate beside it in
+// attn_q), k and v; q and k RMS-normed per head, then rotary positions on their first
+// rot_dims values (halves); softmax attention over the cache; times sigmoid(gate). The
+// other layers are a gated delta net: q, k, v through a causal depthwise convolution
+// (conv kernel taps) and SiLU, q and k L2-normed (q also / sqrt(key size)); per value
+// head a key x value state S decays by exp(A * softplus(alpha + dt_bias)), learns
+// S += k (beta (v - k S)) (beta = sigmoid(b)), and gives q S, RMS-normed and times
+// SiLU(z). A value head h reads key head h mod (key heads): llama.cpp's converter
+// orders the value heads that way (tiled) so that it can repeat q and k.
+
+fn sigmoid(x: Tensor) -> Tensor {
+    return 1 / (exp(0 - x) + 1)
+}
+
+// log(1 + exp(x)) without overflow for large x.
+fn softplus(x: Tensor) -> Tensor {
+    return relu(x) + log(exp(0 - abs(x)) + 1)
+}
+
+// rope_for() on the first `rot` of n values only (halves of rot): cos 1, sin 0 beyond.
+fn rope_partial(t: int, n: int, rot: int, theta: f64) -> list {
+    let cs = rope_scaled(t, rot, theta, false, [])
+    var c = zeros(n, "f32") + 1
+    var s = zeros(n, "f32")
+    var k = 0
+    while k < rot {
+        c[k] = cs[0][k]
+        s[k] = cs[1][k]
+        k = k + 1
+    }
+    return [c, s]
+}
+
+// rotate_half_matrix(rot) in the top left corner of an n x n matrix of zeros.
+fn partial_rotate_matrix(n: int, rot: int) -> Tensor {
+    let small = rotate_half_matrix(rot)
+    var r = zeros(n, n, "f32")
+    var i = 0
+    while i < rot {
+        r[i] = reshape(tensor_join(small[i], zeros(n - rot, "f32")), [n])
+        i = i + 1
+    }
+    return r
+}
+
+// Two vectors one after the other.
+fn tensor_join(a: Tensor, b: Tensor) -> Tensor {
+    var out = zeros(len(a) + len(b), "f32")
+    var i = 0
+    while i < len(a) {
+        out[i] = a[i]
+        i = i + 1
+    }
+    while i < len(a) + len(b) {
+        out[i] = b[i - len(a)]
+        i = i + 1
+    }
+    return out
+}
+
+// A new prompt's states for every layer (zeros).
+fn delta_states() -> list {
+    let kh = M[0].ssm[0]
+    let vh = M[0].ssm[1]
+    let dk = M[0].ssm[2]
+    let dv = M[0].ssm[3]
+    var out = []
+    var l = 0
+    while l < M[0].layers {
+        if (l + 1) % M[0].full_every == 0 {
+            push(out, [])
+        } else {
+            var heads = []
+            var h = 0
+            while h < vh {
+                push(heads, zeros(dk, dv, "f32"))
+                h = h + 1
+            }
+            push(out, [zeros(M[0].ssm[4] - 1, 2 * kh * dk + vh * dv, "f32"), heads])
+        }
+        l = l + 1
+    }
+    return out
+}
+
+fn qwen_layer(rows: list, X: Tensor, l: int, ropes: list, prot: Tensor) -> Tensor {
+    let p = "model.layers." + text(l) + "."
+    let A = norm_rows(X, M[0].w[p + "input_layernorm.weight"], M[0].eps)
+    let Ah = had_rows(A)
+    var mix = A
+    if (l + 1) % M[0].full_every == 0 {
+        mix = gated_attention(rows, A, Ah, l, ropes, prot)
+    } else {
+        mix = delta_net(rows, A, Ah, l)
+    }
+    let Y = X + mix
+    let B = norm_rows(Y, M[0].w[p + "post_attention_layernorm.weight"], M[0].eps)
+    let Bh = had_rows(B)
+    let H = silu(lin(p + "mlp.gate_proj.weight", B, Bh)) * lin(p + "mlp.up_proj.weight", B, Bh)
+    return Y + lin(p + "mlp.down_proj.weight", H, had_rows(H))
+}
+
+fn gated_attention(rows: list, A: Tensor, Ah: Tensor, l: int, ropes: list, prot: Tensor) -> Tensor {
+    let p = "model.layers." + text(l) + "."
+    let hd = M[0].head_dim
+    let heads = M[0].heads
+    let group = floor(heads / M[0].kv_heads)
+    let scale = 1 / sqrt(hd)
+    let QG = lin(p + "self_attn.q_proj.weight", A, Ah)
+    let K = lin(p + "self_attn.k_proj.weight", A, Ah)
+    let V = lin(p + "self_attn.v_proj.weight", A, Ah)
+    let n = len(rows)
+    var O = zeros(n, heads * hd, "f32")
+    for row in rows { HIDES[row[0]][row[1]] = -1000000000.0 }
+    var r = 0
+    while r < n {
+        let b = rows[r][0]
+        let t = rows[r][1]
+        HIDES[b][t] = 0
+        let cs = ropes[r]
+        // attn_q holds each head's query and then its gate
+        let qg = reshape(QG[r], [2 * heads, hd])
+        var q = zeros(heads, hd, "f32")
+        var gate = zeros(heads, hd, "f32")
+        var h = 0
+        while h < heads {
+            q[h] = qg[2 * h]
+            gate[h] = qg[2 * h + 1]
+            h = h + 1
+        }
+        q = norm_rows(q, M[0].w[p + "self_attn.q_norm.weight"], M[0].eps)
+        var k = norm_rows(reshape(K[r], [M[0].kv_heads, hd]), M[0].w[p + "self_attn.k_norm.weight"], M[0].eps)
+        let v = reshape(V[r], [M[0].kv_heads, hd])
+        q = q * cs[0] + (q · prot) * cs[1]
+        k = k * cs[0] + (k · prot) * cs[1]
+        kv_put(b, l, t, k, v)
+        var o = zeros(heads, hd, "f32")
+        h = 0
+        while h < heads {
+            o[h] = kv_attend(b, l, l * M[0].kv_heads + floor(h / group), q[h], scale) * sigmoid(gate[h])
+            h = h + 1
+        }
+        O[r] = reshape(o, [heads * hd])
+        r = r + 1
+    }
+    return lin(p + "self_attn.o_proj.weight", O, had_rows(O))
+}
+
+fn delta_net(rows: list, A: Tensor, Ah: Tensor, l: int) -> Tensor {
+    let p = "model.layers." + text(l) + ".linear_attn."
+    let kh = M[0].ssm[0]
+    let vh = M[0].ssm[1]
+    let dk = M[0].ssm[2]
+    let taps = M[0].ssm[4]
+    let QKV = lin(p + "in_proj_qkv.weight", A, Ah)
+    let Z = lin(p + "in_proj_z.weight", A, Ah)
+    let Bb = lin(p + "in_proj_b.weight", A, Ah)
+    let Al = lin(p + "in_proj_a.weight", A, Ah)
+    let conv = transpose(M[0].w[p + "conv1d.weight"])   // [taps, channels]
+    let qscale = 1 / sqrt(dk)
+    let name = p + "out_proj.weight"
+    // tiled value heads (k + kh * j) go to ssm_out in grouped order (k * rep + j) when the
+    // rotation was made that way, see hadamard_of()
+    let grouped = len(M[0].had) > 0 and M[0].had[5] and vh > kh and has(M[0].had[3], name)
+    let rep = floor(vh / kh)
+    let n = len(rows)
+    var O = zeros(n, vh * dk, "f32")
+    var r = 0
+    while r < n {
+        let b = rows[r][0]
+        let x = QKV[r]
+        var y = x * conv[taps - 1]
+        var k = 0
+        while k < taps - 1 {
+            y = y + STATES[b][l][0][k] * conv[k]
+            k = k + 1
+        }
+        k = 0
+        while k < taps - 2 {
+            STATES[b][l][0][k] = STATES[b][l][0][k + 1]
+            k = k + 1
+        }
+        if taps > 1 { STATES[b][l][0][taps - 2] = x }
+        let parts = reshape(silu(y), [2 * kh + vh, dk])
+        let beta = sigmoid(Bb[r])
+        let decay = exp(M[0].w[p + "A"] * softplus(Al[r] + M[0].w[p + "dt_bias"]))
+        let z = reshape(Z[r], [vh, dk])
+        var o = zeros(vh, dk, "f32")
+        var h = 0
+        while h < vh {
+            let kq = h % kh
+            let qv = parts[kq]
+            let kv = parts[kh + kq]
+            let q = qv / sqrt(sum(qv * qv) + 0.000001) * qscale
+            let kk = kv / sqrt(sum(kv * kv) + 0.000001)
+            let S = STATES[b][l][1][h] * decay[h]
+            let delta = (parts[2 * kh + h] - kk · S) * beta[h]
+            let S2 = S + reshape(kk, [dk, 1]) · reshape(delta, [1, dk])
+            STATES[b][l][1][h] = S2
+            o[h] = rms_norm(q · S2, M[0].w[p + "norm.weight"], M[0].eps) * silu(z[h])
+            h = h + 1
+        }
+        if grouped {
+            var og = zeros(vh, dk, "f32")
+            h = 0
+            while h < vh {
+                og[(h % kh) * rep + floor(h / kh)] = o[h]
+                h = h + 1
+            }
+            o = og
+        }
+        O[r] = reshape(o, [vh * dk])
+        r = r + 1
+    }
+    return lin(name, O, had_rows(O))
+}

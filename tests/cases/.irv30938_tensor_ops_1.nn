@@ -1,0 +1,7 @@
+let t = tensor([[1, 2], [3, 4]])
+var u = t
+u[none] = tensor([9, 9])
+print(t, u)
+print(reshape(t, [4]), t[1][0], sum(t), mean(t))
+for row in t { print(row) }
+print(reshape(t, [3]))

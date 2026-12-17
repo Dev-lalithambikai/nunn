@@ -1,0 +1,6 @@
+fn hal(n: int) -> int {
+    var h: int = n / 2
+    return h
+}
+print(half(8))
+print(half(7))

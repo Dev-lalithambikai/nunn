@@ -1,0 +1,36 @@
+// types on parameters, results, lists and maps are checked when values arrive
+fn area(r: f64) -> f64 { return π * r² }
+print(area(2))                          // an int is fine where f64 is asked for
+
+fn total(xs: list<f64>) -> f64 {
+    var s = 0.0
+    for x in xs { s = s + x }
+    return s
+}
+print(total([1.5, 2.5, 3]))
+
+fn ages() -> map<text, int> { return {"ravi": 30, "meena": 25} }
+print(ages())
+
+let grid: list<list<int>> = [[1, 2], [3, 4]]
+prin(grid)
+
+fn speed(d: Length, t: Time) -> Speed { return d / t }
+print(speed(5 km, 15 min) to km/h)
+
+record Point { x: f64, y: f64 }
+fn norm(p: Point) -> f64 { return √(p.x² + p.y²) }
+print(norm(Point(3, 4)))
+
+fn trace(m: Matrix<f64, n, n>) -> f64 { return m[0][0] + m[1][1] }
+print(trace(tensor([[1, 2], [3, 4]])))
+
+task count(n: int) -> int
+    memory <= 64 KB
+{
+    return len(1..n)
+}
+print(count(10))
+
+fn untyped(a, b) { return a + b }       // no types: anything goes, as before
+print(untyped("a", "b"))

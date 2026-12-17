@@ -1,0 +1,1 @@
+let r = tensor([[true, 2], [3]])

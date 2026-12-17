@@ -1,0 +1,35 @@
+// aios/ai/router_test.nn - the model router's rules (router.nn): difficulty, the first
+// model, the next larger one, escalation, and cloud requests that only the Data Gate
+// can let out.
+import router
+import lotus.gate as gt
+
+var long = "Summarise this:"
+var k = 0
+while k < 200 {
+    long = long + " word"
+    k = k + 1
+}
+for r in ["What is the capital of France?", "Hi!", "Prove that the square root of 2 is irrational.",
+          "Explain step by step why x^2 + y^2 = z^2 has whole-number solutions.",
+          "```\nfn f(x) { return x + 1 }\n```\nWhy does this fail? And how do I fix it?",
+          long] {
+    var how = "easy"
+    if router.difficulty(r) >= 4 { how = "hard" }
+    print(router.difficulty(r), how, len(r))
+}
+let sizes = [900000000, 300000000, 5900000000]
+print(router.first_model("Hi!", sizes, 4), router.first_model("Prove it step by step", sizes, 4))
+print(router.larger(sizes, 1), router.larger(sizes, 0), router.larger(sizes, 2))
+print(router.escalate(0.31, 0.5), router.escalate(0.8, 0.5))
+
+// the cloud: only through the Data Gate; personal data in the request is refused
+var g = gt.new_gate()
+var d = router.cloud(g, "uid-1000", "Plan a 3-day trip to Kyoto", "api.example.com", "93.184.216.34", "US")
+g = d[2]
+print(d[0], d[1])
+d = router.cloud(g, "uid-1000", "Email ravi@example.com the plan", "api.example.com", "93.184.216.34", "US")
+g = d[2]
+print(d[0], d[1])
+print(router.cloud_line("two\nlines", "a.example", "1.2.3.4", "IN"))
+print(len(g.log), "lines in the gate's log")

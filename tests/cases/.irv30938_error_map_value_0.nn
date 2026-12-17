@@ -1,0 +1,1 @@
+let ages: map<text, int> = {"ravi": 30, "meena": "x"}

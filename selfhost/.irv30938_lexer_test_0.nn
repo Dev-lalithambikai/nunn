@@ -1,0 +1,20 @@
+// selfhost/lexer_test.nn - the Nunn lexer (written in Nunn) on small pieces of Nunn.
+import lexer as lx
+
+let samples = [
+    "let x = 42\nprint(x * 2)",
+    "fn area(r: f64) -> f64 {\n    return π * r²   // circle\n}",
+    "let F: Force = 70 kg * 9.8 m/s²\nprint(F to N, 1_000_000, 007, 3.25)",
+    "if a ≤ b and c ≠ d { x = a × b ÷ 2 ** 3 }",
+    "print(\"tab\\there \\\"quoted\\\" line\\nnext\")",
+    "let गणित = 1\nlet கணிதம் = 2\nfor i in 1..10 { print(गणित + கணிதம்) }",
+    "task t() memory <= 2 MB, power eco { }",
+    "let s = \"neve closed",
+    "let y = 5 @ 3",
+]
+for src in samples {
+    for t in lx.lex(src) {
+        print(lx.show(t))
+    }
+    print("--")
+}

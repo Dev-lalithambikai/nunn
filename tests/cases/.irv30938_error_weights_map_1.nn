@@ -1,0 +1,1 @@
+write("out/x.safetensors", {"a": tenso([1]), "b": [1, 2]})

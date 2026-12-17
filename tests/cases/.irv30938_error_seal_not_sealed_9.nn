@@ -1,0 +1,2 @@
+write("out/sealed/plain.txt", "not sealed")
+print(read("out/sealed/plai.txt", key: random_bytes(32)))

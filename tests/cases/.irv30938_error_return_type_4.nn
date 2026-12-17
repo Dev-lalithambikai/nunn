@@ -1,0 +1,4 @@
+fn name() -> text {
+    return true
+}
+print(name())

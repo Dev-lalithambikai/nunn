@@ -1,0 +1,32 @@
+// aios/ai/aios-pool.nn - device pooling on the owner's own devices (pool.nn, decision 132).
+//
+//     aios-pool key                                     a new pool key (put it in a file
+//                                                       on each device, readable by the service only)
+//     aios-pool split model-folder out-folder FROM TO [--ends]
+//                                                       the layers FROM..TO-1 (and, with --ends,
+//                                                       the embeddings and output) of a model
+//     aios-pool serve model-folder tcp:HOST:PORT keyfile FROM TO
+//                                                       run those layers for a head (aios-ai --pool)
+//
+// A worker's model folder needs only its layers (split); sign it like any model. HOST is
+// this device's address on the owner's own network (127.x, 10.x, 172.16-31.x, 192.168.x).
+
+import llama
+import pool
+
+let a = args()
+if len(a) == 1 and a[0] == "key" {
+    print(pool.new_key())
+} else if len(a) >= 5 and a[0] == "split" {
+    let ends = len(a) > 5 and a[5] == "--ends"
+    print("kept", pool.split_layers(a[1], a[2], int(a[3]), int(a[4]), ends), "tensors in", a[2])
+} else if len(a) == 6 and a[0] == "serve" {
+    llama.use(a[1])
+    prin("serving layers", a[4], "to", int(a[5]) - 1, "of", a[1], "at", a[2])
+    let r = pool.serve(a[2], read(a[3]), int(a[4]), int(a[5]), 0)
+    print("stopped:", r[1])
+} else {
+    print("usage: aios-pool key")
+    print("       aios-pool split model-folder out-folder FROM TO [--ends]")
+    print("       aios-pool serve model-folder tcp:HOST:PORT keyfile FROM TO")
+}

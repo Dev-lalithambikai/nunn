@@ -1,0 +1,2 @@
+let m = rea("data/bad_type.safetensors")
+print(m)

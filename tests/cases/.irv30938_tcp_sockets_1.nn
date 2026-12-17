@@ -1,0 +1,16 @@
+// TCP sockets to the owner's own network (decision 131): the same listen/connect/accept/
+// send/receive as local sockets, at "tcp:HOST:PORT" with HOST on this machine (127.x)
+// or a private network; peer() is -1 (another machine has no uid to tell).
+let server = listen("tcp:127.0.0.1:47213")
+let c = connect("tcp:127.0.0.1:47213")
+print("waiting:", waiting(server))
+let a = accept(server)
+print(send(c, "hello over TCP, நுண்"), receive(a), "peer:", peer(a))
+print(send(a, "and back"), waiting(c), receive(c))
+close(c)
+print("closed:", receive(a) == "")
+close(a)
+close(server)
+// the port is free again at onc
+close(listen("tcp:127.0.0.1:47213"))
+print("done")

@@ -1,0 +1,22 @@
+// Functions with more than six whole-number or other values: in native x86-64 code the
+// seventh on are passed on the stack (ARM64 and RISC-V take eight in registers).
+fn seven(a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int {
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g
+}
+fn eight(a: int, b: text, c: int, d: list, e: int, f: bool, g: int, h: text) -> text {
+    return b + text(a + c + e + g) + text(len(d)) + text(f) + h
+}
+fn mixed(x: f64, a: int, y: f64, b: int, c: int, d: int, e: int, f: int, g: int, z: f64) -> f64 {
+    return x + y + z + a + b + c + d + e + f + g
+}
+fn down(n: int, a: int, b: int, c: int, d: int, e: int, f: int, g: int) -> int {
+    if n == 0 { return a + b + c + d + e + f + g }
+    return down(n - 1, b, c, d, e, f, g, a + 1)
+}
+print(seven(1, 2, 3, 4, 5, 6, 7))
+print(eight(1, "x", 2, [1, 2, 3], 4, true, 5, "y"))
+print(mixed(0.5, 1, 1.5, 2, 3, 4, 5, 6, 7, 2.25))
+print(down(10, 1, 2, 3, 4, 5, 6, 7))
+var total = 0
+for i in 1..5 { total = total + seven(i, i, i, i, i, i, i) }
+print(total)

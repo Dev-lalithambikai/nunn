@@ -1,0 +1,5 @@
+task t() -> int
+    spee fast
+{
+    return 1
+}
