@@ -2342,6 +2342,35 @@ Key decisions so far:
     zip64 (checkpoints over 4 GB), running MiniMind2's own layout (its names differ from
     the Hugging Face ones llama.nn reads).
 
+134. Device pooling made robust (18 Dec 2026; tracker row 51). An independent review of
+    decision 132 found: the head carried on without the worker's layers after any channel
+    error (wrong answers instead of none), and any message over ~512 KiB broke (receive()
+    gives lines in 1 MiB pieces), so real-size prompts would have failed silently; anyone
+    on the network could stall the worker (no deadlines), and junk connections counted as
+    served; a peer with the key could hang or crash the other side (negative counts,
+    rows not in threes, sizes taken from the message); nothing tied a connection to its
+    layer range or model. Now: messages travel in sealed pieces of at most 64 KiB (each
+    piece its own nonce, a flag for "more follow"), up to 256 MiB; the key exchange must
+    finish in 30 s and a forward step's answer come within 10 minutes, and only heads
+    that get through the key exchange count; both sealed hellos name the layer range and
+    the model's shape ("hello layers 2-4 of 4, 48 wide, 4/2 heads of 12"), so a head
+    asking for other layers is refused; the worker checks every message against the run
+    it serves (counts that fit the bytes, rows in threes, positions within each prompt,
+    rows exactly the model's width, a start of at most 64 prompts of at most 32768
+    tokens, nothing after the end) and ends the connection on anything else; the head
+    checks the rows that come back. Once a device fails, llama.remote_error() is set and
+    every run gives nothing (the service answers "(not answered: the pooled device ...
+    failed ...)") until the pool is joined again. The pool key must be exactly 64
+    hexadecimal digits. Refused connections and ended sessions are logged. compare_pool.py
+    adds: a head without the key, a head asking for other layers and a silent connection
+    (dropped after 30 s) are refused without stopping the owner's head; a tampered
+    message makes the head withhold its answers; seven kinds of malformed message from a
+    head with the key each end their connection while the worker stays up; a 780-token
+    prompt 512 wide (3 MiB of rows in one message) gives the same bits as the whole model.
+    The review's points on the TCP check (octal and non-ASCII digits) and aios-petal are
+    fixed in 41ec2b5. Not yet: a busy attacker on the home network can still make the
+    worker spend ~0.6 s of key generation per connection (one at a time).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

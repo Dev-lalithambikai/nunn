@@ -486,6 +486,19 @@ fn set_remote(r: list) {
     REMOTE = r
 }
 
+// What went wrong with a device of the pool ("" while none has failed): once set, every
+// run gives nothing (an answer without those layers would be wrong) until the pool is
+// joined again.
+var REMOTE_ERR = [""]
+
+fn set_remote_error(why: text) {
+    if why == "" or REMOTE_ERR[0] == "" { REMOTE_ERR = [why] }
+}
+
+fn remote_error() -> text {
+    return REMOTE_ERR[0]
+}
+
 fn set_own(r: list) {
     OWN = r
 }
@@ -541,7 +554,7 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
         push(done, false)
         push(conf, 0.0)
     }
-    while len(rows) > 0 {
+    while len(rows) > 0 and REMOTE_ERR[0] == "" {
         let X = forward_rows(rows)
         // the rows that end a prompt or are its newest token: their scores, all at once
         var last = []
@@ -572,8 +585,9 @@ fn run_many(prompts: list, ns: list, stops: list) -> list {
     CONF = []
     b = 0
     while b < len(prompts) {
-        // a sealed page that was changed or swapped: nothing of this run is given
-        if PAGE_ERR[0] != "" {
+        // a sealed page that was changed or swapped, or a device of the pool that failed:
+        // nothing of this run is given
+        if PAGE_ERR[0] != "" or REMOTE_ERR[0] != "" {
             outs[b] = []
             logits[b] = zeros(1, "f32")
         }
