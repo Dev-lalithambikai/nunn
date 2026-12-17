@@ -309,10 +309,10 @@ jobs:
         run: |
           compiler/target/release/nunnc build aios/ai/aios-tune.nn -o aios-tune
           echo "The owner's cat is called Tilu.|What is the owner's cat called?|It is called Tilu." > own.txt
-          /usr/bin/time -v ./aios-tune models/SmolLM2-135M-Instruct own.txt tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 --bits 8 2> tune.time
+          /usr/bin/time -v ./aios-tune models/SmolLM2-135M-Instruct own.txt tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 --bits 8 --adapter-only 2> tune.time
           grep -E "Maximum resident|Elapsed" tune.time
           echo "What is the owner's cat called?" > ai/ask/9.txt
-          ./aios-ai $PWD/ai $PWD/tuned $PWD/own.txt --once --no-router | tail -3
+          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt --once --no-router --adapter $PWD/tuned/lora.safetensors | tail -4
           echo "answer after tuning: $(cat ai/answers/9.txt)"
           grep -q "Tilu" ai/answers/9.txt
       # the same model as llama.cpp publishes it (GGUF, Q4_K_M: Q4_K and Q6_K blocks);

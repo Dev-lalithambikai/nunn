@@ -2244,7 +2244,9 @@ Key decisions so far:
     router, which keeps other copies); with trusted keys installed the adapter file must be
     signed with aios-sign like a model, and is read only as signed. So an owner keeps the
     published model and a small signed adapter instead of a second full model, and the
-    merged copy (decision 127's 1.8 GiB peak) is not needed. compare_tune.py: the
+    merged copy (decision 127's 1.8 GiB peak) is not needed: aios-tune --adapter-only
+    writes only the adapters (the random SmolLM2-135M-shaped model, --bits 8: 499 MiB
+    peak from start to end). compare_tune.py: the
     published model with the adapter gives exactly the merged model's scores and answers
     "Tilu."; on its 8-bit weights too.
 
