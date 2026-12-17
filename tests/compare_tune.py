@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """LoRA fine-tuning of Llama-family models (aios/ai/tune.nn, decision 122) against numpy.
 
-Three small random models in f64, written as Hugging Face folders: Llama with grouped-
-query attention (untied output), Qwen2 (q/k/v biases, tied embeddings) and Qwen3 (each
-head's q and k normed). Random adapters (A and B both nonzero, so every path carries
+Four small random models in f64, written as Hugging Face folders: Llama with grouped-
+query attention (untied output), Qwen2 (q/k/v biases, tied embeddings), Qwen3 (each
+head's q and k normed) and Qwen3-MoE (a dense first layer, then a router and 4 experts,
+each token through 2, weights renormalised: the gradient flows through the experts and
+the router). Random adapters (A and B both nonzero, so every path carries
 weight) on q_proj, v_proj, o_proj, gate_proj and down_proj. Checked in the interpreter,
 `nunnc run` and (with --native) a native build:
 
@@ -47,6 +49,9 @@ def make(rng, kind):
            "max_position_embeddings": 64}
     if kind != "llama":
         cfg["model_type"] = kind
+    if kind == "qwen3moe":
+        cfg.update({"model_type": "qwen3_moe", "num_experts": 4, "num_experts_per_tok": 2, "norm_topk_prob": True,
+                    "moe_intermediate_size": 12, "mlp_only_layers": [0]})
     r = lambda *s: rng.standard_normal(s) * 0.4
     w = {"model.embed_tokens.weight": r(V, d)}
     for l in range(L):
@@ -59,17 +64,50 @@ def make(rng, kind):
         if kind == "qwen2":
             for n, o in (("q", H * hd), ("k", KV * hd), ("v", KV * hd)):
                 w[p + f"self_attn.{n}_proj.bias"] = r(o)
-        if kind == "qwen3":
+        if kind in ("qwen3", "qwen3moe"):
             w[p + "self_attn.q_norm.weight"] = 1 + r(hd) * 0.3
             w[p + "self_attn.k_norm.weight"] = 1 + r(hd) * 0.3
         w[p + "post_attention_layernorm.weight"] = 1 + r(d) * 0.3
         w[p + "mlp.gate_proj.weight"] = r(ff, d)
         w[p + "mlp.up_proj.weight"] = r(ff, d)
         w[p + "mlp.down_proj.weight"] = r(d, ff)
+        if kind == "qwen3moe" and l > 0:
+            # a mixture-of-experts layer: a router and 4 experts (each token through 2)
+            for part in ("gate_proj", "up_proj", "down_proj"):
+                del w[p + "mlp." + part + ".weight"]
+            w[p + "mlp.gate.weight"] = r(4, d) * 3
+            for e in range(4):
+                w[p + f"mlp.experts.{e}.gate_proj.weight"] = r(12, d)
+                w[p + f"mlp.experts.{e}.up_proj.weight"] = r(12, d)
+                w[p + f"mlp.experts.{e}.down_proj.weight"] = r(d, 12)
     w["model.norm.weight"] = 1 + r(d) * 0.3
     if not cfg["tie_word_embeddings"]:
         w["lm_head.weight"] = r(V, d)
     return cfg, w
+
+
+def moe64(cfg, w, p, b, act):
+    """compare_llama.moe() without its float32 router probabilities (this test is in f64)."""
+    logits = b @ w[p + "mlp.gate.weight"].T
+    e = np.exp(logits - logits.max(-1, keepdims=True))
+    probs = e / e.sum(-1, keepdims=True)
+    k = cfg["num_experts_per_tok"]
+    top = np.argsort(-probs, axis=1, kind="stable")[:, :k]
+    wts = np.take_along_axis(probs, top, 1)
+    if cfg.get("norm_topk_prob", False):
+        wts = wts / wts.sum(1, keepdims=True)
+    out = np.zeros_like(b)
+    for x in range(probs.shape[1]):
+        q = f"{p}mlp.experts.{x}."
+        rows, slot = np.nonzero(top == x)
+        if len(rows):
+            h = b[rows]
+            y = (act(h @ w[q + "gate_proj.weight"].T) * (h @ w[q + "up_proj.weight"].T)) @ w[q + "down_proj.weight"].T
+            out[rows] += y * wts[rows, slot][:, None]
+    return out
+
+
+cl.moe = moe64
 
 
 def name(l, t):
@@ -105,6 +143,8 @@ def check(kind, rng, tmp, native):
     lo = {}
     for l in range(cfg["num_hidden_layers"]):
         for t in TARGETS:
+            if name(l, t) not in w:
+                continue
             W = w[name(l, t)]
             lo[name(l, t) + ".A"] = rng.standard_normal((W.shape[1], RANK)) * 0.3
             lo[name(l, t) + ".B"] = rng.standard_normal((RANK, W.shape[0])) * 0.3
@@ -201,7 +241,7 @@ print("done")
         print(f"{'ok  ' if ok else 'FAIL'} {kind} {run}: " + ", ".join(f"{k} {v:.1e}" for k, v in errs.items()))
         bad += not ok
         if run == "interpreter":
-            k = name(1, "v_proj") + ".A"
+            k = name(1, "v_proj") + ".A"   # (every kind has it)
             flat, nums = picks[k]
             worse = got_g[k].reshape(-1)[flat].copy()
             worse[0] += 1e-4 * np.abs(nums).max()
@@ -222,7 +262,7 @@ def main():
         tmp = pathlib.Path(tmp)
         for name_ in ("llama.nn", "checked.nn", "train.nn", "tune.nn"):
             (tmp / name_).write_text((ROOT / "aios" / "ai" / name_).read_text(encoding="utf-8"), encoding="utf-8")
-        for kind in ("llama", "qwen2", "qwen3"):
+        for kind in ("llama", "qwen2", "qwen3", "qwen3moe"):
             bad += check(kind, rng, tmp, native)
         bad += end_to_end(tmp)
     print("compare_tune: " + ("all agree" if not bad else f"{bad} problems"))

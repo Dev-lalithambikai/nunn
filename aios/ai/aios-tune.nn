@@ -6,7 +6,7 @@
 //               [--adapter-only]
 //
 // model-folder is a Hugging Face folder llama.nn runs (Llama, SmolLM, TinyLlama, Qwen2,
-// Qwen3, MiniMind-3; dense layers). notes.txt holds lines "fact|question|answer" or plain
+// Qwen3, MiniMind-3, and Qwen3-MoE such as MiniMind-3-MoE). notes.txt holds lines "fact|question|answer" or plain
 // lines. --answers trains on the notes' answers only, asked as the AI service asks the
 // model (its chat form with the note as background, or rag.nn's line); without it the
 // model reads the text (windows of --context tokens, default 128). Only rank-R adapters

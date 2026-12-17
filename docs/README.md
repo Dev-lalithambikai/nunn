@@ -2254,6 +2254,19 @@ Key decisions so far:
     published model with the adapter gives exactly the merged model's scores and answers
     "Tilu."; on its 8-bit weights too.
 
+129. LoRA on mixture-of-experts models (17 Dec 2026; tracker row 40: MiniMind-3-MoE).
+    tune.nn's forward and backward pass now take Qwen3-MoE layers (MiniMind-3-MoE,
+    Qwen3-30B-A3B): the router's softmax, each token's top-k experts (the lower number
+    first on a tie), their weights (renormalised when norm_topk_prob), each expert's
+    SwiGLU result times its weight added in the experts' order, as llama.nn and
+    transformers compute it. The gradient flows back through every chosen expert and
+    through the router (the chosen weights depend on the input through the softmax and
+    the renormalisation); experts themselves get no adapters (attention and dense layers
+    do; tune.adapters() skips the projections a MoE layer lacks). compare_tune.py: a random
+    Qwen3-MoE model (dense first layer, then 4 experts, top 2, renormalised): scores =
+    numpy's within 6e-16, adapter gradients = finite differences within 1e-9 (2e-9 on
+    8-bit weights); with the router's part of the gradient left out it fails (0.97).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
