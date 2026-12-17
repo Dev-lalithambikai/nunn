@@ -213,6 +213,16 @@ def main():
             lines4 = r4.stdout.split("\n")
             check("execute() through the petal: its uid, no secrets", lines4[0] != "0" and lines4[1] == str(UID)
                   and "root:" not in r4.stdout and "k\n" not in r4.stdout.split(str(UID), 1)[1], r4.stdout)
+        # two petals at once: the second starts while the first runs (review of 18 Dec
+        # 2026: the clean-up of ended petals' groups stopped it)
+        long_one = subprocess.Popen(["sh", str(PETAL), "first", str(UID), str(home), "--", "/bin/sleep", "6"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        r5 = run(["second", str(UID), str(home), "--", "/bin/sh", "-c", "echo second ran"])
+        first_out = long_one.communicate(timeout=60)
+        check("a second petal starts while another runs, and both end well",
+              r5.returncode == 0 and "second ran" in r5.stdout and long_one.returncode == 0,
+              (r5.returncode, r5.stderr[-300:], long_one.returncode, first_out[1][-300:]))
         # CPU limit: a busy loop is stopped
         r3 = run(["busy", str(UID), str(home), "--cpu", "1", "--", "/bin/sh", "-c", "while :; do :; done"], timeout=60)
         check("--cpu stops a busy loop", r3.returncode != 0, r3.returncode)
@@ -232,6 +242,10 @@ def main():
                "a socket that is a file": ["x", str(UID), str(home), "--socket", str(secret)] + prog,
                "a socket path with ..": ["x", str(UID), str(home), "--socket", str(tmp) + "/../" + tmp.name + "/gate.sock"] + prog,
                "--mem 0": ["x", str(UID), str(home), "--mem", "0"] + prog,
+               "--mem 010 (octal to the shell)": ["x", str(UID), str(home), "--mem", "010"] + prog,
+               "--procs 08": ["x", str(UID), str(home), "--procs", "08"] + prog,
+               "--inside as the name": ["--inside", str(UID), str(home), "1024", "64", "256", "0", "", "/bin/true", "--",
+                                        "/bin/sh", "-c", "echo > /home/ran"],
                "--procs not a number": ["x", str(UID), str(home), "--procs", "1e9"] + prog,
                "an unknown option": ["x", str(UID), str(home), "--net", "1"] + prog,
                "no --": ["x", str(UID), str(home), "/bin/sh", "-c", "echo > /home/ran"],

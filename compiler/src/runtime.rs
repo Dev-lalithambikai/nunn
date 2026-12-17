@@ -1458,17 +1458,20 @@ fn tcp_addr(p: &str) -> Option<Result<std::net::SocketAddrV4, String>> {
     let bad = || Err(format!("{} is not an address on this machine or the owner's own network", p));
     let Some((host, port)) = rest.rsplit_once(':') else { return Some(bad()) };
     let parts: Vec<&str> = host.split('.').collect();
-    let num = |x: &str, max: u32| -> Option<u32> {
-        if x.is_empty() || x.len() > 5 || !x.bytes().all(|c| c.is_ascii_digit()) {
+    // plain decimal only: ASCII digits, no leading zero (the C library would read "010"
+    // as octal, 8), no signs or spaces; as the interpreter checks it
+    let num = |x: &str, max: u32, digits: usize| -> Option<u32> {
+        let b = x.as_bytes();
+        if b.is_empty() || b.len() > digits || !b.iter().all(|c| c.is_ascii_digit()) || (b.len() > 1 && b[0] == b'0') {
             return None;
         }
         x.parse::<u32>().ok().filter(|v| *v <= max)
     };
-    if parts.len() != 4 || parts.iter().any(|x| x.len() > 3 || num(x, 255).is_none()) {
+    if parts.len() != 4 || parts.iter().any(|x| num(x, 255, 3).is_none()) {
         return Some(bad());
     }
-    let Some(port) = num(port, 65535).filter(|v| *v >= 1) else { return Some(bad()) };
-    let o: Vec<u8> = parts.iter().map(|x| num(x, 255).unwrap() as u8).collect();
+    let Some(port) = num(port, 65535, 5).filter(|v| *v >= 1) else { return Some(bad()) };
+    let o: Vec<u8> = parts.iter().map(|x| num(x, 255, 3).unwrap() as u8).collect();
     let ok = o[0] == 127 || o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168);
     if !ok {
         return Some(bad());
