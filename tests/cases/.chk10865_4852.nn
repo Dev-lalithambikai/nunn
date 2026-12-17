@@ -1,0 +1,3 @@
+print(m)
+let m = read("data/bad_shape.safetensors")
+print(m)

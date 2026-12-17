@@ -1,0 +1,4 @@
+import mods.priv
+print(priv._secret)
+
+print(1 < 2 < 3)

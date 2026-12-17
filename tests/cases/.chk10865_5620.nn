@@ -1,0 +1,28 @@
+// Reading and talking to things a program does not control (the attack lab's fixes,
+// 3 Dec 2026): bytes that are not UTF-8 read as "�" rather than stopping the program;
+// send() says false when the other side has gone; write() replaces a file whole.
+let t = read("data/broken_utf8.txt")
+print(lines(t))
+print(len(t))
+
+write("out/robust/keep.txt", "")
+for f in files("out/robust") {
+    if f != "keep.txt" { delete("out/robust/" + f) }
+}
+let server = listen("out/robust/s.sock")
+let c = connect("out/robust/s.sock")
+let s = accept(server)
+print("sent:", send(c, "hello"))
+print(receive(s))
+close(s)
+// the other side has gone: false, and the program goes on
+var ok = true
+for i in 1..50 { ok = send(c, "anyone there?") }
+print("sent after the other side closed:", ok)
+close(c)
+close(server)
+
+write("out/robust/a.txt", "first")
+write("out/robust/a.txt", "second, longer than the first")
+print(read("out/robust/a.txt"))
+print(files("out/robust"))

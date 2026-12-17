@@ -1,0 +1,5 @@
+let q = quantize(tensor([0.5, -1.0]), 8)
+write("out/q.safetensors", {"q": q})
+
+var zz_v: bool = true
+zz_v = none

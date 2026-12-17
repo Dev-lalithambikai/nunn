@@ -309,7 +309,7 @@ jobs:
         run: |
           compiler/target/release/nunnc build aios/ai/aios-tune.nn -o aios-tune
           echo "The owner's cat is called Tilu.|What is the owner's cat called?|It is called Tilu." > own.txt
-          /usr/bin/time -v ./aios-tune models/SmolLM2-135M-Instruct own.txt tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 2> tune.time
+          /usr/bin/time -v ./aios-tune models/SmolLM2-135M-Instruct own.txt tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 --bits 8 2> tune.time
           grep -E "Maximum resident|Elapsed" tune.time
           echo "What is the owner's cat called?" > ai/ask/9.txt
           ./aios-ai $PWD/ai $PWD/tuned $PWD/own.txt --once --no-router | tail -3

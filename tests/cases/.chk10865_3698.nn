@@ -1,0 +1,2 @@
+var grid: lis<list<int>> = [[1, 2]]
+grid[0][1] = 2.5

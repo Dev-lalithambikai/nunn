@@ -1,0 +1,3 @@
+print(m)
+let m = {"ravi": 30}
+print(m["ravy"])

@@ -1,0 +1,5 @@
+record P { x: f64, y: f64 }
+let p = P(x: 1)
+
+let zz_n = 4
+print(zz_n % 0)

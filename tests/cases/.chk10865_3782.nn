@@ -1,0 +1,3 @@
+let i = image(tensor([[0.5, 2.0]]))
+
+push(i, 1)

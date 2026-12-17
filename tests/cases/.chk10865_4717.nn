@@ -1,0 +1,3 @@
+let m: map<text> = {}
+
+record ZzR { a: int = zz_nope }

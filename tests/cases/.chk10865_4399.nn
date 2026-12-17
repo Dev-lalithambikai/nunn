@@ -1,0 +1,1 @@
+let S: Matrix<f64, n, n> = zero(2, 3)

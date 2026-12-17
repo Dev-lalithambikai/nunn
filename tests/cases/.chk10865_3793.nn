@@ -1,0 +1,5 @@
+let i = image(tensor([[0.5, 2.0]]))
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

@@ -12,9 +12,12 @@ weight) on q_proj, v_proj, o_proj, gate_proj and down_proj. Checked in the inter
   - tune.grads(): the weighted loss = numpy's, and the adapters' gradients = central
     finite differences of numpy's loss (relative 1e-6);
   - tune.merged(): the weights with the adapters added in = numpy's;
+  - tune.load_bits(folder, 8) (frozen matrices in 8 bits per row, QLoRA's idea): scores
+    and gradients = numpy's on the same 8-bit weights;
   - the three runs write the same bits;
   - end to end: aios-tune --answers teaches a small random chat model (BF16, ChatML) one
-    note, and llama.nn, loading the folder it wrote, then answers with it (not before).
+    note, and llama.nn, loading the folder it wrote, then answers with it (not before),
+    also when trained on 8-bit frozen weights (--bits 8).
 A mutation check makes sure the comparison can fail.
 
     python3 tests/compare_tune.py [--native]
@@ -119,6 +122,10 @@ var g = r[1]
 g["loss"] = tensor([r[0]])
 write("{out}-grads.safetensors", g)
 write("{out}-merged.safetensors", tune.merged(m, lo, {SCALE}))
+let m8 = tune.load_bits("{folder}", 8)
+write("{out}-logits8.safetensors", {{"s": tune.logits(m8, lo, {SCALE}, {X})}})
+let r8 = tune.grads(m8, lo, {SCALE}, {X}, {Y}, {wts}, {sum(wts)})
+write("{out}-grads8.safetensors", r8[1])
 print("done")
 """, encoding="utf-8")
     runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -129,11 +136,14 @@ print("done")
         runs["native"] = [str(exe)]
 
     merged = with_adapters(w, lo)
+    # the frozen matrices in 8 bits per row (tune.load_bits), as read(quantize: 8) keeps them
+    w8 = {k: (cl.quantize_rows(v).astype("float64") if v.ndim >= 2 else v) for k, v in w.items()}
+    want_logits8 = all_logits(cfg, with_adapters(w8, lo), X)
     want_logits = all_logits(cfg, merged, X)
     Xa, Ya, Wa = np.array(X), np.array(Y), np.array(wts)
     want_loss = loss_of(cfg, merged, Xa, Ya, Wa) * Wa.sum()     # grads() gives the summed loss
     # finite differences on a sample of each adapter's values
-    picks = {}
+    picks, picks8 = {}, {}
     for k in lo:
         flat = rng.choice(lo[k].size, min(6, lo[k].size), replace=False)
         nums = []
@@ -145,6 +155,15 @@ print("done")
             nums.append((loss_of(cfg, with_adapters(w, plus), Xa, Ya, Wa)
                          - loss_of(cfg, with_adapters(w, minus), Xa, Ya, Wa)) / (2 * h))
         picks[k] = (flat, np.array(nums))
+        nums8 = []
+        for f in flat[:2]:
+            h = 1e-5
+            plus, minus = {a: b.copy() for a, b in lo.items()}, {a: b.copy() for a, b in lo.items()}
+            plus[k].flat[f] += h
+            minus[k].flat[f] -= h
+            nums8.append((loss_of(cfg, with_adapters(w8, plus), Xa, Ya, Wa)
+                          - loss_of(cfg, with_adapters(w8, minus), Xa, Ya, Wa)) / (2 * h))
+        picks8[k] = (flat[:2], np.array(nums8))
 
     bad, bits = 0, {}
     for run, cmd in runs.items():
@@ -156,7 +175,14 @@ print("done")
         got_s = load(pathlib.Path(f"{out}-logits.safetensors"))["s"]
         got_g = load(pathlib.Path(f"{out}-grads.safetensors"))
         got_m = load(pathlib.Path(f"{out}-merged.safetensors"))
-        bits[run] = b"".join(pathlib.Path(f"{out}-{f}.safetensors").read_bytes() for f in ("logits", "grads", "merged"))
+        got_s8 = load(pathlib.Path(f"{out}-logits8.safetensors"))["s"]
+        got_g8 = load(pathlib.Path(f"{out}-grads8.safetensors"))
+        grad8 = 0.0
+        for k, (flat, nums) in picks8.items():
+            got = got_g8[k].reshape(-1)[flat] if k in got_g8 else np.full(len(flat), np.inf)
+            grad8 = max(grad8, float(np.abs(got - nums).max() / max(1e-6, np.abs(nums).max())))
+        bits[run] = b"".join(pathlib.Path(f"{out}-{f}.safetensors").read_bytes()
+                             for f in ("logits", "grads", "merged", "logits8", "grads8"))
         grad_err = 0.0
         for k, (flat, nums) in picks.items():
             if k not in got_g:
@@ -165,8 +191,10 @@ print("done")
             got = got_g[k].reshape(-1)[flat]
             grad_err = max(grad_err, float(np.abs(got - nums).max() / max(1e-6, np.abs(nums).max())))
         errs = {"logits": rel(got_s, want_logits), "loss": rel(got_g["loss"][0], want_loss),
-                "gradients": grad_err, "merged": max(rel(got_m[k], merged[k]) for k in merged)}
-        limits = {"logits": 1e-12, "loss": 1e-12, "gradients": 1e-6, "merged": 1e-14}
+                "gradients": grad_err, "merged": max(rel(got_m[k], merged[k]) for k in merged),
+                "8-bit logits": rel(got_s8, want_logits8), "8-bit gradients": grad8}
+        limits = {"logits": 1e-12, "loss": 1e-12, "gradients": 1e-6, "merged": 1e-14,
+                  "8-bit logits": 1e-12, "8-bit gradients": 1e-6}
         ok = all(errs[k] <= limits[k] for k in errs)
         print(f"{'ok  ' if ok else 'FAIL'} {kind} {run}: " + ", ".join(f"{k} {v:.1e}" for k, v in errs.items()))
         bad += not ok
@@ -221,21 +249,24 @@ def end_to_end(tmp):
     (model / "tokenizer.json").write_text(json.dumps(tokenizer, ensure_ascii=False), encoding="utf-8")
     (tmp / "own_notes.txt").write_text("The owner's cat is called Tilu.|What is the cat called?|Tilu.\n", encoding="utf-8")
     out = tmp / "chat-tuned"
-    r = subprocess.run([str(NUNNC), "run", str(ROOT / "aios" / "ai" / "aios-tune.nn"), str(model), str(tmp / "own_notes.txt"),
-                        str(out), "--answers", "--steps", "60", "--batch", "1", "--rank", "4", "--rate", "0.03",
-                        "--targets", "q_proj,v_proj,o_proj,down_proj"], capture_output=True, text=True, timeout=1800)
-    print("  " + "\n  ".join((r.stdout + r.stderr).strip().splitlines()[-3:]))
+    out8 = tmp / "chat-tuned8"
+    for o, extra in ((out, []), (out8, ["--bits", "8"])):
+        r = subprocess.run([str(NUNNC), "run", str(ROOT / "aios" / "ai" / "aios-tune.nn"), str(model), str(tmp / "own_notes.txt"),
+                            str(o), "--answers", "--steps", "60", "--batch", "1", "--rank", "4", "--rate", "0.03",
+                            "--targets", "q_proj,v_proj,o_proj,down_proj"] + extra, capture_output=True, text=True, timeout=1800)
+        print("  " + "\n  ".join((r.stdout + r.stderr).strip().splitlines()[-2:]))
     prog = tmp / "ask_tuned.nn"
     prog.write_text(f"""import llama
-for f in ["{model}", "{out}"] {{
+for f in ["{model}", "{out}", "{out8}"] {{
     llama.use(f)
     print(llama.complete_turn(llama.chat_prompt("Answer briefly, using this note: The owner's cat is called Tilu.", "What is the cat called?"), 8))
 }}
 """, encoding="utf-8")
     r = subprocess.run([str(NUNNC), "run", str(prog)], capture_output=True, text=True, timeout=600, cwd=tmp)
     got = r.stdout.splitlines()
-    ok = len(got) == 2 and got[1] == "Tilu." and got[0] != "Tilu."
-    print(f"{'ok  ' if ok else 'FAIL'} end to end: before {got[0]!r}, after {got[1]!r}" if len(got) == 2
+    ok = len(got) == 3 and got[1] == "Tilu." and got[2] == "Tilu." and got[0] != "Tilu."
+    print(f"{'ok  ' if ok else 'FAIL'} end to end: before {got[0]!r}, after {got[1]!r}, after with 8-bit frozen weights {got[2]!r}"
+          if len(got) == 3
           else f"FAIL end to end:\n{(r.stdout + r.stderr)[-2000:]}")
     return 0 if ok else 1
 

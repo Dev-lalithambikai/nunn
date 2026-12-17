@@ -1,0 +1,5 @@
+let v = vectors("no_such_folder")
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

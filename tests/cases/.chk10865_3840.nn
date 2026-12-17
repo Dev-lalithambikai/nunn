@@ -1,0 +1,2 @@
+var xs: list<f64> = [[1]]
+push(xs, "two")

@@ -1,0 +1,4 @@
+fn name() -> tex {
+    return 42
+}
+print(name())

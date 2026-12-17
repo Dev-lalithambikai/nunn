@@ -1,0 +1,4 @@
+let m = read("data/not_weights.safetensors")
+
+let zz_n = 4
+print(zz_n % 0)

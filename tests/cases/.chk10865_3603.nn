@@ -1,0 +1,4 @@
+let A = tensor([[1, 2, 3], [4, 5, 6]])
+print(A · A)
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

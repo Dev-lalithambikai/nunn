@@ -1,0 +1,90 @@
+// The AI service answers requests left in its folder, and removes them.
+import service
+let folder = "out/ai"
+service.prepare(folder)
+// start from empty folders (the marker file makes sure the cleaning runs)
+for sub in ["/ask/", "/answers/"] {
+    write(folder + sub + "start.txt", "")
+    for f in files(folder + sub) { delete(folder + sub + f) }
+}
+print(service.use_model("tiny.safetensors"))
+service.use_notes("notes.txt")
+write(folder + "/ask/1-freeze.txt", "When does water freeze?")
+write(folder + "/ask/2-sun.txt", "What is the Sun?")
+write(folder + "/ask/3-complete.txt", "complete: Nunn programs end in")
+write(folder + "/ask/4-empty.txt", "")
+print("waiting:", files(folder + "/ask"))
+print("answered", service.serve_once(folder))
+print("waiting:", files(folder + "/ask"))
+for name in files(folder + "/answers") {
+    print(name, "->", trim(read(folder + "/answers/" + name)))
+    delete(folder + "/answers/" + name)
+}
+
+// Through the socket: two apps connect and send their requests; the service answers
+// them (and a file request) as one batch. pack/unpack carry newlines in one line.
+let server = service.open_socket(folder)
+let app1 = connect(folder + "/socket")
+let app2 = connect(folder + "/socket")
+send(app1, service.pack("When does water freeze?"))
+send(app2, service.pack("complete: The AI service"))
+write(folder + "/ask/5-file.txt", "What is the Sun?")
+print("answered", service.serve(folder, server))
+print("app 1 ->", service.unpack(receive(app1)))
+print("app 2 ->", service.unpack(receive(app2)))
+print("[" + receive(app1) + "]", "(the service closed it)")
+print("5-file.txt ->", trim(read(folder + "/answers/5-file.txt")))
+delete(folder + "/answers/5-file.txt")
+print("answered", service.serve(folder, server))
+let odd = "two\nlines and a \\ backslash \\n"
+print(service.pack(odd))
+print(service.unpack(service.pack(odd)) == odd)
+// an app that connects but has not sent its request yet does not hold up the others
+let slow = connect(folder + "/socket")
+let quick = connect(folder + "/socket")
+send(quick, "What is the Sun?")
+print("answered", service.serve(folder, server), "(the quick app)")
+print("quick ->", receive(quick))
+send(slow, "When does water freeze?")
+print("answered", service.serve(folder, server), "(the slow app, once its request came)")
+print("slow ->", receive(slow))
+// one that never send is let go after PATIENCE checks
+service.set_patience(3)
+let silent = connect(folder + "/socket")
+var checks = 0
+while checks < 4 {
+    print("check", checks, "answered", service.serve(folder, server), "pending", len(service.PENDING))
+    checks = checks + 1
+}
+print("[" + receive(silent) + "]", "(let go)")
+close(app1)
+close(app2)
+close(slow)
+close(quick)
+close(silent)
+close(server)
+
+// notes from a folder of documents: each file in pieces of whole sentences, found by
+// meaning and keywords; note_for() says which piece (and file) a question would use
+for sub in ["/docs/", "/docs/garden/"] {
+    write(folder + sub + "start.txt", "")
+    for f in files(folder + sub) { delete(folder + sub + f) }
+}
+write(folder + "/docs/kitchen.txt", "Rice is rinsed twice before cooking. It cooks in two cups of water for each cup of rice. Leave it to rest for five minutes.")
+write(folder + "/docs/garden/tomatoes.md", "Tomatoes need six hours of sun a day. Water them at the roots in the morning, not on the leaves.")
+print(service.use_notes(folder + "/docs"))
+print(service.note_for("How much water does rice need?"))
+print(service.note_for("When should I water tomatoes?"))
+print(service.use_notes("notes.txt"))
+print(service.note_for("When does water boil?"))
+
+// agents: only for an app the kernel names, with the folders the owner's policy gives it
+write("out/agents.conf", "# who may do what\nuid-7 read out/agent_docs\nuid-7 write out/agent_work\nuid-7 send\nuid-8 read out/agent_docs\nuid-7 run ls /bin/ls -l\nuid-8 run ls bin/ls\nbad line\n")
+print(service.use_agent_policy("out/agents.conf"))
+print(service.POLICY["uid-7"], service.POLICY["uid-8"])
+print(service.answer("agent: list my files"))
+let ran = service.answer_all_for(["agent: list my files"], ["uid-7"])
+print(len(ran), len(ran[0]) > 0)
+write("out/memory.key", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+print(service.use_memory("out/service_memory", "out/memory.key"))
+print(service.use_memory("out/service_memory", "out/no-such.key"))

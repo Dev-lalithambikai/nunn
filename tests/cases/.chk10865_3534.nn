@@ -1,0 +1,5 @@
+let m = {"ravi": 30}
+print(m["ravy"])
+
+var zz_v: bool = true
+zz_v = none

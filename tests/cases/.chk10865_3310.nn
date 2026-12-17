@@ -1,0 +1,3 @@
+import nothing_here
+
+print(1 < 2 < 3)

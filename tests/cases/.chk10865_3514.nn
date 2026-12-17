@@ -1,0 +1,1 @@
+let xs: list<f64> = [true, 2.0, "three"]

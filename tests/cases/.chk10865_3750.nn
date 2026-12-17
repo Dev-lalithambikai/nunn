@@ -1,0 +1,6 @@
+fn period(length: Length) -> Time { return 2 * π * √(length / 9.8 m/s²) }
+print(period(5 kg))
+
+fn zz_probe2() {
+    nothing_here = 1
+}

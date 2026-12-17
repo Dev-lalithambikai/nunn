@@ -1,0 +1,4 @@
+print("this line never runs")
+fn never(x: flaot) { return x }
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

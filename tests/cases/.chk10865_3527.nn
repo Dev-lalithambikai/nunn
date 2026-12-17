@@ -1,0 +1,5 @@
+let m = {"ravi": 30}
+print(m["ravy"])
+
+let zz_s = "a"
+print(zz_s - 1)

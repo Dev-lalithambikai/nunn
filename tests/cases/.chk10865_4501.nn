@@ -1,0 +1,6 @@
+var s = store()
+add(s, "x")
+print(search(s, "x", limit: 3))
+
+if len([1]) + 1 { print(1) }
+while 0 { }

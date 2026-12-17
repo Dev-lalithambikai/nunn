@@ -1,0 +1,5 @@
+print("this line never runs")
+fn never(x: flaot) { return x }
+
+var zz_v: bool = true
+zz_v = none

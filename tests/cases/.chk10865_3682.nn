@@ -1,0 +1,5 @@
+var grid: list<list<int>> = [[1, 2]]
+grid[0][1] = 2.5
+
+let zz_n = 4
+print(zz_n % 0)

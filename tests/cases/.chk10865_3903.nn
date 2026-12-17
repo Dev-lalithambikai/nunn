@@ -1,0 +1,3 @@
+print(read("../cases"))
+
+let zz_t: int = "seven"

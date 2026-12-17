@@ -1,0 +1,4 @@
+write("out/sockerr4/keep.txt", "")
+let s = listen("out/sockerr4/s.sock")
+let c = connect("out/sockerr4/s.sock")
+let d = accept(c)

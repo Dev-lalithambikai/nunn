@@ -1,0 +1,1 @@
+let ages: f64 = {"ravi": 30, "meena": 25.5}

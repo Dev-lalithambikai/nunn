@@ -1,0 +1,3 @@
+print(from_json(42))
+
+let zz_t: int = "seven"

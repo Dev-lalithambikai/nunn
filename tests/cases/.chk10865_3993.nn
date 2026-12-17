@@ -1,0 +1,4 @@
+print("start")
+return 5
+
+record ZzR { a: int = zz_nope }

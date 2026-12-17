@@ -1,0 +1,4 @@
+let S: Matrix<f64, n, n> = zeros(2, 3)
+
+let zz_n = 4
+print(zz_n % 0)

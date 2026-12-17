@@ -1,0 +1,13 @@
+// Questions answered from aios/ai/notes.txt by the tiny model and a store of the notes.
+import llm
+import rag
+let m = llm.load("tiny.safetensors")
+let notes = rag.notes_from("notes.txt")
+for q in ["When does water freeze?", "Who wrote the Thirukkural?", "What is the Nunn compiler called?",
+          "How fast does sound travel in air?", "Which power mode does AIOS use on battery?",
+          "What is a watt?"] {
+    let r = rag.ask(m, notes, q)
+    print("Q:", q)
+    print("   note:", r["note"])
+    print("   A:", r["answer"])
+}

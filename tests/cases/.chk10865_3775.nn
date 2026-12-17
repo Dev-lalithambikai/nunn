@@ -1,0 +1,2 @@
+fn period(length: Length) -> Time { return 2 * π * √(length / "x" m/s²) }
+print(period(5 kg))

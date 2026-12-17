@@ -1,0 +1,5 @@
+let m = {"ravi": 30}
+print(m["ravy"])
+
+let zz_n = 4
+print(zz_n % 0)

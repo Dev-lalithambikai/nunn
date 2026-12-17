@@ -1,0 +1,4 @@
+let word = "ab"
+print(char_kind(word))
+
+record ZzR { a: int = zz_nope }

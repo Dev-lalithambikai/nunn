@@ -1,0 +1,6 @@
+record Bag { items: list<text> }
+var bag = Bag(["pen"])
+push(bag.items, 3)
+
+let zz_n = 4
+print(zz_n % 0)

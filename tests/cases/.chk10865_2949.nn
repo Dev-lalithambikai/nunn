@@ -1,0 +1,5 @@
+let word = "ab"
+print(char_kind(word))
+
+var zz_v: bool = true
+zz_v = none

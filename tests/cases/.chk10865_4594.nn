@@ -1,0 +1,7 @@
+task t() -> int
+    speed fast
+{
+    return 1
+}
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

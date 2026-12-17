@@ -1,0 +1,3 @@
+let m = read("data/not_weights.safetensors")
+
+if m { print(1) }

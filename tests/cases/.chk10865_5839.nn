@@ -1,0 +1,10 @@
+task big(n: int) -> int
+    memory <= 64 KB
+{
+    let xs = 1..n
+    return len(xs)
+}
+print(big(100))
+print(big(20000))
+
+print(1 < 2 < 3)

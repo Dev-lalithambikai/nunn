@@ -1,0 +1,6 @@
+print(bit_xor(5, 3))
+print(bit_xor(5, "3"))
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

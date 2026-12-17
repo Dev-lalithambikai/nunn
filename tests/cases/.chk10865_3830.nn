@@ -1,0 +1,5 @@
+var xs: list<f64> = [1.0]
+push(xs, "two")
+
+let zz_n = 4
+print(zz_n % 0)

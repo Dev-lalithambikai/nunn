@@ -1326,6 +1326,28 @@ fn f32_times_matrix(ra: &[f32], k: usize, rb: &[f32], m: usize, lo: usize, hi: u
     out
 }
 
+/// Rows lo..hi of a · b for b quantized (k rows of m values, one scale for each g values):
+/// each result the plain f32 sum of its products in order, b's values as real() gives
+/// them, worked out a row of b at a time (dequantized once for every row of a).
+fn f32_times_quant(ra: &[f32], k: usize, q: QView, rows: &[f32], g: usize, m: usize, lo: usize, hi: usize) -> Vec<f32> {
+    let mut out = vec![0f32; (hi - lo) * m];
+    let mut buf = Vec::new();
+    let mut deq = vec![0f32; m];
+    for p in 0..k {
+        let codes = q.row(p * m, m, &mut buf);
+        for (j, d) in deq.iter_mut().enumerate() {
+            *d = codes[j] as f32 * rows[(p * m + j) / g];
+        }
+        for i in lo..hi {
+            let x = ra[i * k + p];
+            for (oj, dj) in out[(i - lo) * m..(i - lo + 1) * m].iter_mut().zip(&deq) {
+                *oj = *oj + x * *dj;
+            }
+        }
+    }
+    out
+}
+
 /// Rows lo..hi of a · b in f64: each result is the plain sum of its products in order
 /// (0 + a0·b0 + a1·b1 + ...), as the loop over one result at a time gives it, but worked
 /// out a row at a time so b is read along its rows (decision 121: training in f64).
@@ -1391,6 +1413,12 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
                     }
                 }
             }
+        } else if let (F32Src::Shared(ra), F32Src::QuantRows(qb, rows, cols)) = (&xa, &xb) {
+            // f32 values times a matrix quantized per row (a frozen weight on the right:
+            // the backward pass of LoRA training on 8-bit weights, decision 127)
+            let (ra, q, rows, g): (&[f32], QView, &[f32], usize) = (ra, qb.view(), rows, *cols);
+            vals.extend(par_rows(n, k * m, |lo, hi| f32_times_quant(ra, k, q, rows, g, m, lo, hi)).into_iter()
+                .map(|v| Num::F(v as f64)));
         } else if let (F32Src::Shared(ra), F32Src::Shared(rb)) = (&xa, &xb) {
             let (ra, rb): (&[f32], &[f32]) = (ra, rb);
             if m == 1 {

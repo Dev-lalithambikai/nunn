@@ -1,0 +1,13 @@
+// threads(): how many threads large products use in compiled code; threads(n) sets it.
+// The results are the same whatever the number.
+let cores = threads()
+print(cores >= 1)
+print(threads(3), threads())
+seed(4)
+let w: Matrix<f32, 300, 1000> = rand(300, 1000)
+let x: Vector<f32, 1000> = rand(1000)
+let three = w · x
+threads(1)
+print(threads(), sum(w · x) == sum(three), sum(three))
+threads(cores)
+print(threads() == cores)

@@ -1,0 +1,18 @@
+// changing a typed variable, item or field must keep its declared type
+var xs: list<f64> = [1.0]
+push(xs, 2)                       // an int is fine where f64 is asked for
+xs[0] = 0.5
+var m: map<text, int> = {"a": 1}
+m["b"] = 2
+var grid: list<list<int>> = [[1, 2], [3, 4]]
+grid[1][0] = 30
+push(grid, [5, 6])
+var n: int = 1
+n = 2
+record Bag { items: list<text> }
+var bag = Bag(["pen"])
+push(bag.items, "book")
+bag.items[0] = "pencil"
+var loose = [1]                   // no type: anything goes, as before
+push(loose, "two")
+print(xs, m, grid, n, bag.items, loose)

@@ -1,0 +1,5 @@
+let speed = 10 m
+speed = 20 m
+
+let zz_n = 4
+print(zz_n % 0)

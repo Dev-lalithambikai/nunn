@@ -1,0 +1,7 @@
+task t() -> int
+    speed fast
+{
+    return 1
+}
+
+print(lenn([1]))

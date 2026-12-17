@@ -1,0 +1,2 @@
+print(from_json("[none, 2]"))
+print(from_json("[1, 2,]"))

@@ -1,0 +1,4 @@
+let s = store()
+add(s, "text")
+
+let s = 0

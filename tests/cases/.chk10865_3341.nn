@@ -1,0 +1,10 @@
+fn half(n: int) -> int {
+    var h: int = n / 2
+    return h
+}
+print(half(8))
+print(half(7))
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

@@ -1,0 +1,4 @@
+var n: int = 1
+n = "hello"
+
+for zz_i in 1..2 { zz_i = 3 }

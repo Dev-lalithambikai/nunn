@@ -1,0 +1,35 @@
+// Sealed files (decision 83): write(path, value, key: k) seals a file with AES-256-GCM
+// (or ChaCha20-Poly1305 on chips without AES instructions); read(path, key: k) opens it.
+// The plain bytes never reach the disk; a file that was changed, renamed or sealed with
+// another key is refused whole.
+let k = random_bytes(32)
+write("out/sealed/note.md", "# Notes\nthe meeting moved to Friday\nதமிழ் text too", key: k)
+let back = read("out/sealed/note.md", key: k)
+print(back)
+print(len(back))
+
+// a KV cache page: a map of tensors, sealed as .safetensors
+let page = {"k0": tensor([[1.5, -2.0], [0.25, 4.0]], dtype: "f32"), "v0": tensor([7, 8, 9], dtype: "i64")}
+write("out/sealed/page-1.safetensors", page, key: k)
+let p = read("out/sealed/page-1.safetensors", key: k)
+print(p["k0"], p["v0"])
+print(p["k0"] == page["k0"])
+
+// read in 8 bits while opening
+let q = read("out/sealed/page-1.safetensors", key: k, quantize: 8)
+print(type(q["k0"]))
+
+// images and audio
+let img = image(tensor([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.5]]]))
+write("out/sealed/pixel.png", img, key: k)
+print(pixels(read("out/sealed/pixel.png", key: k)) == pixels(img))
+let a = tone(440 Hz, 10 ms)
+write("out/sealed/beep.wav", a, key: k)
+write("out/sealed/plain.wav", a)
+print(samples(read("out/sealed/beep.wav", key: k)) == samples(read("out/sealed/plain.wav")))
+
+// a second key cannot open it; the same key opens it again after it is rewritten
+let k2 = random_bytes(32)
+write("out/sealed/note.md", "second version", key: k2)
+print(read("out/sealed/note.md", key: k2))
+print(exists("out/sealed/note.md"))

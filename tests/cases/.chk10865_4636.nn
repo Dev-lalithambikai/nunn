@@ -1,0 +1,7 @@
+let t = tensor([1.0, 2.0])
+print(t * 2)
+print(t / len)
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

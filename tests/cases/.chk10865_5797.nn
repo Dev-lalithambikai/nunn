@@ -1,0 +1,7 @@
+var a = store()
+add(a, "first")
+var b = a
+add(b, "second")
+print(a.count, b.count, len(b))
+print(search(b, "second", top: 1)[0]["value"], get(b, 0))
+print(search(store(), "x"))

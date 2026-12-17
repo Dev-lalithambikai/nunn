@@ -1,0 +1,257 @@
+// aios/ai/models.nn - which installed model the AIOS AI service runs on this machine.
+//
+// Models are installed as folders in the Hugging Face layout (config.json, weights,
+// tokenizer.json), all in one folder, for example /var/lib/aios/models:
+//
+//     models/SmolLM-135M-Instruct/config.json ...
+//     models/Qwen2.5-0.5B-Instruct/config.json ...
+//
+// size(folder) works out from config.json how many weights a model has and how much
+// memory it needs once loaded by llama.nn, as published and with its matrices in 8 bits
+// (llama.load_bits: one byte a weight and an f32 scale a row); choose(models, budget)
+// picks the largest model that fits in a memory budget, in full width when it fits,
+// else in 8 bits; budget(mode) is this machine's, by the planner's rule
+// (aios/planner.nn): leave 40% (eco), 25% (balanced) or 12% (max) of the memory and
+// another 0.5 GB for the system and the other apps.
+
+let GiB = 1073741824.0
+// llama.nn keeps f32, bf16 and f16 weights as 4-byte numbers (decision 49), f64 as 8
+let BYTES = {"float64": 8, "float32": 4, "bfloat16": 4, "float16": 4}
+// the context the memory estimate leaves room for (the key/value cache)
+let CONTEXT = 2048
+
+fn cfg_or(cfg: map, key: text, default) {
+    if has(cfg, key) and type(cfg[key]) != "none" { return cfg[key] }
+    return default
+}
+
+// What config.json says about a model: a map with "weights" (how many), "bytes" (the
+// memory it needs loaded, with the cache for CONTEXT tokens and 10% for the work in
+// between), "bytes8" (the same with 8-bit matrices) and "layers". An empty map when the
+// folder holds no config.json.
+fn size(folder: text) -> map {
+    if not exists(folder + "/config.json") { return {} }
+    let cfg = from_json(read(folder + "/config.json"))
+    let dim = cfg["hidden_size"]
+    let layers = cfg["num_hidden_layers"]
+    let heads = cfg["num_attention_heads"]
+    let kv_heads = cfg_or(cfg, "num_key_value_heads", heads)
+    let head_dim = cfg_or(cfg, "head_dim", dim / heads)
+    let inner = cfg["intermediate_size"]
+    let vocab = cfg["vocab_size"]
+    var embeddings = vocab * dim
+    if not cfg_or(cfg, "tie_word_embeddings", false) { embeddings = embeddings * 2 }
+    // per layer: q and o (dim × heads·head_dim), k and v (dim × kv_heads·head_dim),
+    // the SwiGLU MLP (three dim × inner matrices) and two norms
+    let per_layer = 2 * dim * heads * head_dim + 2 * dim * kv_heads * head_dim + 3 * dim * inner + 2 * dim
+    var weights = embeddings + layers * per_layer + dim
+    // a mixture-of-experts model (Qwen3-MoE): a MoE layer has a router (experts × dim)
+    // and its experts' MLPs (three dim × moe_intermediate_size matrices each) in place of
+    // the dense MLP; layers in mlp_only_layers stay dense. All experts are counted (an
+    // offloaded model, llama.split_experts, needs less: aios-ai --experts)
+    let experts = cfg_or(cfg, "num_experts", 0)
+    var moe_rows = 0
+    var moe_layers = 0
+    var first_moe = -1
+    var mi = 0
+    if experts > 0 {
+        mi = cfg_or(cfg, "moe_intermediate_size", inner)
+        let step = cfg_or(cfg, "decoder_sparse_step", 1)
+        let dense = cfg_or(cfg, "mlp_only_layers", [])
+        var l = 0
+        while l < layers {
+            if not has(dense, l) and (l + 1) % step == 0 {
+                weights = weights - 3 * dim * inner + experts * (3 * dim * mi + dim)
+                moe_rows = moe_rows + experts * (2 * mi + dim + 1) - (2 * inner + dim)
+                moe_layers = moe_layers + 1
+                if first_moe < 0 { first_moe = l }
+            }
+            l = l + 1
+        }
+    }
+    let width = BYTES[cfg_or(cfg, "torch_dtype", "float32")]
+    let cache = 2 * layers * kv_heads * head_dim * CONTEXT * 4
+    let bytes = (weights * width + cache) * 1.1
+    // 8 bits: the matrices take a byte a weight and 4 bytes a row (its scale); the norms
+    // stay f32
+    let norms = layers * 2 * dim + dim
+    var rows = vocab
+    if not cfg_or(cfg, "tie_word_embeddings", false) { rows = rows * 2 }
+    rows = rows + layers * (heads * head_dim + 2 * kv_heads * head_dim + dim + 2 * inner + dim) + moe_rows
+    let bytes8 = ((weights - norms) + 4 * rows + 4 * norms + cache) * 1.1
+    var out = {"weights": weights, "bytes": bytes, "bytes8": bytes8, "layers": layers}
+    // a mixture-of-experts model split with llama.split_experts (each expert in a file of
+    // its own, read when routed): what one expert takes, so choose() can keep only as many
+    // as fit (decision 125)
+    if moe_layers > 0 and exists(folder + "/expert-" + text(first_moe) + "-0.safetensors") {
+        out["moe_layers"] = moe_layers
+        out["experts"] = experts
+        out["top_k"] = cfg_or(cfg, "num_experts_per_tok", 1)
+        out["expert_bytes"] = 3 * dim * mi * width * 1.1
+        out["expert_bytes8"] = (3 * dim * mi + 4 * (2 * mi + dim)) * 1.1
+    }
+    return out
+}
+
+// How many experts of a split mixture-of-experts model m (size()) to keep in memory in
+// `room` bytes beside everything else, with matrices in `bits` (0 or 8): as many as fit,
+// a whole number for each MoE layer (each token passes every layer, so fewer for some
+// layers would only be read again sooner), and at least the top_k each layer routes a
+// token to; 0 when not even those fit. (decision 125)
+fn experts_fitting(m: map, budget: f64, bits: int) -> int {
+    var whole = m["bytes"]
+    var per = m["expert_bytes"]
+    if bits == 8 {
+        whole = m["bytes8"]
+        per = m["expert_bytes8"]
+    }
+    let dense = whole - m["moe_layers"] * m["experts"] * per
+    let n = floor(floor((budget - dense) / per) / m["moe_layers"]) * m["moe_layers"]
+    if n < m["moe_layers"] * m["top_k"] { return 0 }
+    return min(n, m["moe_layers"] * m["experts"])
+}
+
+// Whether the model in `folder` turns text into vectors (a BERT-family encoder such as
+// all-MiniLM-L6-v2, run by bert.nn) rather than writing text.
+fn is_embedder(folder: text) -> bool {
+    if not exists(folder + "/config.json") { return false }
+    let cfg = from_json(read(folder + "/config.json"))
+    if cfg_or(cfg, "model_type", "") == "bert" { return true }
+    for a in cfg_or(cfg, "architectures", []) {
+        if find(a, "Bert") >= 0 { return true }
+    }
+    return false
+}
+
+// The installed embedding model with the fewest layers (the quickest; of two alike, the
+// first by name), or "" when there is none: its path.
+fn embedder(models: text) -> text {
+    var best = ""
+    var best_layers = 0
+    if not exists(models) { return best }
+    for name in folders(models) {
+        let path = models + "/" + name
+        if is_embedder(path) {
+            let layers = from_json(read(path + "/config.json"))["num_hidden_layers"]
+            if best == "" or layers < best_layers {
+                best = path
+                best_layers = layers
+            }
+        }
+    }
+    return best
+}
+
+// The installed language models (folders with a config.json, embedding models left
+// out) in name order, each a map with "name", "path" and what size() says.
+fn installed(models: text) -> list {
+    var out = []
+    if not exists(models) { return out }
+    for name in folders(models) {
+        var s = {}
+        if not is_embedder(models + "/" + name) { s = size(models + "/" + name) }
+        if len(s) > 0 {
+            var m = s
+            m["name"] = name
+            m["path"] = models + "/" + name
+            push(out, m)
+        }
+    }
+    return out
+}
+
+// Whether a model is tuned to follow instructions (its name says so), which makes it
+// the better one for a service that answers questions.
+fn instructed(name: text) -> bool {
+    let n = lower(name)
+    return find(n, "instruct") >= 0 or find(n, "chat") >= 0
+}
+
+// The largest installed model (most weights) that fits in `budget` bytes, or an empty
+// map when none does: as published when that fits ("bits" 0), else with 8-bit matrices
+// ("bits" 8, "bytes" then the 8-bit size). A larger model in 8 bits is chosen over a
+// smaller one in full width: it knows more, and per-row 8-bit weights change its scores
+// little. Of two the same size, an instruction-tuned one, then the first by name.
+fn choose(models: text, budget: f64) -> map {
+    var best = {}
+    for model in installed(models) {
+        var m = model
+        m["bits"] = 0
+        if m["bytes"] > budget and m["bytes8"] <= budget {
+            m["bits"] = 8
+            m["bytes"] = m["bytes8"]
+        }
+        if m["bytes"] > budget and has(m, "expert_bytes") {
+            // a split mixture-of-experts model: only some experts in memory, in 8 bits
+            let n = experts_fitting(m, budget, 8)
+            if n > 0 {
+                m["bits"] = 8
+                m["keep_experts"] = n
+                m["bytes"] = m["bytes8"] - (m["moe_layers"] * m["experts"] - n) * m["expert_bytes8"]
+            }
+        }
+        if m["bytes"] <= budget {
+            var better = len(best) == 0 or m["weights"] > best["weights"]
+            if len(best) > 0 and m["weights"] == best["weights"] and instructed(m["name"]) and not instructed(best["name"]) {
+                better = true
+            }
+            if better { best = m }
+        }
+    }
+    return best
+}
+
+// The model the router asks first (service.use_router): the smallest installed model
+// (fewest weights) other than `big` that fits in `budget` beside it, as published or in
+// 8 bits, and is instruction-tuned exactly when `big` is (a base model's answer to a chat
+// question would be no answer); an empty map when none does.
+fn first_for(models: text, budget: f64, big: map) -> map {
+    var best = {}
+    let room = budget - big["bytes"]
+    for model in installed(models) {
+        var m = model
+        m["bits"] = 0
+        if m["bytes"] > room and m["bytes8"] <= room {
+            m["bits"] = 8
+            m["bytes"] = m["bytes8"]
+        }
+        let fits = m["bytes"] <= room and m["weights"] < big["weights"] and instructed(m["name"]) == instructed(big["name"])
+        if fits and (len(best) == 0 or m["weights"] < best["weights"]) { best = m }
+    }
+    return best
+}
+
+// A number of kB from a /proc/meminfo line like "MemTotal:  16318412 kB", in bytes.
+fn meminfo_bytes(info: text, key: text) -> f64 {
+    for line in lines(info) {
+        let parts = split(line, ":")
+        if parts[0] == key { return int(words(parts[1])[0]) * 1024.0 }
+    }
+    return -1.0
+}
+
+// The memory the model may use: the planner's rule for `mode` (eco, balanced, max)
+// applied to total and available memory, in bytes.
+fn budget_for(total: f64, avail: f64, mode: text) -> f64 {
+    let reserve = {"eco": 0.40, "balanced": 0.25, "max": 0.12}[mode]
+    return max(0, min(avail, total * (1 - reserve)) - 0.5 * GiB)
+}
+
+// This machine's budget, from /proc/meminfo (Linux); 1.5 GB when it cannot tell.
+fn budget(mode: text) -> f64 {
+    if not exists("/proc/meminfo") { return 1.5 * GiB }
+    let info = read("/proc/meminfo")
+    let total = meminfo_bytes(info, "MemTotal")
+    var avail = meminfo_bytes(info, "MemAvailable")
+    if avail < 0 { avail = total }
+    return budget_for(total, avail, mode)
+}
+
+// 0.3 GB: bytes as gigabytes with one decimal
+fn gb(bytes: f64) -> text {
+    let tenths = round(bytes / GiB * 10)
+    let whole = floor(tenths / 10)
+    return text(whole) + "." + text(tenths - whole * 10) + " GB"
+}
+
+GiB[0] = 1

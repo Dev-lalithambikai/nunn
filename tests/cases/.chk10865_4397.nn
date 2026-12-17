@@ -1,0 +1,3 @@
+let S: Matrix<f64, n, n> = zeros(2, 3)
+
+if S { print(1) }

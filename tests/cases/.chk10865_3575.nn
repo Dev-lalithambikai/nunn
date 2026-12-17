@@ -1,0 +1,3 @@
+let ages: map<text, int> = {"ravi": 30, "meena": 25.5}
+
+let zz_l: list<f64> = [1, 2.5, "x"]

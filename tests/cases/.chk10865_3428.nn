@@ -1,0 +1,6 @@
+record P { x: f64 }
+let p = P(1)
+p.x = 2
+
+if len([1]) + 1 { print(1) }
+while 0 { }

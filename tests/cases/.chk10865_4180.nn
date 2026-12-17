@@ -1,0 +1,5 @@
+let v: Vector<f64, 4> = tensor([1, 2, 3])
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

@@ -1,0 +1,5 @@
+write("out/del/start.txt", "")
+for f in files("out/del") { delete("out/del/" + f) }
+writ("out/del/gone.txt", "x")
+delete("out/del/gone.txt")
+delete("out/del/gone.txt")

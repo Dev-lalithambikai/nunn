@@ -1,0 +1,5 @@
+let s = listen("out/no_such_folder/s.sock")
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

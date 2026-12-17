@@ -36,8 +36,15 @@ record Model {
 }
 
 fn load(folder: text) -> Model {
+    return load_bits(folder, 0)
+}
+
+// load() with the weight matrices kept in 8 or 4 bits per row (as llama.load_bits): the
+// frozen weights take a quarter (an eighth) of the memory while the adapters learn in
+// f32, as QLoRA does (Dettmers et al. 2023; its own 4-bit format is not used).
+fn load_bits(folder: text, bits: int) -> Model {
     let cfg = from_json(read(folder + "/config.json"))
-    let w = llama.weights(folder, 0)
+    let w = llama.weights(folder, bits)
     return from_parts(cfg, w)
 }
 
@@ -52,7 +59,14 @@ fn from_parts(cfg: map, w: map) -> Model {
     return Model(w, cfg["num_hidden_layers"], heads, llama.cfg_or(cfg, "num_key_value_heads", heads), hd, dim,
                  float(llama.cfg_or(cfg, "rms_norm_eps", 0.000001)), float(llama.cfg_or(cfg, "rope_theta", 10000.0)),
                  llama.rope_freqs(cfg, hd), llama.cfg_or(cfg, "tie_word_embeddings", false),
-                 w["model.embed_tokens.weight"].dtype)
+                 dtype_of(w["model.layers.0.input_layernorm.weight"]))
+}
+
+// The number type the work is done in: the norms' (never quantized), f32 when the
+// matrices are kept in fewer bits.
+fn dtype_of(t: Tensor) -> text {
+    if t.dtype == "f64" { return "f64" }
+    return "f32"
 }
 
 // The full name of a layer's projection: "q_proj" -> model.layers.<l>.self_attn.q_proj.weight.
@@ -77,6 +91,18 @@ fn adapters(m: Model, names: list, r: int) -> map {
         l = l + 1
     }
     return lo
+}
+
+// The embedding rows of ids X (row by row: the table may be kept in fewer bits).
+fn embed_rows(m: Model, X: list) -> Tensor {
+    let E = m.w["model.embed_tokens.weight"]
+    var x = zeros(len(X), m.dim, m.dtype)
+    var t = 0
+    while t < len(X) {
+        x[t] = E[X[t]]
+        t = t + 1
+    }
+    return x
 }
 
 // X · Wᵀ for W stored [outputs, inputs]: worked out as (W · Xᵀ)ᵀ, so W is never transposed.
@@ -195,7 +221,7 @@ fn forward(m: Model, lo: map, scale: f64, X: list, keep: bool) -> list {
     let cs = rope(m, T)
     let R = rot_matrix(m)
     let mk = mask(T, m.dtype)
-    var x = take(m.w["model.embed_tokens.weight"], X, 0)
+    var x = embed_rows(m, X)
     var saved = []
     var l = 0
     while l < m.layers {

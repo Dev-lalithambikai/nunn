@@ -1,0 +1,4 @@
+let m = read("data/bad_shape.safetensors")
+print(m)
+
+record ZzR { a: int = zz_nope }

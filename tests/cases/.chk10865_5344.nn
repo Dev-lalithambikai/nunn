@@ -1,0 +1,7 @@
+fn f(a, b) { return a - b }
+print(f(b: 1, a: 10), f(10, b: 3))
+print(f(1, c: 2))
+
+fn zz_probe2() {
+    nothing_here = 1
+}

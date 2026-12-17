@@ -1,0 +1,4 @@
+// Q2_K, Q3_K and the IQ formats are not read yet
+let g = read("data/k_quant.gguf")
+
+let zz_l: list<f64> = [1, 2.5, "x"]

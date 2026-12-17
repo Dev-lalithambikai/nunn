@@ -1,0 +1,5 @@
+var grid: list<list<int>> = [[1, 2]]
+grid[0][1] = 2.5
+
+if len([1]) + 1 { print(1) }
+while 0 { }

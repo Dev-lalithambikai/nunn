@@ -1,0 +1,3 @@
+print(files("no/such/folder"))
+
+record ZzR { a: int = zz_nope }

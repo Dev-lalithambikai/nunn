@@ -1,0 +1,4 @@
+write("out/x.safetensors", {"a": tensor([1]), "b": [1, 2]})
+
+if len([1]) + 1 { print(1) }
+while 0 { }

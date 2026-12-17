@@ -1,0 +1,4 @@
+print(from_json("[1, 2]"))
+print(from_json("[1, 2,]"))
+
+print(1 < 2 < 3)

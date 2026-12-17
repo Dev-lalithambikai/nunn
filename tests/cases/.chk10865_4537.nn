@@ -1,0 +1,2 @@
+var s = store()
+add(s, 42)

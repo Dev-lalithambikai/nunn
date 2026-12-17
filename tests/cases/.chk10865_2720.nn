@@ -1,0 +1,4 @@
+print(totl)
+
+let zz_n = 4
+print(zz_n % 0)

@@ -1,0 +1,4 @@
+let xs = [1, 2, 3]
+xs[0] = 9
+
+for zz_i in 1..2 { zz_i = 3 }

@@ -1,0 +1,3 @@
+import mods.bad
+
+print(1 < 2 < 3)

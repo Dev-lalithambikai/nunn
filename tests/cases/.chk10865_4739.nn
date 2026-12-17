@@ -1,0 +1,5 @@
+print("this line never runs")
+fn never(x: flaot) { return x }
+
+let zz_s = "a"
+print(zz_s - 1)

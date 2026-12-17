@@ -1,0 +1,5 @@
+print(5 kg > 3)
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

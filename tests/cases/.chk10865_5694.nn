@@ -1,0 +1,5 @@
+record P { items: list, m: map }
+var q = P([1], {"a": 1})
+q.items[0] = 5
+q.m["b"] = 2
+print(q.items, q.m)

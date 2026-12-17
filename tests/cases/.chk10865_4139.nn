@@ -1,0 +1,5 @@
+let k = random_bytes(32)
+write("out/sealed/w.txt", "only for k", key: k)
+print(read("out/sealed/w.txt", key: random_bytes(32)))
+
+push(k, 1)

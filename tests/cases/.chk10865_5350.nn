@@ -1,0 +1,6 @@
+fn f(a, b) { return a - b }
+print(f(b: 1, a: 10), f(10, b: 3))
+print(f(1, c: 2))
+
+let zz_s = "a"
+print(zz_s - 1)

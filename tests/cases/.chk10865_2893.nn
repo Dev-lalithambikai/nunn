@@ -1,0 +1,5 @@
+let a = tensor([1, 2, 3])
+print(a + tensor([1, 2]))
+
+let zz_s = "a"
+print(zz_s - 1)

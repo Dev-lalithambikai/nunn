@@ -1,0 +1,4 @@
+var s = store(dim: 3)
+add(s, "x", vector: tensor([1, 2]))
+
+let zz_l: list<f64> = [1, 2.5, "x"]

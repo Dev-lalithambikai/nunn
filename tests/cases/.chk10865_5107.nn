@@ -1,0 +1,38 @@
+// hadamard(t, n): the normalized Walsh-Hadamard transform of each block of n values
+// along the last size (Bonsai's rotated activations use it).
+print(hadamard(tensor([1.0, 0.0, 0.0, 0.0]), 4))
+print(hadamard(tensor([1.0, 2.0, 3.0, 4.0]), 2))
+print(hadamard(tensor([[1.0, 1.0, 1.0, 1.0], [1.0, -1.0, 1.0, -1.0]]), 4))
+
+// the same as the dense Sylvester matrix divided by sqrt(n), and its own inverse
+fn dense(n: int) -> Tensor {
+    var h = zeros(1, 1, "f32") + 1
+    var size = 1
+    while size < n {
+        var g = zeros(2 * size, 2 * size, "f32")
+        var i = 0
+        while i < size {
+            var j = 0
+            while j < size {
+                g[i][j] = h[i][j]
+                g[i][j + size] = h[i][j]
+                g[i + size][j] = h[i][j]
+                g[i + size][j + size] = 0 - h[i][j]
+                j = j + 1
+            }
+            i = i + 1
+        }
+        h = g
+        size = size * 2
+    }
+    return h / sqrt(n)
+}
+seed(7)
+let x = rand(5, 64)
+let fast = hadamard(x, 16)
+let slow = reshape(reshape(x, [20, 16]) · dense(16), [5, 64])
+print(max(abs(fast - slow)) < 0.000001)
+print(max(abs(hadamard(fast, 16) - x)) < 0.000001)
+print(fast.shape, fast.dtype)
+print(hadamard(quantize(x, 8, per_row: true), 64).shape)
+print(hadamard(x, 128))

@@ -1,0 +1,21 @@
+// train.nn: a small new model learns two notes on the device and writes them back.
+import train
+import llm
+
+let bs = train.blocks(["Nunn is a language for science.|What is Nunn?|A language for science.",
+                       "AIOS runs on old laptops."])
+print(len(bs), "blocks:", bs[0] + bs[1])
+let vocab = train.vocab_of(bs)
+print(len(vocab), "characters, from", vocab[0] == "\n", "to", vocab[len(vocab) - 1])
+seed(7)
+var p = train.init(len(vocab), 16, 1, 48, 40)
+let d = train.corpus(vocab, bs, 40)
+p = train.fit(p, d, 2, 40, 4, 120, 0.02, 40)
+train.save("/tmp/nunn_train_test.safetensors", p, vocab, 2)
+let m = llm.load("/tmp/nunn_train_test.safetensors")
+print(m.layers, "layer,", m.heads, "heads,", m.dim, "wide")
+print(llm.generate(m, "AIOS", 22))
+print(llm.generate(m, "Nunn", 28))
+delete("/tmp/nunn_train_test.safetensors")
+
+let bs = 0

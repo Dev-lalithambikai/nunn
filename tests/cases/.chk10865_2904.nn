@@ -1,0 +1,2 @@
+let a = tensor([1, 2, 3])
+prin(a + tensor([1, 2]))

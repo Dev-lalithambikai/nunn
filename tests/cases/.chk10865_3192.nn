@@ -1,0 +1,5 @@
+record P { x: f64 }
+let p = P(1)
+print(p.y)
+
+for zz_i in 1..2 { zz_i = 3 }

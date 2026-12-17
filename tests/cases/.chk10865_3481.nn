@@ -1,0 +1,6 @@
+let xs = [1, 2, 3]
+push(xs, 4)
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

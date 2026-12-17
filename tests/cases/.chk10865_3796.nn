@@ -1,0 +1,4 @@
+let i = image(tensor([[0.5, 2.0]]))
+
+var zz_v: bool = true
+zz_v = none

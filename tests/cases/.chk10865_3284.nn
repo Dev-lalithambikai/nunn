@@ -1,0 +1,5 @@
+// Q2_K, Q3_K and the IQ formats are not read yet
+let g = read("data/k_quant.gguf")
+
+let zz_s = "a"
+print(zz_s - 1)

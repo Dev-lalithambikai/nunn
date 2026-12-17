@@ -2145,7 +2145,8 @@ Key decisions so far:
     user) gives the chat form of a tokenizer without loading its model. Measured on a
     random model of SmolLM2-135M's shape (30 layers, 576 wide, 49 152 tokens; native, 2
     shared cores): a 40-token answer pair takes 13 s a step, peak memory 1.85 GiB with
-    the f32 weights (0.54 GiB) and the merged copy written at the end. CI's real-model job
+    the f32 weights (0.54 GiB) and the merged copy written at the end (decision 127: 8-bit
+    frozen weights). CI's real-model job
     teaches the real SmolLM2-135M-Instruct one note and asks the AI service (informative
     until its first green run). Not yet: memory-saving (activations recomputed, 8-bit
     base weights), Gemma, mixture-of-experts layers and Qwen3.5 (Bonsai), the service
@@ -2218,6 +2219,22 @@ Key decisions so far:
     same, interpreter = nunnc run (= native with --native). Not yet: offloading a GGUF
     model's experts (split_experts reads Hugging Face folders), MoE GGUF files of other
     architectures.
+
+127. LoRA on 8-bit frozen weights (17 Dec 2026; tracker row 40). tune.load_bits(folder, 8)
+    (aios-tune --bits 8 or 4) keeps the published matrices in 8 (4) bits per row while the
+    adapters learn in f32 (QLoRA's idea; its own NF4 format is not used): the backward
+    pass multiplies f32 gradients by a quantized matrix on the right, which went value by
+    value through the generic product; the runtime now does it a row of the matrix at a
+    time (dequantized once for every row on the left, each sum still in order: the same
+    bits as before and as the interpreter). The model written at the end is the published
+    weights, read again in full, with the adapters added in. compare_tune.py: scores and
+    adapter gradients on 8-bit weights = numpy's on the same quantized weights (within
+    1e-15 and finite-difference error 5e-9); end to end with --bits 8 the tuned model
+    answers "Tilu." too. Measured on the random SmolLM2-135M-shaped model (40-token pair,
+    native, 2 shared cores): f32 weights 14 s a step, 1040 MiB peak while training;
+    8-bit 5.7 s a step, 499 MiB; writing the merged model then peaks at 1.8 GiB (the
+    published weights read again in f32). Not yet: writing the merged model a tensor at a
+    time, or the service adding the adapters itself, so the end needs no full copy.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

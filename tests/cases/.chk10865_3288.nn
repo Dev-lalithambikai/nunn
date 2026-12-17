@@ -1,0 +1,6 @@
+// Q2_K, Q3_K and the IQ formats are not read yet
+let g = read("data/k_quant.gguf")
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

@@ -1,0 +1,5 @@
+let x = 5 kg + 3 m
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

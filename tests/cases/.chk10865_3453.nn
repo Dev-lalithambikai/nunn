@@ -1,0 +1,5 @@
+let xs = [1, 2, 3]
+xs[0] = 9
+
+let zz_n = 4
+print(zz_n % 0)

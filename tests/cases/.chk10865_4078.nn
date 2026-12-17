@@ -1,0 +1,5 @@
+write("out/sealed/n.txt", "sealed", key: random_bytes(32))
+print(read("out/sealed/n.txt"))
+
+let zz_n = 4
+print(zz_n % 0)

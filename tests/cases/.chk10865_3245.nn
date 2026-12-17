@@ -1,0 +1,5 @@
+record P { x: f64 }
+let p = P("one")
+
+let zz_s = "a"
+print(zz_s - 1)

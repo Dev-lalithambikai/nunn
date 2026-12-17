@@ -1,0 +1,2 @@
+let a = tone(440 Hz, 1 J)
+print(trim(a, 0 s, 2 s))

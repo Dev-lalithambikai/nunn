@@ -1,0 +1,4 @@
+var m: map<text, int> = {"a": 1}
+m[5] = 2
+
+for zz_k in 5 { }

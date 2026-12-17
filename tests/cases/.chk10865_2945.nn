@@ -1,0 +1,4 @@
+let word = "ab"
+print(char_kind(word))
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

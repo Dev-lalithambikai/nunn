@@ -1,0 +1,7 @@
+write("out/sockerr4/keep.txt", "")
+let s = listen("out/sockerr4/s.sock")
+let c = connect("out/sockerr4/s.sock")
+let d = accept(c)
+
+if len([1]) + 1 { print(1) }
+while 0 { }

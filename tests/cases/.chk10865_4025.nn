@@ -1,0 +1,4 @@
+fn nam() -> text {
+    return 42
+}
+print(name())

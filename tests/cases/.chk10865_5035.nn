@@ -1,0 +1,13 @@
+// GGUF files (llama.cpp's format): read() gives the metadata and the tensors; a
+// tensor's shape is its GGUF sizes in reverse; Q8_0 and Q4_0 blocks become f32.
+let g = read("data/tiny.gguf")
+print(g["metadata"])
+let t = g["tensors"]
+print(keys(t))
+print(t["output_norm.weight"])
+print(t["token_embd.weight"].shape, t["token_embd.weight"][1][0], t["token_embd.weight"][0][31])
+let up = t["blk.0.ffn_up.weight"]
+print(up.shape, up[0][0], up[0][15], up[0][16], up[0][31])
+// quantized again per row as it is read
+let q = read("data/tiny.gguf", quantize: 8)["tensors"]
+print(q["token_embd.weight"], q["output_norm.weight"])

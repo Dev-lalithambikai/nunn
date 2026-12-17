@@ -1,0 +1,5 @@
+import mods.priv
+print(priv._secret)
+
+var zz_v: bool = true
+zz_v = none

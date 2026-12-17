@@ -1,0 +1,6 @@
+let speed = 10 m
+speed = 20 m
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

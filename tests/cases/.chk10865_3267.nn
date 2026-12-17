@@ -1,0 +1,3 @@
+print(files("no/such/folder"))
+
+for zz_k in 5 { }

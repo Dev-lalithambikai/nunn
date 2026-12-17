@@ -1,0 +1,670 @@
+// aios/ai/service.nn - the AIOS AI service: one model, loaded once, shared by every app.
+//
+// Apps talk to it through two folders (by default under /run/aios/ai):
+//
+//     ask/<name>.txt       an app writes its request here, under a name of its choosing
+//     answers/<name>.txt   the service writes the answer here and removes the request
+//
+// A request is a question, answered from the notes (the closest note is found by
+// meaning and the model answers from it, rag.nn), or "complete: <text>", which the
+// model continues for one line, or "agent: <goal>", which runs the agent loop (agent.nn)
+// for the app on a socket connection, with the folders the owner's policy gives that
+// app (use_agent_policy). Any program in any language can use the service: it
+// only writes and reads files. Requests are answered in name order; with a Llama-family
+// model, the requests waiting together are worked on at once (answer_all).
+//
+// The model is either the tiny built-in one (llm.nn, a .safetensors file) or a
+// Llama-family model from its folder (llama.nn: config.json, weights, tokenizer.json).
+// The service keeps it here, in the module, so it is never copied per request.
+import llm
+import llama
+import prefix
+import rag
+import agent
+import memory
+import router
+import lotus.bytes as by
+
+var KIND = ""        // "tiny" or "llama"
+var TINY = []        // the tiny model, when KIND is "tiny"
+var NOTES = []       // the store of notes
+var EMBEDDED = false // whether NOTES holds the embedding model's vectors (rag.nn)
+
+// Loads the model: a folder with config.json is a Llama-family model, anything else a
+// tiny model file. Gives a line saying what was loaded.
+fn use_model(path: text) -> text {
+    return use_model_bits(path, 0)
+}
+
+// use_model() with a Llama-family model's matrices kept in `bits` (8 or 4) per row, or
+// 0 for the published width (llama.use_bits); 2 keeps a GGUF file's ternary matrices
+// in 2 bits and the rest as published. The tiny model is always kept as it is.
+fn use_model_bits(path: text, bits: int) -> text {
+    SIZES = []
+    if exists(path + "/config.json") or llama.is_gguf(path) {
+        llama.use_bits(path, bits)
+        KIND = "llama"
+        var width = ""
+        if bits == 8 or bits == 4 { width = ", " + text(bits) + "-bit weights" }
+        if bits == 2 { width = ", ternary matrices in 2 bits" }
+        return "Llama-family model, " + text(llama.M[0].layers) + " layers, " + text(len(llama.T[0].tokens)) + " tokens" + width
+    }
+    TINY = [llm.load(path)]
+    KIND = "tiny"
+    return "tiny model, " + text(TINY[0].layers) + " layers, " + text(len(TINY[0].vocab)) + " characters"
+}
+
+// Whether apps' prefix caches are kept (prefix.nn): an app that asks again with the start
+// of an earlier prompt of its own gets that start's key and value rows back instead of
+// the model working them out again.
+var PREFIXES = [false]
+
+// Keeps at most `tokens` tokens of apps' prefix caches in memory (0: none are kept), and
+// pages more to `pages` sealed with each app's own key ("" drops them instead). Gives a
+// line saying so.
+fn use_prefix_cache(tokens: int, pages: text) -> text {
+    PREFIXES = [tokens > 0 and KIND == "llama"]
+    if not PREFIXES[0] { return "" }
+    prefix.setup(pages, tokens)
+    var where = "dropped when memory is short"
+    if pages != "" { where = "paged to " + pages + " sealed with each app's key, rotated every 15 min" }
+    return "prefix caches: " + text(tokens) + " tokens kept per service, each app's own (" + where + ")"
+}
+
+// Keeps a Llama-family model's key and value caches in k and v bits (0 = f32, 8 or 4;
+// llama.kv_bits). Each request has its own caches, wiped when it is answered.
+fn use_kv_bits(k: int, v: int) -> text {
+    llama.kv_bits(k, v)
+    if KIND != "llama" or (k == 0 and v == 0) { return "" }
+    let per = llama.kv_bytes_per_token(llama.M[0], k, v)
+    let full = llama.kv_bytes_per_token(llama.M[0], 0, 0)
+    return "key/value cache in " + text(k) + "/" + text(v) + " bits: " + text(per) + " bytes a token (f32: " + text(full) + ")"
+}
+
+// Keeps the newest n tokens' key and value rows in f32 while older ones are in the bits
+// use_kv_bits() set (llama.kv_window; 0 = none).
+fn use_kv_window(n: int) -> text {
+    llama.kv_window(n)
+    if KIND != "llama" or not llama.windowed() { return "" }
+    return "newest " + text(n) + " tokens' keys and values kept in f32"
+}
+
+// Keeps only the n most recently used experts of a split mixture-of-experts model in
+// memory (llama.expert_cache; 0: all it has read). Gives a line saying so.
+fn use_expert_cache(n: int) -> text {
+    llama.expert_cache(n)
+    if n <= 0 { return "" }
+    return "experts kept in memory: the " + text(n) + " most recently used (others read from their signed files when routed)"
+}
+
+// Pages each request's key and value caches: only the newest `rows` rows of each in
+// memory, older ones sealed to `folder` with a key made for that request alone, deleted
+// when it is answered (llama.kv_paging; 0 = whole caches). Used with f32 caches; the
+// caller turns prefix caches off, which need every row in memory. Gives a line saying so.
+fn use_kv_paging(rows: int, folder: text) -> text {
+    llama.kv_paging(rows, folder)
+    if KIND != "llama" or rows <= 0 or folder == "" { return "" }
+    if not llama.paging_on() { return "key/value pages cannot be used while caches are kept for reuse: caches stay whole" }
+    return "key/value caches paged: " + text(rows) + " rows of each in memory, older ones sealed to " + folder + " (a key for each request, deleted when answered)"
+}
+
+fn kv_paged() -> bool {
+    return KIND == "llama" and llama.paging_on()
+}
+
+// Notes are found with the vectors of the embedding model in `folder` (bert.nn) from
+// now on; call before use_notes(). Gives a line saying what was loaded.
+fn use_embedder(folder: text) -> text {
+    return rag.use_embedder(folder)
+}
+
+// The notes questions are answered from: a notes file (one "note|question|answer" a
+// line, rag.nn), or a folder of documents (.txt, .md and the other text files in it and
+// its folders), each split into pieces of whole sentences, about 48 words each, that
+// are found by meaning and keywords. Gives a line saying what was read. A notes file is
+// stored with the embedding model's vectors when one is in use (use_embedder); a folder
+// of documents always with the built-in embedder (vectors()).
+fn use_notes(path: text) -> text {
+    if exists(path + "/.") {
+        NOTES = [vectors(path, words: 48)]
+        EMBEDDED = false
+        return text(len(NOTES[0])) + " pieces of the documents in " + path
+    }
+    NOTES = [rag.notes_from(path)]
+    EMBEDDED = rag.EMBEDDER != ""
+    return text(len(NOTES[0])) + " notes"
+}
+
+// The note (or piece of a document, with its file) a question would be answered
+// from; "" when there are no notes.
+fn note_for(request: text) -> text {
+    if len(NOTES) == 0 { return "" }
+    let hits = hits_for(request)
+    if len(hits) == 0 { return "" }
+    if has(hits[0], "source") { return hits[0]["value"] + " (" + hits[0]["source"] + ")" }
+    return hits[0]["value"]
+}
+
+// The closest note to a request (a list of at most one search result).
+fn hits_for(request: text) -> list {
+    if EMBEDDED { return rag.find_notes(NOTES[0], request, 1) }
+    return search(NOTES[0], request, top: 1)
+}
+
+// What the model writes after `prompt`, up to the end of the line.
+fn complete(prompt: text) -> text {
+    if KIND == "llama" { return llama.complete_line(prompt, 64) }
+    return llm.complete(TINY[0], prompt, 120, "\n")
+}
+
+// What answering `request` takes: ["text", the answer] when no model is needed, or
+// ["line", prompt, before] / ["turn", prompt, before]: the model's line (or chat turn)
+// after prompt, put after `before`, or trimmed when `before` is "".
+fn plan(request: text) -> list {
+    // a request longer than this is refused unread, so one app cannot keep the model
+    // busy for every other app (tests/attack/fuzz_service.py)
+    if len(request) > MAX_REQUEST {
+        return ["text", "(request too long: the most is " + text(MAX_REQUEST) + " characters)"]
+    }
+    if find(request, "complete:") == 0 {
+        let prompt = trim(replace(request, "complete:", ""))
+        return ["line", prompt, prompt]
+    }
+    if find(request, "agent:") == 0 { return ["agent", trim(replace(request, "agent:", ""))] }
+    if request == "" { return ["text", "(empty request)"] }
+    if len(NOTES) == 0 { return ["line", "Question: " + request + "\nAnswer:", ""] }
+    let hits = hits_for(request)
+    if len(hits) == 0 { return ["line", "Question: " + request + "\nAnswer:", ""] }
+    let note = hits[0]["value"]
+    if KIND == "llama" and llama.chat_model() {
+        // an instruction-tuned model: ask in its chat form, with the note as background
+        return ["turn", llama.chat_prompt("Answer briefly, using this note: " + note, request), ""]
+    }
+    return ["line", rag.prompt_for(note, request), ""]
+}
+
+fn finish(p: list, made: text) -> text {
+    if p[2] == "" { return trim(made) }
+    return p[2] + made
+}
+
+// The longest request answered, in characters.
+let MAX_REQUEST = 4000
+
+// The longest a chat turn may be, in tokens.
+let TURN_TOKENS = 200
+// The most requests the model works on at once (each has its own cache).
+let BATCH = 8
+
+fn answer(request: text) -> text {
+    if len(SIZES) >= 2 { return answer_all([request])[0] }
+    let p = plan(request)
+    if p[0] == "text" { return p[1] }
+    if p[0] == "agent" { return "(agents run only for an app on a socket connection: the kernel names the app)" }
+    if p[0] == "turn" { return finish(p, llama.complete_turn(p[1], TURN_TOKENS)) }
+    return finish(p, complete(p[1]))
+}
+
+// Answers for several requests. A Llama-family model works on up to BATCH of them at
+// once, reading its weights once a step for all of them; each answer is what it would
+// be alone.
+fn answer_all(requests: list) -> list {
+    var owners = []
+    for r in requests { push(owners, "") }
+    if len(SIZES) >= 2 { return answer_routed(requests, owners) }
+    return answer_all_for(requests, owners)
+}
+
+// answer_all() for requests from these apps (owners[i] is "uid-<n>" for the app the
+// kernel says sent request i, or "" when that is not known): with prefix caches on, an
+// app's requests reuse the starts of its own earlier prompts, never another app's.
+fn answer_all_for(requests: list, owners: list) -> list {
+    var plans = []
+    var k = 0
+    for r in requests {
+        var p = plan(r)
+        // an agent runs now, on its own (it asks the model once a step), for its app
+        if p[0] == "agent" { p = ["text", run_agent(p[1], owners[k])] }
+        push(plans, p)
+        k = k + 1
+    }
+    var out = []
+    if KIND != "llama" {
+        for p in plans {
+            if p[0] == "text" { push(out, p[1]) } else { push(out, finish(p, complete(p[1]))) }
+        }
+        return out
+    }
+    let got = model_texts(plans, owners, PREFIXES[0])
+    var j = 0
+    LAST_CONF = []
+    for p in plans {
+        if p[0] == "text" {
+            push(out, p[1])
+            push(LAST_CONF, 1.0)
+        } else {
+            push(out, finish(p, got[0][j]))
+            push(LAST_CONF, got[1][j])
+            j = j + 1
+        }
+    }
+    return out
+}
+
+// The model in use's texts for the plans that need one (in order), and how sure it was
+// of each (llama.CONF): [texts, confidences]. With `cached`, apps' prefix caches are used.
+fn model_texts(plans: list, owners: list, cached: bool) -> list {
+    var prompts = []
+    var kinds = []
+    var ns = []
+    var whose = []
+    var k = 0
+    for p in plans {
+        if p[0] != "text" {
+            push(prompts, p[1])
+            push(kinds, p[0])
+            push(whose, owners[k])
+            if p[0] == "turn" { push(ns, TURN_TOKENS) } else { push(ns, 64) }
+        }
+        k = k + 1
+    }
+    var made = []
+    var confs = []
+    var at = 0
+    while at < len(prompts) {
+        let end = min(at + BATCH, len(prompts))
+        var ps = []
+        var ks = []
+        var nn = []
+        var os = []
+        var i = at
+        while i < end {
+            push(ps, prompts[i])
+            push(ks, kinds[i])
+            push(nn, ns[i])
+            push(os, whose[i])
+            i = i + 1
+        }
+        var texts = []
+        if cached {
+            texts = prefix.complete(ps, ks, nn, os)
+            var r = 0
+            while r < len(os) {
+                if prefix.LAST[r] > 0 { print("prefix cache:", os[r], "reused", prefix.LAST[r], "tokens") }
+                r = r + 1
+            }
+        } else {
+            texts = llama.complete_many(ps, ks, nn)
+        }
+        for t in texts { push(made, t) }
+        for c in llama.CONF { push(confs, c) }
+        at = end
+    }
+    return [made, confs]
+}
+
+// How sure the model was of each answer of the last answer_all_for() (1.0 when no model
+// was asked).
+var LAST_CONF = []
+
+// ---- the model router (router.nn; tracker row 44, decisions 99 and 104)
+
+var SIZES = []      // bytes of the weights of each model loaded with use_models()
+var HARD = [4]      // difficulty from which a request goes to the largest model first
+var SURE = [0.5]    // an answer less sure than this is asked again of a larger model
+// speculative decoding (llama.speculate, decision 101): with SPECULATE[0] = k > 0 a larger
+// model writes with the smallest guessing k tokens ahead (the same text, sooner when the
+// draft often guesses right; one request at a time)
+var SPECULATE = [0]
+
+// The router's two settings: the difficulty from which a request goes to the largest
+// model first, and how sure an answer must be not to be asked again (0 to 1).
+fn router_settings(hard: int, sure: f64) {
+    HARD = [hard]
+    SURE = [sure]
+}
+
+// Loads several Llama-family models (folders or .gguf files) for the router, each with
+// its weights in `bits`. Gives a line saying what was loaded.
+fn use_models(paths: list, bits: int) -> text {
+    var each = []
+    for p in paths { push(each, bits) }
+    return use_models_bits(paths, each)
+}
+
+// use_models() with each model's own bits (aios-ai picks a smaller model that fits beside
+// the larger one, maybe in 8 bits). The first model stays the one in use.
+fn use_models_bits(paths: list, bits: list) -> text {
+    SIZES = []
+    var i = 0
+    while i < len(paths) {
+        llama.use_bits(paths[i], bits[i])
+        llama.keep_loaded()
+        push(SIZES, value(sizeof(llama.M[0].w) to B))
+        i = i + 1
+    }
+    llama.select(0)
+    KIND = "llama"
+    var sizes = []
+    for b in SIZES { push(sizes, text(round(b / 1048576, 1)) + " MB") }
+    return "model router: " + text(len(paths)) + " models (" + join(sizes, ", ") + "); hard from " +
+        text(HARD[0]) + ", asks a larger model below " + text(SURE[0]) + " sure"
+}
+
+// Lets a larger model of the router write with the smallest guessing k tokens ahead
+// (0: not). Gives a line saying so ("" when off).
+fn use_speculation(k: int) -> text {
+    SPECULATE = [max(k, 0)]
+    if k <= 0 or len(SIZES) < 2 { return "" }
+    return "speculative decoding: the smallest model guesses " + text(k) + " tokens ahead for the larger"
+}
+
+// The smallest model loaded for the router.
+fn smallest() -> int {
+    var s = 0
+    var i = 0
+    while i < len(SIZES) {
+        if SIZES[i] < SIZES[s] { s = i }
+        i = i + 1
+    }
+    return s
+}
+
+// answer_all_for() with the router: each request first to the model its difficulty
+// picks; an answer the model was unsure of goes to the next larger model. Each model
+// plans its own prompt (its chat form and tokens). Prefix caches are used with the
+// smallest model only: kept key/value rows belong to the model that made them.
+fn answer_routed(requests: list, owners: list) -> list {
+    var out = []
+    var pending = []
+    var i = 0
+    while i < len(requests) {
+        push(out, "")
+        push(pending, [i, router.first_model(requests[i], SIZES, HARD[0])])
+        i = i + 1
+    }
+    let prefixes = PREFIXES[0]
+    let small = smallest()
+    while len(pending) > 0 {
+        let k = pending[0][1]
+        var idx = []
+        var rest = []
+        for p in pending {
+            if p[1] == k { push(idx, p[0]) } else { push(rest, p) }
+        }
+        var rs = []
+        var os = []
+        for n in idx {
+            push(rs, requests[n])
+            push(os, owners[n])
+        }
+        PREFIXES = [prefixes and k == small]
+        var texts = []
+        var confs = []
+        if k != small and SPECULATE[0] > 0 {
+            // speculative decoding works on one request at a time
+            llama.select(small)
+            let draft = llama.M[0]
+            llama.select(k)
+            llama.speculate(draft, SPECULATE[0])
+            for n in idx {
+                push(texts, answer_all_for([requests[n]], [owners[n]])[0])
+                push(confs, LAST_CONF[0])
+            }
+            llama.no_speculation()
+        } else {
+            llama.select(k)
+            texts = answer_all_for(rs, os)
+            confs = LAST_CONF
+        }
+        var m = 0
+        while m < len(idx) {
+            out[idx[m]] = texts[m]
+            let up = router.larger(SIZES, k)
+            if up >= 0 and router.escalate(confs[m], SURE[0]) {
+                print("model router: request", idx[m], "asked again of model", up, "(sure", round(confs[m], 2), ")")
+                push(rest, [idx[m], up])
+            }
+            m = m + 1
+        }
+        pending = rest
+    }
+    PREFIXES = [prefixes]
+    llama.select(small)
+    return out
+}
+
+// ---- agents (agent.nn)
+
+// The owner's policy: app ("uid-<n>") -> [folders it may read, folders it may write in,
+// whether it may send through the Data Gate, commands it may run ([name, words])]. An app not named gets none of them: its
+// agent can only answer from what the model knows.
+var POLICY = {}
+
+// Reads the policy file: one rule a line, "<app> read <folder>", "<app> write <folder>",
+// "<app> send" or "<app> run <name> <program> [words...]" (the program an absolute path;
+// it runs in a petal, decision 115); "#" starts a comment. Gives a line saying what was read.
+fn use_agent_policy(path: text) -> text {
+    POLICY = {}
+    if not exists(path) { return "" }
+    var rules = 0
+    for raw in lines(read(path)) {
+        let line = trim(raw)
+        if line != "" and find(line, "#") != 0 {
+            let w = split(line, " ")
+            var known = (len(w) == 3 and (w[1] == "read" or w[1] == "write")) or (len(w) == 2 and w[1] == "send")
+            if len(w) >= 4 and w[1] == "run" and find(w[3], "/") == 0 and w[2] != "" { known = true }
+            if known {
+                if not has(POLICY, w[0]) { POLICY[w[0]] = [[], [], false, []] }
+                var r = POLICY[w[0]]
+                if w[1] == "read" { push(r[0], w[2]) }
+                if w[1] == "write" { push(r[1], w[2]) }
+                if w[1] == "send" { r[2] = true }
+                if w[1] == "run" {
+                    var words = []
+                    var k = 3
+                    while k < len(w) {
+                        if w[k] != "" { push(words, w[k]) }
+                        k = k + 1
+                    }
+                    push(r[3], [w[2], words])
+                }
+                POLICY[w[0]] = r
+                rules = rules + 1
+            } else {
+                print("agent policy: line not understood, left out:", line)
+            }
+        }
+    }
+    return "agent policy: " + text(rules) + " rules for " + text(len(POLICY)) + " apps"
+}
+
+// The agents' memory petal (memory.nn): one sealed folder of notes per app under
+// `root`. The master key is the owner's key file (64 hexadecimal digits) when there is
+// one; otherwise a new key held in memory only, so the notes do not outlive the service.
+// Gives a line saying which.
+fn use_memory(root: text, key_file: text) -> text {
+    var master = []
+    var how = "a new key in memory only: notes last until the service stops"
+    if key_file != "" and exists(key_file) {
+        let hex = trim(read(key_file))
+        if len(hex) == 64 {
+            master = by.from_hex(hex)
+            how = "the owner's key"
+        }
+    }
+    if len(master) != 32 { master = random_bytes(32) }
+    agent.use_memory(memory.open_memory(root, master))
+    return "agent memory: " + root + ", sealed with " + how
+}
+
+// Runs an agent for `app` with this goal; gives its answer, or why it stopped.
+// Agents ask models whose tokenizer has <tool_call> (Qwen2.5/Qwen3 instruct, MiniMind-3)
+// for tool calls in the form they were trained on, inside their chat template, rather
+// than for the one-line commands (aios-ai --tool-calls; off by default until it is tried
+// on real models' output, decision 120).
+var TOOL_CALLS = [false]
+
+fn use_tool_calls(on: bool) -> text {
+    TOOL_CALLS = [on]
+    if not on { return "" }
+    if KIND == "llama" and llama.tool_calls() { return "agents: tool calls in the model's own <tool_call> form" }
+    return "agents: --tool-calls needs a chat model whose tokenizer has <tool_call>: one-line commands kept"
+}
+
+fn run_agent(goal: text, app: text) -> text {
+    if app == "" { return "(agents run only for an app on a socket connection: the kernel names the app)" }
+    var a = agent.new_agent(app, goal)
+    if has(POLICY, app) {
+        a.reads = POLICY[app][0]
+        a.writes = POLICY[app][1]
+        a.sends = POLICY[app][2]
+        a.runs = POLICY[app][3]
+    }
+    let calls = TOOL_CALLS[0] and KIND == "llama" and llama.tool_calls()
+    a.calls = calls
+    fn model(p: text) -> text {
+        if calls { return llama.complete_turn(llama.chat_prompt("", p), 160) }
+        if KIND == "llama" { return llama.complete_line(p, 48) }
+        return llm.complete(TINY[0], p, 120, "\n")
+    }
+    if len(agent.MEM) > 0 { agent.use_memory(memory.reindex(agent.MEM[0], app)) }
+    a = agent.run(a, model)
+    print("agent:", app, "-", len(a.steps), "steps,", a.status)
+    if a.status == "done" { return a.answer }
+    return "(" + a.status + ")"
+}
+
+// Answers every request waiting in folder/ask; gives how many there were.
+fn serve_once(folder: text) -> int {
+    return serve(folder, 0)
+}
+
+// ---------------------------------------------------------------- the socket
+//
+// Apps that want an answer quickly talk to the service through a local socket,
+// folder/socket: connect, send the request as one line, and read the answer as one
+// line. A newline inside a request or an answer travels as \n and a backslash as \\
+// (pack and unpack), so any program can use it:
+//
+//     printf 'When does water boil?\n' | socat - UNIX-CONNECT:/run/aios/ai/socket
+//
+// The service answers every connection waiting together as one batch, with the
+// requests waiting in the ask folder.
+
+// One line for the socket: newlines and backslashes written as \n and \\.
+fn pack(t: text) -> text {
+    return replace(replace(t, "\\", "\\\\"), "\n", "\\n")
+}
+
+// The text a packed line stands for.
+fn unpack(line: text) -> text {
+    if find(line, "\\") < 0 { return line }
+    var out = ""
+    var i = 0
+    let n = len(line)
+    while i < n {
+        let c = line[i]
+        if c == "\\" and i + 1 < n {
+            let d = line[i + 1]
+            if d == "n" { out = out + "\n" } else { out = out + d }
+            i = i + 2
+        } else {
+            out = out + c
+            i = i + 1
+        }
+    }
+    return out
+}
+
+// Connections accepted whose request has not arrived yet: [connection, checks so far].
+// An app that connects and never sends is let go after PATIENCE checks (about 5 s when
+// the service is idle), so it cannot hold up the others.
+var PENDING = []
+var PATIENCE = 500
+
+fn set_patience(checks: int) {
+    PATIENCE = checks
+}
+
+// Starts listening at folder/socket; gives the server's number.
+fn open_socket(folder: text) -> int {
+    return listen(folder + "/socket")
+}
+
+// Answers every request waiting: the connections at the server whose request has come
+// (when server is above 0) and the files in folder/ask, all as one batch. Gives how many
+// there were.
+fn serve(folder: text, server: int) -> int {
+    var conns = []
+    var requests = []
+    var owners = []
+    if server > 0 {
+        while waiting(server) { push(PENDING, [accept(server), 0]) }
+        // only connections whose whole request is in: receive() will not wait for them
+        var still = []
+        for p in PENDING {
+            if waiting(p[0]) {
+                push(conns, p[0])
+                // which app this is, from the kernel: the user it runs as
+                push(owners, "uid-" + text(peer(p[0])))
+                let got = receive(p[0])
+                // too long to be answered: not even unpacked (see plan)
+                if len(got) > 2 * MAX_REQUEST {
+                    push(requests, got)
+                } else {
+                    push(requests, trim(unpack(got)))
+                }
+            } else if p[1] + 1 >= PATIENCE {
+                close(p[0])
+            } else {
+                push(still, [p[0], p[1] + 1])
+            }
+        }
+        PENDING = still
+    }
+    let names = files(folder + "/ask")
+    for name in names {
+        push(requests, trim(read(folder + "/ask/" + name)))
+        // a file in the ask folder could have been written by any app: no prefix cache
+        push(owners, "")
+    }
+    if len(requests) == 0 { return 0 }
+    var answers = []
+    if len(SIZES) >= 2 { answers = answer_routed(requests, owners) } else { answers = answer_all_for(requests, owners) }
+    var i = 0
+    while i < len(conns) {
+        send(conns[i], pack(answers[i]))
+        close(conns[i])
+        i = i + 1
+    }
+    var j = 0
+    while j < len(names) {
+        write(folder + "/answers/" + names[j], answers[len(conns) + j] + "\n")
+        delete(folder + "/ask/" + names[j])
+        j = j + 1
+    }
+    return len(requests)
+}
+
+// What the service at `socket` answers to `request` (the app's side).
+fn ask(socket: text, request: text) -> text {
+    let c = connect(socket)
+    send(c, pack(request))
+    let got = unpack(receive(c))
+    close(c)
+    return got
+}
+
+// Makes the folders if they are missing (writing a file makes its folder).
+fn prepare(folder: text) {
+    for sub in ["ask", "answers"] {
+        if not exists(folder + "/" + sub) {
+            write(folder + "/" + sub + "/.ready", "")
+            delete(folder + "/" + sub + "/.ready")
+        }
+    }
+}
+
+var zz_v: bool = true
+zz_v = none
