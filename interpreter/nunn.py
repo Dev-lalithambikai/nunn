@@ -1010,8 +1010,37 @@ def _sock_get(n, kind):
         raise TensorError(f"{n} is not open", "it may be closed already")
     return s
 
+def _tcp_addr(p):
+    """"tcp:HOST:PORT" -> (host, port) for the owner's own network (decision 131): HOST an
+    IPv4 address on this machine (127.x) or a private network (10.x, 172.16-31.x,
+    192.168.x), PORT 1-65535; None when p is not a tcp: address."""
+    if not isinstance(p, str) or not p.startswith("tcp:"):
+        return None
+    host, _, port = p[4:].rpartition(":")
+    parts = host.split(".")
+    ok = (len(parts) == 4 and all(x.isdigit() and len(x) <= 3 and int(x) <= 255 for x in parts)
+          and port.isdigit() and len(port) <= 5 and 1 <= int(port) <= 65535)
+    if ok:
+        a, b = int(parts[0]), int(parts[1])
+        ok = a == 127 or a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+    if not ok:
+        raise TensorError(f"{p} is not an address on this machine or the owner's own network",
+                          "use tcp:HOST:PORT with HOST 127.x, 10.x, 172.16-31.x or 192.168.x")
+    return host, int(port)
+
 def _listen(p):
     import os, socket, stat
+    tcp = _tcp_addr(p)
+    if tcp:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(tcp)
+            s.listen(64)
+        except OSError:
+            s.close()
+            raise TensorError(f"could not listen at {p}", "the address must be this machine's and the port free")
+        return _sock_new("server", s, [], None)
     path = _sock_path(p)
     try:
         if stat.S_ISSOCK(os.stat(path).st_mode):
@@ -1029,6 +1058,17 @@ def _listen(p):
 
 def _connect(p):
     import socket
+    tcp = _tcp_addr(p)
+    if tcp:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(10)
+        try:
+            s.connect(tcp)
+        except OSError:
+            s.close()
+            raise TensorError(f"nothing is listening at {p}", "start the server with listen() first")
+        s.settimeout(None)
+        return _sock_new("conn", s, b"")
     path = _sock_path(p)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -1118,7 +1158,7 @@ def _close(n):
     for c in (s[2] if s[0] == "server" else []):
         c.close()
     s[1].close()
-    if s[0] == "server":
+    if s[0] == "server" and s[3] is not None:
         import os
         try:
             os.remove(s[3])     # closing a server removes its socket file
@@ -1168,6 +1208,8 @@ def _peer(n):
     the kernel (SO_PEERCRED), so an app cannot claim to be another."""
     import socket as so, struct
     s = _sock_get(n, "conn")
+    if s[1].family == so.AF_INET:
+        return -1       # another machine: no uid to tell (pool.nn authenticates by its key)
     try:
         pid, uid, gid = struct.unpack("3i", s[1].getsockopt(so.SOL_SOCKET, so.SO_PEERCRED, struct.calcsize("3i")))
     except OSError:

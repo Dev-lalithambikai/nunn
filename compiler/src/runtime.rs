@@ -1387,8 +1387,93 @@ fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
 // once the other side has closed).
 
 enum Sock {
-    Server(std::os::unix::net::UnixListener, Vec<std::os::unix::net::UnixStream>, std::path::PathBuf),
-    Conn(std::os::unix::net::UnixStream, Vec<u8>),
+    Server(Listener, Vec<Stream>, Option<std::path::PathBuf>),
+    Conn(Stream, Vec<u8>),
+}
+
+/// A connection: a local (Unix) socket, or TCP to the owner's own network (decision 131).
+enum Stream {
+    U(std::os::unix::net::UnixStream),
+    T(std::net::TcpStream),
+}
+
+impl Stream {
+    fn set_nonblocking(&self, on: bool) -> std::io::Result<()> {
+        match self {
+            Stream::U(c) => c.set_nonblocking(on),
+            Stream::T(c) => c.set_nonblocking(on),
+        }
+    }
+}
+
+impl std::io::Read for Stream {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::U(c) => c.read(b),
+            Stream::T(c) => c.read(b),
+        }
+    }
+}
+
+impl std::io::Write for Stream {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::U(c) => c.write(b),
+            Stream::T(c) => c.write(b),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Stream::U(c) => c.flush(),
+            Stream::T(c) => c.flush(),
+        }
+    }
+}
+
+enum Listener {
+    U(std::os::unix::net::UnixListener),
+    T(std::net::TcpListener),
+}
+
+impl Listener {
+    fn set_nonblocking(&self, on: bool) -> std::io::Result<()> {
+        match self {
+            Listener::U(l) => l.set_nonblocking(on),
+            Listener::T(l) => l.set_nonblocking(on),
+        }
+    }
+    fn accept(&self) -> std::io::Result<Stream> {
+        match self {
+            Listener::U(l) => l.accept().map(|(c, _)| Stream::U(c)),
+            Listener::T(l) => l.accept().map(|(c, _)| Stream::T(c)),
+        }
+    }
+}
+
+/// "tcp:HOST:PORT" for the owner's own network (decision 131): HOST an IPv4 address on
+/// this machine (127.x) or a private network (10.x, 172.16-31.x, 192.168.x), PORT
+/// 1-65535. None when the text is not a tcp: address; Err(message) when it is a bad one.
+fn tcp_addr(p: &str) -> Option<Result<std::net::SocketAddrV4, String>> {
+    let rest = p.strip_prefix("tcp:")?;
+    let bad = || Err(format!("{} is not an address on this machine or the owner's own network", p));
+    let Some((host, port)) = rest.rsplit_once(':') else { return Some(bad()) };
+    let parts: Vec<&str> = host.split('.').collect();
+    let num = |x: &str, max: u32| -> Option<u32> {
+        if x.is_empty() || x.len() > 5 || !x.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        x.parse::<u32>().ok().filter(|v| *v <= max)
+    };
+    if parts.len() != 4 || parts.iter().any(|x| x.len() > 3 || num(x, 255).is_none()) {
+        return Some(bad());
+    }
+    let Some(port) = num(port, 65535).filter(|v| *v >= 1) else { return Some(bad()) };
+    let o: Vec<u8> = parts.iter().map(|x| num(x, 255).unwrap() as u8).collect();
+    let ok = o[0] == 127 || o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168);
+    if !ok {
+        return Some(bad());
+    }
+    Some(Ok(std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(o[0], o[1], o[2], o[3]), port as u16)))
 }
 
 struct Sockets {
@@ -1530,8 +1615,29 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
         Value::Int(n)
     };
     if name == "listen" || name == "connect" {
-        let path = file_path(name, &args[0], line)?;
         let p = show(&args[0]);
+        if let Value::Text(t) = &args[0] {
+            if let Some(a) = tcp_addr(t) {
+                ignore_sigpipe();
+                let a = match a {
+                    Ok(a) => a,
+                    Err(m) => return Err(fail(m, Some("use tcp:HOST:PORT with HOST 127.x, 10.x, 172.16-31.x or 192.168.x"))),
+                };
+                if name == "listen" {
+                    // (std's TcpListener sets SO_REUSEADDR, as the interpreter does)
+                    return match std::net::TcpListener::bind(a) {
+                        Ok(l) => Ok(Some(add(&mut st, Sock::Server(Listener::T(l), Vec::new(), None)))),
+                        Err(_) => Err(fail(format!("could not listen at {}", p),
+                                           Some("the address must be this machine's and the port free"))),
+                    };
+                }
+                return match std::net::TcpStream::connect_timeout(&std::net::SocketAddr::V4(a), std::time::Duration::from_secs(10)) {
+                    Ok(c) => Ok(Some(add(&mut st, Sock::Conn(Stream::T(c), Vec::new())))),
+                    Err(_) => Err(fail(format!("nothing is listening at {}", p), Some("start the server with listen() first"))),
+                };
+            }
+        }
+        let path = file_path(name, &args[0], line)?;
         ignore_sigpipe();
         if name == "listen" {
             use std::os::unix::fs::FileTypeExt;
@@ -1541,13 +1647,13 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                 }
             }
             return match UnixListener::bind(&path) {
-                Ok(l) => Ok(Some(add(&mut st, Sock::Server(l, Vec::new(), path.clone())))),
+                Ok(l) => Ok(Some(add(&mut st, Sock::Server(Listener::U(l), Vec::new(), Some(path.clone()))))),
                 Err(_) => Err(fail(format!("could not listen at {}", p),
                                    Some("the folder must exist and the path be shorter than 108 bytes"))),
             };
         }
         return match UnixStream::connect(&path) {
-            Ok(c) => Ok(Some(add(&mut st, Sock::Conn(c, Vec::new())))),
+            Ok(c) => Ok(Some(add(&mut st, Sock::Conn(Stream::U(c), Vec::new())))),
             Err(_) => Err(fail(format!("nothing is listening at {}", p), Some("start the server with listen() first"))),
         };
     }
@@ -1577,6 +1683,9 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             // the user the other side runs as, from the kernel (SO_PEERCRED: pid, uid, gid)
             use std::os::unix::io::AsRawFd;
             let Sock::Conn(c, _) = &st.open[at].1 else { unreachable!() };
+            let Stream::U(c) = c else {
+                return Ok(Some(Value::Int(-1))); // another machine: no uid (pool.nn authenticates by key)
+            };
             let mut cred = [0u8; 12];
             let mut len = 12u32;
             let r = unsafe { getsockopt(c.as_raw_fd(), 1, 17, cred.as_mut_ptr(), &mut len) };
@@ -1586,7 +1695,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             Ok(Some(Value::Int(u32::from_ne_bytes([cred[4], cred[5], cred[6], cred[7]]) as i64)))
         }
         "close" => {
-            if let (_, Sock::Server(_, _, path)) = st.open.remove(at) {
+            if let (_, Sock::Server(_, _, Some(path))) = st.open.remove(at) {
                 let _ = std::fs::remove_file(path); // closing a server removes its socket file
             }
             Ok(Some(Value::None))
@@ -1626,7 +1735,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                 let got = l.accept();
                 let _ = l.set_nonblocking(false);
                 return Ok(Some(Value::Bool(match got {
-                    Ok((c, _)) => {
+                    Ok(c) => {
                         let _ = c.set_nonblocking(false);
                         queue.push(c);
                         true
@@ -1639,7 +1748,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             } else {
                 loop {
                     match l.accept() {
-                        Ok((c, _)) => break c,
+                        Ok(c) => break c,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(e) => return Err(err(format!("accept() could not use those values ({})", e), line)),
                     }

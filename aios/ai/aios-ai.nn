@@ -4,6 +4,7 @@
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder] [--kv-page-rows N]
 //             [--agent-policy file] [--memory folder] [--memory-key file] [--router m1,m2,...] [--no-router]
 //             [--sure P] [--speculate K] [--experts N] [--tool-calls] [--adapter lora.safetensors]
+//             [--pool tcp:HOST:PORT,FROM,TO --pool-key keyfile]
 //
 // The model is a .safetensors file of the tiny model (llm.nn), the folder of a
 // Llama-family model (llama.nn) or its .gguf file (llama.cpp's format), or a folder of
@@ -30,6 +31,8 @@
 // instruct, MiniMind-3) for tool calls in that form, in its chat template (decision 120).
 // --adapter file: the owner's LoRA adapters (made by aios-tune) added to the model as it
 // loads; with trusted keys installed the file must be signed (aios-sign) like a model.
+// --pool tcp:HOST:PORT,FROM,TO with --pool-key keyfile: layers FROM..TO-1 of the model run
+// on another of the owner's devices (aios-pool serve there with the same key; pool.nn).
 // --experts N: a mixture-of-experts model split with llama.split_experts (each expert in
 // a signed file of its own) reads an expert when a token is first routed to it and keeps
 // only the N most recently used in memory (0, the default: every expert it has read, or,
@@ -73,6 +76,7 @@ import service
 import models
 import lotus.signing as sg
 import checked
+import pool
 
 // The characters of a text, one by one.
 fn split_chars(t: text) -> list {
@@ -104,6 +108,8 @@ var kv_pages = ""
 var kv_page_rows = 0
 var experts_kept = 0
 var adapter = ""
+var pool_at = ""
+var pool_key = ""
 var tool_calls = false
 var router = true
 var sure_pct = 50
@@ -208,6 +214,12 @@ while i < len(given) {
         i = i + 1
     } else if given[i] == "--memory-key" and i + 1 < len(given) {
         memory_key = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--pool" and i + 1 < len(given) {
+        pool_at = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--pool-key" and i + 1 < len(given) {
+        pool_key = given[i + 1]
         i = i + 1
     } else if given[i] == "--adapter" and i + 1 < len(given) {
         adapter = given[i + 1]
@@ -316,6 +328,15 @@ if refused != "" {
         loaded = service.use_model_bits(model, bits)
     }
     if adapter != "" { print(service.use_adapter(adapter)) }
+    if pool_at != "" {
+        let parts = split(pool_at, ",")
+        if len(parts) != 3 or pool_key == "" or not exists(pool_key) {
+            print("--pool takes tcp:HOST:PORT,FROM,TO and --pool-key a key file: not pooled")
+        } else {
+            let why = pool.join(parts[0], read(pool_key), int(parts[1]), int(parts[2]))
+            if why == "" { print("pooled: layers", parts[1], "to", int(parts[2]) - 1, "run at", parts[0]) } else { print("not pooled:", why) }
+        }
+    }
     let spec_line = service.use_speculation(spec_k)
     if spec_line != "" { print(spec_line) }
     if kv[0] < 0 {

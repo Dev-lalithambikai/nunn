@@ -2281,6 +2281,41 @@ Key decisions so far:
     (here: cgroup v1). Not yet: seccomp and Landlock (util-linux 2.39's setpriv has
     neither; they need a small helper of our own or a newer setpriv), the network edge.
 
+131. TCP sockets to the owner's own network (17 Dec 2026; tracker row 51). listen() and
+    connect() also take "tcp:HOST:PORT" (the interpreter and the runtime alike; no new
+    built-in, so neither checker changes): HOST must be an IPv4 address on this machine
+    (127.x) or a private network (10.x, 172.16-31.x, 192.168.x), PORT 1-65535; anything
+    else (public addresses, names, which would need DNS, IPv6, octal/hex/short spellings,
+    leading signs or spaces, ports out of range) is refused with one message before any
+    connection is tried. peer() gives -1 on TCP (no uid across machines: pool.nn
+    authenticates by key). tests/cases/tcp_sockets.nn and error_tcp_public.nn;
+    tests/attack/fuzz_tcp.py: 34 bad addresses refused, 2 allowed ones only fail to
+    connect, the same message interpreted and compiled.
+
+132. Device pooling v1 (17 Dec 2026; tracker row 51; idea: prima.cpp). A model's layers
+    split between the owner's devices: aios/ai/pool.nn. split_layers() writes the part a
+    device needs (a worker: some layers; the head: the other layers with the embeddings
+    and output), so neither holds the whole model. llama.nn's forward pass now goes
+    through the layers in ranges (forward_layers(rows, X, from, to)); a range in
+    llama.REMOTE is sent to another device (the hidden rows to the last bit, as each
+    value's 64 bits) and comes back after its layers; start() and end_run() tell the
+    worker too, and a device keeps caches only for the layers it runs (one row for the
+    others). Speculation and prefix reuse are off while pooled. The channel: each
+    connection starts with the Lotus's hybrid KEM (ML-KEM-1024 + X25519, a new key pair
+    each time, so a recorded session cannot be opened later even with the pool key), its
+    secret and the owner's pool key (32 bytes copied to each device) through HKDF-SHA-512
+    give a key for each direction, both sides prove they have it ("hello"), and every
+    message is sealed with ChaCha20-Poly1305 with a counter as nonce: a message changed,
+    replayed, reordered or from a device without the pool key ends the connection.
+    aios-pool key | split | serve, and aios-ai --pool tcp:HOST:PORT,FROM,TO --pool-key
+    file. tests/compare_pool.py (two processes on 127.0.0.1; nunnc run and native: ML-KEM
+    is slow interpreted): a 4-layer model, layers 2-3 on the worker: every id and every
+    score's bits the same as the whole model; a head with another key is refused; a proxy
+    that flips one bit of a message makes the worker refuse it and stop; no plaintext on
+    the wire. Not yet: several workers in a chain, measured speed between two real
+    devices (the founder's), the channel's ChaCha20 in Nunn (about 4 ms a KB natively: a
+    576-wide row costs ~20 ms a hop), GPU (hot/cold neurons).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

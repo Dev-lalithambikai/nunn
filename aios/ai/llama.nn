@@ -475,6 +475,28 @@ fn read_weights(path: text, bits: int) -> map {
 
 var M = []
 var T = []
+// Device pooling (pool.nn, decision 132): ranges of layers another of the owner's devices
+// runs, each [from, to, forward(rows, X) -> X, start(prompts, ns), end(prompts)]; and,
+// on such a device, the layers it owns ([from, to]; empty: all), whose caches alone are
+// kept (the others get one row).
+var REMOTE = []
+var OWN = []
+
+fn set_remote(r: list) {
+    REMOTE = r
+}
+
+fn set_own(r: list) {
+    OWN = r
+}
+
+fn owned(l: int) -> bool {
+    if len(OWN) == 2 and (l < OWN[0] or l >= OWN[1]) { return false }
+    for rg in REMOTE {
+        if l >= rg[0] and l < rg[1] { return false }
+    }
+    return true
+}
 var NEWLINES = {}
 
 // Runs the model over ids and continues for up to n tokens (greedy), stopping at the
@@ -606,6 +628,10 @@ fn start(prompts: list, ns: list) -> list {
     VALS = []
     HIDES = []
     page_start()
+    for rg in REMOTE {
+        let f = rg[3]
+        f(prompts, ns)
+    }
     var rows = []
     var b = 0
     while b < len(prompts) {
@@ -630,8 +656,11 @@ fn start(prompts: list, ns: list) -> list {
         var vals = []
         var c = 0
         while c < M[0].layers * M[0].kv_heads {
-            push(keys, cache_matrix(rows_kept, hd, KV_BITS[0]))
-            push(vals, cache_matrix(rows_kept, hd, KV_BITS[1]))
+            // (a layer another device runs keeps its caches there: one row here)
+            var kept = rows_kept
+            if not owned(floor(c / M[0].kv_heads)) { kept = 1 }
+            push(keys, cache_matrix(kept, hd, KV_BITS[0]))
+            push(vals, cache_matrix(kept, hd, KV_BITS[1]))
             c = c + 1
         }
         let n = M[0].layers * M[0].kv_heads
@@ -648,7 +677,7 @@ fn start(prompts: list, ns: list) -> list {
         // (a Qwen3.5 model's linear layers keep a state, not rows: nothing is reused)
         // (rows kept around their midpoints are only of use with the same setting)
         let same = len(REUSE) > b and len(REUSE[b]) == 3 and (len(REUSE[b][1]) > n) == mids(KV_BITS[0]) and (len(REUSE[b][2]) > n) == mids(KV_BITS[1])
-        if same and M[0].family != "qwen35" and not PAGED[0] {
+        if same and M[0].family != "qwen35" and not PAGED[0] and len(REMOTE) == 0 and len(OWN) == 0 {
             t = min(REUSE[b][0], len(prompts[b]) - 1)
             c = 0
             while c < n {
@@ -721,6 +750,10 @@ fn scores_of(X: Tensor, last: list) -> Tensor {
 fn end_run(prompts: list) {
     var b = 0
     page_end()
+    for rg in REMOTE {
+        let f = rg[4]
+        f(prompts)
+    }
     KEPT = []
     if KEEP[0] {
         if windowed() { flush_windows() }
@@ -767,7 +800,7 @@ fn no_speculation() {
 }
 
 fn can_speculate(prompts: list, ns: list) -> bool {
-    if paging_on() { return false }
+    if paging_on() or len(REMOTE) > 0 { return false }
     if len(DRAFT) == 0 or len(prompts) != 1 or ns[0] < 2 or TEMPERATURE > 0.0 or windowed() { return false }
     if M[0].family == "qwen35" or DRAFT[0].family == "qwen35" or DRAFT[0].eos != M[0].eos { return false }
     // the same vocabulary: as many rows in both embeddings (read in place, not copied)
@@ -1385,13 +1418,8 @@ fn kv_bytes_per_token(m: Llama, k: int, v: int) -> int {
 // row r of the result is that token's vector after the last layer.
 fn forward_rows(rows: list) -> Tensor {
     let hd = M[0].head_dim
-    let group = floor(M[0].heads / M[0].kv_heads)
-    var scale = 1 / sqrt(hd)
-    if M[0].query_scale > 0.0 { scale = M[0].query_scale }
-    let rot = rotate_matrix(hd, M[0].interleaved)
     let n = len(rows)
     var ropes = []
-    for row in rows { push(ropes, rope_scaled(row[1], hd, M[0].theta, M[0].interleaved, M[0].freqs)) }
     let first = M[0].w["model.embed_tokens.weight"][rows[0][2]]
     var X = zeros(n, len(first), first.dtype)
     var r = 0
@@ -1418,9 +1446,45 @@ fn forward_rows(rows: list) -> Tensor {
         return X
     }
     if M[0].family != "" { X = X * sqrt(M[0].dim) }
-    let gemma2 = M[0].family == "gemma2"
+    // the layers in order; a range another device runs (pool.nn: REMOTE) goes there
     var l = 0
     while l < M[0].layers {
+        var next = M[0].layers
+        var done = false
+        for rg in REMOTE {
+            if rg[0] == l and not done {
+                let f = rg[2]
+                X = f(rows, X)
+                l = rg[1]
+                done = true
+            } else if rg[0] > l and rg[0] < next {
+                next = rg[0]
+            }
+        }
+        if not done {
+            X = forward_layers(rows, X, l, next)
+            l = next
+        }
+    }
+    return X
+}
+
+// Layers from .. to - 1 of the model in use for rows (each [prompt, position, token])
+// whose hidden values are X (one row each): their caches filled, X through the layers.
+fn forward_layers(rows: list, X_in: Tensor, from: int, to: int) -> Tensor {
+    var X = X_in
+    let hd = M[0].head_dim
+    let group = floor(M[0].heads / M[0].kv_heads)
+    var scale = 1 / sqrt(hd)
+    if M[0].query_scale > 0.0 { scale = M[0].query_scale }
+    let rot = rotate_matrix(hd, M[0].interleaved)
+    let n = len(rows)
+    var ropes = []
+    for row in rows { push(ropes, rope_scaled(row[1], hd, M[0].theta, M[0].interleaved, M[0].freqs)) }
+    var r = 0
+    let gemma2 = M[0].family == "gemma2"
+    var l = from
+    while l < to {
         let p = "model.layers." + text(l) + "."
         let At = transpose(norm_rows(X, M[0].w[p + "input_layernorm.weight"], M[0].eps))
         // Phi-3 keeps q, k and v in one matrix (qkv_proj): its rows are q's, then k's,
