@@ -1,6 +1,7 @@
 // aios/ai/llama.nn - run Llama-family language models (Llama, SmolLM, TinyLlama, Qwen2-style
 // without biases...) from the folder a model is published in: config.json,
-// model.safetensors and tokenizer.json, the Hugging Face layout.
+// model.safetensors and tokenizer.json, the Hugging Face layout. model.pth in place of
+// model.safetensors (a PyTorch checkpoint, as MiniMind publishes its weights) works too.
 //
 //     import llama
 //     let m = llama.load("models/SmolLM-135M")
@@ -388,9 +389,14 @@ fn tokenizer_from_gguf(meta: map) -> Tokenizer {
 }
 
 // The weights: model.safetensors, or the files model.safetensors.index.json lists
-// when a large model is split into several.
+// when a large model is split into several, or model.pth (pth_weights()).
 fn weights(folder: text, bits: int) -> map {
     if exists(folder + "/model.safetensors") { return read_weights(folder + "/model.safetensors", bits) }
+    if exists(folder + "/model.pth") and not exists(folder + "/model.safetensors.index.json") {
+        let cfg = from_json(checked.file(folder + "/config.json"))
+        let hd = cfg_or(cfg, "head_dim", floor(cfg["hidden_size"] / cfg["num_attention_heads"]))
+        return pth_weights(folder + "/model.pth", bits, hd)
+    }
     let index = from_json(checked.file(folder + "/model.safetensors.index.json"))["weight_map"]
     var w = {}
     var done = []
@@ -403,6 +409,80 @@ fn weights(folder: text, bits: int) -> map {
         }
     }
     return w
+}
+
+// model.pth, a PyTorch checkpoint (MiniMind publishes its weights so), read without
+// running it (decision 133): its tensors by the names this file uses. MiniMind's own
+// names from before its 2025 rewrite (tok_embeddings, layers.N.attention.wq,
+// feed_forward.w1, output ...) become the Hugging Face ones, and since that model
+// rotates each head's query and key on pairs (2i, 2i+1), their rows are put in the
+// order of halves (in each head, row 2i to i and row 2i+1 to hd/2 + i, as Hugging Face's
+// conversion of Llama weights does): the same attention scores with the rotation on
+// halves used here (decision 136). MiniMind saves its weights in f16: they become f32,
+// so the model computes in f32 as with BF16 weights. bits 8 or 4: each decimal matrix
+// quantized per row, as read(file, quantize: bits) quantizes a .safetensors file's. A
+// checkpoint without lm_head (or output) has its output tied to the embeddings.
+// shortcut: the whole checkpoint is in memory at full width before it is quantized (a
+// .safetensors file is quantized as it is read); fine for MiniMind's sizes.
+fn pth_weights(path: text, bits: int, hd: int) -> map {
+    let raw = checked.weights(path, 0)
+    var w = {}
+    for k in keys(raw) {
+        if type(raw[k]) == "tensor" {
+            let name = minimind_name(k)
+            var t = raw[k]
+            if t.dtype == "f16" { t = tensor(t, "f32") }
+            if name != k and (find(k, ".attention.wq.") >= 0 or find(k, ".attention.wk.") >= 0) {
+                t = take(t, halves_order(t.shape[0], hd), 0)
+            }
+            if bits > 0 and t.rank >= 2 and (t.dtype == "f32" or t.dtype == "f64") {
+                t = quantize(t, bits, per_row: true)
+            }
+            w[name] = t
+        }
+    }
+    if not has(w, "lm_head.weight") and has(w, "model.embed_tokens.weight") {
+        w["lm_head.weight"] = w["model.embed_tokens.weight"]
+    }
+    return w
+}
+
+// A name in MiniMind's checkpoints from before 2025's rewrite as Hugging Face names it;
+// any other name as it is.
+fn minimind_name(k: text) -> text {
+    if k == "tok_embeddings.weight" { return "model.embed_tokens.weight" }
+    if k == "norm.weight" { return "model.norm.weight" }
+    if k == "output.weight" { return "lm_head.weight" }
+    if find(k, "layers.") != 0 { return k }
+    let pairs = [[".attention.wq.", ".self_attn.q_proj."], [".attention.wk.", ".self_attn.k_proj."],
+                 [".attention.wv.", ".self_attn.v_proj."], [".attention.wo.", ".self_attn.o_proj."],
+                 [".attention_norm.", ".input_layernorm."], [".ffn_norm.", ".post_attention_layernorm."],
+                 [".feed_forward.w1.", ".mlp.gate_proj."], [".feed_forward.w2.", ".mlp.down_proj."],
+                 [".feed_forward.w3.", ".mlp.up_proj."]]
+    for p in pairs {
+        if find(k, p[0]) >= 0 { return "model." + replace(k, p[0], p[1]) }
+    }
+    return k
+}
+
+// The rows of a query or key matrix in the order of halves: for each head of hd rows,
+// its rows 0, 2, 4 ... then 1, 3, 5 ... (pairs (2i, 2i+1) become (i, hd/2 + i)).
+fn halves_order(rows: int, hd: int) -> list {
+    var order = []
+    var h = 0
+    while h + hd <= rows {
+        var j = 0
+        while j < 2 {
+            var i = 0
+            while i < floor(hd / 2) {
+                push(order, h + 2 * i + j)
+                i = i + 1
+            }
+            j = j + 1
+        }
+        h = h + hd
+    }
+    return order
 }
 
 fn rms_norm(x: Tensor, g: Tensor, eps: f64) -> Tensor {

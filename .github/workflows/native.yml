@@ -63,7 +63,7 @@ jobs:
       - run: python3 tests/compare_paging.py --native
       - run: python3 tests/compare_train.py --native && python3 tests/compare_tune.py --native
       - run: python3 tests/compare_pool.py --native && python3 tests/attack/fuzz_tcp.py
-      - run: python3 tests/compare_pth.py
+      - run: python3 tests/compare_pth.py && python3 tests/compare_minimind.py --native
       - run: python3 tests/attack/fuzz_toolcall.py
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
   i686:
@@ -318,13 +318,22 @@ jobs:
           echo "answer after tuning: $(cat ai/answers/9.txt)"
           grep -q "Tilu" ai/answers/9.txt
       # MiniMind's weights as published, a PyTorch .pth (decision 133): read without running
-      # the pickle; informative until its first green run
+      # the pickle; then run as a model (decision 136): model.pth beside a config.json
+      # written here (MiniMind2-Small: 512 wide, 8 layers, 8 query and 2 key/value heads,
+      # rope_theta 1e6) and MiniMind's tokenizer, Nunn against numpy, the continuations
+      # printed; informative until its first green run
       - continue-on-error: true
         run: |
           mkdir -p pth
-          curl -sSfL --retry 3 -o pth/full_sft_512.pth \
+          curl -sSfL --retry 3 -o pth/model.pth \
             https://huggingface.co/jingyaogong/MiniMind2-Pytorch/resolve/main/full_sft_512.pth
-          python3 tests/check_real_pth.py pth/full_sft_512.pth
+          python3 tests/check_real_pth.py pth/model.pth
+          curl -sSfL --retry 3 -o pth/tokenizer.json https://huggingface.co/jingyaogong/MiniMind2-Small/resolve/main/tokenizer.json ||
+            curl -sSfL --retry 3 -o pth/tokenizer.json https://raw.githubusercontent.com/jingyaogong/minimind/master/model/tokenizer.json
+          echo '{"hidden_size": 512, "intermediate_size": 1408, "num_attention_heads": 8, "num_key_value_heads": 2,
+            "num_hidden_layers": 8, "rms_norm_eps": 1e-05, "rope_theta": 1000000.0, "vocab_size": 6400,
+            "bos_token_id": 1, "eos_token_id": 2, "max_position_embeddings": 32768, "model_type": "minimind"}' > pth/config.json
+          python3 tests/check_real_model.py pth --run
           rm -rf pth
       # the same model as llama.cpp publishes it (GGUF, Q4_K_M: Q4_K and Q6_K blocks);
       # informative until the first green run shows the file name is right

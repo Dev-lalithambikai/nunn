@@ -2392,6 +2392,32 @@ Key decisions so far:
     100000 keys, a forged error line): the same message in both, each within 2 GiB and
     a few seconds.
 
+136. MiniMind's published checkpoints run as models (18 Dec 2026; tracker row 40). A
+    model folder may hold model.pth in place of model.safetensors (llama.weights()), so
+    MiniMind's .pth weights run in llama.nn, aios-ai and aios-tune with the folder's
+    config.json and tokenizer.json. Two naming schemes: the Hugging Face names that
+    MiniMind's current code and MiniMind-3 use, read as they are; and the names of its
+    model.py from before the 2025 rewrite (tok_embeddings, layers.N.attention.wq/wk/wv/wo,
+    attention_norm, ffn_norm, feed_forward.w1/w2/w3, norm, output), mapped to them. That
+    older model rotates each head's query and key on pairs (2i, 2i+1) (complex numbers in
+    torch); rather than a second rotation in llama.nn, the query and key rows are put in
+    the order of halves as Hugging Face's own Llama conversion does (the same scores:
+    q·k is unchanged when both take the same order), so everything downstream (paging,
+    pooling, adapters) sees an ordinary model. f16 checkpoints (MiniMind's scripts save
+    with .half()) become f32 to compute; --bits 8/4 quantizes each matrix per row as a
+    .safetensors file would be (shortcut: after reading it whole; fine at MiniMind's
+    26-104M weights); a checkpoint without lm_head has it tied to the embeddings.
+    tests/compare_minimind.py: a random model in each layout, written as torch.save
+    writes it (one tensor under two names; two tensors of one storage), against numpy
+    (the older layout against that model.py's own forward pass, complex rotation and
+    all), interpreter = nunnc run = native; the older checkpoint gives exactly the
+    scores of its Hugging Face-layout .safetensors copy at full width and in 8 and 4
+    bits; with the permutation taken out, 7 checks fail. check_real_model.py reads
+    model.pth too, and CI runs MiniMind2's full_sft_512.pth with MiniMind's tokenizer
+    against numpy (informative; config.json for MiniMind2-Small in docs/on-device.md).
+    Not yet: MiniMind's mixture-of-experts checkpoints (shared experts), the real model's
+    output confirmed (CI).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

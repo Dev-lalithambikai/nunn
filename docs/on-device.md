@@ -57,3 +57,25 @@ whole model on one machine.
 
 `read("model.pth")` reads a PyTorch checkpoint's tensors without running the pickle
 inside it (a pickle can run any code; Nunn accepts only the names torch.save uses).
+A crafted file is refused before it can cost much memory or time (decision 135).
+
+## Running MiniMind's published checkpoints
+
+MiniMind publishes some of its weights only as `.pth` files (for example
+`full_sft_512.pth` in jingyaogong/MiniMind2-Pytorch). Put the file in a folder as
+`model.pth`, beside MiniMind's `tokenizer.json` and a `config.json`; the folder is then
+a model like any other (`aios-ai`, `aios-tune`, `aios-sign`). For MiniMind2-Small
+(`*_512.pth`) the config is:
+
+```json
+{"hidden_size": 512, "intermediate_size": 1408, "num_attention_heads": 8,
+ "num_key_value_heads": 2, "num_hidden_layers": 8, "rms_norm_eps": 1e-05,
+ "rope_theta": 1000000.0, "vocab_size": 6400, "bos_token_id": 1, "eos_token_id": 2,
+ "max_position_embeddings": 32768, "model_type": "minimind"}
+```
+
+Both of MiniMind's naming schemes work: the Hugging Face names of its current code and
+MiniMind-3, and the older ones (`tok_embeddings`, `layers.0.attention.wq`, ...), whose
+rotary positions Nunn rearranges so the model is exactly the same (decision 136).
+MiniMind's mixture-of-experts checkpoints (`*_moe.pth`, with shared experts) do not run
+yet.

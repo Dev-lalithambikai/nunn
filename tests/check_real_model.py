@@ -53,12 +53,31 @@ def read_safetensors(path):
     return out
 
 
+def read_pth(path, cfg):
+    """model.pth (a PyTorch checkpoint, as MiniMind publishes its weights, decision 136),
+    read by the interpreter's own reader (nothing in it runs), as float32 arrays by
+    Hugging Face's names: MiniMind's older names mapped as compare_minimind.py maps them."""
+    sys.path.insert(0, str(ROOT / "interpreter"))
+    import weights  # noqa: E402  (interpreter/weights.py)
+    import compare_minimind  # noqa: E402
+    raw = weights.read_pth(str(path), path.name)
+    w = {k: np.asarray(v.a, dtype="float32") for k, v in raw.items() if hasattr(v, "a")}
+    if "tok_embeddings.weight" in w:
+        H, KV = cfg["num_attention_heads"], cfg["num_key_value_heads"]
+        w = compare_minimind.to_hf(w, H, KV, cfg.get("head_dim", cfg["hidden_size"] // H))
+    if "lm_head.weight" not in w:
+        w["lm_head.weight"] = w["model.embed_tokens.weight"]
+    return w
+
+
 def load(folder):
     cfg = json.loads((folder / "config.json").read_text())
     cfg.setdefault("num_key_value_heads", cfg["num_attention_heads"])
     cfg.setdefault("rope_theta", 10000.0)
     cfg.setdefault("rms_norm_eps", 1e-6)
     index = folder / "model.safetensors.index.json"
+    if (folder / "model.pth").exists() and not (folder / "model.safetensors").exists() and not index.exists():
+        return cfg, read_pth(folder / "model.pth", cfg)
     files = sorted(set(json.loads(index.read_text())["weight_map"].values())) if index.exists() else ["model.safetensors"]
     w = {}
     for f in files:
