@@ -27,6 +27,8 @@ def main():
     progs = (sorted((ROOT / "examples").glob("*.nn")) + sorted((ROOT / "tests" / "cases").glob("*.nn"))
              + sorted((ROOT / "aios").glob("*_test.nn")) + sorted((ROOT / "aios" / "ai").glob("*_test.nn")) + sorted((ROOT / "quantum").glob("*_test.nn")) + sorted((ROOT / "selfhost").glob("*_test.nn"))
              + sorted((ROOT / "aios" / "lotus").glob("*_test.nn")))
+    # hidden files are other checks' scratch copies (compare_selfhost_ir.py's .irv*), not tests
+    progs = [p for p in progs if not p.name.startswith(".")]
     failed = 0
     for prog in progs:
         out, exp = run(prog), EXPECTED / (prog.stem + ".out")
