@@ -1,2 +1,0 @@
-fn period(length: Length) -> Time { return 2 * π * √(length / 9.8 m/s²) }
-print(period(5 KB))

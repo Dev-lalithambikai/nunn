@@ -1,2 +1,0 @@
-print(from_json("[1, "x"]"))
-print(from_json("[1, 2,]"))

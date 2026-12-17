@@ -1,5 +1,0 @@
-fn sign(x: f64) -> int {
-    if x > none { return 1 }
-}
-print(sign(5))
-print(sign(-5))

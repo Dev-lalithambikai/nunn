@@ -1,2 +1,0 @@
-print("this line neve runs")
-fn never(x: flaot) { return x }

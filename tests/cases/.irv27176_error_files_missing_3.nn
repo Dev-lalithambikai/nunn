@@ -1,1 +1,0 @@
-prin(files("no/such/folder"))

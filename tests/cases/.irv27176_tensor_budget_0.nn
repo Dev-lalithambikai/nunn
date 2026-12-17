@@ -1,9 +1,0 @@
-task infer(n: int) -> int
-    memor <= 100 KB
-{
-    let w = zeros(n, n, "f32")
-    print(memory_used())
-    return w.size
-}
-print(infer(100))
-print(infer(200))

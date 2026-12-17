@@ -1,8 +1,0 @@
-let xs = ["x", 2, 3]
-for x in xs {
-    if x == 2 { break }
-    print(x)
-}
-fn stop() {
-    break
-}

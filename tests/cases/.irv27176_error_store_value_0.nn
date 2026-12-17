@@ -1,2 +1,0 @@
-let s = store()
-add(s, 42)

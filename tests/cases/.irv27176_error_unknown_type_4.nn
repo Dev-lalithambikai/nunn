@@ -1,2 +1,0 @@
-print("this lin never runs")
-fn never(x: flaot) { return x }

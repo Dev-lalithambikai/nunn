@@ -1,3 +1,0 @@
-var s = stor()
-add(s, "x")
-print(search(s, "x", limit: 3))

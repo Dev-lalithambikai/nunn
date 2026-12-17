@@ -1,2 +1,0 @@
-var m: map<text, int> = {"a": true}
-m[5] = 2

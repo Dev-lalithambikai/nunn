@@ -1,2 +1,0 @@
-let m = rea("data/bad_shape.safetensors")
-print(m)

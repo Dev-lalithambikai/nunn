@@ -1,4 +1,0 @@
-var a = {"k": [true, 2]}
-var b = a
-push(b["k"], 3)
-print(a, b)

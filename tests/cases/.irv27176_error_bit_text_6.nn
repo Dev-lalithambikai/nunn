@@ -1,2 +1,0 @@
-print(bit_xor(true, 3))
-print(bit_xor(5, "3"))

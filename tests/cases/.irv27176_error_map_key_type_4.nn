@@ -1,2 +1,0 @@
-var m: map<tex, int> = {"a": 1}
-m[5] = 2

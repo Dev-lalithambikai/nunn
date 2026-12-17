@@ -1,3 +1,0 @@
-let k = random_bytes(32)
-write("out/sealed/w.txt", "only for k", key: k)
-prin(read("out/sealed/w.txt", key: random_bytes(32)))

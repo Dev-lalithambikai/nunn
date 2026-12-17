@@ -1,2 +1,0 @@
-write("out/sockerr3/keep.txt", "")
-let c = connec("out/sockerr3/nobody.sock")

@@ -1,2 +1,0 @@
-var xs: lis<f64> = [1.0]
-push(xs, "two")

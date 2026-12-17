@@ -1,2 +1,0 @@
-var s = stor()
-add(s, 42)

@@ -1,2 +1,0 @@
-import mods.priv
-prin(priv._secret)

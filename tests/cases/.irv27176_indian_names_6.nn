@@ -1,4 +1,0 @@
-// names in Indian scripts work
-let गणित = 2.5
-let கணிதம் = 2
-print(गणित * கணிதம்)

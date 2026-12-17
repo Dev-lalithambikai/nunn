@@ -1,2 +1,0 @@
-write("out/sealed/plain.txt", "not sealed")
-print(read("out/seale/plain.txt", key: random_bytes(32)))

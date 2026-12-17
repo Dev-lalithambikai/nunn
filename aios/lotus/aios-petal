@@ -128,7 +128,12 @@ mkdir -p /run/aios/petal
 # the group counts what the petal's processes really use (its /tmp too), children
 # included, with --mem as its memory limit (no swap) and --procs as its process limit.
 # cgroup v2 (/sys/fs/cgroup) or v1 (memory and pids hierarchies). Once the group is
-# being made, any failure stops the petal (fails closed); the group is removed after.
+# being made, any failure stops the petal (fails closed). The script then becomes
+# unshare (exec), so a signal reaches the petal at once; an ended petal's group is empty
+# and is removed by the next aios-petal (rmdir removes only empty groups).
+for d in /sys/fs/cgroup/aios-petal-* /sys/fs/cgroup/memory/aios-petal-* /sys/fs/cgroup/pids/aios-petal-*; do
+    [ -d "$d" ] && rmdir "$d" 2>/dev/null
+done
 CGS=""
 cg_make() {   # $1: hierarchy root; makes aios-petal-NAME-PID there, as $G
     G="$1/aios-petal-$NAME-$$"
@@ -156,18 +161,5 @@ elif [ -d /sys/fs/cgroup/memory ] && [ -d /sys/fs/cgroup/pids ]; then
     echo "$PROCS" > "$G/pids.max" || die "could not set pids.max"
     echo $$ > "$G/cgroup.procs" || die "could not join the control group"
 fi
-if [ -z "$CGS" ]; then
-    exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
-        /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$@"
-fi
-set +e
-"$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
+exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
     /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$@"
-status=$?
-# out of the groups (back to each hierarchy's root) and remove them; every process of the
-# petal ended with it (--kill-child)
-for d in $CGS; do
-    echo $$ > "$(dirname "$d")/cgroup.procs" 2>/dev/null
-    rmdir "$d" 2>/dev/null || echo "aios-petal: could not remove $d" >&2
-done
-exit $status

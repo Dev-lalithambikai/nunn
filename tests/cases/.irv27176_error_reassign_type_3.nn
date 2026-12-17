@@ -1,2 +1,0 @@
-let n: int = 1
-n = "hello"

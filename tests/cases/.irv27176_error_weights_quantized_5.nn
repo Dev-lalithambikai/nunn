@@ -1,2 +1,0 @@
-let q = quantize(tensor([0.5, -1.0]), 8)
-writ("out/q.safetensors", {"q": q})

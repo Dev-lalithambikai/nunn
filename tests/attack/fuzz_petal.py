@@ -187,8 +187,10 @@ def main():
         if v2 or v1:
             check("in a control group of its own (memory and processes)", "aios-petal-probe-" in p.get("cgroup", ""), p.get("cgroup"))
             roots = [pathlib.Path("/sys/fs/cgroup")] if v2 else [pathlib.Path("/sys/fs/cgroup/memory"), pathlib.Path("/sys/fs/cgroup/pids")]
-            stale = [str(d) for r_ in roots for d in r_.glob("aios-petal-*")]
-            check("its control groups are removed after it", stale == [], stale)
+            ended = [str(d) for r_ in roots for d in r_.glob("aios-petal-probe-*")]
+            run(["probe", str(UID), str(home), "--", "/bin/true"])      # the next petal removes them
+            stale = [d for d in ended if pathlib.Path(d).exists()]
+            check("an ended petal's control groups are removed by the next one", ended != [] and stale == [], (ended, stale))
         check("not slow to start", took < 30, took)
         # a Nunn program built natively runs inside a petal
         if NUNNC.exists():

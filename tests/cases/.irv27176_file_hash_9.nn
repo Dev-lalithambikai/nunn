@@ -1,4 +1,0 @@
-prin(file_sha512("data/broken_utf8.txt"))
-let r = random_bytes(16)
-print(len(r), type(r))
-print(random_bytes(0))

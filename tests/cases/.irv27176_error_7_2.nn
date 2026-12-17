@@ -1,2 +1,0 @@
-let xs = [1, none]
-print(xs[2])

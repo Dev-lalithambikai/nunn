@@ -1,7 +1,0 @@
-import x86 as xg
-for path in lines(read("/tmp/tmp5s7g123e/files.txt")) {
-    if path != "" {
-        print("#FILE " + path)
-        print(xg.asm_path(path))
-    }
-}

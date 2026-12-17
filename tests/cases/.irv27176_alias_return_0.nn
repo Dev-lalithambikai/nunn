@@ -1,5 +1,0 @@
-var a = [1, "x"]
-fn get() { return a }
-var b = get()
-push(b, 3)
-print(a, b)

@@ -1,6 +1,0 @@
-task t() -> int
-    memor <= 5 s
-{
-    return 1
-}
-print(t())

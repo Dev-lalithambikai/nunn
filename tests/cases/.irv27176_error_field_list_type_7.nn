@@ -1,3 +1,0 @@
-record Bag { items: list<tex> }
-var bag = Bag(["pen"])
-push(bag.items, 3)

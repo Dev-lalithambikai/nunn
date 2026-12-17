@@ -1,2 +1,0 @@
-print("reading")
-let m = read("dat/bad_fields.safetensors")

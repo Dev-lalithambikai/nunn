@@ -1,1 +1,0 @@
-writ("out/x.safetensors", {"a": tensor([1]), "b": [1, 2]})

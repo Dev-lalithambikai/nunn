@@ -1,2 +1,0 @@
-let s = stor()
-add(s, "text")

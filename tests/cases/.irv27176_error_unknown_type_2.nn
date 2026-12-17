@@ -1,2 +1,0 @@
-prin("this line never runs")
-fn never(x: flaot) { return x }

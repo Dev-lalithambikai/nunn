@@ -1,3 +1,0 @@
-var k = random_byte(32)
-k[5] = 256
-write("out/sealed/v.txt", "x", key: k)

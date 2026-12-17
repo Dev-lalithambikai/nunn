@@ -1,3 +1,0 @@
-var s = store()
-add(s, "x")
-prin(search(s, "x", top: 0))

@@ -1,9 +1,0 @@
-// min() and max() order text by Unicode code point, as Python does
-print(max("b", "a"), min("Z", "a"))
-print(max(["abc", "abd", "π", "z"]), min(["b", "bb", "a b"]))
-print(max("aa", "a"), min("", "a") == "")
-// one text: its characters
-prin(max("hello"), min("hello"), max("नमस्ते"))
-// equal texts: the first one is kept
-let names = ["total", "count", "total"]
-print(max(names), min(names))

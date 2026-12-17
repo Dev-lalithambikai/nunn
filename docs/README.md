@@ -2274,10 +2274,11 @@ Key decisions so far:
     kernel has them (cgroup v2 at /sys/fs/cgroup, or v1's memory and pids hierarchies):
     --mem as the memory it may really use (no swap), --procs as its processes, every
     process of the petal in it; once the group is being made any failure stops the petal
-    before the app runs (fails closed), and the group is removed when the app ends (the
-    script now waits for unshare instead of becoming it, and gives the app's exit status).
-    The AIOS image mounts cgroup2 at boot. tests/attack/fuzz_petal.py (as root): the probe
-    is in its own group, and no group is left after it; every earlier check still passes
+    before the app runs (fails closed). The script still becomes unshare (so a signal
+    reaches the petal at once), so an ended petal's group, empty, is removed by the next
+    aios-petal (rmdir removes only empty groups). The AIOS image mounts cgroup2 at boot.
+    tests/attack/fuzz_petal.py (as root): the probe is in its own group, and the next
+    petal removes it; every earlier check still passes
     (here: cgroup v1). Not yet: seccomp and Landlock (util-linux 2.39's setpriv has
     neither; they need a small helper of our own or a newer setpriv), the network edge.
 

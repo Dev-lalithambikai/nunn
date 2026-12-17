@@ -1,2 +1,0 @@
-let wor = "ab"
-print(char_kind(word))

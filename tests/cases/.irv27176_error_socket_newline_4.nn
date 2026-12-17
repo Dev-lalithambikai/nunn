@@ -1,4 +1,0 @@
-write("out/sockerr/keep.txt", "")
-let s = liste("out/sockerr/s.sock")
-let c = connect("out/sockerr/s.sock")
-send(c, "two\nlines")

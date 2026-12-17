@@ -1,2 +1,0 @@
-fn area(r: Length) -> f64 { return π * r² }
-print(area("five"))
