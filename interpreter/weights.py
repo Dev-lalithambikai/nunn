@@ -659,12 +659,24 @@ def read_onnx_bytes(data, name):
 # torch's storage types; any other name refuses the whole file. The result is a map of
 # the top-level map's tensors (and numbers) by name, in the file's order. ZIP entries
 # must be stored (torch.save does not compress); zip64 and big-endian files are refused.
+# Limits keep a small file from costing much (decision 135): at most PTH_MAX_OPS
+# opcodes, tensors of at most 64 sizes and 2^34 values, and tensor values made of at
+# most 4 times the bytes the storages hold (plus 16 MiB); a tensor that is under two
+# names is two tensors (changing one does not change the other).
 
 PTH_BAD = ("this is not a PyTorch .pth file", "a .pth file is a zip archive with data.pkl and data/ inside")
 PTH_TYPES = {"FloatStorage": ("<f4", "float32", 4), "DoubleStorage": ("<f8", "float64", 8),
              "HalfStorage": ("<f2", "float16", 2), "BFloat16Storage": ("bf16", "float32", 2),
              "LongStorage": ("<i8", "int64", 8), "IntStorage": ("<i4", "int32", 4), "ShortStorage": ("<i2", "int32", 2),
              "CharStorage": ("i1", "int8", 1), "ByteStorage": ("u1", "int32", 1), "BoolStorage": ("u1", "int32", 1)}
+PTH_MAX_OPS = 4000000
+PTH_MAX_DIMS = 64
+PTH_MAX_VALUES = 2 ** 34
+
+
+def _shown(t):
+    """A name from a pickle as it may be shown: control characters as \\xNN."""
+    return "".join(c if 32 <= ord(c) != 127 else "\\x%02x" % ord(c) for c in t)
 
 
 def read_pth(path, name):
@@ -703,7 +715,7 @@ def _zip_entries(d):
         if csize == 0xFFFFFFFF or usize == 0xFFFFFFFF or local == 0xFFFFFFFF:
             raise WeightsError("this .pth file is in zip64 form, which Nunn does not read yet", PTH_BAD[1])
         if method != 0 or csize != usize:
-            raise WeightsError(f"entry {entry} of this .pth file is compressed", "torch.save writes them stored")
+            raise WeightsError(f"entry {_shown(entry)} of this .pth file is compressed", "torch.save writes them stored")
         if local + 30 > len(d) or d[local:local + 4] != b"PK\x03\x04":
             raise WeightsError(*PTH_BAD)
         start = local + 30 + u16(local + 26) + u16(local + 28)
@@ -743,6 +755,16 @@ def read_pth_bytes(data, name):
     p = data[a:a + n]
     refuse = lambda what: WeightsError(f"this .pth file would run code ({what}): refused",
                                        "Nunn reads only the tensors of a checkpoint torch.save wrote")
+    # what the storages hold, in bytes: tensors made may come to at most 4 times that
+    stored = sum(n2 for k2, (_, n2) in ents.items() if k2.startswith(prefix + "data/"))
+    budget = 4 * stored + (1 << 24)
+    made = [0]
+
+    def spend(nbytes):
+        made[0] += nbytes
+        if made[0] > budget:
+            raise WeightsError(f"{name} makes far more tensor values than it stores",
+                               "a checkpoint's tensors are views of its storages")
     bad = lambda: WeightsError("a damaged data.pkl in this .pth file", PTH_BAD[1])
     stack, memo, marks = [], {}, []
     i = 0
@@ -787,7 +809,7 @@ def read_pth_bytes(data, name):
             return _Glob("parameter")
         if module == "torch" and nm in PTH_TYPES:
             return _Glob(nm)
-        raise refuse(f"{module}.{nm}")
+        raise refuse(f"{_shown(module)}.{_shown(nm)}")
 
     def tensor_of(args):
         if len(args) < 4 or not isinstance(args[0], _Storage):
@@ -798,24 +820,31 @@ def read_pth_bytes(data, name):
                 or not isinstance(stride, tuple) or len(size) != len(stride)
                 or any(not isinstance(x, int) or isinstance(x, bool) or x < 0 for x in size + stride)):
             raise bad()
+        if len(size) > PTH_MAX_DIMS:
+            raise WeightsError(f"a tensor in {name} has more than 64 sizes", PTH_BAD[1])
+        count = 1
+        for s in size:
+            if s > PTH_MAX_VALUES:
+                raise WeightsError(f"a tensor in {name} is too large", "a tensor holds at most 2^34 values")
+            count = min(count * s, PTH_MAX_VALUES + 1)
+        if count > PTH_MAX_VALUES:
+            raise WeightsError(f"a tensor in {name} is too large", "a tensor holds at most 2^34 values")
         want, acc = [], 1
         for s in reversed(size):
             want.append(acc)
-            acc *= s
+            acc = min(acc * s, 2 ** 64)
         want.reverse()
-        count = acc
-        if count > 2 ** 34:
-            raise WeightsError(f"a tensor in {name} is too large", "a tensor holds at most 2^34 values")
         if any(st != w for st, w, s in zip(stride, want, size) if s > 1):
             raise WeightsError(f"a tensor in {name} is not stored in order (strides {list(stride)})",
                                "save it with .contiguous() first")
         fmt, dt, width = PTH_TYPES[kind]
         entry = prefix + "data/" + key
         if entry not in ents:
-            raise WeightsError(f"the storage {key} of a tensor is missing from {name}", PTH_BAD[1])
+            raise WeightsError(f"the storage {_shown(key)} of a tensor is missing from {name}", PTH_BAD[1])
         sa, sn = ents[entry]
         if off < 0 or off + count > numel or numel * width > sn:
             raise WeightsError(f"a tensor in {name} does not fit its storage", PTH_BAD[1])
+        spend(count * width)
         raw = data[sa + off * width:sa + (off + count) * width]
         if fmt == "bf16":
             arr = (np.frombuffer(raw, dtype="<u2").astype("uint32") << 16).view("<f4").astype("float32")
@@ -823,7 +852,11 @@ def read_pth_bytes(data, name):
             arr = np.frombuffer(raw, dtype=fmt).astype(dt)
         return Tensor(arr.reshape(size).copy())
 
+    ops = 0
     while True:
+        ops += 1
+        if ops > PTH_MAX_OPS:
+            raise WeightsError(f"data.pkl in {name} is too long", PTH_BAD[1])
         need(1)
         op = p[i]
         i += 1
@@ -949,10 +982,19 @@ def read_pth_bytes(data, name):
             raise bad()
     if len(stack) != 1 or not isinstance(stack[0], dict):
         raise WeightsError(f"{name} does not hold a map of tensors (a state_dict)", PTH_BAD[1])
-    out = {}
+    out, given = {}, set()
     for k, v in stack[0].items():
         if isinstance(k, str) and isinstance(v, Tensor):
-            out[k] = v if v.shape else v.a.item()
+            if not v.shape:
+                out[k] = v.a.item()
+            elif id(v) in given:
+                # one tensor under two names is two tensors (changing one leaves the
+                # other), and the copy is tensor values made, as nunnc counts it
+                spend(v.a.nbytes)
+                out[k] = Tensor(v.a.copy())
+            else:
+                given.add(id(v))
+                out[k] = v
         elif isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool):
             out[k] = v
     return out
