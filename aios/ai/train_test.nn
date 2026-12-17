@@ -11,9 +11,13 @@ seed(7)
 var p = train.init(len(vocab), 16, 1, 48, 40)
 let d = train.corpus(vocab, bs, 40)
 p = train.fit(p, d, 2, 40, 4, 120, 0.02, 40)
-train.save("/tmp/nunn_train_test.safetensors", p, vocab, 2)
-let m = llm.load("/tmp/nunn_train_test.safetensors")
+// a file of its own (tests may run this program several times at once)
+var tag = ""
+for b in random_bytes(8) { tag = tag + text(b) }
+let file = "/tmp/nunn_train_test_" + tag + ".safetensors"
+train.save(file, p, vocab, 2)
+let m = llm.load(file)
 print(m.layers, "layer,", m.heads, "heads,", m.dim, "wide")
 print(llm.generate(m, "AIOS", 22))
 print(llm.generate(m, "Nunn", 28))
-delete("/tmp/nunn_train_test.safetensors")
+delete(file)
