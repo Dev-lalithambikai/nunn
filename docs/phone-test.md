@@ -47,6 +47,12 @@ Keep the phone plugged in and the screen on; use Wi-Fi. It ends with `== Done`.
     aios-ask 'Explain gravity in one sentence'
     aios-ai-stop                           stop the AI service
 
+Teaching the model something on the phone itself (nothing leaves it): LoRA adapters on
+its 8-bit weights; it prints its loss as it goes and the seconds it took at the end.
+
+    echo "My cat is called Tilu.|What is my cat called?|It is called Tilu." > me.txt
+    aios-tune ~/.aios/models/SmolLM2-135M-Instruct me.txt tuned --answers --steps 10 --batch 1 --bits 8 --adapter-only
+
 To write your own program: `pkg install nano`, then `nano mine.nn`, type, Ctrl-O Enter
 to save, Ctrl-X to leave, and `nunn mine.nn`.
 
@@ -58,7 +64,9 @@ Please send (a screenshot is fine):
 2. The last 20 lines Termux shows if the install stopped with an error.
 3. The output of `aios-plan`, and of `cat ~/.aios/ai.log` after `aios-ai-start`.
 4. How long `aios-ask 'What is the capital of France?'` took, and its answer.
-5. If any program said "native build failed", the file it names
+5. If you tried `aios-tune`: the seconds it printed at the end, or its last lines if it
+   stopped.
+6. If any program said "native build failed", the file it names
    (`cat ~/.aios/build-aios-ai.log`).
 
 Send it as a new issue on GitHub (Issues, New issue) or in whatever way is easiest.

@@ -47,7 +47,8 @@ mkdir -p "$HOME_AIOS/bin" "$HOME_AIOS/run" "$HOME_AIOS/models" "$HOME_AIOS/keys"
 
 say "Building the AIOS programs as ARM64 code"
 NATIVE=1
-for p in aios/aios.nn:aios-plan aios/ai/aios-ai.nn:aios-ai aios/ai/aios-ask.nn:aios-ask aios/lotus/aios-sign.nn:aios-sign; do
+for p in aios/aios.nn:aios-plan aios/ai/aios-ai.nn:aios-ai aios/ai/aios-ask.nn:aios-ask aios/lotus/aios-sign.nn:aios-sign \
+         aios/ai/aios-train.nn:aios-train aios/ai/aios-tune.nn:aios-tune; do
     src=${p%%:*}
     name=${p##*:}
     if ! "$NUNNC" build "$SRC/$src" -o "$HOME_AIOS/bin/$name" 2> "$HOME_AIOS/build-$name.log"; then
@@ -126,7 +127,12 @@ cat > "$PREFIX/bin/aios-ask" <<EOF
 #!$PREFIX/bin/sh
 exec "$HOME_AIOS/bin/aios-ask" "$HOME_AIOS/run" "\$@"
 EOF
-chmod 755 "$PREFIX/bin/nunn" "$PREFIX/bin/aios-plan" "$PREFIX/bin/aios-ai-start" "$PREFIX/bin/aios-ai-stop" "$PREFIX/bin/aios-ask"
+# training on the phone (decisions 121-129)
+for t in aios-train aios-tune; do
+    printf '#!%s/bin/sh\nexec "%s/bin/%s" "$@"\n' "$PREFIX" "$HOME_AIOS" "$t" > "$PREFIX/bin/$t"
+done
+chmod 755 "$PREFIX/bin/nunn" "$PREFIX/bin/aios-plan" "$PREFIX/bin/aios-ai-start" "$PREFIX/bin/aios-ai-stop" "$PREFIX/bin/aios-ask" \
+    "$PREFIX/bin/aios-train" "$PREFIX/bin/aios-tune"
 
 say "Done"
 if [ $NATIVE = 1 ]; then echo "   the AIOS programs run as native ARM64 code"; else echo "   some AIOS programs run with nunnc run (native linking failed)"; fi
