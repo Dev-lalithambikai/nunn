@@ -5,7 +5,7 @@ name: secure-boot
 on:
   push:
     branches: [main, 'wip/**']
-    paths: ['aios/image/**', 'tools/**', 'tests/attack/secure_boot.py', '.github/workflows/secure-boot.yml']
+    paths: ['aios/image/**', 'tools/**', 'tests/attack/secure_boot.py', 'tests/attack/kernel_pin.py', '.github/workflows/secure-boot.yml']
   workflow_dispatch:
 jobs:
   kernel-facts:
@@ -33,6 +33,7 @@ jobs:
       - run: apt-get download shim-signed && dpkg-deb -x shim-signed_*.deb shim && sudo mkdir -p /usr/lib/shim && sudo cp -n shim/usr/lib/shim/*.signed* /usr/lib/shim/ && ls /usr/lib/shim
       - run: sudo chmod a+r /boot/vmlinuz-* && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
       - run: sh tools/make_secure_keys.sh "$RUNNER_TEMP/keys"
+      - run: python3 tests/attack/kernel_pin.py
       - run: AIOS_KEYS="$RUNNER_TEMP/keys" AIOS_TEST=1 sh tools/make_secure_image.sh
       - run: python3 tests/attack/secure_boot.py aios/image/out/secure "$RUNNER_TEMP/keys"
       - uses: actions/upload-artifact@v4

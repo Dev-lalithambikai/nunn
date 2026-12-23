@@ -104,6 +104,8 @@ python3 tests/attack/fuzz_toolcall.py            # attack lab: malformed <tool_c
 sudo python3 tests/attack/fuzz_petal.py          # attack lab: app petals: a hostile app cannot write, read, reach the network or gain privilege outside its petal
 python3 tests/attack/fuzz_lock.py                # attack lab: the lock screen: duress answers as wrong and wipes keys; waits survive restarts; a damaged state unlocks nothing
 python3 tests/attack/fuzz_owner.py               # attack lab: Owner Gates: five TOTP codes open a privileged action once; replays, wrong codes, odd times and a damaged state open nothing
+python3 tests/attack/kernel_pin.py               # attack lab: images are built only from the pinned kernel; Secure Boot keys are never made in a repository
+python3 tests/attack/secure_boot.py OUT KEYS     # attack lab: Secure Boot in the emulator: only the image signed with the owner's key starts (docs/secure-boot.md)
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024
 ```
 
