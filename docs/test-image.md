@@ -6,16 +6,19 @@ so Windows (or whatever is installed) is exactly as it was when you take the sti
 It works with both kinds of start-up firmware: the older BIOS and the newer UEFI.
 
 What it has: a text console, Nunn (`nunnc run`), the AIOS hardware planner, the AI
-service with real local models (SmolLM2-135M-Instruct and Qwen2.5-0.5B-Instruct, signed
-with the image's own key; the service checks the signature and picks the largest model
-that fits the laptop's memory), the Data Gate and petals (each app in its own sandbox).
+service with real local models (PrismML's Ternary Bonsai 2 2B, the founder's choice, and
+SmolLM2-135M-Instruct, signed with the image's own key; the service checks the signature
+and picks the largest model that fits the laptop's memory: Bonsai on a 4 GB laptop), the Data Gate and petals (each app in its own sandbox).
 There is no Wi-Fi, no desktop and no installer yet.
 
-Status (11 Dec 2026): GitHub builds the image and boots it automatically (workflow
+Status (23 Dec 2026): GitHub builds the image and boots it automatically (workflow
 `native`, job `usb-image`) as a USB stick in an emulated 4 GB laptop, once with a BIOS and
-once with UEFI; use an image only from a run where that job is green. The session that
-wrote this could not see GitHub's results, so the first green run is still to be
-confirmed, and no real laptop has tried it yet: you will be the first.
+once with UEFI; use an image only from a run where that job is green. It is green: in the
+emulated laptop the service chooses Bonsai and answers "The capital of France is Paris."
+both ways. No real laptop has tried it yet: you will be the first. On the CI's machine
+Bonsai wrote about 1.5 tokens (pieces of words) a second before 23 Dec; Nunn's ternary products have since
+become about 2.5 times faster, so expect a few tokens a second on an old laptop (please
+report what you see).
 
 ## 1. Get the image
 
@@ -77,9 +80,9 @@ After 10 to 60 seconds (longer from a slow stick):
     === Hardware ===   (the planner's view of the laptop)
     ...
     answer 1: At 100 degrees Celsius ...   (the tiny built-in model)
-    chose Qwen2.5-0.5B-Instruct (...) for ... of memory (balanced mode)
+    chose Ternary-Bonsai-2-2B (0.6 GB) for 2.4 GB of memory (balanced mode)
     signatures checked: the model is signed by a trusted key
-    model answer: ...
+    model answer: The capital of France is Paris.
     petal answer: ...
     petal guards: seccomp 2        (the petal's seccomp filter is on; decision 140)
     === AIOS: ready ===
@@ -109,6 +112,8 @@ weights; each prints its loss as it goes and the seconds it took at the end:
     cat /usr/share/aios/ai/notes.txt >> /tmp/me.txt
     aios-train /tmp/me.txt /tmp/tiny2.safetensors --from /usr/share/aios/ai/tiny.safetensors --answers --lora 4 --steps 100 --batch 8 --rate 0.01
     aios-tune /usr/share/aios/models/SmolLM2-135M-Instruct /tmp/me.txt /tmp/tuned --answers --steps 10 --batch 1 --bits 8 --adapter-only
+                                    (LoRA works with the Llama-family models such as SmolLM2;
+                                    Bonsai's Qwen3.5 layers are not tuned yet)
 
 While `aios-tune` runs, `free -m` in a second console (Alt+F2, if there is one) shows the
 memory it takes. Please report both times, and whether either stopped with a message.
