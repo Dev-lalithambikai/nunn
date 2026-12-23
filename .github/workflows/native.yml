@@ -26,7 +26,7 @@ name: native
 on:
   push:
     branches: [main, 'wip/**']
-    paths: ['compiler/**', 'interpreter/**', 'tests/**', 'aios/**', 'examples/**', 'tools/**', '.github/workflows/**']
+    paths: ['compiler/**', 'interpreter/**', 'tests/**', 'aios/**', 'quantum/**', 'examples/**', 'tools/**', '.github/workflows/**']
   workflow_dispatch:
 jobs:
   test:
@@ -54,15 +54,14 @@ jobs:
       - run: python3 tests/compare_llama.py --native
       - run: python3 tests/compare_bert.py --native
       - run: python3 tests/compare_json.py
-      - run: python3 tests/compare_quantum.py --native && python3 tests/compare_qasm3.py --native
+      - run: python3 tests/compare_quantum.py --native
       - run: python3 tests/compare_gguf.py --native
       - run: python3 tests/compare_bonsai.py --native
       - run: sudo python3 tests/attack/fuzz_petal.py
       - run: python3 tests/attack/fuzz_lock.py
       - run: python3 tests/attack/fuzz_owner.py
       - run: python3 tests/compare_pki.py --mutations 100 && python3 tests/compare_tls.py --internet
-      - run: python3 tests/compare_qwen3.py --native && python3 tests/compare_moe.py --native && python3 tests/compare_gemma3.py --native
-      - run: python3 tests/compare_vision.py --native && python3 tests/compare_service.py --native
+      - run: python3 tests/compare_qwen3.py --native && python3 tests/compare_moe.py --native
       - run: python3 tests/compare_paging.py --native
       - run: python3 tests/compare_train.py --native && python3 tests/compare_tune.py --native
       - run: python3 tests/compare_pool.py --native && python3 tests/attack/fuzz_tcp.py
@@ -404,12 +403,23 @@ jobs:
             ./aios-ai $PWD/bai $PWD/bmodels $PWD/aios/ai/notes.txt --once --mode balanced | tee bonsai-service.log
           echo "Bonsai's answer through the service: $(cat bai/answers/1.txt)"
           grep -q "chose Ternary-Bonsai-2-2B" bonsai-service.log && test -s bai/answers/1.txt
+  models:
+    # apart from the test job, which is near its time limit (decisions 180-183)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet numpy || python3 -m pip install --quiet --break-system-packages numpy
+      - run: cd compiler && cargo build --release
+      - run: python3 tests/compare_qasm3.py --native
+      - run: python3 tests/compare_gemma3.py --native
+      - run: python3 tests/compare_vision.py --native
+      - run: python3 tests/compare_service.py --native
   real-vision:
     # MiniMind-3V (Apache 2.0): the published vision encoder, projector and language model
     # on the project's own evaluation pictures, against numpy, and what it says of them
-    # printed (decision 183); informative until its first green run
+    # printed (decision 183)
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -431,10 +441,8 @@ jobs:
   real-longrope:
     # Phi-3's long rope on the real Phi-3-mini-128k-instruct (MIT, 3.8B weights): Nunn in
     # 8 bits against numpy's 8-bit model with the short and the long factors, and known
-    # answers (decision 180); a job of its own for the 7.6 GB of weights; informative
-    # until its first green run
+    # answers (decision 180); a job of its own for the 7.6 GB of weights
     runs-on: ubuntu-latest
-    continue-on-error: true
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
