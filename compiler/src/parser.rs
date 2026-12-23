@@ -739,6 +739,9 @@ impl Parser {
                 if word == ":" && self.at(":") {
                     before = ":".into();
                 }
+                if word == "+" && tok.nl {
+                    before = "line".into();
+                }
                 Err(NunnError::new(format!("expected a value but found {}", tok.found()), line)
                     .maybe_hint(habit(&format!("{} {}", before, word)).map(String::from)))
             }

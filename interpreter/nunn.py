@@ -8,8 +8,10 @@ finally by a compiler written in Nunn itself (self-hosting).
 
 Run a file:   python3 nunn.py program.nn
 Interactive:  python3 nunn.py
+Watch it run: python3 nunn.py --debug program.nn   (or --trace; debug.py)
 """
-import difflib, json, math, re, struct, sys, time, unicodedata
+import difflib, io, json, math, re, struct, sys, time, unicodedata
+import packages
 import tensors as T
 from tensors import Tensor, TensorError
 try:
@@ -619,6 +621,8 @@ class Parser:
             before = "return"
         if tok.val == ":" and self.peek().val == ":":
             before = ":"
+        if tok.val == "+" and tok.nl:
+            before = "line"
         raise NunnError(f"expected a value but found {tok.found()}", tok.line, HABITS.get(f"{before} {tok.val}"))
 
 # ============================================================ interpreter
@@ -1948,8 +1952,11 @@ class Interpreter:
         here = os.path.dirname(self.loading[-1]) if self.loading else self.root
         path = os.path.abspath(os.path.join(self.root, rel))
         for folder in (here, self.root, os.path.join(self.root, os.pardir)):
-            if os.path.exists(os.path.join(folder, rel)):
-                path = os.path.abspath(os.path.join(folder, rel))
+            found = os.path.join(folder, rel)
+            if not os.path.exists(found) and os.path.exists(os.path.join(found[:-3], packages.MANIFEST)):
+                found = os.path.join(found[:-3], "main.nn")   # `import shapes`, a package
+            if os.path.exists(found):
+                path = os.path.abspath(found)
                 break
         if path in self.loading:
             chain = " -> ".join(os.path.basename(p) for p in self.loading + [path])
@@ -1959,8 +1966,12 @@ class Interpreter:
         if not os.path.exists(path):
             raise NunnError(f"cannot find module '{name}'", line,
                              HABITS.get("import:" + name, f"looked for {rel} next to the program and in the folder above it"))
-        with open(path, encoding="utf-8") as fh:
-            src = fh.read()
+        with open(path, "rb") as fh:
+            data = fh.read()
+        bad = packages.problem(path, self.root, data)
+        if bad:
+            raise NunnError(bad[0], line, bad[1])
+        src = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
         env = Env(self.base)
         self.loading.append(path)
         try:
@@ -2192,6 +2203,13 @@ def main():
             print(e.pretty(src.splitlines()), file=sys.stderr)
             sys.exit(1)
         sys.exit(0)
+    if len(sys.argv) > 2 and sys.argv[1] in ("--debug", "--trace"):
+        import debug
+        path = sys.argv[2]
+        PROGRAM_ARGS.extend(sys.argv[3:])
+        with open(path, encoding="utf-8") as f:
+            watcher = debug.debugger(sys.modules[__name__], path, sys.argv[1] == "--trace")
+            sys.exit(1 if run_source(f.read(), watcher, path) is NunnError else 0)
     if len(sys.argv) > 1:
         PROGRAM_ARGS.extend(sys.argv[2:])
         with open(sys.argv[1], encoding="utf-8") as f:

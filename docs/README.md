@@ -2786,3 +2786,58 @@ the working name until this date; older commit messages still use it.
 Keywords (1 Dec 2026): the founder decided keywords stay **English** (`let`, `fn`, `if`...).
 There are no keyword packs in other languages. Names, text and comments may still be
 written in any script, so `let கணிதம் = 2` and `print("வணக்கம்")` work everywhere.
+
+170. Packages (24 Dec 2026; tracker row 16). A package is a folder whose nunn.json gives its
+    name, version, licence and the SHA-512 of every file in it. tools/package.nn (Nunn)
+    writes it: `package.nn FOLDER NAME VERSION LICENCE`, later just `package.nn FOLDER`;
+    dot files and symbolic links are left out. Nothing new in the syntax: `import
+    shapes.area` already found shapes/area.nn, and `import shapes` now also finds
+    shapes/main.nn when shapes is a package. On import the nearest nunn.json at or above
+    the module's folder is read, and the import is refused when any listed file was changed
+    or is missing, when the module is not listed, or when the manifest is damaged or names
+    a file outside its folder. All files are checked, not just the imported one, so data
+    that comes with the code is covered. A program inside the package's own folder is its
+    author's at work, and is not held to it. The interpreter (packages.py), nunnc
+    (package.rs) and the Nunn compiler (selfhost/packages.nn) say the same
+    (tests/check_packages.py). A compiled program carries the checked code in it and checks
+    nothing when it runs. Limits: SHA-512 in the manifest shows damage and changes, not who
+    wrote it: someone can pack a changed copy under the same name. Before packages come
+    from a network they need the owner's signature on nunn.json (aios/lotus/signing.nn has
+    it). No versions are compared and no package asks for another yet. Shortcut: the Nunn
+    compiler does not follow folders that are symbolic links to find a manifest, and stops
+    with from_json's own mistake when nunn.json is not JSON.
+
+171. A debugger in the interpreter (24 Dec 2026; tracker row 16). `nunn.py --trace
+    program.nn` shows each line as it runs and every value that changed; `--debug` stops at
+    a line (`b 12`), steps (Enter into functions, `n` over them, `o` out), shows the
+    variables (`v`), the calls (`w`) and the source (`l`), runs Nunn typed at its prompt,
+    and stops where a mistake happens with the variables as they were. It is the
+    interpreter with a look before each statement (interpreter/debug.py), so programs do
+    what they do without it, except that a task's latency limit is not kept (time at the
+    prompt would count). Steps are statements, not expressions. Compiled programs have no
+    debugger. tests/check_debug.py holds a whole session to the letter.
+
+172. Mistakes from other languages explained (24 Dec 2026; tracker row 16). What someone
+    used to Python, Rust or C writes first (tests/habits.md: 82 programs) got answers such
+    as "did you mean 'cos'?" for const, or pointed at a later line. interpreter/habits.txt
+    now says what to write instead for foreign words (def, elif, struct, None...),
+    characters (# ; ' && !), methods (xs.append(4)) and symbols found in the wrong place
+    (x += 1, if x = 5, f(a = 5), xs[0:2]). The same programs are accepted as before: a hint
+    is only looked up once there is a mistake. When a file cannot be read and a foreign
+    word stands before something on its own line, that word is reported ("Nunn has no
+    'def'"), since the parser only trips later. A block never closed is reported where it
+    was opened, not at the end of the file, and an unclosed bracket names its line. nunnc
+    includes the same file; selfhost/habits.nn is a copy a test compares. The Nunn parser
+    now gives every hint the other two give: compare_selfhost_check.py compared only the
+    first line of parse mistakes and now compares all of it.
+
+173. Open, for the founder: language changes that beginners' mistakes point to (24 Dec
+    2026). None is made. (a) Two statements on one line with nothing between them are
+    accepted, so `print "hi"` prints an empty line and does nothing with "hi", and
+    `"""text"""` is three texts. Suggested: a statement must start on a new line or after a
+    `{` or `}`. No program in this repository would change. This is the one mistake Nunn
+    lets through in silence. (b) `7 // 2` is 7, as `//` starts a comment. Suggested: keep
+    it, and add a built-in for whole division, or say floor(a / b) as now. (c) Asked for
+    most and missing: part of a list (xs[0..2] could take a range, which has no meaning as
+    a position today), sorting a list, default values for parameters (records have them),
+    and reading a line the user types.

@@ -19,6 +19,7 @@
 import parser as ps
 import similar as sm
 import habits as hb
+import packages as pk
 
 let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min", "max", "sum", "sqrt", "value", "unit",
     "sin", "cos", "tan", "log", "exp", "floor", "ceil", "round", "text", "int", "float", "type", "dot", "sizeof",
@@ -1253,6 +1254,8 @@ fn load_module(path: text, line: int) -> list {
         return fail("cannot find module '" + path + "'", line,
                     hb.habit("import:" + path, "looked for " + rel + " next to the program and in the folder above it"))
     }
+    let bad = pk.problem(full, ROOT)
+    if len(bad) > 0 { return fail(bad[0], line, bad[1]) }
     let src = read(full)
     let file = file_name(key)
     let prog = ps.parse_program(src)

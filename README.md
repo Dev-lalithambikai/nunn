@@ -32,6 +32,8 @@ has no dependencies.
 ```sh
 python3 interpreter/nunn.py examples/hello.nn   # run a program
 python3 interpreter/nunn.py                     # interactive mode
+python3 interpreter/nunn.py --debug examples/hello.nn   # stop at each line, look at the variables (--trace: show every line)
+python3 interpreter/nunn.py tools/package.nn shapes shapes 1.0.0 MIT   # pack the folder shapes as a package others can import
 python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
 python3 interpreter/nunn.py aios/aios.nn        # the same planner, written in Nunn
 compiler/target/release/nunnc build aios/aios.nn -o aios-plan && ./aios-plan   # ...as a native program
@@ -53,6 +55,9 @@ python3 tests/compare_tasks.py                   # random task programs: same me
 python3 tests/compare_stores.py                  # random vector-store programs: same results
 python3 tests/compare_closures.py                # random programs with nested functions: same results
 python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
+python3 tests/check_habits.py                    # what people used to Python or Rust write first (tests/habits.md): the right hint from all three
+python3 tests/check_packages.py                  # packages: a changed, missing or added file is refused by all three
+python3 tests/check_debug.py                     # the debugger and --trace show what they should
 compiler/target/release/nunnc ir examples/hello.nn --ssa   # the IR in SSA form
 python3 tests/compare_opt.py --native            # random constant-and-branch programs: optimised = not = interpreted
 python3 tests/compare_selfhost.py --native       # the Nunn lexer and parser written in Nunn = the Rust ones, on every program

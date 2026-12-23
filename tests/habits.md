@@ -886,3 +886,25 @@ Error on line 2: expected ',' but found 'let'
     2 | let y = 3
   Hint: separate list items with commas, or close the [ from line 1
 ```
+
+```nunn
+print(1
+    + 2)
+```
+
+```output
+Error on line 2: expected ',' but found '+'
+    2 | + 2)
+  Hint: a line starting with + is a new statement: put the + at the end of the line before
+```
+
+```nunn
+let total = 1
+    + 2
+```
+
+```output
+Error on line 2: expected a value but found '+'
+    2 | + 2
+  Hint: a line starting with + is a new statement: put the + at the end of the line before
+```

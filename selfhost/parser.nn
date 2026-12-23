@@ -850,6 +850,7 @@ fn primary() -> list {
     if pos > 1 { before = tok_text(toks[min(pos - 2, len(toks) - 1)]) }
     if t.value == "," and not has(["(", "[", "{", ","], before) { before = "return" }
     if t.value == ":" and at(":") { before = ":" }
+    if t.value == "+" and t.nl { before = "line" }
     fail("expected a value but found " + found(t), line, hb.habit(before + " " + tok_text(t), ""))
     return NIL
 }
@@ -1002,11 +1003,14 @@ fn folder_of(path: text) -> text {
 
 // Where `import a.b` finds a/b.nn (rel): next to the file that imports it (here), next
 // to the main program (root), or in the folder above it; the first that exists, else
-// the main program's (for the "cannot find module" message).
+// the main program's (for the "cannot find module" message). Where there is no such file
+// but a package's folder (packages.nn) of that name, it is the package's main.nn.
 fn find_module(root: text, here: text, rel: text) -> text {
     for folder in [here, root, root + "/.."] {
         let full = norm_path(folder + "/" + rel)
         if exists(full) { return full }
+        let pack = replace(full + "\n", ".nn\n", "")
+        if exists(pack + "/nunn.json") and exists(pack + "/main.nn") { return pack + "/main.nn" }
     }
     return norm_path(root + "/" + rel)
 }
