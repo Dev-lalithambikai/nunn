@@ -2539,22 +2539,29 @@ Key decisions so far:
     prefix cache is reused only with the same scales. kv_key_scales(false) turns it off.
     compare_qwen3.py's model now has one rotation pair of key channels 24 times the rest
     and checks 8/8 and 4/4-bit caches against numpy with the same scales (with the
-    scaling taken out, 4 differ). Next, if Qwen's 3% matters: centring by channel (the
-    prompt's mean) on top.
+    scaling taken out, 4 differ). CI then measured llama.nn's own (power-of-two) scales:
+    Qwen3-0.6B 12.5% -> 4.0%, Qwen2.5-0.5B 27% -> 2.7%, the others within 0.15 points of
+    before (MiniMind-3-MoE stays at 7.1%: its rows around their midpoints are what hurt
+    it, 1.75% without). Centring each channel by the prompt's mean on top would give
+    Qwen3 2.8%, Qwen2.5 2.3%, MiniMind-3-MoE 1.4%: the next step, if those matter.
 
 144. What CI measured on real models (23 Dec 2026; tracker rows 36, 40, 50). Bonsai:
     check_real_bonsai.py passed on Ternary-Bonsai-2-2B in Q2_0 and PTQ1_0 (3 known
     answers right each; peak 1.2 GiB, 1.4-1.8 tokens/s on the runner), so row 36 is done.
     Speculative decoding (check_real_spec.py): SmolLM2-135M drafting for SmolLM2-360M kept
     78% of 2-token and 68% of 4-token guesses, the same ids, but ran at 0.82x and 0.79x
-    the larger model alone (10.1 tokens/s): a draft a third the size of the model costs
-    more than it saves; it stays off by default (decision 101), worth trying with pairs
-    ten times apart (135M for 1.7B). Expert offload (check_real_moe.py, MiniMind-3-MoE, 32
+    the larger model alone (10.1 tokens/s). With SmolLM2-1.7B (the draft a twelfth of its
+    size) it kept 59% and 49% and still ran at 0.85x and 0.87x (2.95 tokens/s alone): on
+    the runner's CPU the pass that checks k + 1 tokens costs nearly k + 1 single passes,
+    so guessing does not pay yet. Speculation stays off by default (decision 101); making
+    a pass over several rows cheaper than that many single ones is what would change it. Expert offload (check_real_moe.py, MiniMind-3-MoE, 32
     experts): peak memory 1.52 GiB whole -> 138 MiB keeping 2 or 1 experts (11 times
     less), 2.4-2.5 times slower, the same ids. LoRA on the device (aios-tune, SmolLM2-135M,
     8-bit frozen weights, 30 steps): 66 s, 381 MiB peak, and the service then answers the
     owner's note ("It is called Tilu."). MiniMind-3 and the GGUF Q4_K_M file now match
-    (decisions 138, 139).
+    (decisions 138, 139). SmolLM2-135M-Instruct's GGUF files all load and agree with its
+    safetensors on the best next token: Q4_K_M 6 of 6 prompts, Q3_K_M (with IQ4_NL) 6 of
+    6, Q2_K 5 of 6, IQ4_XS 6 of 6 (decisions 139, 142).
 
 145. Bonsai on the founder's USB stick: GGUF models in a folder of models (23 Dec 2026;
     tracker rows 36, 38). The founder asked for Bonsai 2 2B or smaller on the 4 GB
