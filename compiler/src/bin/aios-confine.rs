@@ -33,7 +33,7 @@ use std::os::unix::process::CommandExt;
 extern "C" {
     fn syscall(n: i64, ...) -> i64;
     fn prctl(option: i32, a2: u64, a3: u64, a4: u64, a5: u64) -> i32;
-    fn open(path: *const i8, flags: i32, ...) -> i32;
+    fn open(path: *const std::os::raw::c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
 }
 
