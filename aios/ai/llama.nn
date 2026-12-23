@@ -549,8 +549,17 @@ fn rope_scaled(t: int, n: int, theta: f64, interleaved: bool, freqs: list) -> li
 
 // The model in use: run_on() reads it from here, so a large model is not copied for
 // each call (passing a value to a function gives the function its own copy).
+// F16 tensors (MiniMind-3 publishes its weights so) become f32, so the model computes in
+// f32 as with BF16 weights (as pth_weights does; kept in f16, products and norms were
+// rounded to f16 and the scores moved by 0.5%).
 fn read_weights(path: text, bits: int) -> map {
-    return checked.weights(path, bits)
+    var w = checked.weights(path, bits)
+    for k in keys(w) {
+        if type(w[k]) == "tensor" {
+            if w[k].dtype == "f16" { w[k] = tensor(w[k], "f32") }
+        }
+    }
+    return w
 }
 
 var M = []

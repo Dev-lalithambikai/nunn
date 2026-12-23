@@ -281,6 +281,16 @@ def main():
                 drift[i] += float(np.abs(forward(cfg, w, ids, (kb, vb, 0, i)) - full).max() / np.abs(full).max()) / len(PROMPTS)
         print(f"info KV cache {kb}/{vb} bits on {folder.name}: scores move {drift[0]:.2%} (rows as they are), "
               f"{drift[1]:.2%} (rows around their midpoints), mean over the prompts")
+        # keys' channels centred over the prompt, and also scaled by channel (numpy only,
+        # to choose what llama.nn does about models with outlier key channels, decision 140)
+        more = [0.0, 0.0, 0.0]
+        for p in PROMPTS:
+            ids = encode(p, vocab, ranks, how)
+            full = forward(cfg, w, ids)
+            for i, k in enumerate(((kb, vb, 0, 1, 1), (kb, vb, 0, 0, 2), (0, vb, 0, 1))):
+                more[i] += float(np.abs(forward(cfg, w, ids, k) - full).max() / np.abs(full).max()) / len(PROMPTS)
+        print(f"info KV cache {kb}/{vb} bits on {folder.name}: keys centred by channel {more[0]:.2%}, "
+              f"centred and scaled by channel {more[1]:.2%}, keys kept in f32 {more[2]:.2%}")
     print(f"{len(PROMPTS)} prompts on {folder.name}: {bad} differ")
     sys.exit(1 if bad else 0)
 

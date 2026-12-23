@@ -531,6 +531,9 @@ fn ggml_size(t: u32) -> Option<(usize, usize)> {
         26 => (4, 1),
         8 => (34, 32),
         2 => (18, 32),
+        3 => (20, 32),
+        6 => (22, 32),
+        7 => (24, 32),
         12 => (144, 256),
         13 => (176, 256),
         14 => (210, 256),
@@ -735,13 +738,32 @@ fn ternary_blocks(t: u32, raw: &[u8], out: &mut Vec<f32>) {
     }
 }
 
-/// The f32 values of a block-quantized tensor's bytes (Q8_0, Q4_0, a K-quant or ternary).
+/// The f32 values of a block-quantized tensor's bytes (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, a
+/// K-quant or ternary).
 fn gguf_blocks(t: u32, raw: &[u8], out: &mut Vec<f32>) {
     if matches!(t, 12 | 13 | 14) {
         return k_quants(t, raw, out);
     }
     if matches!(t, 42 | 142 | 143) {
         return ternary_blocks(t, raw, out);
+    }
+    if matches!(t, 3 | 6 | 7) {
+        // Q4_1, Q5_0, Q5_1 (as interpreter/weights.py _q4_1_q5): value j's and j + 16's
+        // low bits share byte j, Q5's fifth bits are bit j of a 32-bit word
+        let (size, qs) = match t { 3 => (20, 4), 6 => (22, 6), _ => (24, 8) };
+        for blk in raw.chunks_exact(size) {
+            let d = f16_to_f64(u16::from_le_bytes([blk[0], blk[1]])) as f32;
+            let m = if t == 6 { 0.0 } else { f16_to_f64(u16::from_le_bytes([blk[2], blk[3]])) as f32 };
+            let h = if t == 3 { 0 } else { u32::from_le_bytes(blk[qs - 4..qs].try_into().unwrap()) };
+            for half in 0..2 {
+                for j in 0..16 {
+                    let i = j + 16 * half;
+                    let q = if half == 0 { blk[qs + j] & 0x0f } else { blk[qs + j] >> 4 } as u32 | ((h >> i) & 1) << 4;
+                    out.push(if t == 6 { d * (q as f32 - 16.0) } else { d * q as f32 + m });
+                }
+            }
+        }
+        return;
     }
     let size = if t == 8 { 34 } else { 18 };
     for blk in raw.chunks_exact(size) {
@@ -825,7 +847,7 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
         let dims: Vec<usize> = ne.iter().rev().cloned().collect();
         let Some((bsize, per)) = ggml_size(t) else {
             return Err((format!("tensor '{}' in {} has GGUF type {}, which Nunn cannot load yet", tname, name, ggml_name(t)),
-                        Some("Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors".into())));
+                        Some("Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors".into())));
         };
         let count: usize = ne.iter().product();
         let shape_err = |hint: &str| -> Result<Value, TErr> {

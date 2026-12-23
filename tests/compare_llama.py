@@ -163,18 +163,23 @@ def bf16(a):
     u = np.asarray(a, dtype="<f4").view("<u4").astype("uint64")
     return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype("<u2")
 
-def save_file(path, w):
+def save_file(path, w, f16=False):
     header, body = {}, b""
     for k, v in w.items():
-        raw = bf16(v).tobytes()
-        header[k] = {"dtype": "BF16", "shape": list(v.shape), "data_offsets": [len(body), len(body) + len(raw)]}
+        raw = v.astype("<f2").tobytes() if f16 else bf16(v).tobytes()
+        header[k] = {"dtype": "F16" if f16 else "BF16", "shape": list(v.shape), "data_offsets": [len(body), len(body) + len(raw)]}
         body += raw
     h = json.dumps(header).encode()
     h += b" " * (-len(h) % 8)
     path.write_bytes(struct.pack("<Q", len(h)) + h + body)
 
-def save_model(folder, cfg, w, shards=1):
-    """model.safetensors, or (shards > 1) model-0000i-of-0000n.safetensors and the index."""
+def save_model(folder, cfg, w, shards=1, f16=False):
+    """model.safetensors, or (shards > 1) model-0000i-of-0000n.safetensors and the index;
+    BF16, or F16 (as MiniMind publishes its weights) with f16."""
+    if f16:
+        save_file(folder / "model.safetensors", w, f16=True)
+        (folder / "config.json").write_text(json.dumps(cfg, indent=2))
+        return {k: v.astype("<f2").astype("float32") for k, v in w.items()}
     if shards == 1:
         save_file(folder / "model.safetensors", w)
     else:
@@ -310,10 +315,18 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
         if p + "self_attn.q_norm.weight" in w:   # Qwen3: each head's q and k normalised first
             q, k = rms(q, w[p + "self_attn.q_norm.weight"]), rms(k, w[p + "self_attn.k_norm.weight"])
         q, k = q * cos + rot(q) * sin, k * cos + rot(k) * sin
+        if len(kv) > 4 and kv[4]:
+            # informative only (check_real_model.py): each channel of a head's keys less
+            # its mean over the prompt (the scores of one query all move by the same
+            # amount, so attention is unchanged before rounding); kv[4] = 2 also divides
+            # each channel by its largest size before the rows are rounded (scales that
+            # the queries would carry)
+            k = k - k.mean(1, keepdims=True)
+        sc = np.abs(k).max(1, keepdims=True) + 1e-30 if len(kv) > 4 and kv[4] == 2 else 1
         kq, vq = k, v
         rows = mid_rows if len(kv) > 3 and kv[3] else quantize_rows
         if kv[0]:
-            kq = rows(k.reshape(-1, hd), kv[0]).reshape(KV, T, hd)
+            kq = rows((k / sc).reshape(-1, hd), kv[0]).reshape(KV, T, hd) * sc
         if kv[1]:
             vq = rows(v.reshape(-1, hd), kv[1]).reshape(KV, T, hd)
         rep = lambda x: np.repeat(x, H // KV, 0)

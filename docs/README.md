@@ -2418,6 +2418,46 @@ Key decisions so far:
     Not yet: MiniMind's mixture-of-experts checkpoints (shared experts), the real model's
     output confirmed (CI).
 
+137. More than eight values in a call on ARM64 and RISC-V (23 Dec 2026; CI). The
+    first time a session could read CI (the scheduled task now reaches GitHub's Actions
+    logs), the test job (an ARM64 runner) and image-arm64 had failed since 17 Dec at the
+    same place: train.fit_with (10 whole-number or val parameters), tune.fit (9) and
+    tune.attention_back (12) could not be built for ARM64 ("a call with more than 8
+    values"). Rather than bundle those parameters into maps to dodge the limit, the
+    limit went: as x86-64 already passes its 7th value on on the stack, ARM64 and
+    RISC-V now pass the 9th on there (8-byte slots in order, sp kept 16-byte aligned, the
+    callee reading them above its saved frame pointer, x29 or s0); the caller lowers sp
+    only after x0-x7 / a0-a7 are loaded and reads its own slots shifted by that much (one
+    bias in mem()/addr(), only x9/x17 or t0/t4 touched). Our own calling convention
+    between Nunn functions (as before), so no C ABI question. The self-hosted code
+    generators (selfhost/arm64.nn, riscv64.nn) do the same, line for line
+    (compare_selfhost_asm.py). Decimal values stay at 8 registers; a call of more than
+    250 values is refused. tests/cases/many_args.nn has a 13-value call (4 on the stack,
+    a decimal between) and a 9-value recursion. Every AIOS program now builds for all
+    five targets. Checked here by assembling with llvm-mc and reading the code (this
+    sandbox cannot run ARM64 or RISC-V); CI's ARM64 runner runs it.
+
+138. F16 safetensors compute in f32 (23 Dec 2026; tracker row 40). CI's real-model job
+    showed MiniMind-3 (published in F16) 0.5% off numpy at full width while its 8-bit
+    form matched within 3e-6: llama.read_weights kept F16 tensors as f16, so products and
+    norms were rounded to f16. They now become f32 as they load (as .pth weights already
+    did, decision 136); memory for F16 models doubles at full width (shortcut: fine for
+    the small F16 models in use; load_bits(8) is the low-memory way). compare_qwen3.py now
+    writes its model in F16 as MiniMind-3 is published (4 differ before, 0 after). Also
+    read from CI: MiniMind-3's English continuations repeat words (" is is is") in Nunn
+    and numpy alike: the model's own behaviour (it is trained mostly on Chinese), not a
+    loading fault.
+
+139. GGUF Q4_1, Q5_0 and Q5_1 (23 Dec 2026; CI). bartowski's SmolLM2-135M Q4_K_M file
+    holds Q5_0 tensors (llama.cpp falls back to it where a row of 576 values is not a
+    whole number of 256-value K-blocks), which Nunn refused. The three legacy 32-value
+    block formats now load as ggml dequantizes them (Q5_0: d * (q - 16) with the fifth
+    bit from a 32-bit word; Q4_1 and Q5_1: d * q + m), in the interpreter and the runtime
+    alike; compare_gguf.py makes random blocks of each and holds them against a decoder
+    written value by value. Also: the CI step that measures aios-tune used /usr/bin/time,
+    which hid aios-tune's own messages in a file; it now measures with Python's
+    getrusage and shows them.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

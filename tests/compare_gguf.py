@@ -3,7 +3,7 @@
 independently, value by value in plain Python.
 
 Random GGUF files are made here (every metadata type, arrays of arrays, F32, F16, BF16,
-F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_K, Q5_K and Q6_K tensors (the K-quants against
+F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K tensors (the K-quants against
 a decoder written here the way ggml-quants.c walks a block), and Bonsai's ternary Q2_0,
 PQ2_0 and PTQ1_0 (packed here from chosen values, the way their quantizers pack), alignments of 32 and 64, versions 2 and
 3), plus broken ones. The interpreter's values must be the reference's bit for bit;
@@ -20,7 +20,7 @@ NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 sys.path.insert(0, str(ROOT / "interpreter"))
 import weights  # noqa: E402
 
-TYPES = {"F32": 0, "F16": 1, "Q4_0": 2, "Q8_0": 8, "I8": 24, "I16": 25, "I32": 26, "I64": 27, "F64": 28, "BF16": 30,
+TYPES = {"F32": 0, "F16": 1, "Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "I8": 24, "I16": 25, "I32": 26, "I64": 27, "F64": 28, "BF16": 30,
          "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "Q2_0": 42, "PQ2_0": 142, "PTQ1_0": 143,
          "Q2_0_g128": 42}   # early Bonsai files: type 42 in PrismML's 128-value layout
 TERNARY = {"Q2_0": 64, "PQ2_0": 128, "PTQ1_0": 128, "Q2_0_g128": 128}
@@ -191,6 +191,25 @@ def tensor_bytes(rng, kind, ne):
                 raw += draw + packed
                 vals += [float(np.float32(df) * np.float32(q - 8)) for q in qs]
         return raw, vals, "f32"
+    if kind in ("Q4_1", "Q5_0", "Q5_1"):
+        # ggml's dequantize_row_q4_1 / q5_0 / q5_1, value by value: y[j] from the low
+        # nibble of qs[j], y[j + 16] from its high one; Q5's fifth bit of y[i] is bit i of qh
+        raw, vals = b"", []
+        five = kind != "Q4_1"
+        for _ in range(count // 32):
+            d = np.float16(rng.uniform(-0.1, 0.1))
+            m = np.float16(rng.uniform(-0.2, 0.2))
+            qs = [rng.randint(0, 31 if five else 15) for _ in range(32)]
+            qh = sum(((q >> 4) & 1) << i for i, q in enumerate(qs))
+            packed = bytes((qs[i] & 15) | ((qs[i + 16] & 15) << 4) for i in range(16))
+            raw += struct.pack("<e", float(d)) + (b"" if kind == "Q5_0" else struct.pack("<e", float(m)))
+            raw += (struct.pack("<I", qh) if five else b"") + packed
+            for q in qs:
+                if kind == "Q5_0":
+                    vals.append(float(np.float32(q - 16) * np.float32(d)))
+                else:
+                    vals.append(float(np.float32(np.float32(q) * np.float32(d)) + np.float32(m)))
+        return raw, vals, "f32"
     if kind == "BF16":
         hs = [rng.randint(0, 0xFFFF) & 0xFF7F if rng.random() < 0.9 else 0 for _ in range(count)]
         hs = [h if ((h >> 7) & 0xFF) != 0xFF else 0 for h in hs]   # no NaN or infinity
@@ -237,7 +256,7 @@ def make(rng, path):
             ne = [128 * rng.randint(1, 2), 32]
         elif kind in TERNARY:
             ne = [TERNARY[kind] * rng.randint(1, 2)] + ([rng.randint(1, 3)] if rng.random() < 0.6 else [])
-        elif kind in ("Q8_0", "Q4_0"):
+        elif kind in ("Q8_0", "Q4_0", "Q4_1", "Q5_0", "Q5_1"):
             ne = [32 * rng.randint(1, 3)] + ([rng.randint(1, 3)] if rng.random() < 0.7 else [])
         else:
             ne = [rng.randint(1, 6) for _ in range(rng.randint(1, 3))]

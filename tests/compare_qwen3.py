@@ -5,7 +5,8 @@ aios/ai/llama.nn against numpy.
 Random models in the Hugging Face layout with what Qwen3 adds to the Llama layout: each
 head's query and key normalised (RMSNorm, q_norm and k_norm) before the rotation, and a
 head_dim set apart from hidden_size / heads (MiniMind-3: 768 wide, 8 heads of 96, 4
-key/value heads; here 48 wide, 4 heads of 16, 2 key/value heads), tied embeddings. Each
+key/value heads; here 48 wide, 4 heads of 16, 2 key/value heads), tied embeddings, F16
+weights as MiniMind-3 publishes them. Each
 prompt's last scores must be numpy's within 1e-4 and its greedy continuation the same, as
 published (f32) and with 8-bit matrices (llama.load_bits) within 1e-4 of numpy with the
 same per-row quantization; interpreter, `nunnc run` and (with --native) a native build print the same.
@@ -29,7 +30,7 @@ def make(rng, V, eos):
     cfg = {"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": d, "intermediate_size": ff,
            "num_attention_heads": H, "num_key_value_heads": KV, "head_dim": hd, "num_hidden_layers": L,
            "rms_norm_eps": 1e-6, "rope_theta": 1e6, "vocab_size": V, "tie_word_embeddings": True,
-           "eos_token_id": eos, "max_position_embeddings": 32768, "torch_dtype": "bfloat16"}
+           "eos_token_id": eos, "max_position_embeddings": 32768, "torch_dtype": "float16"}
     r = lambda *s: rng.standard_normal(s).astype("float32") * 0.3
     w = {"model.embed_tokens.weight": r(V, d)}
     for l in range(L):
@@ -83,7 +84,9 @@ def check(make, label, native, seed, split=False):
         tmp = pathlib.Path(tmp)
         (tmp / "m").mkdir()
         cfg, w = make(rng, len(vocab), eos)
-        w = cl.save_model(tmp / "m", cfg, w)   # the values the file holds (BF16)
+        # the values the file holds: F16 as MiniMind-3 publishes them (llama.nn computes
+        # them in f32 as numpy does), BF16 for the others
+        w = cl.save_model(tmp / "m", cfg, w, f16=cfg.get("torch_dtype") == "float16")
         (tmp / "m" / "tokenizer.json").write_text(json.dumps(tokenizer, ensure_ascii=False), encoding="utf-8")
         for f in ("llama.nn", "checked.nn"):
             (tmp / f).write_text((ROOT / "aios" / "ai" / f).read_text(encoding="utf-8"), encoding="utf-8")

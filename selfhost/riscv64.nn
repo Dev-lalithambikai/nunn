@@ -37,6 +37,7 @@ var C_RETVAL = 0
 var C_SAVED_FILE = 0
 var C_SCRATCH = 0
 var C_DIMS = 0
+var BIAS = 0            // added to every sp offset while sp is lowered for a call's stack arguments
 
 fn emit(s: text) { xg.emit(s) }
 fn here(label: text) { xg.here(label) }
@@ -47,7 +48,8 @@ fn fits12(v: int) -> bool { return v >= -2048 and v < 2048 }
 fn li(x: text, v: int) { emit("li " + x + ", " + text(v)) }
 
 // a memory operand for frame offset `off`; large offsets go through t4
-fn mem(off: int) -> text {
+fn mem(off0: int) -> text {
+    let off = off0 + BIAS
     if fits12(off) { return text(off) + "(sp)" }
     li("t4", off)
     emit("add t4, sp, t4")
@@ -55,7 +57,8 @@ fn mem(off: int) -> text {
 }
 
 // x = sp + off
-fn addr(off: int, x: text) {
+fn addr(off0: int, x: text) {
+    let off = off0 + BIAS
     if fits12(off) {
         emit("addi " + x + ", sp, " + text(off))
     } else {
@@ -270,10 +273,12 @@ fn function(id: int, f: list) {
             nf = nf + 1
         } else {
             if ni >= 8 {
-                unsupported(f[0] + "() with more than 8 parameters")
-                return
+                // the 9th value on is on the stack, where the caller's sp was
+                emit("ld t0, " + text(16 + 8 * (ni - 8)) + "(s0)")
+                st("t0", p)
+            } else {
+                st("a" + text(ni), p)
             }
-            st("a" + text(ni), p)
             ni = ni + 1
         }
     }
@@ -907,17 +912,43 @@ fn gen_call(i: list) {
             ld(a, "fa" + text(nf))
             nf = nf + 1
         } else {
-            if ni >= 8 {
-                unsupported("a call with more than 8 values")
-                return
+            if ni < 8 {
+                let x = "a" + text(ni)
+                if t == "val" { ld_off(C_SCRATCH + j * 8, x) } else { ld(a, x) }
             }
-            let x = "a" + text(ni)
-            if t == "val" { ld_off(C_SCRATCH + j * 8, x) } else { ld(a, x) }
             ni = ni + 1
         }
         j = j + 1
     }
+    // whole-number and val values after the 8th go on the stack (t0 and t4 only,
+    // a0-a7 and fa0-fa7 are loaded), sp kept 16-byte aligned
+    var room = 0
+    if ni > 8 { room = xg.idiv((ni - 8) * 8 + 15, 16) * 16 }
+    if room > 2032 {
+        unsupported("a call with more than 250 values")
+        return
+    }
+    if room > 0 {
+        emit("addi sp, sp, -" + text(room))
+        var k = 0
+        var seen = 0
+        j = 0
+        for a in args {
+            if F_REGS[a] != "f64" {
+                if seen >= 8 {
+                    BIAS = room
+                    if F_REGS[a] == "val" { ld_off(C_SCRATCH + j * 8, "t0") } else { ld(a, "t0") }
+                    BIAS = 0
+                    st_off("t0", 8 * k)
+                    k = k + 1
+                }
+                seen = seen + 1
+            }
+            j = j + 1
+        }
+    }
     call("gn_f" + text(i[2]))
+    if room > 0 { emit("addi sp, sp, " + text(room)) }
     let ret = xg.M_FUNCS[i[2]][6]
     if ret == "f64" {
         st("fa0", i[1])

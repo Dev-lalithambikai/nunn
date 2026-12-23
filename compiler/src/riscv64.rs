@@ -39,6 +39,8 @@ struct Gen<'a> {
     /// the function being generated: IR registers kept in machine registers
     in_reg: HashMap<Reg, String>,
     fused: HashSet<Reg>,
+    /// added to every sp offset while sp is lowered for a call's stack arguments
+    bias: usize,
 }
 
 /// Frame offsets (from sp) of a function's fixed slots.
@@ -85,6 +87,7 @@ pub fn generate(m: &Module, src: &str, root: &str) -> Result<String, NunnError> 
         root: root.to_string(),
         in_reg: HashMap::new(),
         fused: HashSet::new(),
+        bias: 0,
     };
     g.out.push_str("    .option nopic\n    .text\n");
     for (i, f) in m.funcs.iter().enumerate() {
@@ -126,6 +129,7 @@ impl<'a> Gen<'a> {
 
     /// A memory operand for frame offset `off`; large offsets go through t4.
     fn mem(&mut self, off: usize) -> String {
+        let off = off + self.bias;
         if fits12(off as i64) {
             return format!("{}(sp)", off);
         }
@@ -136,6 +140,7 @@ impl<'a> Gen<'a> {
 
     /// x = sp + off
     fn addr(&mut self, off: usize, x: &str) {
+        let off = off + self.bias;
         if fits12(off as i64) {
             self.emit(&format!("addi {}, sp, {}", x, off));
         } else {
@@ -312,9 +317,12 @@ impl<'a> Gen<'a> {
                 nf += 1;
             } else {
                 if ni >= 8 {
-                    return Err(unsupported(format!("{}() with more than 8 parameters", f.name)));
+                    // the 9th value on is on the stack, where the caller's sp was
+                    self.emit(&format!("ld t0, {}(s0)", 16 + 8 * (ni - 8)));
+                    self.st("t0", *r);
+                } else {
+                    self.st(&format!("a{}", ni), *r);
                 }
-                self.st(&format!("a{}", ni), *r);
                 ni += 1;
             }
         }
@@ -854,20 +862,43 @@ impl<'a> Gen<'a> {
                             nf += 1;
                         }
                         t => {
-                            if ni >= 8 {
-                                return Err(unsupported("a call with more than 8 values".into()));
-                            }
-                            let x = format!("a{}", ni);
-                            if t == IrTy::Val {
-                                self.ld_off(ctx.scratch + i * 8, &x);
-                            } else {
-                                self.ld(*a, &x);
+                            if ni < 8 {
+                                let x = format!("a{}", ni);
+                                if t == IrTy::Val {
+                                    self.ld_off(ctx.scratch + i * 8, &x);
+                                } else {
+                                    self.ld(*a, &x);
+                                }
                             }
                             ni += 1;
                         }
                     }
                 }
+                // whole-number and val values after the 8th go on the stack (t0 and t4
+                // only, a0-a7 and fa0-fa7 are loaded), sp kept 16-byte aligned
+                let extra: Vec<(usize, Reg)> = args.iter().enumerate().filter(|(_, a)| ty(**a) != IrTy::F64)
+                    .skip(8).map(|(i, a)| (i, *a)).collect();
+                let room = (extra.len() * 8 + 15) / 16 * 16;
+                if room > 2032 {
+                    return Err(unsupported("a call with more than 250 values".into()));
+                }
+                if room > 0 {
+                    self.emit(&format!("addi sp, sp, -{}", room));
+                    for (k, (i, a)) in extra.iter().enumerate() {
+                        self.bias = room;
+                        if ty(*a) == IrTy::Val {
+                            self.ld_off(ctx.scratch + i * 8, "t0");
+                        } else {
+                            self.ld(*a, "t0");
+                        }
+                        self.bias = 0;
+                        self.st_off("t0", 8 * k);
+                    }
+                }
                 self.call(&format!("gn_f{}", fi));
+                if room > 0 {
+                    self.emit(&format!("addi sp, sp, {}", room));
+                }
                 match self.m.funcs[*fi].ret {
                     IrTy::F64 => self.st("fa0", *d),
                     IrTy::Val => self.set_val(*d),
