@@ -15,6 +15,7 @@
 mod ast;
 mod check;
 mod error;
+mod habits;
 mod ir;
 mod lower;
 mod opt;

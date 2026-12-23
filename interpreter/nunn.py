@@ -44,6 +44,13 @@ class NunnError(Exception):
             out += f"\n  Hint: {self.hint}"
         return out
 
+def _habits():
+    """interpreter/habits.txt: what people used to other languages write -> what to write here."""
+    import os
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "habits.txt"), encoding="utf-8") as fh:
+        return dict(ln.split("\t") for ln in fh.read().split("\n") if "\t" in ln and not ln.startswith("# "))
+HABITS = _habits()
+
 # ============================================================ lexer
 KEYWORDS = {"let", "var", "fn", "task", "record", "import", "return", "if", "else", "while", "for", "in",
             "and", "or", "not", "true", "false", "none", "break", "continue"}
@@ -154,7 +161,7 @@ def lex(src):
                 toks.append(Tok("op", ALIASES.get(s, s), line, nl))
                 i += len(s); nl = False; break
         else:
-            raise NunnError(f"I don't recognise the character '{c}'", line)
+            raise NunnError(f"I don't recognise the character '{c}'", line, HABITS.get(c))
     toks.append(Tok("eof", None, line, True))
     return toks
 
@@ -168,6 +175,8 @@ class Parser:
         self.t, self.p = toks, 0
         self.loops = self.fns = 0   # how deep we are in loops and functions, for break/return
         self.nest = 0               # how deeply the code being read is nested (MAX_NEST)
+        self.names = set()          # names this program gives to things
+        self.foreign = None         # the first word that looks like another language's (primary)
 
     def deeper(self, line):
         """One level deeper: a bracket, a block, an operator in a chain, a call or field in a
@@ -183,31 +192,50 @@ class Parser:
     def next(self):
         tok = self.t[self.p]; self.p += 1; return tok
 
-    def expect(self, val, hint=None):
+    def expect(self, val, hint=None, where=None, opened=None):
+        """The next token, which must be val. where names the place in HABITS (val itself if
+        not given); opened is the token of the bracket this may be missing the end of."""
         tok = self.peek()
         if not self.at(val):
-            found = "the end of the program" if tok.kind == "eof" else f"'{tok.val}'"
-            raise NunnError(f"expected '{val}' but found {found}", tok.line, hint)
+            if self.is_foreign(tok):
+                hint = HABITS[tok.val]
+            elif tok.kind in ("op", "kw") and f"{where or val} {tok.val}" in HABITS:
+                hint = HABITS[f"{where or val} {tok.val}"]
+            elif opened and tok.nl:
+                close = f"close the {opened.val} from line {opened.line}"
+                hint = f"{hint}, or {close}" if hint and val == "," else close
+            raise NunnError(f"expected '{val}' but found {tok.found()}", tok.line, hint)
         return self.next()
+
+    def is_foreign(self, tok):
+        """A word from another language that this program does not use as a name of its own."""
+        return tok.kind == "id" and tok.val in HABITS and tok.val not in self.names
 
     def ident(self, what="a name"):
         tok = self.peek()
         if tok.kind != "id":
             raise NunnError(f"expected {what} but found {tok.found()}", tok.line)
+        self.names.add(tok.val)
         return self.next().val
 
     def program(self):
         body = []
-        while self.peek().kind != "eof":
-            body.append(self.statement())
+        try:
+            while self.peek().kind != "eof":
+                body.append(self.statement())
+        except NunnError:
+            if self.foreign:   # `def add(a, b):` is the mistake, not the : it ends with
+                raise NunnError(f"Nunn has no '{self.foreign.val}'", self.foreign.line, HABITS[self.foreign.val])
+            raise
         return body
 
     def block(self):
-        self.deeper(self.expect("{", "blocks of code go inside { }").line)
+        line = self.expect("{", "blocks of code go inside { }").line
+        self.deeper(line)
         body = []
         while not self.at("}"):
             if self.peek().kind == "eof":
-                raise NunnError("a block was opened with { but never closed", self.peek().line, "add a closing }")
+                raise NunnError("a block was opened with { but never closed", line, "add a closing }")
             body.append(self.statement())
         self.next()
         self.nest -= 1
@@ -277,7 +305,10 @@ class Parser:
             typ = None
             if self.at(":"):
                 self.next(); typ = self.parse_type()
-            self.expect("=", f"give {name} a value, e.g. let {name} = 0")
+            hint = f"give {name} a value, e.g. let {name} = 0"
+            if name in HABITS and self.peek().kind == "id":   # let mut x = 5
+                hint = HABITS[name]
+            self.expect("=", hint, "let")
             return ("decl", line, name, self.expr(), mut, typ)
         if self.at("fn") or self.at("task"):
             is_task = self.next().val == "task"
@@ -290,7 +321,7 @@ class Parser:
                 if self.at(":"):
                     self.next(); ptypes[-1] = self.parse_type()
                 if not self.at(")"):
-                    self.expect(",", "separate parameters with commas")
+                    self.expect(",", "separate parameters with commas", "params")
             self.next()
             if self.at("->"):
                 self.next(); ret = self.parse_type()
@@ -525,13 +556,13 @@ class Parser:
                                              self.peek().line, "e.g. Point(1, y: 2)")
                         args.append(self.expr())
                     if not self.at(")"):
-                        self.expect(",", "separate arguments with commas")
+                        self.expect(",", "separate arguments with commas", "call", tok)
                 self.next(); e = ("call", tok.line, e, args, named)
             elif self.at(".") and not tok.nl:
                 self.next()
                 e = ("field", tok.line, e, self.ident("a field name after '.'"))
             elif self.at("[") and not tok.nl:
-                self.next(); idx = self.expr(); self.expect("]")
+                self.next(); idx = self.expr(); self.expect("]", None, "[", tok)
                 e = ("index", tok.line, e, idx)
             elif self.at("²") or self.at("³"):
                 self.next()
@@ -549,18 +580,23 @@ class Parser:
                 return ("qty", tok.line, tok.val, scale, dims, label)
             return ("num", tok.line, tok.val)
         if tok.kind == "str": return ("str", tok.line, tok.val)
-        if tok.kind == "id": return ("name", tok.line, tok.val)
+        if tok.kind == "id":
+            nxt = self.peek()   # `def add`, `elif x`, `loop {`: a word, then something on the same line
+            if (self.foreign is None and self.is_foreign(tok) and not nxt.nl
+                    and (nxt.kind not in ("op", "eof") or nxt.val == "{" or nxt.val == "(" and tok.val == "elif")):
+                self.foreign = tok
+            return ("name", tok.line, tok.val)
         if tok.val == "true": return ("num", tok.line, True)
         if tok.val == "false": return ("num", tok.line, False)
         if tok.val == "none": return ("num", tok.line, None)
         if tok.val == "(":
-            e = self.expr(); self.expect(")", "every ( needs a matching )"); return e
+            e = self.expr(); self.expect(")", "every ( needs a matching )", "(", tok); return e
         if tok.val == "[":
             items = []
             while not self.at("]"):
                 items.append(self.expr())
                 if not self.at("]"):
-                    self.expect(",", "separate list items with commas")
+                    self.expect(",", "separate list items with commas", "list", tok)
             self.next(); return ("list", tok.line, items)
         if tok.val == "{":
             # map literal: {"ravi": 30, "meena": 25}, or {} for an empty map
@@ -570,7 +606,7 @@ class Parser:
                 self.expect(":", 'write map entries as key: value, e.g. {"a": 1}')
                 pairs.append((key, self.expr()))
                 if not self.at("}"):
-                    self.expect(",", "separate map entries with commas")
+                    self.expect(",", "separate map entries with commas", "map", tok)
             self.next(); return ("map", tok.line, pairs)
         if tok.val == "∑":
             # ∑(i in a..b) body
@@ -578,8 +614,12 @@ class Parser:
             self.deeper(tok.line)
             e = ("sum", tok.line, var, it, self.unary()); self.nest -= 1
             return e
-        found = "the end of the program" if tok.kind == "eof" else f"'{tok.val}'"
-        raise NunnError(f"expected a value but found {found}", tok.line)
+        before = self.t[self.p - 2].val if self.p > 1 else ""
+        if tok.val == "," and before not in ("(", "[", "{", ","):
+            before = "return"
+        if tok.val == ":" and self.peek().val == ":":
+            before = ":"
+        raise NunnError(f"expected a value but found {tok.found()}", tok.line, HABITS.get(f"{before} {tok.val}"))
 
 # ============================================================ interpreter
 class ReturnSignal(Exception):
@@ -1680,6 +1720,8 @@ class Interpreter:
         if kind == "name":
             owner = env.find(e[2])
             if owner: return owner.vars[e[2]]
+            if e[2] in HABITS:
+                raise NunnError(f"'{e[2]}' has not been declared", line, HABITS[e[2]])
             close = difflib.get_close_matches(e[2], env.all_names(), n=1)
             raise NunnError(f"'{e[2]}' has not been declared", line,
                              f"did you mean '{close[0]}'?" if close else f"declare it first: let {e[2]} = ...")
@@ -1883,7 +1925,8 @@ class Interpreter:
             close = difflib.get_close_matches(name, public, n=1)
             raise NunnError(f"module {obj.name} has no '{name}'", line,
                              f"did you mean '{close[0]}'?" if close else None)
-        raise NunnError(f"a {type_name(obj)} has no fields", line, "only records and modules have fields")
+        raise NunnError(f"a {type_name(obj)} has no fields", line,
+                         HABITS.get("." + name, "only records and modules have fields"))
 
     def check_key(self, k, line):
         if isinstance(k, bool) or not isinstance(k, (str, int, float)):
@@ -1922,7 +1965,7 @@ class Interpreter:
             return self.modules[path]
         if not os.path.exists(path):
             raise NunnError(f"cannot find module '{name}'", line,
-                             f"looked for {rel} next to the program and in the folder above it")
+                             HABITS.get("import:" + name, f"looked for {rel} next to the program and in the folder above it"))
         with open(path, encoding="utf-8") as fh:
             src = fh.read()
         env = Env(self.base)
