@@ -497,7 +497,7 @@ pub fn field(v: &Value, name: &str, line: usize) -> RtResult<Value> {
             Err(err(format!("{} has no field '{}'", r.name, name), line).hint(hint))
         }
         other => Err(err(format!("a {} has no fields", other.type_name()), line)
-            .hint("only records and modules have fields")),
+            .hint(crate::habits::habit(&format!(".{}", name)).unwrap_or("only records and modules have fields"))),
     }
 }
 

@@ -17,6 +17,8 @@
 // function and module types point into tables (RECS, FNS, MODS) by number, the way the
 // Rust checker shares them with Rc.
 import parser as ps
+import similar as sm
+import habits as hb
 
 let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min", "max", "sum", "sqrt", "value", "unit",
     "sin", "cos", "tan", "log", "exp", "floor", "ceil", "round", "text", "int", "float", "type", "dot", "sizeof",
@@ -78,82 +80,6 @@ fn first_n(xs: list, n: int) -> list {
     return out
 }
 
-
-// ------------------------------------------------------------ "did you mean"
-// A port of compiler/src/similar.rs (itself a port of Python's difflib), so the hint
-// names exactly the word the interpreter and the Rust checker name.
-
-fn chars(s: text) -> list {
-    var out = []
-    for c in s { push(out, c) }
-    return out
-}
-
-// the longest common run of a[alo..ahi] and b[blo..bhi]: [i, j, size]
-fn longest_match(a: list, b: list, alo: int, ahi: int, blo: int, bhi: int) -> list {
-    var besti = alo
-    var bestj = blo
-    var bestsize = 0
-    var j2len = []
-    for k in 0..len(b) { push(j2len, 0) }
-    var i = alo
-    while i < ahi {
-        var new = []
-        for k in 0..len(b) { push(new, 0) }
-        var j = blo
-        while j < bhi {
-            if a[i] == b[j] {
-                var k = 1
-                if j > 0 { k = j2len[j - 1] + 1 }
-                new[j] = k
-                if k > bestsize {
-                    besti = i + 1 - k
-                    bestj = j + 1 - k
-                    bestsize = k
-                }
-            }
-            j = j + 1
-        }
-        j2len = new
-        i = i + 1
-    }
-    return [besti, bestj, bestsize]
-}
-
-fn matches(a: list, b: list, alo: int, ahi: int, blo: int, bhi: int) -> int {
-    let m = longest_match(a, b, alo, ahi, blo, bhi)
-    let i = m[0]
-    let j = m[1]
-    let k = m[2]
-    if k == 0 { return 0 }
-    var total = k
-    if alo < i and blo < j { total = total + matches(a, b, alo, i, blo, j) }
-    if i + k < ahi and j + k < bhi { total = total + matches(a, b, i + k, ahi, j + k, bhi) }
-    return total
-}
-
-// SequenceMatcher(None, a, b).ratio()
-fn ratio(a: text, b: text) -> f64 {
-    let ca = chars(a)
-    let cb = chars(b)
-    let total = len(ca) + len(cb)
-    if total == 0 { return 1.0 }
-    return 2.0 * matches(ca, cb, 0, len(ca), 0, len(cb)) / total
-}
-
-// The best match at or above cutoff; ties go to the later text, as in difflib.
-fn closest(word: text, candidates: list, cutoff: f64) -> text {
-    var best = ""
-    var best_r = -1.0
-    for c in candidates {
-        let r = ratio(c, word)
-        if r >= cutoff and (r > best_r or (r == best_r and c != best and max(c, best) == c)) {
-            best = c
-            best_r = r
-        }
-    }
-    return best
-}
 
 // ------------------------------------------------------------ types
 // A type is a list, like the Rust checker's Ty:
@@ -1324,7 +1250,8 @@ fn load_module(path: text, line: int) -> list {
     }
     if has(MODULES, key) { return MODULES[key] }
     if not exists(full) {
-        return fail("cannot find module '" + path + "'", line, "looked for " + rel + " next to the program and in the folder above it")
+        return fail("cannot find module '" + path + "'", line,
+                    hb.habit("import:" + path, "looked for " + rel + " next to the program and in the folder above it"))
     }
     let src = read(full)
     let file = file_name(key)
@@ -1333,7 +1260,7 @@ fn load_module(path: text, line: int) -> list {
         if ERR == "" {
             ERR = ps.ERR
             ERR_LINE = ps.ERR_LINE
-            HINT = ""
+            HINT = ps.HINT
             ERR_FILE = file
         }
         return UNKNOWN
@@ -1542,7 +1469,7 @@ fn field_of(ot: list, name: text, line: int) -> list {
             if f[0] == name { return decl_ty(f[1]) }
             push(names, f[0])
         }
-        let c = closest(name, names, 0.6)
+        let c = sm.closest(name, names, 0.6)
         var hint = "fields: " + join(names, ", ")
         if c != "" { hint = "did you mean '" + c + "'?" }
         return fail(r[0] + " has no field '" + name + "'", line, hint)
@@ -1558,13 +1485,13 @@ fn field_of(ot: list, name: text, line: int) -> list {
         for n in keys(m[1]) {
             if find(n, "_") != 0 { push(public, n) }
         }
-        let c = closest(name, public, 0.6)
+        let c = sm.closest(name, public, 0.6)
         var hint = ""
         if c != "" { hint = "did you mean '" + c + "'?" }
         return fail("module " + m[0] + " has no '" + name + "'", line, hint)
     }
     if ty_name(ot) != "" {
-        return fail("a " + ty_name(ot) + " has no fields", line, "only records and modules have fields")
+        return fail("a " + ty_name(ot) + " has no fields", line, hb.habit("." + name, "only records and modules have fields"))
     }
     return UNKNOWN
 }
@@ -1608,10 +1535,10 @@ fn expr(e: list) -> list {
         let n = e[2]
         let found = lookup(n)
         if found[0] { return found[1] }
-        let c = closest(n, all_names(), 0.6)
+        let c = sm.closest(n, all_names(), 0.6)
         var hint = "declare it first: let " + n + " = ..."
         if c != "" { hint = "did you mean '" + c + "'?" }
-        return fail("'" + n + "' has not been declared", line, hint)
+        return fail("'" + n + "' has not been declared", line, hb.habit(n, hint))
     }
     if k == "list" {
         var t = []
@@ -1961,7 +1888,7 @@ fn construct(rid: int, args: list, ats: list, named: list, kts: list, line: int)
     for f in fields { push(names, f[0]) }
     for p in named {
         if not has(names, p[0]) {
-            let c = closest(p[0], names, 0.6)
+            let c = sm.closest(p[0], names, 0.6)
             var hint = "fields: " + join(names, ", ")
             if c != "" { hint = "did you mean '" + c + "'?" }
             return fail(rname + " has no field '" + p[0] + "'", line, hint)
@@ -2568,7 +2495,11 @@ fn reset(root: text) {
 // `root` is the program's folder, where imports start.
 fn check_source(src: text, root: text) -> text {
     let prog = ps.parse_program(src)
-    if ps.ERR != "" { return "Error on line " + text(ps.ERR_LINE) + ": " + ps.ERR }
+    if ps.ERR != "" {
+        var out = "Error on line " + text(ps.ERR_LINE) + ": " + ps.ERR
+        if ps.HINT != "" { out = out + "\n  Hint: " + ps.HINT }
+        return out
+    }
     reset(root)
     AW = {}
     assigned_walk(prog, false)
