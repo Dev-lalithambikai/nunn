@@ -1695,7 +1695,14 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     if dt == F32 {
         // a plain sum of products in order, in f32: no fused multiply-add, no reordering
         let (xa, xb) = (f32_src(a), f32_src(b));
-        if let (F32Src::QuantRows(qa, rows, cols), F32Src::Shared(rb)) = (&xa, &xb) {
+        if let (1, F32Src::Shared(ra), F32Src::Shared(rb)) = (k, &xa, &xb) {
+            // an outer product (a column times a row, as a delta net's state update
+            // makes): each result is 0 + a·b, one product and one sum, as below
+            let (ra, rb): (&[f32], &[f32]) = (ra, rb);
+            for ai in &ra[..n] {
+                vals.extend(rb[..m].iter().map(|bj| Num::F((0.0f32 + ai * bj) as f64)));
+            }
+        } else if let (F32Src::QuantRows(qa, rows, cols), F32Src::Shared(rb)) = (&xa, &xb) {
             // a matrix quantized per row (model weights) times f32 values: each row's
             // values are q × its scale, as real() gives them
             let (q, rows, rb): (QView, &[f32], &[f32]) = (qa.view(), rows, rb);
