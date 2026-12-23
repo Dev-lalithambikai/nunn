@@ -278,6 +278,13 @@ def save_gguf(path, cfg, w, vocab, merges):
     out += b"\0" * (-len(out) % 32)
     path.write_bytes(out + b"".join(blobs))
 
+def key_scales(cfg, w, ids):
+    """Each layer's keys' largest size per channel over ids (for forward()'s kv[4] = 4)."""
+    got = []
+    forward(cfg, w, ids, (0, 0, 0, 0, "collect", got))
+    return got
+
+
 def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
     """The logits after the last id, the whole sequence at once, as transformers'
     LlamaForCausalLM computes them (and Gemma's and Gemma 2's models, as
@@ -315,14 +322,24 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
         if p + "self_attn.q_norm.weight" in w:   # Qwen3: each head's q and k normalised first
             q, k = rms(q, w[p + "self_attn.q_norm.weight"]), rms(k, w[p + "self_attn.k_norm.weight"])
         q, k = q * cos + rot(q) * sin, k * cos + rot(k) * sin
-        if len(kv) > 4 and kv[4]:
+        mode = kv[4] if len(kv) > 4 else 0
+        if mode == "collect":     # key_scales(): each channel's largest size, per layer
+            kv[5].append(np.abs(k).max(1, keepdims=True))
+        if mode in (1, 2):
             # informative only (check_real_model.py): each channel of a head's keys less
             # its mean over the prompt (the scores of one query all move by the same
             # amount, so attention is unchanged before rounding); kv[4] = 2 also divides
             # each channel by its largest size before the rows are rounded (scales that
             # the queries would carry)
             k = k - k.mean(1, keepdims=True)
-        sc = np.abs(k).max(1, keepdims=True) + 1e-30 if len(kv) > 4 and kv[4] == 2 else 1
+        sc = np.abs(k).max(1, keepdims=True) + 1e-30 if mode == 2 else 1
+        if mode in (3, 4):
+            # scales only, the same for both channels of a rotation pair (so they could be
+            # folded into the key and query weights, before the rotation): 3 from the prompt
+            # itself, 4 from another text (kv[5], key_scales())
+            big = np.abs(k).max(1, keepdims=True) if mode == 3 else kv[5][l]
+            pair = np.maximum(big[..., :hd // 2], big[..., hd // 2:])
+            sc = np.concatenate([pair, pair], -1) + 1e-30
         kq, vq = k, v
         rows = mid_rows if len(kv) > 3 and kv[3] else quantize_rows
         if kv[0]:

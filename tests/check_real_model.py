@@ -30,6 +30,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 PROMPTS = ["The capital of France is", "Water boils at", "def fibonacci(n):",
            "Once upon a time, there was a little", "In 1969, 3 astronauts flew 384400 km to the"]
+# a text apart from the prompts, from which keys' channel scales are taken as a load-time
+# calibration would take them (decision 143)
+CALIBRATION = ("The weather today is mild. 1, 2, 3: count with me! def add(a, b): return a + b. "
+               "Thiruvalluvar wrote the Thirukkural in Tamil; Paris is in France.")
 N = 10
 TYPES = {"F32": "<f4", "F16": "<f2", "F64": "<f8", "I64": "<i8", "I32": "<i4"}
 
@@ -291,6 +295,18 @@ def main():
                 more[i] += float(np.abs(forward(cfg, w, ids, k) - full).max() / np.abs(full).max()) / len(PROMPTS)
         print(f"info KV cache {kb}/{vb} bits on {folder.name}: keys centred by channel {more[0]:.2%}, "
               f"centred and scaled by channel {more[1]:.2%}, keys kept in f32 {more[2]:.2%}")
+        # scales alone, tied over each rotation pair (they could live in the weights):
+        # from the prompt itself, and from another text (as a load-time calibration would)
+        cal = ref.key_scales(dict(cfg, head_dim=cfg.get("head_dim", cfg["hidden_size"] // cfg["num_attention_heads"])),
+                             w, encode(CALIBRATION, vocab, ranks, how))
+        sc = [0.0, 0.0]
+        for p in PROMPTS:
+            ids = encode(p, vocab, ranks, how)
+            full = forward(cfg, w, ids)
+            for i, k in enumerate(((kb, vb, 0, 1, 3), (kb, vb, 0, 1, 4, cal))):
+                sc[i] += float(np.abs(forward(cfg, w, ids, k) - full).max() / np.abs(full).max()) / len(PROMPTS)
+        print(f"info KV cache {kb}/{vb} bits on {folder.name}: keys scaled by channel pair (rows around midpoints) "
+              f"from the prompt {sc[0]:.2%}, from another text {sc[1]:.2%}")
     print(f"{len(PROMPTS)} prompts on {folder.name}: {bad} differ")
     sys.exit(1 if bad else 0)
 

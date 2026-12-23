@@ -327,9 +327,10 @@ jobs:
         run: |
           compiler/target/release/nunnc build aios/ai/aios-tune.nn -o aios-tune
           echo "The owner's cat is called Tilu.|What is the owner's cat called?|It is called Tilu." > own.txt
-          # (the runner has no GNU time: Python's getrusage gives the peak)
+          # (the runner has no GNU time: Python's getrusage gives the peak; paths in full:
+          # a Nunn program's relative paths start from its own folder)
           python3 -c 'import resource, subprocess, sys, time; t = time.time(); r = subprocess.run(sys.argv[1:]).returncode; print("elapsed %.1f s, peak memory %d MiB" % (time.time() - t, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)); sys.exit(r)' \
-            ./aios-tune models/SmolLM2-135M-Instruct own.txt tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 --bits 8 --adapter-only
+            ./aios-tune $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt $PWD/tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 --bits 8 --adapter-only
           echo "What is the owner's cat called?" > ai/ask/9.txt
           ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt --once --no-router --adapter $PWD/tuned/lora.safetensors | tail -4
           echo "answer after tuning: $(cat ai/answers/9.txt)"
