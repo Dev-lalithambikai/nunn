@@ -46,7 +46,7 @@ jobs:
       - run: python3 tests/compare_tasks.py
       - run: python3 tests/compare_stores.py
       - run: python3 tests/compare_closures.py
-      - run: python3 tests/check_guide.py
+      - run: python3 tests/check_guide.py && python3 tests/check_habits.py && python3 tests/check_packages.py && python3 tests/check_debug.py
       - run: python3 tests/compare_opt.py --native
       - run: python3 tests/compare_selfhost.py --native && python3 tests/compare_selfhost.py
       - run: python3 tests/compare_chars.py
@@ -68,6 +68,18 @@ jobs:
       - run: python3 tests/compare_pth.py && python3 tests/compare_minimind.py --native
       - run: python3 tests/attack/fuzz_toolcall.py
       - run: python3 tests/compare_tensors.py --native && python3 tests/compare_stores.py --native && python3 tests/compare_closures.py --native
+  network-edge:
+    # the TLS client and the Data Gate attacked by a lying server on this machine
+    # (decision 190; tests/attack/hostile_tls.py)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet numpy
+      - run: cd compiler && cargo build --release
+      - run: python3 tests/attack/fuzz_tls.py
+      - run: sudo python3 tests/attack/fuzz_gate.py
+      - run: python3 tests/compare_pki.py --mutations 100 && python3 tests/compare_tls.py
   i686:
     runs-on: ubuntu-latest
     timeout-minutes: 60

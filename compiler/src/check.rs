@@ -13,6 +13,7 @@
 //! it must either accept or print exactly the interpreter's error.
 
 use crate::ast::*;
+use crate::habits::habit;
 use crate::error::NunnError;
 use crate::similar::closest;
 use crate::types::*;
@@ -869,10 +870,15 @@ impl Checker {
         if let Some(m) = self.modules.get(&key) {
             return Ty::Module(m.clone());
         }
-        let Ok(src) = std::fs::read_to_string(&full) else {
-            let shown = rel.to_string_lossy().into_owned();
-            return self.err(NunnError::new(format!("cannot find module '{}'", path), line)
-                .hint(format!("looked for {} next to the program and in the folder above it", shown)));
+        let src = match crate::package::read_module(&full, &self.root, line, true) {
+            Ok(Some(src)) => src,
+            Ok(None) => {
+                let shown = rel.to_string_lossy().into_owned();
+                return self.err(NunnError::new(format!("cannot find module '{}'", path), line)
+                    .hint(habit(&format!("import:{}", path)).map(String::from).unwrap_or_else(||
+                        format!("looked for {} next to the program and in the folder above it", shown))));
+            }
+            Err(e) => return self.err(e),
         };
         let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let in_module = |mut e: NunnError| {
@@ -1097,7 +1103,7 @@ impl Checker {
             }
             other => match other.name() {
                 Some(n) => Err(NunnError::new(format!("a {} has no fields", n), line)
-                    .hint("only records and modules have fields")),
+                    .hint(habit(&format!(".{}", name)).unwrap_or("only records and modules have fields"))),
                 None => return Ty::Unknown,
             },
         };
@@ -1138,9 +1144,10 @@ impl Checker {
                 None => {
                     let names = self.all_names();
                     let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-                    let hint = match closest(n, &refs, 0.6) {
-                        Some(c) => format!("did you mean '{}'?", c),
-                        None => format!("declare it first: let {} = ...", n),
+                    let hint = match (habit(n), closest(n, &refs, 0.6)) {
+                        (Some(h), _) => h.to_string(),
+                        (_, Some(c)) => format!("did you mean '{}'?", c),
+                        _ => format!("declare it first: let {} = ...", n),
                     };
                     self.err(NunnError::new(format!("'{}' has not been declared", n), *line).hint(hint))
                 }

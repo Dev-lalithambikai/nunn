@@ -1,11 +1,114 @@
 # Learn Nunn
 
-A short tour for someone writing their first Nunn program. Every example below is a
-complete program; the box after it is exactly what it prints. `tests/check_guide.py`
-runs them all through the interpreter and the compiler, so this guide stays true.
+A first hour with Nunn, then a short tour of the rest. Every example below is a complete
+program; the box after it is exactly what it prints. `tests/check_guide.py` runs them all
+through the interpreter and the compiler, so this guide stays true.
 
 Run a program with `python3 interpreter/nunn.py program.nn`, or compile it with
 `compiler/target/release/nunnc build program.nn -o program` (see the README).
+
+## Your first hour
+
+You need Python 3.10 or later and this repository; nothing else to install (tensors, in
+section 9, also need numpy).
+
+**Minutes 0 to 10: run something.** Put this in a file `first.nn` in this repository's folder:
+
+```nunn
+print("Hello from Nunn")
+print(2 + 3 * 4)
+```
+
+```output
+Hello from Nunn
+14
+```
+
+and run it with `python3 interpreter/nunn.py first.nn`. Then start
+`python3 interpreter/nunn.py` without a file: it runs each line as you type it (`exit`
+leaves). Try `√2`, `5 km to m` and `"ab" + "cd"`.
+
+**Minutes 10 to 35: the language.** Read sections 1 to 6 below and change something in each
+example before you run it: make `age` a `let`, ask for `marks[9]`, write `if age`. The
+answers say what is wrong and how to fix it.
+
+**Minutes 35 to 50: a whole program.** It turns lines of text into records, and records into
+a small report:
+
+```nunn
+record Student { name: text, marks: list<int> }
+
+// "Divya, 88, 92" becomes Student("Divya", [88, 92])
+fn read_student(line: text) -> Student {
+    let parts = split(line, ",")
+    var marks = []
+    for i in 1..len(parts) - 1 { push(marks, int(trim(parts[i]))) }
+    return Student(trim(parts[0]), marks)
+}
+
+let class = "Divya, 88, 92\nArun, 71, 64, 90\nMeena, 95"
+var best = none
+var top = 0
+for line in lines(class) {
+    let s = read_student(line)
+    let average = round(mean(s.marks), 1)
+    print(s.name + ": " + average)
+    if average > top {
+        top = average
+        best = s.name
+    }
+}
+print("best:", best)
+```
+
+```output
+Divya: 90
+Arun: 75
+Meena: 95
+best: Meena
+```
+
+Make it your own: read the lines from a file with `read("class.csv")`, count how many marks
+are above 80, or refuse a line without marks.
+
+**Minutes 50 to 60: when it goes wrong.** Section 13 shows a program running line by line,
+and section 14 splits a program into files.
+
+### If you know Python or Rust
+
+| Python or Rust | Nunn |
+| --- | --- |
+| `x = 5`, `let mut x = 5` | `var x = 5` (`let x = 5` never changes) |
+| `x += 1` | `x = x + 1` |
+| `def f(a):`, `fn f(a: i32) -> i32` | `fn f(a) { ... }`, `fn f(a: int) -> int { ... }` |
+| `if x > 3:` ... `elif` | `if x > 3 { ... } else if ... { ... }` |
+| `range(10)`, `0..10` | `0..9`: a range includes both its ends |
+| `f"{name} is {age}"` | `name + " is " + age` |
+| `xs.append(4)`, `xs.push(4)`, `xs.len()` | `push(xs, 4)`, `len(xs)` |
+| `4 in xs`, `key in d` | `has(xs, 4)`, `has(d, key)` |
+| `if xs:` | `if len(xs) > 0 { ... }`: a condition is true or false |
+| `7 // 2`, `7 / 2` in Rust | `floor(7 / 2)`; `7 / 2` is 3.5 |
+| `class`, `struct` | `record`, and functions that take it |
+| `f(size=3)` | `f(size: 3)` |
+| `None`, `True`, `&&`, `!x` | `none`, `true`, `and`, `not x` |
+| `# note` | `// note` |
+| `b = a` shares a list | `var b = a` is a copy |
+
+Write any of these the old way and Nunn says what to write here:
+
+```nunn
+var marks = [72, 85]
+marks.append(91)
+```
+
+```output
+Error on line 2: a list has no fields
+    2 | marks.append(91)
+  Hint: functions are not written after a dot in Nunn: write push(list, item)
+```
+
+Two habits it cannot catch yet: `print "hi"` without brackets prints an empty line, and
+`7 // 2` is 7, because `//` starts a comment.
 
 ## 1. Values and names
 
@@ -333,6 +436,89 @@ Error on line 7: task 'average' went over its memory budget (1.624 KB needed, 1 
 
 (The list handed to `mean` inside the task is a copy, and copies count: 200 numbers take
 1.624 KB.)
+
+## 13. Watching a program run
+
+`--trace` shows every line as it runs, and each value that changed:
+
+```nunn
+fn double(x) {
+    let twice = x * 2
+    return twice
+}
+var total = 0
+for n in 1..2 { total = total + double(n) }
+print(total)
+```
+
+```output --trace
+1 | fn double(x) {
+5 | var total = 0
+        total = 0
+6 | for n in 1..2 { total = total + double(n) }
+        n = 1
+6 | for n in 1..2 { total = total + double(n) }
+        x = 1
+  2 | let twice = x * 2
+        twice = 2
+  3 | return twice
+        n = 2
+        total = 2
+6 | for n in 1..2 { total = total + double(n) }
+        x = 2
+  2 | let twice = x * 2
+        twice = 4
+  3 | return twice
+        total = 6
+7 | print(total)
+6
+```
+
+For a longer program, `python3 interpreter/nunn.py --debug program.nn` stops at the first
+line and waits. Enter runs one line, `n` runs one without going into functions, `b 12` marks
+line 12 and `c` carries on to it, `v` shows the variables, `h` lists the rest; anything else
+you type is run as Nunn, so `total + 1` shows its value. It also stops where a mistake
+happens, with the variables as they were.
+
+## 14. Several files, and packages
+
+`import` uses another file: `import shapes.area as area` reads `shapes/area.nn`, looked for
+next to your program. Names starting with `_` stay private to their file.
+
+```nunn shapes/area.nn
+fn circle(r: f64) -> f64 { return π * r² }
+```
+
+```nunn
+import shapes.area as area
+print(round(area.circle(2), 2))
+```
+
+```output
+12.57
+```
+
+To share that folder, pack it: give it a name, a version and a licence.
+
+```sh
+python3 interpreter/nunn.py tools/package.nn shapes shapes 1.0.0 MIT
+```
+
+This writes `shapes/nunn.json`, which holds them and the SHA-512 of every file. Anyone can
+now copy the folder next to their own program and import from it as above (`import shapes`
+alone reads its `main.nn`). If a file in it was changed or is missing, the import is
+refused:
+
+```text
+Error on line 1: package 'shapes' was changed: area.nn is not the file that was packed
+    1 | import shapes.area as area
+  Hint: get the package again; if you made the change yourself, pack it again with tools/package.nn
+```
+
+This protects against damage and quiet edits, not against someone who packs their own
+version under the same name: take packages from people you trust. Nothing is downloaded.
+Programs inside the folder itself are not held to it, so an author can change and try the
+code before packing it again.
 
 ## Where next
 

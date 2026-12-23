@@ -13,7 +13,7 @@ bignum.nn; decision 153) against OpenSSL's command-line tool.
 3. Broken chains: bytes of good chains changed at random; Nunn must never stop with an
    error and never accept a chain OpenSSL refuses.
 4. The system's root bundle (/etc/ssl/certs/ca-certificates.crt) is read: every root
-   but those on curves not supported (P-521) must parse.
+   must parse (a few are allowed to fail, for keys no TLS server uses).
 
     python3 tests/compare_pki.py [--mutations 300] [--seed 1]
 
@@ -129,7 +129,7 @@ def main():
         tmp = pathlib.Path(tmp)
         pki = PKI(tmp)
         # 1. signatures
-        for kind in ["rsa2048", "rsa3072", "rsa4096", "P-256", "P-384"]:
+        for kind in ["rsa2048", "rsa2049", "rsa2055", "rsa3072", "rsa4096", "P-256", "P-384", "P-521"]:
             k = pki.key(kind)
             pub = sh("openssl", "pkey", "-in", str(k), "-pubout", "-outform", "DER")
             for h in ["sha256", "sha384", "sha512"]:
@@ -150,7 +150,7 @@ def main():
                             mod = sh("openssl", "rsa", "-in", str(k), "-noout", "-modulus").decode().strip().split("=")[1]
                             cases.append(f"rsa {pad} {h} {mod} 010001 {s.hex()} {m.hex()}")
                         else:
-                            point = pub[-(65 if kind == "P-256" else 97):].hex()
+                            point = pub[-{"P-256": 65, "P-384": 97, "P-521": 133}[kind]:].hex()
                             cases.append(f"ecdsa {kind} {h} {point} {s.hex()} {m.hex()}")
                         want.append(w)
 
@@ -159,6 +159,8 @@ def main():
         root_a = pki.cert("Test Root A", ka, ext=CA, days=3650)
         root_b = pki.cert("Test Root B", kb, ext=CA, days=3650, digest="sha384")
         root_c = pki.cert("Untrusted Root", kc, ext=CA, days=3650)
+        kd = pki.key("P-521")
+        root_d = pki.cert("Test Root D", kd, ext=CA, days=3650, digest="sha512")
         ki1, ki2, ki3, ki4 = pki.key("P-256"), pki.key("rsa2048"), pki.key("P-256"), pki.key("P-256")
         int1 = pki.cert("Inter 1", ki1, root_a, ka, ext=CA, days=365)
         int2 = pki.cert("Inter 2", ki2, root_b, kb, ext=CA + "\n", days=365, digest="sha384")
@@ -175,6 +177,7 @@ def main():
                                ext="basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth" + san)
         leaf_rsa_inter = pki.cert("leaf4", kl[7], int1, ki1, ext=LEAF + san)
         leaf_untrusted = pki.cert("leaf5", kl[8], root_c, kc, ext=LEAF + san)
+        leaf_p521 = pki.cert("leaf8", pki.key("P-521"), root_d, kd, ext=LEAF + san, digest="sha512")
         # a leaf under "Not A CA", really signed by its key
         kn = pki.key("P-256")
         notca2 = pki.cert("Not A CA 2", kn, root_a, ka, ext="basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyCertSign", days=365)
@@ -184,7 +187,7 @@ def main():
         fake_int = pki.cert("Inter 1", kf, root_c, kc, ext=CA, days=365)
         leaf_forged = pki.cert("leaf7", pki.key("P-256"), fake_int, kf, ext=LEAF + san)
         roots = tmp / "roots.pem"
-        roots.write_bytes(root_a.read_bytes() + root_b.read_bytes())
+        roots.write_bytes(root_a.read_bytes() + root_b.read_bytes() + root_d.read_bytes())
         now_unix = int(sh("date", "-u", "+%s").decode())
         later = now_unix + 90 * 86400         # after the leaves end, before the roots do
         chain_cases = [
@@ -207,6 +210,7 @@ def main():
             ([leaf_forged, int1], "test.example", now_unix),
             ([leaf1, int1, int2], "TEST.example", now_unix),
             ([int1], "test.example", now_unix),
+            ([leaf_p521], "test.example", now_unix),
         ]
         stamps = []
         for chain, host, when in chain_cases:

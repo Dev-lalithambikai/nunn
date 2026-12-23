@@ -8,12 +8,15 @@
 //   - X25519 key exchange (x25519.nn), a new key for every connection; a server asking
 //     for another group (HelloRetryRequest) is refused;
 //   - server certificates checked to a trusted root with x509.nn (host name, validity,
-//     CA rules), the handshake signature (CertificateVerify) with ECDSA P-256/P-384 or
+//     CA rules), the handshake signature (CertificateVerify) with ECDSA P-256/384/521 or
 //     RSA-PSS, and the server's Finished, before a byte of the request is sent;
 //   - no resumption, no early data, no client certificates (a request for one is
 //     refused), no compression, no renegotiation (TLS 1.3 has none).
 // Every record is checked (lengths, types, AEAD tags, sequence numbers); anything wrong
-// ends the connection with an error, never with data that was not authenticated.
+// ends the connection with an error, never with data that was not authenticated, and
+// closes its socket (no alert is sent: the server only sees the connection end). A
+// connection has a time limit as a whole, so a server that sends a byte now and then, or
+// empty records for ever, cannot hold the gate (decision 190).
 import bytes as by
 import sha2
 import aes
@@ -87,16 +90,20 @@ fn fail(t: map, why: text) -> map {
     var s = t
     if s["error"] == "" { s["error"] = why }
     s["closed"] = true
+    if s["c"] != 0 { close(s["c"]) }
+    s["c"] = 0
     return s
 }
 
 // Reads one record: [conn, type, body] (type 0 when the connection failed or ended).
 fn read_record(t: map) -> list {
     var s = t
+    if clock() > s["until"] { return [fail(s, "the server took too long"), 0, []] }
     while len(s["buf"]) < 5 or len(s["buf"]) < 5 + get16(s["buf"], 3) {
         if len(s["buf"]) >= 5 {
             if get16(s["buf"], 3) > 16640 { return [fail(s, "a record longer than TLS allows"), 0, []] }
         }
+        if clock() > s["until"] { return [fail(s, "the server took too long"), 0, []] }
         let got = receive_bytes(s["c"], 16645)
         if len(got) == 0 {
             if len(s["buf"]) > 0 { return [fail(s, "the connection ended inside a record"), 0, []] }
@@ -111,6 +118,7 @@ fn read_record(t: map) -> list {
     let body = by.part(b, 5, n)
     s["buf"] = by.part(b, 5 + n, len(b) - 5 - n)
     if s["in"] == none {
+        if n > 16384 { return [fail(s, "a record longer than TLS allows"), 0, []] }
         if kind == 22 or kind == 21 { return [s, kind, body] }
         return [fail(s, "an unexpected record before the keys were agreed"), 0, []]
     }
@@ -125,7 +133,7 @@ fn read_record(t: map) -> list {
     if kind != 23 { return [fail(s, "a record that is not encrypted"), 0, []] }
     if n < 17 or n > 16640 { return [fail(s, "an encrypted record of a wrong length"), 0, []] }
     var keys = s["in"]
-    let plain = open_with(s["suite"], keys[0], nonce(keys), by.concat([23, 3, 3], u16(n)), body)
+    let plain = open_with(s["suite"], keys[0], nonce(keys), by.part(b, 0, 5), body)
     if plain == none { return [fail(s, "a record that does not authenticate"), 0, []] }
     keys[2] = keys[2] + 1
     s["in"] = keys
@@ -193,7 +201,7 @@ fn client_hello(host: text) -> list {
     ext = by.concat(ext, extension(0, vec16(by.concat([0], vec16(name)))))                     // server_name
     ext = by.concat(ext, extension(10, vec16(u16(29))))                                       // supported_groups: x25519
     var algs = []
-    for a in [1027, 1283, 2052, 2053, 2054, 1025, 1281, 1537] { algs = by.concat(algs, u16(a)) }
+    for a in [1027, 1283, 1539, 2052, 2053, 2054, 1025, 1281, 1537] { algs = by.concat(algs, u16(a)) }
     ext = by.concat(ext, extension(13, vec16(algs)))                                          // signature_algorithms
     ext = by.concat(ext, extension(43, vec8(u16(772))))                                       // supported_versions: TLS 1.3
     ext = by.concat(ext, extension(51, vec16(by.concat(u16(29), vec16(public)))))              // key_share
@@ -232,6 +240,7 @@ fn read_extensions(b: list, i: int) {
 fn verify_alg(alg: int, key: map) {
     if alg == 1027 and key["kind"] == "ec" and key["curve"] == "P-256" { return ["ecdsa", "sha256", 0] }
     if alg == 1283 and key["kind"] == "ec" and key["curve"] == "P-384" { return ["ecdsa", "sha384", 0] }
+    if alg == 1539 and key["kind"] == "ec" and key["curve"] == "P-521" { return ["ecdsa", "sha512", 0] }
     if key["kind"] == "rsa" {
         if alg == 2052 { return ["pss", "sha256", 32] }
         if alg == 2053 { return ["pss", "sha384", 48] }
@@ -244,14 +253,15 @@ fn verify_alg(alg: int, key: map) {
 // roots (x509.roots) at the time now (x509.stamp). Gives the connection map; its
 // "error" says why when it could not be made (and nothing was sent but the hello).
 fn connect_to(host: text, port: int, roots: list, now: int) -> map {
-    return connect_via(host, host, port, roots, now)
+    return connect_via(host, host, port, roots, now, 120)
 }
 
 // The same, reaching the server at address (a name or an IP address) while checking
-// its certificate for host: for an owner who pins where a name is.
-fn connect_via(host: text, address: text, port: int, roots: list, now: int) -> map {
+// its certificate for host: for an owner who pins where a name is. The connection, from
+// here to its last byte, may take `patience` seconds (and one silence of at most 30).
+fn connect_via(host: text, address: text, port: int, roots: list, now: int, patience: int) -> map {
     var s = {"c": 0, "suite": 0, "hash": "", "out": none, "in": none, "buf": [], "hs": [], "data": [],
-             "closed": true, "error": "", "seen_ccs": false, "host": host}
+             "closed": true, "error": "", "seen_ccs": false, "updates": 0, "until": clock() + patience * 1 s, "host": host}
     s["c"] = connect("net:" + address + ":" + text(port))
     if s["c"] == 0 { return fail(s, "nothing answers at " + address) }
     s["closed"] = false
@@ -264,6 +274,9 @@ fn connect_via(host: text, address: text, port: int, roots: list, now: int) -> m
     s = r[0]
     if s["closed"] { return s }
     if r[1] != 2 { return fail(s, "the server did not answer with a ServerHello") }
+    // the keys change here, so nothing may follow in the same record: whatever did would be
+    // taken as handshake without ever having been encrypted (RFC 8446, 5.1)
+    if len(s["hs"]) > 0 { return fail(s, "handshake bytes in the clear after the ServerHello") }
     let sh = r[2]
     if len(sh) < 38 or sh[0] != 3 or sh[1] != 3 { return fail(s, "a broken ServerHello") }
     if by.hex(by.part(sh, 2, 32)) == HRR { return fail(s, "the server wants a key exchange this client does not offer (HelloRetryRequest)") }
@@ -325,9 +338,10 @@ fn connect_via(host: text, address: text, port: int, roots: list, now: int) -> m
         let n = get24(cm, i)
         if n == 0 or i + 3 + n + 2 > len(cm) { return fail(s, "a broken Certificate message") }
         push(ders, by.part(cm, i + 3, n))
-        let e = get16(cm, i + 3 + n)
-        i = i + 3 + n + 2 + e
-        if i > len(cm) or len(ders) > 10 { return fail(s, "a broken Certificate message") }
+        // no extension was asked for that a certificate may answer
+        if get16(cm, i + 3 + n) != 0 { return fail(s, "the server sent an extension not asked for with its certificate") }
+        i = i + 3 + n + 2
+        if len(ders) > 10 { return fail(s, "a broken Certificate message") }
     }
     let why = x509.check_chain(ders, host, roots, now)
     if why != "" { return fail(s, "the server's certificate: " + why) }
@@ -359,6 +373,7 @@ fn connect_via(host: text, address: text, port: int, roots: list, now: int) -> m
     if not by.same(s_fin, r[2]) { return fail(s, "the server's Finished is wrong") }
     transcript = by.concat(transcript, r[3])
     if len(s["hs"]) > 0 { return fail(s, "handshake bytes after the server's Finished") }
+    s["seen_ccs"] = true       // from here on a ChangeCipherSpec has no place
     let c_ap = derive(h, master, "c ap traffic", transcript)
     let s_ap = derive(h, master, "s ap traffic", transcript)
     // our Finished, under the client handshake keys
@@ -395,6 +410,8 @@ fn receive(t: map) -> list {
         if s["closed"] { return [s, []] }
         let r = read_record(s)
         s = r[0]
+        if r[1] == 0 { return [s, []] }
+        if r[1] != 22 and len(s["hs"]) > 0 { return [fail(s, "something else came in the middle of a handshake message"), []] }
         if r[1] == 23 {
             if len(r[2]) > 0 { return [s, r[2]] }
         } else if r[1] == 21 {
@@ -405,7 +422,9 @@ fn receive(t: map) -> list {
             return [fail(s, alert_text(r[2])), []]
         } else if r[1] == 22 {
             // after the handshake: NewSessionTicket (passed over), KeyUpdate
+            if len(r[2]) == 0 { return [fail(s, "an empty handshake record"), []] }
             s["hs"] = by.concat(s["hs"], r[2])
+            if len(s["hs"]) >= 4 and get24(s["hs"], 1) > 65536 { return [fail(s, "a handshake message too long"), []] }
             while len(s["hs"]) >= 4 and len(s["hs"]) >= 4 + get24(s["hs"], 1) {
                 let b = s["hs"]
                 let n = get24(b, 1)
@@ -414,11 +433,16 @@ fn receive(t: map) -> list {
                 s["hs"] = by.part(b, 4 + n, len(b) - 4 - n)
                 if kind == 24 {
                     if n != 1 or body[0] > 1 { return [fail(s, "a broken KeyUpdate"), []] }
+                    // the keys change here too, and each change costs work
+                    if len(s["hs"]) > 0 { return [fail(s, "handshake bytes under the old keys after a KeyUpdate"), []] }
+                    s["updates"] = s["updates"] + 1
+                    if s["updates"] > 32 { return [fail(s, "too many KeyUpdates"), []] }
                     let h = s["hash"]
                     s["in_secret"] = expand_label(h, s["in_secret"], "traffic upd", [], sha2.hash_size(h))
                     s["in"] = traffic_keys(h, s["in_secret"])
                     if body[0] == 1 {
                         s = write_record(s, 22, [24, 0, 0, 1, 0])
+                        if s["closed"] { return [s, []] }
                         s["out_secret"] = expand_label(h, s["out_secret"], "traffic upd", [], sha2.hash_size(h))
                         s["out"] = traffic_keys(h, s["out_secret"])
                     }
@@ -427,7 +451,7 @@ fn receive(t: map) -> list {
                 }
             }
         } else {
-            return [s, []]
+            return [fail(s, "a record of an unknown type"), []]
         }
     }
     return [s, []]
@@ -439,5 +463,6 @@ fn close_tls(t: map) -> map {
     if not s["closed"] { s = write_record(s, 21, [1, 0]) }
     s["closed"] = true
     if s["c"] != 0 { close(s["c"]) }
+    s["c"] = 0
     return s
 }

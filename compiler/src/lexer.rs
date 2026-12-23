@@ -197,7 +197,8 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
                 i += s.chars().count();
                 nl = false;
             }
-            None => return Err(NunnError::new(format!("I don't recognise the character '{}'", c), line)),
+            None => return Err(NunnError::new(format!("I don't recognise the character '{}'", c), line)
+                .maybe_hint(crate::habits::habit(&c.to_string()).map(String::from))),
         }
     }
     toks.push(Tok { kind: Kind::Eof, line, nl: true });

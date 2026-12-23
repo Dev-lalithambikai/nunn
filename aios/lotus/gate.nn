@@ -7,6 +7,11 @@
 // some kinds. The gate also looks at the data itself: an app that sends a kind of data
 // it did not declare (an e-mail address, a phone number, a location, a device ID, a
 // card number) is refused, so an app cannot hide personal data in an innocent request.
+// The path of a carried request is data too: it is looked at and counted in the same way.
+//
+// An answer covers what the owner was shown and no more (decision 190): "once" is one
+// request of those kinds, to that place and port, of at most that size; "always" is those
+// kinds to that place and port, and a request with another kind asks again.
 //
 // Every request, decision and rule is a line of the audit log, and each line carries the
 // SHA-512 of the line before it and its own text (a hash chain), so a log that was
@@ -70,7 +75,6 @@ fn parse(line: text) -> map {
     if len(r["kinds"]) == 0 { return {"error": "kinds= must name the kinds of data (or none)"} }
     if r["bytes"] < 0 { return {"error": "bytes= must say how much"} }
     if not has(EVERY, r["every"]) { return {"error": "every= must be once, hour, day, week or always"} }
-    if len(r["data"]) > r["bytes"] { return {"error": "the data is longer than bytes= says"} }
     // path= asks the gate to carry the request itself (decision 154): HTTPS to to=, GET
     // or POST (the data as the body; a GET carries none)
     if r["path"] != "" or r["method"] != "" {
@@ -79,6 +83,8 @@ fn parse(line: text) -> map {
         if not good_path(r["path"]) { return {"error": "path= must start with / and hold no spaces or control characters"} }
         if r["method"] == "GET" and r["data"] != "" { return {"error": "a GET carries no data"} }
     }
+    // what leaves is the data and, in a carried request, the path after its "/"
+    if len(r["data"]) + max(0, len(r["path"]) - 1) > r["bytes"] { return {"error": "the data is longer than bytes= says"} }
     return r
 }
 
@@ -169,7 +175,55 @@ fn good_address(t: text) -> bool {
     return true
 }
 
+// Where a request goes: the domain, with the port when it is not HTTPS's own (443).
+fn place(r: map) -> text {
+    if r["port"] == 443 { return r["to"] }
+    return r["to"] + ":" + text(r["port"])
+}
+
 // ------------------------------------------------------------------ what the data holds
+
+// The kinds found in everything a request sends: its data and its path, as they are and
+// with %40 and the like undone.
+fn scan_request(r: map) -> list {
+    var found = []
+    for t in [r["data"], r["path"]] {
+        for u in [t, unescape(t)] {
+            for k in scan(u) { found = with_kind(found, k) }
+        }
+    }
+    return found
+}
+
+// t with every %XX as the character it stands for (one byte each: the scan looks for
+// ASCII), twice over so that %2540 hides nothing either; a "+" is a space, as in a query.
+fn unescape(t: text) -> text {
+    var s = replace(t, "+", " ")
+    for round in 1..2 {
+        var out = ""
+        var i = 0
+        while i < len(s) {
+            var v = -1
+            if s[i] == "%" and i + 2 < len(s) { v = hex_pair(s[i + 1], s[i + 2]) }
+            if v >= 0 {
+                out = out + char(v)
+                i = i + 3
+            } else {
+                out = out + s[i]
+                i = i + 1
+            }
+        }
+        s = out
+    }
+    return s
+}
+
+fn hex_pair(a: text, b: text) -> int {
+    let x = find("0123456789abcdef", lower(a))
+    let y = find("0123456789abcdef", lower(b))
+    if x < 0 or y < 0 { return -1 }
+    return x * 16 + y
+}
 
 // The kinds of personal data found in the data itself: e-mail addresses and phone
 // numbers (contacts), coordinates (location), MAC addresses and 15-digit IMEIs
@@ -220,7 +274,7 @@ fn after(t: text, from: int, n: int) -> text {
     return out
 }
 
-// Runs of digits, where spaces, '-', '.', '(' and ')' between digits do not break a run
+// Runs of digits, where a space, '-', '(' or ')' between digits do not break a run
 // (phone and card numbers are written so): [digits, starts with '+'].
 fn digit_runs(t: text) -> list {
     var out = []
@@ -274,14 +328,17 @@ fn luhn(digits: text) -> bool {
 }
 
 // Two decimals with 4 or more places after the point, separated by a comma (and maybe a
-// space), the first within ±90 and the second within ±180: "12.9716, 77.5946".
+// space) or by a longitude's name, the first within ±90 and the second within ±180:
+// "12.9716, 77.5946", "lat=12.9716&lon=77.5946", "\"lat\": 12.9716, \"lng\": 77.5946".
 fn has_coordinates(t: text) -> bool {
     let nums = decimals(t)
     var i = 0
     while i + 1 < len(nums) {
         let a = nums[i]
         let b = nums[i + 1]
-        if b[1] - a[2] <= 2 and abs(a[0]) <= 90 and abs(b[0]) <= 180 { return true }
+        let between = lower(substring(t, a[2], min(b[1], a[2] + 20)))
+        let named = b[1] - a[2] <= 20 and (find(between, "lon") >= 0 or find(between, "lng") >= 0)
+        if (b[1] - a[2] <= 2 or named) and abs(a[0]) <= 90 and abs(b[0]) <= 180 { return true }
         i = i + 1
     }
     return false
@@ -354,8 +411,9 @@ fn has_mac(t: text) -> bool {
 
 // ------------------------------------------------------------------ the decision
 
-// The gate's state: the rules ("app|to" -> ["always" | "never" | "kinds", kinds]), the
-// one-time grants ("app|to" -> count), and the requests waiting for the owner.
+// The gate's state: the rules ("app|place" -> ["always" | "never" | "kinds", kinds]), the
+// one-time grants ("app|place" -> [[kinds, bytes], ...]), and the requests waiting for the
+// owner.
 record Gate {
     rules: map = {}
     once: map = {}
@@ -382,49 +440,107 @@ fn decide(g: Gate, app: text, line: text) -> list {
         s = record_line(s, "deny " + app + " bad-request " + clean(r["error"]))
         return ["deny", r["error"], s]
     }
-    let found = scan(r["data"])
+    let found = scan_request(r)
     var hidden = []
     for k in found {
         if not has(r["kinds"], k) { push(hidden, k) }
     }
-    let what = app + " to=" + r["to"] + " ip=" + r["ip"] + " country=" + r["country"] + " kinds=" + join(r["kinds"], ",") +
+    let to = place(r)
+    let what = app + " to=" + to + " ip=" + r["ip"] + " country=" + r["country"] + " kinds=" + join(r["kinds"], ",") +
         " bytes=" + text(r["bytes"]) + " every=" + r["every"]
     if len(hidden) > 0 {
         s = record_line(s, "deny " + what + " undeclared=" + join(hidden, ","))
         return ["deny", "the data holds kinds it did not declare: " + join(hidden, ", "), s]
     }
-    let key = app + "|" + r["to"]
+    let key = app + "|" + to
     if has(s.rules, key) {
         let rule = s.rules[key]
         if rule[0] == "never" {
             s = record_line(s, "deny " + what + " rule=never")
             return ["deny", "the owner never allows this", s]
         }
-        if rule[0] == "always" {
-            s = record_line(s, "allow " + what + " rule=always")
-            return ["allow", "", s]
-        }
-        var outside = []
-        for k in r["kinds"] {
-            if not has(rule[1], k) { push(outside, k) }
-        }
+        let outside = kinds_outside(r["kinds"], rule[1])
         if len(outside) == 0 {
-            s = record_line(s, "allow " + what + " rule=kinds")
+            s = record_line(s, "allow " + what + " rule=" + rule[0])
             return ["allow", "", s]
         }
-        s = record_line(s, "deny " + what + " not-allowed=" + join(outside, ","))
-        return ["deny", "the owner allows only " + join(rule[1], ", ") + " to " + r["to"], s]
+        if rule[0] == "kinds" {
+            s = record_line(s, "deny " + what + " not-allowed=" + join(outside, ","))
+            return ["deny", "the owner allows only " + join(rule[1], ", ") + " to " + to, s]
+        }
+        // "always" was said to other kinds of data: the owner is asked about these
     }
-    if has(s.once, key) and s.once[key] > 0 {
-        s.once[key] = s.once[key] - 1
+    let grant = once_for(s, key, r["kinds"], r["bytes"])
+    if grant >= 0 {
+        s = use_once(s, key, grant)
         s = record_line(s, "allow " + what + " rule=once")
         return ["allow", "", s]
     }
+    var asked = ""
+    if r["path"] != "" { asked = r["method"] + " " + substring(r["path"], 0, 200) }
+    let ask = [app, to, r["ip"], r["country"], r["kinds"], r["bytes"], r["every"], asked]
+    var waiting_already = 0
+    for p in s.pending {
+        if p[1] == app {
+            waiting_already = waiting_already + 1
+            if [p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]] == ask {
+                s = record_line(s, "wait " + p[0] + " " + what)
+                return ["ask", p[0], s]
+            }
+        }
+    }
+    // an app may not bury the owner's list under requests
+    if waiting_already >= MOST_WAITING {
+        s = record_line(s, "deny " + what + " too-many-waiting")
+        return ["deny", "too many requests of this app are waiting for the owner", s]
+    }
     s.count = s.count + 1
     let id = "r" + text(s.count)
-    push(s.pending, [id, app, r["to"], r["ip"], r["country"], r["kinds"], r["bytes"], r["every"]])
+    push(s.pending, [id, app, to, r["ip"], r["country"], r["kinds"], r["bytes"], r["every"], asked])
     s = record_line(s, "ask " + id + " " + what)
     return ["ask", id, s]
+}
+
+let MOST_WAITING = 32
+
+// The method and path of a waiting carried request, for the owner's list.
+fn asked_text(t: text) -> text {
+    if t == "" { return "" }
+    return " request=" + t
+}
+
+// The kinds of a request that are not among those allowed ("none" is always allowed: it
+// is no personal data).
+fn kinds_outside(wanted: list, allowed: list) -> list {
+    var out = []
+    for k in wanted {
+        if k != "none" and not has(allowed, k) { push(out, k) }
+    }
+    return out
+}
+
+// Which one-time grant of key covers a request of these kinds and size, or -1.
+fn once_for(g: Gate, key: text, kinds: list, bytes: int) -> int {
+    if not has(g.once, key) { return -1 }
+    var i = 0
+    while i < len(g.once[key]) {
+        let o = g.once[key][i]
+        if len(kinds_outside(kinds, o[0])) == 0 and bytes <= o[1] { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn use_once(g: Gate, key: text, at: int) -> Gate {
+    var s = g
+    var rest = []
+    var i = 0
+    while i < len(s.once[key]) {
+        if i != at { push(rest, s.once[key][i]) }
+        i = i + 1
+    }
+    s.once[key] = rest
+    return s
 }
 
 // The owner's answer to waiting request `id`: "once", "always", "never" or "kinds a,b".
@@ -442,9 +558,11 @@ fn owner_decides(g: Gate, id: text, answer: text) -> list {
     let key = p[1] + "|" + p[2]
     var line = ""
     if answer == "once" {
-        line = "rule " + key + " once"
-    } else if answer == "always" or answer == "never" {
-        line = "rule " + key + " " + answer
+        line = "rule " + key + " once " + join(p[5], ",") + " " + text(p[6])
+    } else if answer == "always" {
+        line = "rule " + key + " always " + join(p[5], ",")
+    } else if answer == "never" {
+        line = "rule " + key + " never"
     } else if find(answer, "kinds ") == 0 {
         var ks = []
         for k in split(substring(answer, 6, len(answer)), ",") {
@@ -467,13 +585,29 @@ fn owner_decides(g: Gate, id: text, answer: text) -> list {
     return ["ok", line, s]
 }
 
-// A rule line ("rule app|to always|never|once|kinds a,b") applied to the state.
+// A rule line ("rule app|place never | kinds a,b | always a,b | once a,b <bytes>") applied
+// to the state. ("always" and "once" lines from before decision 190 name no kinds: they
+// allow none, so the owner is asked again.)
 fn apply_rule(g: Gate, line: text) -> Gate {
     var s = g
     let w = split_spaces(line)
     let key = w[1]
     if w[2] == "once" {
-        if has(s.once, key) { s.once[key] = s.once[key] + 1 } else { s.once[key] = 1 }
+        if len(w) == 5 {
+            var grants = []
+            if has(s.once, key) { grants = s.once[key] }
+            push(grants, [split(w[3], ","), int(w[4])])
+            s.once[key] = grants
+        }
+    } else if w[2] == "always" {
+        var kinds = []
+        if has(s.rules, key) and s.rules[key][0] == "always" { kinds = s.rules[key][1] }
+        if len(w) == 4 {
+            for k in split(w[3], ",") {
+                if not has(kinds, k) { push(kinds, k) }
+            }
+        }
+        s.rules[key] = ["always", kinds]
     } else if w[2] == "kinds" {
         s.rules[key] = ["kinds", split(w[3], ",")]
     } else {
@@ -535,7 +669,9 @@ fn replay(lines: list) -> Gate {
         if parts[2] == "allow" and find(t, " rule=once") > 0 {
             let w = split_spaces(t)
             let key = w[1] + "|" + substring(w[2], 3, len(w[2]))
-            if has(s.once, key) { s.once[key] = s.once[key] - 1 }
+            // (the same grant as when the line was written: the first that covers it)
+            let grant = once_for(s, key, split(substring(w[5], 6, len(w[5])), ","), int(substring(w[6], 6, len(w[6]))))
+            if grant >= 0 { s = use_once(s, key, grant) }
         }
         if parts[2] == "ask" { s.count = s.count + 1 }
         push(s.log, l)

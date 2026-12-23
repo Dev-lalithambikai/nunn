@@ -25,7 +25,9 @@ for line in ["get x", "send to=bad_name country=IN kinds=none bytes=1 every=once
     print(dg.parse(line)["error"])
 }
 // a request the gate carries (decision 154)
-let carried = dg.parse("send to=a.com country=IN kinds=none bytes=2 every=once path=/v1/x?q=1 method=POST port=8443 data=hi")
+let carried = dg.parse("send to=a.com country=IN kinds=none bytes=10 every=once path=/v1/x?q=1 method=POST port=8443 data=hi")
+// (its path counts: with one byte fewer it is longer than it says)
+print(dg.parse("send to=a.com country=IN kinds=none bytes=9 every=once path=/v1/x?q=1 method=POST port=8443 data=hi")["error"])
 print(carried["method"], carried["path"], carried["port"], carried["data"])
 
 var g = dg.new_gate()
@@ -100,3 +102,54 @@ print(dg.verify(swapped))
 var forged = g.log
 push(forged, text(len(g.log) + 1) + " " + g.head + " rule uid-1001|api.weather.example always")
 print(dg.verify(forged))
+
+// ------------------------------------------------ what decision 190 closed
+// personal data in the path, plain or with %40 and the like, is found as in the data
+fn ask(g, app: text, rest: text) -> list {
+    let r = dg.decide(g, app, "send to=" + rest)
+    print(r[0], r[1])
+    return r
+}
+var h = dg.new_gate()
+for p in ["/?m=anna.k@example.org", "/?m=anna.k%40example.org", "/?m=anna.k%2540example.org", "/call/+919845012345", "/w?lat=12.9716&lon=77.5946",
+          "/pay/4111-1111-1111-1111", "/%34%31%31%31111111111111"] {
+    h = ask(h, "uid-1", "a.com country=IN kinds=none bytes=99 every=once path=" + p)[2]
+}
+print(dg.scan("{\"lat\": 12.9716, \"lng\": 77.5946}"), dg.scan("rates 1.0842 then 1.2719"))
+// "always" is for the kinds and the port the owner saw; another kind asks again
+h = ask(h, "uid-1", "a.com country=IN kinds=none bytes=9 every=once path=/")[2]
+print(h.pending[0])
+h = dg.owner_decides(h, "r1", "always")[2]
+h = ask(h, "uid-1", "a.com country=IN kinds=none bytes=99 every=once path=/other")[2]
+h = ask(h, "uid-1", "a.com country=IN kinds=health bytes=9 every=once data=pulse")[2]
+h = ask(h, "uid-1", "a.com country=IN kinds=none bytes=9 every=once path=/ port=8443")[2]
+h = dg.owner_decides(h, "r2", "always")[2]
+h = ask(h, "uid-1", "a.com country=IN kinds=health bytes=9 every=once data=pulse")[2]
+h = ask(h, "uid-1", "a.com country=IN kinds=none bytes=9 every=once")[2]
+// "once" is one request of the kinds and size the owner saw
+h = ask(h, "uid-2", "b.com country=IN kinds=files bytes=9 every=once data=x")[2]
+h = dg.owner_decides(h, "r4", "once")[2]
+h = ask(h, "uid-2", "b.com country=IN kinds=files,money bytes=9 every=once data=x")[2]
+h = ask(h, "uid-2", "b.com country=IN kinds=files bytes=10 every=once data=x")[2]
+h = ask(h, "uid-2", "b.com:443 country=IN kinds=files bytes=9 every=once data=x")[2]
+// (the grant is kept in the log: after a restart it is still there, and then used up)
+h = dg.replay(h.log)
+print(h.once)
+h = ask(h, "uid-2", "b.com country=IN kinds=files bytes=9 every=once data=x")[2]
+h = dg.replay(h.log)
+h = ask(h, "uid-2", "b.com country=IN kinds=files bytes=9 every=once data=x")[2]
+print(h.rules)
+// the same request asked again waits under the same number; an app has at most 32 waiting
+h = dg.new_gate()
+h = ask(h, "uid-3", "c.com country=IN kinds=none bytes=1 every=once")[2]
+h = ask(h, "uid-3", "c.com country=IN kinds=none bytes=1 every=once")[2]
+for k in 2..32 { h = dg.decide(h, "uid-3", "send to=c.com country=IN kinds=none bytes=" + text(k) + " every=once")[2] }
+h = ask(h, "uid-3", "c.com country=IN kinds=none bytes=33 every=once")[2]
+h = ask(h, "uid-4", "c.com country=IN kinds=none bytes=33 every=once")[2]
+print(len(h.pending), dg.verify(h.log) == "")
+// rules from before (no kinds written down) allow nothing by themselves
+var old = dg.new_gate()
+old = dg.record_line(old, "rule uid-5|d.com always")
+old = dg.replay(dg.record_line(old, "rule uid-6|d.com once").log)
+old = ask(old, "uid-5", "d.com country=IN kinds=money bytes=1 every=once")[2]
+old = ask(old, "uid-6", "d.com country=IN kinds=none bytes=1 every=once")[2]

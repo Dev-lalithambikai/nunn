@@ -14,6 +14,18 @@ mount -t devtmpfs dev /dev 2>/dev/null
 mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null || true
 echo
 echo "=== AIOS: booted (Linux $(uname -r) on $(uname -m), $(grep -c ^processor /proc/cpuinfo) cores) ==="
+# did the firmware check who signed this image (Secure Boot, decision 192)? The variable's
+# last byte says so; the kernel's own lockdown keeps root from changing the running kernel
+SB=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+[ -d /sys/firmware/efi/efivars ] && mount -t efivarfs -o ro efivarfs /sys/firmware/efi/efivars 2>/dev/null
+case "$(tail -c 1 "$SB" 2>/dev/null | tr '\000\001' 'ny')" in
+    y) echo "secure boot: on (the firmware checked this image's signature)" ;;
+    n) echo "secure boot: off (nobody checked this image)" ;;
+    *) echo "secure boot: none (started without UEFI, or the firmware does not say)" ;;
+esac
+mount -t securityfs securityfs /sys/kernel/security 2>/dev/null
+echo "kernel lockdown: $(sed 's/.*\[\(.*\)\].*/\1/' /sys/kernel/security/lockdown 2>/dev/null)"
+grep -q aios.test /proc/cmdline && echo "command line: $(cat /proc/cmdline)"
 mkdir -p /run/aios/ai/ask /run/aios/ai/answers
 aios-plan > /run/aios/plan.txt
 cat /run/aios/plan.txt

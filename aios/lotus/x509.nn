@@ -4,7 +4,7 @@
 // DER is read strictly (X.690: definite, shortest lengths only). A certificate is read
 // into a map: its signed part (tbs) and signature, issuer and subject (their DER bytes,
 // compared byte for byte, as RFC 5280 7.1 allows for the common case), validity, public
-// key (RSA, or ECDSA on P-256 / P-384) and the extensions a TLS client needs
+// key (RSA, or ECDSA on P-256 / P-384 / P-521) and the extensions a TLS client needs
 // (basicConstraints, keyUsage, extKeyUsage, subjectAltName). An extension marked
 // critical that is not one of those (nameConstraints, policy constraints, ...) makes the
 // certificate unusable: it is refused, never ignored. Host names are matched only
@@ -96,23 +96,33 @@ fn time_of(b: list, e: list) -> int {
 fn time_text(b: list, e: list) -> text {
     let t = by.part(b, e[1], e[2])
     var s = ""
-    for x in t {
-        if x < 48 or x > 57 {
-            if x != 90 { return "" }
+    // digits, then one Z at the end
+    for i in 0..len(t) - 1 {
+        if t[i] < 48 or t[i] > 57 {
+            if t[i] != 90 or i != len(t) - 1 { return "" }
         }
-        s = s + char(x)
+        s = s + char(t[i])
     }
     if e[0] == 23 {
         if len(s) != 13 or s[12] != "Z" { return "" }
         var century = "20"
         if int(substring(s, 0, 2)) >= 50 { century = "19" }
-        return century + substring(s, 0, 12)
+        return in_range(century + substring(s, 0, 12))
     }
     if e[0] == 24 {
         if len(s) != 15 or s[14] != "Z" { return "" }
-        return substring(s, 0, 14)
+        return in_range(substring(s, 0, 14))
     }
     return ""
+}
+
+// The 14 digits t when they are a month, day, hour, minute and second, else "".
+fn in_range(t: text) -> text {
+    let month = int(substring(t, 4, 6))
+    let day = int(substring(t, 6, 8))
+    if month < 1 or month > 12 or day < 1 or day > 31 { return "" }
+    if int(substring(t, 8, 10)) > 23 or int(substring(t, 10, 12)) > 59 or int(substring(t, 12, 14)) > 59 { return "" }
+    return t
 }
 
 fn substring(s: text, a: int, b: int) -> text {
@@ -156,6 +166,7 @@ let OID_PSS = "2a864886f70d01010a"
 let OID_EC = "2a8648ce3d0201"
 let OID_P256 = "2a8648ce3d030107"
 let OID_P384 = "2b81040022"
+let OID_P521 = "2b81040023"
 
 // The signature algorithm of an AlgorithmIdentifier: [kind, hash, salt length], kind
 // "rsa", "pss" or "ecdsa"; none if it is one not accepted (SHA-1, MD5, DSA, ...).
@@ -234,6 +245,7 @@ fn public_key(b: list, e: list) {
         var name = ""
         if c == OID_P256 { name = "P-256" }
         if c == OID_P384 { name = "P-384" }
+        if c == OID_P521 { name = "P-521" }
         if name == "" { return none }
         return {"kind": "ec", "curve": name, "point": key}
     }
@@ -317,6 +329,8 @@ fn extensions(b: list, e: list, cert: map) -> list {
         var v = p[1]
         if len(p) == 3 {
             if p[1][0] != 1 or p[1][2] != 1 { return ["a broken extension", c] }
+            // DER's true is 255: a "critical" written any other way must not pass for false
+            if b[p[1][1]] != 255 and b[p[1][1]] != 0 { return ["a broken extension", c] }
             critical = b[p[1][1]] == 255
             v = p[2]
         }
@@ -327,7 +341,7 @@ fn extensions(b: list, e: list, cert: map) -> list {
         if o == "551d13" {
             // basicConstraints: SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLen INTEGER OPTIONAL }
             let bc = children(val, top)
-            if bc == none { return ["broken basic constraints", c] }
+            if bc == none or top[0] != 48 { return ["broken basic constraints", c] }
             for item in bc {
                 if item[0] == 1 and item[2] == 1 { c["ca"] = val[item[1]] == 255 }
                 else if item[0] == 2 {
@@ -339,32 +353,23 @@ fn extensions(b: list, e: list, cert: map) -> list {
             }
         } else if o == "551d0f" {
             // keyUsage: a BIT STRING, bit 0 digitalSignature ... bit 5 keyCertSign
-            if top[0] != 3 or top[2] < 2 { return ["broken key usage", c] }
-            var ku = 0
-            for k in 1..top[2] - 1 { ku = ku * 256 + val[top[1] + k] }
-            // as a number of 8 * (len - 1) bits; normalise to the first 16 bits
-            var nbytes = top[2] - 1
-            while nbytes < 2 {
-                ku = ku * 256
-                nbytes = nbytes + 1
-            }
-            while nbytes > 2 {
-                ku = int((ku - ku % 256) / 256)
-                nbytes = nbytes - 1
-            }
+            // (RFC 5280 names 9 bits, so two bytes after the count of unused bits)
+            if top[0] != 3 or top[2] < 2 or top[2] > 3 { return ["broken key usage", c] }
+            var ku = val[top[1] + 1] * 256
+            if top[2] == 3 { ku = ku + val[top[1] + 2] }
             c["key_usage"] = ku
         } else if o == "551d25" {
             let ekus = children(val, top)
-            if ekus == none { return ["broken extended key usage", c] }
+            if ekus == none or top[0] != 48 { return ["broken extended key usage", c] }
             var ok = false
             for k in ekus {
-                let ko = oid(val, k)
-                if ko == "2b06010505070301" or ko == "551d2500" { ok = true }
+                // serverAuth itself; "any purpose" does not count, as in OpenSSL
+                if oid(val, k) == "2b06010505070301" { ok = true }
             }
             c["server_auth"] = ok
         } else if o == "551d11" {
             let names = children(val, top)
-            if names == none { return ["broken subject alternative names", c] }
+            if names == none or top[0] != 48 { return ["broken subject alternative names", c] }
             var dns = []
             for n in names {
                 if n[0] == 130 {
@@ -378,6 +383,10 @@ fn extensions(b: list, e: list, cert: map) -> list {
                 }
             }
             c["dns"] = dns
+        } else if o == "551d1e" {
+            // nameConstraints: they must be critical, but a CA limited to some names must
+            // not be taken as unlimited because someone forgot to say so
+            return ["a certificate authority limited to some names (nameConstraints), which this client does not check", c]
         } else if critical {
             return ["a critical extension this client does not understand (" + o + ")", c]
         }
@@ -514,7 +523,10 @@ fn roots(pem: text) -> list {
 
 // Whether the chain the server sent (DER certificates, its own first) leads from a
 // certificate for host to one of the roots, every certificate valid at now
-// (YYYYMMDDHHMMSS, from stamp()): "" or why not.
+// (YYYYMMDDHHMMSS, from stamp()): "" or why not. A certificate authority with an extended
+// key usage must have serverAuth in it (one made for e-mail or for clients vouches for no
+// server). At most 8 signatures are checked and no certificate is used twice, so a chain
+// made to go round in circles ends soon.
 fn check_chain(chain: list, host: text, roots_list: list, now: int) -> text {
     if len(chain) == 0 { return "the server sent no certificate" }
     var certs = []
@@ -529,27 +541,38 @@ fn check_chain(chain: list, host: text, roots_list: list, now: int) -> text {
     if not may(leaf, 0) { return "the certificate's key may not sign" }
     var cur = leaf
     var depth = 0
+    var checks = 0
+    var used = [0]
     while depth < 8 {
         if now < cur["not_before"] or now > cur["not_after"] { return "a certificate that is not valid now" }
         // a trusted root that issued cur and whose signature on it is good ends the chain
         for r in roots_list {
-            if by.same(r["subject"], cur["issuer"]) and (r["ca"] or r["version"] == 1) and may(r, 5) and (r["path_len"] < 0 or r["path_len"] >= depth) {
+            if by.same(r["subject"], cur["issuer"]) and (r["ca"] or r["version"] == 1) and may(r, 5) and r["server_auth"] and (r["path_len"] < 0 or r["path_len"] >= depth) {
                 if now >= r["not_before"] and now <= r["not_after"] {
+                    checks = checks + 1
+                    if checks > 8 { return "the chain takes too many signature checks" }
                     if check_signature(r["key"], cur["alg"], cur["tbs"], cur["signature"]) { return "" }
                 }
             }
         }
         // else one of the server's own certificates, a CA allowed this depth
         var next = none
+        var next_at = 0
         for k in 1..len(certs) - 1 {
             let c = certs[k]
-            if next == none and by.same(c["subject"], cur["issuer"]) and c["ca"] and may(c, 5) {
+            if next == none and not has(used, k) and by.same(c["subject"], cur["issuer"]) and c["ca"] and may(c, 5) and c["server_auth"] {
                 if c["path_len"] < 0 or c["path_len"] >= depth {
-                    if check_signature(c["key"], cur["alg"], cur["tbs"], cur["signature"]) { next = c }
+                    checks = checks + 1
+                    if checks > 8 { return "the chain takes too many signature checks" }
+                    if check_signature(c["key"], cur["alg"], cur["tbs"], cur["signature"]) {
+                        next = c
+                        next_at = k
+                    }
                 }
             }
         }
         if next == none { return "the certificate does not lead to a trusted root" }
+        push(used, next_at)
         cur = next
         depth = depth + 1
     }

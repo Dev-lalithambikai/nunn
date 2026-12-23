@@ -1,0 +1,55 @@
+// tools/package.nn - packs a folder of Nunn code as a package (docs/README.md, decision 170):
+// writes its nunn.json, with a name, version, licence and the SHA-512 of every file.
+//
+//     python3 interpreter/nunn.py tools/package.nn FOLDER [NAME VERSION LICENCE]
+//
+// NAME, VERSION and LICENCE are needed the first time; later they are kept unless given.
+// Files and folders whose name starts with a dot, and symbolic links, are left out. (Run it
+// again after changing any file: importing a package with a changed file is refused.)
+
+fn quoted(s: text) -> text {
+    return "\"" + replace(replace(s, "\\", "\\\\"), "\"", "\\\"") + "\""
+}
+
+// every file under folder, by its path from there
+fn all_files(folder: text, prefix: text) -> list {
+    var out = []
+    for f in files(folder) {
+        if f[0] != "." and prefix + f != "nunn.json" { push(out, prefix + f) }
+    }
+    for d in folders(folder) {
+        if d[0] != "." {
+            for f in all_files(folder + "/" + d, prefix + d + "/") { push(out, f) }
+        }
+    }
+    return out
+}
+
+fn pack(words: list) -> text {
+    if len(words) != 1 and len(words) != 4 { return "usage: package.nn FOLDER [NAME VERSION LICENCE]" }
+    var folder = words[0]
+    // a program's paths start from its own folder; this one's words start where it was run
+    if folder[0] != "/" { folder = "/proc/self/cwd/" + folder }
+    let manifest = folder + "/nunn.json"
+    var about = {}
+    if len(words) == 4 {
+        about = {"name": words[1], "version": words[2], "licence": words[3]}
+    } else {
+        if not exists(manifest) { return "this folder has no nunn.json yet: give NAME VERSION LICENCE too" }
+        about = from_json(read(manifest))
+    }
+    for k in ["name", "version", "licence"] {
+        if about[k] == "" { return "the " + k + " is empty" }
+    }
+    var entries = []
+    for f in all_files(folder, "") {
+        push(entries, "    " + quoted(f) + ": \"" + file_sha512(folder + "/" + f) + "\"")
+    }
+    if len(entries) == 0 { return "there are no files in " + words[0] }
+    var out = "{\n"
+    for k in ["name", "version", "licence"] { out = out + "  " + quoted(k) + ": " + quoted(about[k]) + ",\n" }
+    write(manifest, out + "  \"files\": {\n" + join(entries, ",\n") + "\n  }\n}\n")
+    return "packed " + about["name"] + " " + about["version"] + ": " + text(len(entries)) + " files"
+}
+
+print(pack(args()))

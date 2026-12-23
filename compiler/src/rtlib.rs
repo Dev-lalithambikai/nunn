@@ -5,6 +5,7 @@
 mod ast;
 mod capi;
 mod error;
+mod habits;
 mod lexer;
 mod runtime;
 mod similar;

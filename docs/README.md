@@ -2751,7 +2751,9 @@ Key decisions so far:
     (OpenSSL will not serve one; the signature check itself is compare_pki's). CI runs
     compare_tls.py --internet against github.com, huggingface.co and wikipedia.org. A
     handshake takes about 1 s in compiled code here (ECDSA and RSA in plain Nunn). Next:
-    the gate carrying an allowed request out over this (part 2, decision 154).
+    the gate carrying an allowed request out over this (part 2, decision 154). Added on
+    24 Dec: P-521 (ECDSA verification and ecdsa_secp521r1_sha512 handshakes), so all 115
+    system roots now read; compare_pki.py and compare_tls.py check P-521 too.
 
 154. The network edge, part 2: the Data Gate carries what the owner allows (23 Dec 2026;
     tracker row 43). Until now the gate only said allow / deny / ask and an app had no
@@ -2921,6 +2923,95 @@ Key decisions so far:
     as its makers say. Compiled Nunn reads PNG, not JPEG: a photo has to be converted
     first. Not yet: MiniMind-O (speech), the MoE picture model, the encoder in 8 bits.
 
+190. The network edge reviewed as an attacker (24 Dec 2026; tracker row 43; decisions 153
+    and 154). A second agent, which had not written it, attacked the TLS client and the
+    carrying Data Gate with a TLS 1.3 server and a certificate maker of its own
+    (tests/attack/hostile_tls.py, from the RFCs with Python's standard library; OpenSSL's
+    s_server cannot be made to lie). What held: a server without the certificate's key,
+    with another host's, an expired, an untrusted or a forged certificate never got a
+    request; signatures, Finished, the transcript, version and suite choice, key shares,
+    nonces and record sizes were right, and 463 ECDSA signatures at the curve's edges
+    were judged as Python judges them. What broke, each now fixed with a test that fails
+    on the code before it:
+    (a) Anyone answering for a server the owner had allowed could stop the gate: a time
+    with a Z in the middle or a keyUsage longer than 7 bytes, read before any signature
+    is checked, was a mistake that ended the program. (b) An intermediate authority made
+    only for e-mail or clients (extended key usage) could vouch for a web server, one
+    limited to other names was taken as unlimited when its nameConstraints was not marked
+    critical, and a "critical" flag not written as DER's 255 passed for "not critical".
+    All refused now, as is a leaf good only for "any purpose" (as in OpenSSL). (c)
+    Personal data in the path of a carried request was not looked at, shown or counted:
+    an app allowed to send nothing personal could send an address book in the query. The
+    path is now scanned (also with %40 written out), counts towards bytes= and is on the
+    owner's list. (d) "always" and "once" covered any kind of data, any port and any
+    size, whatever the owner had been shown. They now cover the kinds and the port shown
+    (and for once the size); another kind or port asks again, and a rule line of before,
+    which names no kinds, allows nothing. (e) A grant given once was given again if the
+    gate stopped while carrying: the log is now on the disk before anything leaves. (f)
+    The gate serves one request at a time and could be held for ever by a server sending
+    a byte now and then, by empty records without end, by an app that never read its
+    answer, or by silent connections. A carried request now has 60 s in all
+    (--patience; a last silence of at most 30 s comes on top), send() on an accepted local
+    connection gives up after 30 s (the one change outside the Lotus: runtime.rs and
+    nunn.py), an app has at most 16 connections and 32 waiting requests, and the owner is
+    always served first, so the owner waits for one request at most. (g) Every failed
+    connection left a file open, so about a thousand of them ended the gate. (h) Smaller
+    breaches of RFC 8446: handshake bytes in the clear behind the ServerHello, messages
+    across a key change or cut by other records, unknown record types taken as the end of
+    the answer, ChangeCipherSpec after Finished, certificate extensions not asked for.
+    (i) Work a stranger could ask for: at most 8 signature checks a chain, RSA keys to
+    4096 bits and exponents to 33, 32 KeyUpdates.
+    Checked by tests/attack/fuzz_tls.py (scripts of a lying server, 60 kinds of bad
+    certificate, changed insides signed again) and tests/attack/fuzz_gate.py; both, with
+    compare_pki.py and compare_tls.py, run in CI's network-edge job. Known limits: the
+    scan finds what looks like personal data and is no proof (an app can encode what it
+    sends, so kinds= is still its word); how often (every=) and the country are shown but
+    not enforced or checked; no revocation (OCSP, CRL) or certificate transparency; the
+    client sends no alert when it refuses; DNS is not encrypted, so who is asked for is
+    visible on the network. This was a review by the project itself, not an audit from
+    outside.
+
+191. The kernel is pinned (24 Dec 2026; tracker row 49). Images were built from whatever
+    kernel the build machine happened to run, so nobody could say which one an image held.
+    aios/image/kernel.pin now names it for each machine: release, SHA-256 of the kernel
+    file, SHA-256 of Ubuntu's package and its address at Launchpad, which keeps every
+    version. tools/get_kernel.sh gives that kernel or none: a package or file with another
+    hash is refused and deleted, and there is no falling back to /boot (which is used only
+    if it holds the very same file). make_image.sh and make_usb_image.sh use it unless a
+    kernel is given by hand, which prints a warning; out/kernel.txt says what was used.
+    Pinned: Ubuntu's 7.0.0-1024-azure (x86-64) and 7.0.0-1020-azure (ARM64), the same
+    flavour the tested images had until now; the hashes came out the same from apt's
+    signed index, from Launchpad and from the CI machine's own /boot. A pin also stands
+    still while kernels get security fixes, so it must be moved about once a month: the
+    kernel-facts job prints the new line. tests/attack/kernel_pin.py: 13 checks.
+
+192. Secure Boot with the owner's own keys, in the emulator (24 Dec 2026; tracker row 49).
+    tools/make_secure_image.sh makes AIOS one program for UEFI: systemd's EFI stub (the
+    boot loader), the pinned kernel, the initramfs and the command line in a unified kernel
+    image, under one Authenticode signature by the owner's db key, which the firmware
+    checks before any of it runs. Chosen over GRUB (as in the test image) because GRUB
+    would need a second kind of signature for the initramfs and its configuration, and
+    more code before the check. The command line holds lockdown=integrity, so root cannot
+    change the running kernel; with Secure Boot on the stub takes no other command line.
+    tools/make_secure_keys.sh makes PK, KEK and db (RSA-2048, SHA-256: what every firmware
+    takes) on the owner's machine, readable by the owner alone, never inside a git
+    repository and never over keys that are there. Ready-made tools of the distribution
+    do the building and signing (ukify, sbsign, efitools); nothing of them is in the
+    repository. /init says "secure boot: on", "off" or "none".
+    tests/attack/secure_boot.py, in QEMU with OVMF's Secure Boot build and a machine that
+    trusts only the test's keys: the signed USB image starts with the kernel locked down;
+    refused by the firmware are the image without a signature, with one bit changed in
+    the loader, the kernel, the initramfs or the command line, signed with another key,
+    and Ubuntu's own loader signed by Microsoft; a command line given from outside
+    changes nothing; and the unsigned image does start with Secure Boot off, so the
+    refusals are the firmware's. The workflow secure-boot runs it with keys made for the
+    run and thrown away.
+    Not done: no real laptop has tried it (docs/secure-boot.md has the steps for the
+    founder and what could stop a laptop from starting: only add the db key, never
+    replace the maker's); nothing stops an older signed image from starting (no
+    revocation or version counter yet); no measured boot (TPM); ARM64; the kernel's
+    package is trusted as Ubuntu built it.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
@@ -2929,3 +3020,58 @@ the working name until this date; older commit messages still use it.
 Keywords (1 Dec 2026): the founder decided keywords stay **English** (`let`, `fn`, `if`...).
 There are no keyword packs in other languages. Names, text and comments may still be
 written in any script, so `let கணிதம் = 2` and `print("வணக்கம்")` work everywhere.
+
+170. Packages (24 Dec 2026; tracker row 16). A package is a folder whose nunn.json gives its
+    name, version, licence and the SHA-512 of every file in it. tools/package.nn (Nunn)
+    writes it: `package.nn FOLDER NAME VERSION LICENCE`, later just `package.nn FOLDER`;
+    dot files and symbolic links are left out. Nothing new in the syntax: `import
+    shapes.area` already found shapes/area.nn, and `import shapes` now also finds
+    shapes/main.nn when shapes is a package. On import the nearest nunn.json at or above
+    the module's folder is read, and the import is refused when any listed file was changed
+    or is missing, when the module is not listed, or when the manifest is damaged or names
+    a file outside its folder. All files are checked, not just the imported one, so data
+    that comes with the code is covered. A program inside the package's own folder is its
+    author's at work, and is not held to it. The interpreter (packages.py), nunnc
+    (package.rs) and the Nunn compiler (selfhost/packages.nn) say the same
+    (tests/check_packages.py). A compiled program carries the checked code in it and checks
+    nothing when it runs. Limits: SHA-512 in the manifest shows damage and changes, not who
+    wrote it: someone can pack a changed copy under the same name. Before packages come
+    from a network they need the owner's signature on nunn.json (aios/lotus/signing.nn has
+    it). No versions are compared and no package asks for another yet. Shortcut: the Nunn
+    compiler does not follow folders that are symbolic links to find a manifest, and stops
+    with from_json's own mistake when nunn.json is not JSON.
+
+171. A debugger in the interpreter (24 Dec 2026; tracker row 16). `nunn.py --trace
+    program.nn` shows each line as it runs and every value that changed; `--debug` stops at
+    a line (`b 12`), steps (Enter into functions, `n` over them, `o` out), shows the
+    variables (`v`), the calls (`w`) and the source (`l`), runs Nunn typed at its prompt,
+    and stops where a mistake happens with the variables as they were. It is the
+    interpreter with a look before each statement (interpreter/debug.py), so programs do
+    what they do without it, except that a task's latency limit is not kept (time at the
+    prompt would count). Steps are statements, not expressions. Compiled programs have no
+    debugger. tests/check_debug.py holds a whole session to the letter.
+
+172. Mistakes from other languages explained (24 Dec 2026; tracker row 16). What someone
+    used to Python, Rust or C writes first (tests/habits.md: 82 programs) got answers such
+    as "did you mean 'cos'?" for const, or pointed at a later line. interpreter/habits.txt
+    now says what to write instead for foreign words (def, elif, struct, None...),
+    characters (# ; ' && !), methods (xs.append(4)) and symbols found in the wrong place
+    (x += 1, if x = 5, f(a = 5), xs[0:2]). The same programs are accepted as before: a hint
+    is only looked up once there is a mistake. When a file cannot be read and a foreign
+    word stands before something on its own line, that word is reported ("Nunn has no
+    'def'"), since the parser only trips later. A block never closed is reported where it
+    was opened, not at the end of the file, and an unclosed bracket names its line. nunnc
+    includes the same file; selfhost/habits.nn is a copy a test compares. The Nunn parser
+    now gives every hint the other two give: compare_selfhost_check.py compared only the
+    first line of parse mistakes and now compares all of it.
+
+173. Open, for the founder: language changes that beginners' mistakes point to (24 Dec
+    2026). None is made. (a) Two statements on one line with nothing between them are
+    accepted, so `print "hi"` prints an empty line and does nothing with "hi", and
+    `"""text"""` is three texts. Suggested: a statement must start on a new line or after a
+    `{` or `}`. No program in this repository would change. This is the one mistake Nunn
+    lets through in silence. (b) `7 // 2` is 7, as `//` starts a comment. Suggested: keep
+    it, and add a built-in for whole division, or say floor(a / b) as now. (c) Asked for
+    most and missing: part of a list (xs[0..2] could take a range, which has no meaning as
+    a position today), sorting a list, default values for parameters (records have them),
+    and reading a line the user types.

@@ -1,7 +1,9 @@
 // aios/lotus/rsa.nn - checking RSA signatures (RFC 8017: RSASSA-PKCS1-v1_5, 8.2.2, and
 // RSASSA-PSS, 8.1.2 with EMSA-PSS-VERIFY, 9.1.2, and MGF1, B.2.1), for the certificates
 // and handshakes of TLS (decision 153). Verification only, with SHA-256, SHA-384 or
-// SHA-512; SHA-1 and MD5 signatures are refused. Keys of 2048 to 8192 bits.
+// SHA-512; SHA-1 and MD5 signatures are refused. Keys of 2048 to 4096 bits
+// (every root of the system's bundle is within that; an 8192-bit key takes this code
+// seconds a signature, which a stranger's certificate must not be able to ask for).
 import bytes as by
 import bignum as bn
 import sha2
@@ -22,8 +24,10 @@ fn good_hash(name: text) -> bool {
 // is outside what is accepted.
 fn public_op(n: list, e: list, sig: list) {
     let bits = bn.bit_length(n)
-    if bits < 2048 or bits > 8192 or bn.bit(n, 0) == 0 { return none }
-    if bn.bit_length(e) < 2 or bn.bit(e, 0) == 0 or bn.bit_length(e) > 256 { return none }
+    if bits < 2048 or bits > 4096 or bn.bit(n, 0) == 0 { return none }
+    // (every CA uses 65537; a long exponent would only let a stranger's certificate cost
+    // this machine minutes of work, so more than 33 bits is refused)
+    if bn.bit_length(e) < 2 or bn.bit(e, 0) == 0 or bn.bit_length(e) > 33 { return none }
     let k = int((bits + 7 - (bits + 7) % 8) / 8)
     if len(sig) != k { return none }
     let s = bn.from_bytes(sig)

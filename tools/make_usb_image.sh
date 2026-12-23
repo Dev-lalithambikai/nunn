@@ -10,12 +10,13 @@
 # with the image's own key), then a hybrid disk image, out/aios-usb.img, with GRUB for
 # both kinds of firmware (grub-mkrescue: an El Torito image that is also a disk with an
 # MBR and an EFI system partition, so it can be copied to a USB stick byte for byte).
+# This image is not signed: for Secure Boot see tools/make_secure_image.sh.
 # AIOS_TEST=1 boots straight into the self-test and powers off (CI does).
 # Needs, besides what make_image.sh needs: grub-mkrescue with the PC and EFI modules,
 # xorriso and mtools (Ubuntu: grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-KERNEL=${1:-/boot/vmlinuz-$(uname -r)}
+KERNEL=${1:-}          # empty: the pinned kernel (tools/get_kernel.sh)
 OUT=${2:-$ROOT/aios/image/usb}
 for tool in grub-mkrescue xorriso mformat; do
     command -v $tool > /dev/null || { echo "make_usb_image.sh: needs $tool (apt install grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools)"; exit 1; }

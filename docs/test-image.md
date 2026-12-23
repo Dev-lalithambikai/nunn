@@ -68,7 +68,8 @@ Use a stick of 4 GB or more. **Everything on the stick is erased.**
 3. If the laptop refuses to start it in UEFI mode ("Secure Boot violation" or it just
    returns to the menu): open the firmware settings (usually **F2** or **Del** at start),
    turn **Secure Boot** off, save, and try again. (The test image's boot loader is not
-   signed by Microsoft; you can turn Secure Boot back on afterwards.)
+   signed by Microsoft; you can turn Secure Boot back on afterwards.
+   An image your own key signs: [secure-boot.md](secure-boot.md).)
 4. A menu appears for 5 seconds. The first entry starts AIOS. If the screen stays black
    after a while, restart and choose the second entry, **safe graphics**.
 

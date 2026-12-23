@@ -256,7 +256,7 @@ fn notify(state: text, gate: text, host: text, path: text, country: text) -> tex
         if not has(sent, al) {
             let m = message(al)
             let c = connect(gate)
-            send(c, "send to=" + host + " country=" + country + " kinds=none bytes=" + text(len(m)) +
+            send(c, "send to=" + host + " country=" + country + " kinds=none bytes=" + text(len(m) + len(path)) +
                  " every=always path=" + path + " method=POST data=" + m)
             let answer = receive(c)
             close(c)
