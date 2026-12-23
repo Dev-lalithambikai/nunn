@@ -132,7 +132,7 @@ jobs:
       - run: sh tools/make_image.sh
       - run: timeout 900 qemu-system-x86_64 -cpu max -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
       - run: |
-          grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log
+          grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log && grep -q "petal guards: seccomp 2" boot.log
   usb-image:
     # the founder's test image (tools/make_usb_image.sh, docs/test-image.md): a hybrid
     # BIOS + UEFI USB image with two real signed models, booted as a USB stick in an
@@ -225,7 +225,7 @@ jobs:
           if [ -w /dev/kvm ]; then ACCEL="-accel kvm -cpu host"; else ACCEL="-accel tcg -cpu max"; fi
           timeout 2000 qemu-system-aarch64 -M virt $ACCEL -smp 2 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyAMA0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
       - run: |
-          grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log
+          grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log && grep -q "petal guards: seccomp 2" boot.log
   real-model:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -289,6 +289,18 @@ jobs:
             curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/unsloth/$m/resolve/main/$f
           done
           python3 tests/check_real_model.py extra/$m --no-8bit
+          rm -rf extra/$m
+      # speculative decoding on real weights (decision 101, tracker row 50): SmolLM2-135M
+      # drafting for SmolLM2-360M, the same ids, the speed-up measured; informative
+      - continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          m=SmolLM2-360M-Instruct
+          mkdir -p extra/$m
+          for f in config.json model.safetensors tokenizer.json; do
+            curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/HuggingFaceTB/$m/resolve/main/$f
+          done
+          python3 tests/check_real_spec.py extra/$m models/SmolLM2-135M-Instruct
           rm -rf extra/$m
       - run: |
           compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai

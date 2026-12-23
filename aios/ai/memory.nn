@@ -47,10 +47,11 @@ let NEAR = 0.2
 
 // The same with an embedding model in use (bert.use(); rag.use_embedder() in the AI
 // service): its lines and questions get that model's vectors, which tell synonyms apart
-// from words that only look alike (decision 124). For all-MiniLM-L6-v2 sentences on
-// unrelated subjects mostly fall below 0.3 and paraphrases lie above 0.5; 0.4 is taken
-// until the CI's real-model job (check_real_embedder.py, which checks this bar) has run.
-let NEAR_MODEL = 0.4
+// from words that only look alike (decision 124). For all-MiniLM-L6-v2 the CI's
+// real-model job (check_real_embedder.py) measured memory-style pairs that share no
+// word: related 0.21-0.58, unrelated -0.01-0.08; the 0.4 first taken dropped related
+// pairs, so the bar is 0.15, between the two (decision 141).
+let NEAR_MODEL = 0.15
 
 // Whether an embedding model gives the vectors (one is loaded with bert.use()).
 fn modelled() -> bool {

@@ -45,6 +45,8 @@ for t in unshare setpriv prlimit; do
     p=$(command -v "$t") || { echo "make_image.sh: needs $t (util-linux)"; exit 1; }
     cp -L "$p" "$FS/usr/lib/aios/$t"
 done
+# the petal's own guards (Landlock and seccomp, decision 140), built with nunnc
+cp "$ROOT/compiler/target/release/aios-confine" "$FS/usr/lib/aios/aios-confine"
 cp "$ROOT/aios/image/init" "$FS/init"
 chmod 755 "$FS/usr/local/bin/aios-petal"
 # Nunn itself on the console: the compiler (nunnc run program.nn; building native programs

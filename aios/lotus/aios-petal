@@ -19,17 +19,23 @@
 #     default 64), open files (--files, default 256), CPU time (--cpu, default none),
 #     no core files; and, when the kernel has control groups, a group of its own with
 #     --mem as the memory it may really use and --procs as its processes (decision 130);
-#   - when the program ends, every process it started ends with it (it is process 1).
+#   - when the program ends, every process it started ends with it (it is process 1);
+#   - the kernel's own guards on top (aios-confine, decision 140): Landlock lets it write
+#     only below /home and /tmp (and /dev/null, /dev/zero), reach no TCP port, signal no
+#     process outside its petal; a seccomp filter refuses the system calls that attack
+#     the kernel or other processes (ptrace, bpf, io_uring, module loading, mount,
+#     unshare, new namespaces, key rings ...) and every socket family but Unix.
 # It fails closed: an argument it does not accept, a missing tool or a step that fails
 # stops it before the program runs. Uses the kernel's namespaces through util-linux's
-# unshare, setpriv and prlimit (decision 109); the AIOS image carries them in
+# unshare, setpriv and prlimit (decision 109), and aios-confine (built with nunnc,
+# under /usr so that the petal's root has it); the AIOS image carries them in
 # /usr/lib/aios. The exit status is the program's (125 when the petal could not be made).
 set -eu
 die() { echo "aios-petal: $*" >&2; exit 125; }
 TOOLS=/usr/lib/aios
 tool() {
     if [ -x "$TOOLS/$1" ]; then echo "$TOOLS/$1"; return; fi
-    command -v "$1" 2>/dev/null || die "needs $1 (util-linux)"
+    command -v "$1" 2>/dev/null || die "needs $1 (util-linux; aios-confine: built with nunnc)"
 }
 
 if [ "${1:-}" = --inside ]; then
@@ -38,8 +44,8 @@ if [ "${1:-}" = --inside ]; then
     # "--inside" as the name) it would change the host's mounts, so it is refused.
     [ "$$" = 1 ] || die "--inside is aios-petal's own step inside the new namespaces"
     shift
-    NAME=$1 UID_=$2 HOME_=$3 MEM=$4 PROCS=$5 FILES=$6 CPU=$7 SOCKS=$8 SETPRIV=$9
-    shift 9
+    NAME=$1 UID_=$2 HOME_=$3 MEM=$4 PROCS=$5 FILES=$6 CPU=$7 SOCKS=$8 SETPRIV=$9 CONFINE=${10}
+    shift 10
     shift   # the "--"
     R=/run/aios/petal
     mount --make-rprivate / 2>/dev/null || true
@@ -86,7 +92,7 @@ if [ "${1:-}" = --inside ]; then
     exec chroot "$R" "$SETPRIV" --reuid="$UID_" --regid="$UID_" --clear-groups \
         --inh-caps=-all --bounding-set=-all --no-new-privs \
         env -i HOME=/home USER="$NAME" PATH=/usr/local/bin:/usr/bin:/bin TMPDIR=/tmp \
-        "$PRLIMIT" $LIMITS -- "$@"
+        "$PRLIMIT" $LIMITS -- "$CONFINE" --write /home --write /tmp --dev /dev/null --dev /dev/zero -- "$@"
 fi
 
 [ "$(id -u)" = 0 ] || die "must be started by root (it gives the app a uid of its own)"
@@ -125,6 +131,8 @@ done
 UNSHARE=$(tool unshare)
 SETPRIV=$(tool setpriv)
 tool prlimit > /dev/null
+CONFINE=$(tool aios-confine)
+case $CONFINE in /usr/*) ;; *) die "aios-confine must be under /usr (the petal sees only /usr, /bin and /lib of the system): $CONFINE" ;; esac
 "$SETPRIV" --help 2>&1 | grep -q -- --reuid || die "$SETPRIV cannot change the uid (util-linux's setpriv is needed)"
 mkdir -p /run/aios/petal
 # A control group of its own when the kernel has them (decision 130): RLIMIT_AS limits
@@ -179,4 +187,4 @@ else
     fi
 fi
 exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
-    /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$@"
+    /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$CONFINE" "$@"

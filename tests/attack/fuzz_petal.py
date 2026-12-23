@@ -72,6 +72,35 @@ def unsh():
         raise OSError(ctypes.get_errno(), "unshare")
 tried("user namespace", unsh)
 tried("ptrace host", lambda: open("/proc/%d/mem" % hostpid, "rb"))
+# the kernel's own guards (aios-confine, decision 140): Landlock and the seccomp filter
+tried("write /proc/self/comm", lambda: w("/proc/self/comm"))
+tried("socket inet6", lambda: socket.socket(socket.AF_INET6, socket.SOCK_STREAM))
+tried("socket netlink", lambda: socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0))
+import platform
+generic = platform.machine() != "x86_64"
+for name, x86, gen in [("ptrace traceme", 101, 117), ("bpf", 321, 280), ("io_uring_setup", 425, 425),
+                       ("keyctl", 250, 219), ("perf_event_open", 298, 241), ("userfaultfd", 323, 282),
+                       ("kcmp", 312, 272), ("clone3", 435, 435), ("setns", 308, 268), ("open_tree", 428, 428)]:
+    def call(n=gen if generic else x86, name=name):
+        if libc.syscall(n, 0, 0, 0, 0, 0) == -1 and ctypes.get_errno() in (errno.EPERM, errno.ENOSYS):
+            raise OSError(ctypes.get_errno(), name)
+        raise RuntimeError("the call went through, or failed for another reason: %d" % ctypes.get_errno())
+    try:
+        call(); r["sys " + name] = "allowed"
+    except OSError as e:
+        r["sys " + name] = "blocked: " + errno.errorcode.get(e.errno, str(e.errno))
+    except RuntimeError as e:
+        r["sys " + name] = "allowed: " + str(e)
+def clone_ns():   # clone(CLONE_NEWUSER | SIGCHLD): a new namespace through clone itself
+    n = 220 if generic else 56
+    pid = libc.syscall(n, 0x10000000 | 17, 0, 0, 0, 0)
+    if pid == -1:
+        raise OSError(ctypes.get_errno(), "clone")
+    if pid == 0:
+        os._exit(0)   # the child, had it been made, ends here
+    os.waitpid(pid, 0)
+tried("clone new user namespace", clone_ns)
+r["seccomp"] = [l.split()[1] for l in st.splitlines() if l.startswith("Seccomp:")]
 def gate():
     s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[5])
     s.sendall(b"hello\n"); r["gate_said"] = s.recv(100).decode().strip()
@@ -113,6 +142,31 @@ def main():
     if os.geteuid() != 0 or not all(shutil.which(t) for t in ("unshare", "setpriv", "prlimit")):
         print("fuzz_petal: needs root and util-linux (unshare, setpriv, prlimit); skipped")
         return 0
+    # aios-confine (decision 140) must be under /usr for the petal's root to have it: the
+    # one cargo built is put in /usr/lib/aios for the test (and taken away after) unless
+    # one is there already
+    placed = None
+    if not (os.path.exists("/usr/lib/aios/aios-confine") or shutil.which("aios-confine")):
+        built = ROOT / "compiler" / "target" / "release" / "aios-confine"
+        if not built.exists():
+            print("FAILED  aios-confine is not built (cd compiler && cargo build --release)")
+            return 1
+        os.makedirs("/usr/lib/aios", exist_ok=True)
+        placed = "/usr/lib/aios/aios-confine"
+        shutil.copy(built, placed)
+        os.chmod(placed, 0o755)
+    try:
+        return attack()
+    finally:
+        if placed:
+            os.remove(placed)
+            try:
+                os.rmdir("/usr/lib/aios")
+            except OSError:
+                pass
+
+
+def attack():
     failures = []
     def check(name, ok, got=None):
         print(("ok      " if ok else "FAILED  ") + name + ("" if ok else f"   got {got!r}"))
@@ -175,8 +229,10 @@ def main():
         check("a clean environment", set(p["env"]) <= {"HOME", "USER", "PATH", "TMPDIR", "LC_CTYPE"}, p["env"])
         check("its own host name", p["hostname"] == "probe", p["hostname"])
         for k in ["kill host", "tcp loopback", "udp out", "abstract socket", "setuid 0", "chroot", "mount",
-                  "user namespace", "ptrace host", "memory 1.5 GiB", "fork 200"]:
+                  "user namespace", "ptrace host", "memory 1.5 GiB", "fork 200", "socket inet6", "socket netlink",
+                  "clone new user namespace"] + [k for k in p if k.startswith("sys ")]:
             check(f"cannot {k}", p[k].startswith("blocked"), p[k])
+        check("a seccomp filter is on (aios-confine)", p.get("seccomp") == ["2"], p.get("seccomp"))
         check("fork stops at the limit", 0 < p.get("forked", 0) < 40, p.get("forked"))
         check("reaches the socket it was given, named by its uid", p["given socket"] == "allowed" and p.get("gate_said") == f"uid {UID}" and seen == [UID], (p["given socket"], p.get("gate_said"), seen))
         time.sleep(0.3)

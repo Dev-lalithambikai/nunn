@@ -337,14 +337,16 @@ def main():
         at += 1
         mv = np.array([forward(cfg, w, prefix, encode(n, vocab, lower, max_len), pool, normalize) for n in MEMORY_LINES])
         sims = mv @ forward(cfg, w, prefix, encode(MEMORY_QUESTION, vocab, lower, max_len), pool, normalize)
-        order = [i for i in np.argsort(-sims) if sims[i] >= 0.4][:3]
+        import re
+        BAR = float(re.search(r"let NEAR_MODEL = ([0-9.]+)", (ROOT / "aios" / "ai" / "memory.nn").read_text(encoding="utf-8")).group(1))
+        order = [i for i in np.argsort(-sims) if sims[i] >= BAR][:3]
         k = int(got[at].split()[1]) if got[at].startswith("true ") else -1
         recalled = [x.split(": ", 1)[1] for x in got[at + 1:at + 1 + max(k, 0)]]
-        unsure = [MEMORY_LINES[i] for i in range(len(sims)) if abs(sims[i] - 0.4) < 0.01]   # 8-bit/f16 vectors near the bar
+        unsure = [MEMORY_LINES[i] for i in range(len(sims)) if abs(sims[i] - BAR) < 0.01]   # 8-bit/f16 vectors near the bar
         ok = (k >= 0 and [x for x in recalled if x not in unsure] == [MEMORY_LINES[i] for i in order if MEMORY_LINES[i] not in unsure])
         bad += not ok
         print(f"{'ok  ' if ok else 'DIFF'} memory petal with the embedder: {k} lines recalled by meaning "
-              f"(cosines {', '.join(f'{x:.2f}' for x in sorted(sims, reverse=True))}; bar 0.4)"
+              f"(cosines {', '.join(f'{x:.2f}' for x in sorted(sims, reverse=True))}; bar {BAR})"
               + ("" if ok else f"\n  nunn: {recalled}\n  numpy: {[MEMORY_LINES[i] for i in order]}"))
         at += 1 + max(k, 0)
         ok = got[at] == "true 0"

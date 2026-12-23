@@ -282,7 +282,7 @@ def main():
         print(f"info KV cache {kb}/{vb} bits on {folder.name}: scores move {drift[0]:.2%} (rows as they are), "
               f"{drift[1]:.2%} (rows around their midpoints), mean over the prompts")
         # keys' channels centred over the prompt, and also scaled by channel (numpy only,
-        # to choose what llama.nn does about models with outlier key channels, decision 140)
+        # to choose what llama.nn does about models with outlier key channels, decision 142)
         more = [0.0, 0.0, 0.0]
         for p in PROMPTS:
             ids = encode(p, vocab, ranks, how)

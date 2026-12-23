@@ -2458,6 +2458,45 @@ Key decisions so far:
     which hid aios-tune's own messages in a file; it now measures with Python's
     getrusage and shows them.
 
+140. The petal's own kernel guards: Landlock and seccomp (23 Dec 2026; tracker row 43).
+    util-linux 2.39's setpriv has neither, so the last step into a petal is a small
+    program of our own, aios-confine (compiler/src/bin/aios-confine.rs: Rust's standard
+    library and the C library it already links, no crates; built by cargo beside nunnc,
+    carried in /usr/lib/aios, which the petal's root has). It sets no_new_privs, then
+    Landlock: every file-system right the kernel's ABI knows is handled; "/" may be read
+    and run, only /home and /tmp written (no device nodes made), /dev/null and /dev/zero
+    written; ABI 4 on: no TCP bind or connect; ABI 6 on: no signal to a process outside
+    the petal's domain, no abstract Unix socket outside it. Then a seccomp filter for
+    this machine's own calls (another architecture's, and x32, kill the process): EPERM
+    for ptrace, process_vm_*, kcmp, kexec and module loading, bpf, perf_event_open,
+    userfaultfd, io_uring, key rings, mount and the new mount calls, pivot_root, chroot,
+    unshare, setns, clone with a namespace flag, open_by_handle_at, personality, swap,
+    reboot, clock and host-name setting, acct, quotactl, syslog, iopl/ioperm,
+    fanotify_init, vhangup; ENOSYS for clone3 (its flags are behind a pointer, so the C
+    library falls back to clone); EAFNOSUPPORT for socket() of any family but Unix. Then it
+    becomes the app (exec), which keeps both, with all it starts. A deny-list, not an
+    allow-list: an allow-list for every program an owner may run (Python, shells, native
+    Nunn programs) would break them in ways no test here would see; the namespaces, the
+    read-only root and the dropped uid and capabilities stay the main walls, these are
+    the kernel-attack surface taken away behind them. x86-64, ARM64 and RISC-V 64 (the
+    generic call table); any other architecture stops the petal (fails closed). A kernel
+    without Landlock (ENOSYS or EOPNOTSUPP) is said on standard error and the petal goes
+    on: its mounts already make the file system read-only (shortcut: owners on such old
+    kernels keep the seccomp filter only). aios-petal refuses an aios-confine outside
+    /usr. tests/attack/fuzz_petal.py's probe now also tries /proc/self/comm, IPv6 and
+    netlink sockets, clone with CLONE_NEWUSER and ten refused calls by number (x86-64 or
+    the generic table), and checks Seccomp: 2 in /proc/self/status: with aios-confine
+    taken out of the petal 13 checks fail; with it, 0 findings (here as root on x86-64;
+    CI runs it on its ARM64 runner).
+
+141. The memory petal's meaning bar for all-MiniLM-L6-v2 is 0.15 (23 Dec 2026; tracker
+    row 46). Decision 124 took 0.4 until CI could measure it. The real-model job's
+    check_real_embedder.py measured memory-style pairs that share no word: related
+    0.21-0.58, unrelated -0.01-0.08, and said 0.4 does not separate them (it dropped
+    related pairs). memory.NEAR_MODEL is now 0.15, between the two ranges (a little
+    nearer the unrelated top, 0.07 from it, 0.06 from the related bottom); the check and
+    compare_bert.py read the bar from memory.nn instead of carrying their own copy.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
