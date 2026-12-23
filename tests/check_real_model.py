@@ -299,14 +299,18 @@ def main():
         # from the prompt itself, and from another text (as a load-time calibration would)
         cal = ref.key_scales(dict(cfg, head_dim=cfg.get("head_dim", cfg["hidden_size"] // cfg["num_attention_heads"])),
                              w, encode(CALIBRATION, vocab, ranks, how))
-        sc = [0.0, 0.0]
+        # and from 64 token ids spread evenly over the vocabulary (no tokenizer needed)
+        V = w["model.embed_tokens.weight"].shape[0]
+        spread = ref.key_scales(dict(cfg, head_dim=cfg.get("head_dim", cfg["hidden_size"] // cfg["num_attention_heads"])),
+                                w, [(i * 7919) % V for i in range(1, 65)])
+        sc = [0.0, 0.0, 0.0]
         for p in PROMPTS:
             ids = encode(p, vocab, ranks, how)
             full = forward(cfg, w, ids)
-            for i, k in enumerate(((kb, vb, 0, 1, 3), (kb, vb, 0, 1, 4, cal))):
+            for i, k in enumerate(((kb, vb, 0, 1, 3), (kb, vb, 0, 1, 4, cal), (kb, vb, 0, 1, 4, spread))):
                 sc[i] += float(np.abs(forward(cfg, w, ids, k) - full).max() / np.abs(full).max()) / len(PROMPTS)
         print(f"info KV cache {kb}/{vb} bits on {folder.name}: keys scaled by channel pair (rows around midpoints) "
-              f"from the prompt {sc[0]:.2%}, from another text {sc[1]:.2%}")
+              f"from the prompt {sc[0]:.2%}, from another text {sc[1]:.2%}, from spread token ids {sc[2]:.2%}")
     print(f"{len(PROMPTS)} prompts on {folder.name}: {bad} differ")
     sys.exit(1 if bad else 0)
 
