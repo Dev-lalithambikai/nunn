@@ -32,10 +32,13 @@ ln -s busybox "$FS/bin/sh"
 "$NUNNC" build "$ROOT/aios/ai/aios-ai.nn" -o "$FS/usr/local/bin/aios-ai"
 "$NUNNC" build "$ROOT/aios/ai/aios-ask.nn" -o "$FS/usr/local/bin/aios-ask"
 "$NUNNC" build "$ROOT/aios/lotus/aios-pin.nn" -o "$FS/usr/local/bin/aios-pin"
+# privileged actions behind the five Owner Gates (decision 152)
+"$NUNNC" build "$ROOT/aios/lotus/aios-owner.nn" -o "$FS/usr/local/bin/aios-owner"
 # training on the device (decisions 121-129): the tiny model, and LoRA for real models
 "$NUNNC" build "$ROOT/aios/ai/aios-train.nn" -o "$FS/usr/local/bin/aios-train"
 "$NUNNC" build "$ROOT/aios/ai/aios-tune.nn" -o "$FS/usr/local/bin/aios-tune"
 cp "$ROOT/aios/lotus/aios-lock" "$FS/usr/local/bin/aios-lock"
+cp "$ROOT/aios/lotus/aios-gates" "$FS/usr/local/bin/aios-gates"
 cp "$ROOT/aios/ai/tiny.safetensors" "$ROOT/aios/ai/notes.txt" "$FS/usr/share/aios/ai/"
 cp "$ROOT/aios/lotus/aios-petal" "$FS/usr/local/bin/aios-petal"
 # app petals (decision 109) need util-linux's unshare, setpriv and prlimit (busybox's

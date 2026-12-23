@@ -2684,6 +2684,34 @@ Key decisions so far:
     WRITE, RECALL, NOTE) keep their size limits and are not timed; they do not wait on
     anything outside the agent.
 
+152. Privileged actions behind the Owner Gates (23 Dec 2026; tracker row 48). owner.nn
+    had the five gates (decision 94) but nothing used them. aios-owner (Nunn) does:
+    `enroll STATE` makes five 20-byte secrets and prints the otpauth:// line of each for
+    an authenticator app (SHA-512, 8 digits, 30 s; Aegis and FreeOTP take these, Google
+    Authenticator does not), and never writes over an existing STATE; `run STATE --
+    PROGRAM ...` reads the five codes on standard input and runs PROGRAM (execute(): no
+    shell) only when all five pass, as owner.nn's try_code says: each code in its own
+    30 s step and once, all five within 120 s, any failure locking the gates (1 min, 5
+    min, then 1 h), alerting and re-keying the ring; `alerts STATE` lists the failures.
+    STATE (the secrets, each gate's last accepted step, the failures, the lock, the
+    alerts) is written before any answer, so a restart forgets neither a lock nor a used
+    code; a damaged or cut STATE opens nothing. Typing five 8-digit codes in one 30 s
+    step is too much to ask, so a code may come with the Unix second it was typed and is
+    checked at that second: such a time must lie in the last 120 s, not in the future
+    (2 s for the clock's lag: owner.unix_now reads boot time + uptime), and no earlier
+    than the code before it; a time outside that refuses the whole try without checking
+    any code (so it neither locks nor tells anything). aios-gates (sh) is the console
+    prompt: it asks gate by gate with echo off and adds each code's second. The secrets
+    sit in STATE, readable by root alone (umask 077), until the hardware key core (ring
+    1) can hold them. tests/attack/fuzz_owner.py drives it with codes made by Python's
+    own HMAC-SHA-512: right codes open once (also typed over a minute), the same codes
+    again, a wrong code at gate 1 or 3, the right codes while locked, four codes, times
+    in the future, too old or out of order, a damaged or cut STATE, a second enrolment:
+    0 findings; without the time checks, 5 fail. The image carries aios-owner and
+    aios-gates. Not yet: the service's own settings changed only through it (the service
+    reads them at start, so for now an owner runs, e.g., aios-gates STATE -- aios-sign
+    model ...), alerts sent to the owner's phone.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

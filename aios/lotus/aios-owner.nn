@@ -1,0 +1,214 @@
+// aios/lotus/aios-owner.nn - privileged actions behind the five Owner Gates (owner.nn;
+// decision 152). The Lotus has no master code and no back door: a privileged action
+// (installing system software, trusting a new key, changing a security setting) runs
+// only after the owner gives five fresh one-time codes, one from each gate's secret.
+//
+//     aios-owner enroll STATE           makes the five secrets; prints the otpauth:// lines
+//                                       for the owner's authenticator app (once: an existing
+//                                       STATE is never written over)
+//     aios-owner run STATE -- PROGRAM [ARGS...]
+//                                       stdin: the five codes, one a line, gate 1 first,
+//                                       each "CODE" or "CODE TIME" (TIME: the Unix second
+//                                       it was typed; aios-gates, the console prompt, adds
+//                                       it); when all five pass, runs PROGRAM (no shell)
+//                                       and prints "open", then its status and output
+//     aios-owner alerts STATE           the failures so far (the owner's alerts)
+//
+// A code is checked at the time it was typed, so typing five codes may take the whole
+// 120 s window: a TIME must lie in the last 120 s (and not in the future), and each no
+// earlier than the one before; a code still counts only in its own 30 s step, once.
+// Codes come only on standard input, never as arguments (other users can read a
+// program's arguments). STATE keeps the secrets, the last 30-second step each gate
+// accepted (a code works once), the failures and the lock (1 min, 5 min, then 1 h), and
+// is written before any answer, so a restart neither forgets a lock nor lets a code be
+// used again. It must be readable by root alone (make it with umask 077; it holds the
+// secrets until the hardware key core, ring 1, can). A STATE that cannot be read opens
+// nothing (fail closed). Every failure locks the gates and re-keys the ring (owner.nn).
+import owner as og
+import bytes as by
+
+fn hexes(t: text) -> bool {
+    if len(t) == 0 or len(t) % 2 != 0 { return false }
+    var i = 0
+    while i < len(t) {
+        if find("0123456789abcdef", t[i]) < 0 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// a whole number, -1 allowed (a gate that accepted no code yet)
+fn number(t: text) -> bool {
+    if t == "-1" { return true }
+    if len(t) == 0 or len(t) > 18 { return false }
+    var i = 0
+    while i < len(t) {
+        if find("0123456789", t[i]) < 0 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// [the gates, ""] or [none, why]
+fn load(path: text) -> list {
+    if not exists(path) { return [none, "no Owner Gates are set up (aios-owner enroll)"] }
+    let ls = lines(read(path))
+    if len(ls) < 10 or ls[0] != "aios-owner 1" { return [none, "the gates' file is not one this program wrote"] }
+    var secrets = []
+    var i = 1
+    while i <= 5 {
+        let kv = split(ls[i], " ")
+        if len(kv) != 2 or kv[0] != "gate" + text(i) or not hexes(kv[1]) or len(kv[1]) != 40 {
+            return [none, "the gates' file is damaged"]
+        }
+        push(secrets, by.from_hex(kv[1]))
+        i = i + 1
+    }
+    let used = split(ls[6], " ")
+    if len(used) != 6 or used[0] != "used" { return [none, "the gates' file is damaged"] }
+    var steps = []
+    i = 1
+    while i <= 5 {
+        if not number(used[i]) { return [none, "the gates' file is damaged"] }
+        push(steps, int(used[i]))
+        i = i + 1
+    }
+    var vals = []
+    let names = ["failures", "locked_until", "rekeys"]
+    i = 0
+    while i < 3 {
+        let kv = split(ls[7 + i], " ")
+        if len(kv) != 2 or kv[0] != names[i] or not number(kv[1]) or kv[1] == "-1" { return [none, "the gates' file is damaged"] }
+        push(vals, int(kv[1]))
+        i = i + 1
+    }
+    var log = []
+    i = 10
+    while i < len(ls) {
+        if find(ls[i], "alert ") != 0 { return [none, "the gates' file is damaged"] }
+        push(log, replace(ls[i], "alert ", ""))
+        i = i + 1
+    }
+    var g = og.new_gates(secrets)
+    g.used = steps
+    g.failures = vals[0]
+    g.locked_until = vals[1]
+    g.rekeys = vals[2]
+    g.log = log
+    return [g, ""]
+}
+
+// Writes the gates (only the alert lines of the log are kept, the newest 50).
+fn save(path: text, g) {
+    var out = "aios-owner 1\n"
+    var i = 0
+    while i < 5 {
+        out = out + "gate" + text(i + 1) + " " + by.hex(g.secrets[i]) + "\n"
+        i = i + 1
+    }
+    var used = "used"
+    for u in g.used { used = used + " " + text(u) }
+    out = out + used + "\nfailures " + text(g.failures) + "\nlocked_until " + text(g.locked_until) + "\nrekeys " + text(g.rekeys) + "\n"
+    let alerts = og.alerts(g)
+    var a = max(0, len(alerts) - 50)
+    while a < len(alerts) {
+        out = out + "alert " + replace(alerts[a], "\n", " ") + "\n"
+        a = a + 1
+    }
+    write(path, out)
+}
+
+// the first n characters of t
+fn head(t: text, n: int) -> text {
+    var out = ""
+    var i = 0
+    while i < n and i < len(t) {
+        out = out + t[i]
+        i = i + 1
+    }
+    return out
+}
+
+// the lines given on standard input (at most 5, each at most 32 characters kept)
+fn given_lines() -> list {
+    let all = read("/dev/stdin")
+    var out = []
+    for l in lines(all) {
+        // (a code is 8 digits: anything longer is cut, as it cannot match anyway)
+        if len(out) < 5 { push(out, head(replace(l, "\r", ""), 32)) }
+    }
+    return out
+}
+
+fn main() -> text {
+    let a = args()
+    if len(a) < 2 { return "usage: aios-owner enroll STATE | aios-owner run STATE -- PROGRAM [ARGS...] | aios-owner alerts STATE" }
+    let state = a[1]
+    if find(state, "/") != 0 { return "STATE is an absolute path" }
+    if a[0] == "enroll" and len(a) == 2 {
+        if exists(state) { return "refused: the gates are set up already (" + state + " is never written over)" }
+        var secrets = []
+        var i = 0
+        while i < 5 {
+            push(secrets, random_bytes(20))
+            i = i + 1
+        }
+        save(state, og.new_gates(secrets))
+        var out = "enrolled: add each line to an authenticator app that takes SHA-512 codes (8 digits, 30 s)"
+        i = 0
+        while i < 5 {
+            out = out + "\n" + og.otpauth(secrets[i], i + 1)
+            i = i + 1
+        }
+        return out
+    }
+    if a[0] == "alerts" and len(a) == 2 {
+        let got = load(state)
+        if got[1] != "" { return "locked: " + got[1] }
+        let al = og.alerts(got[0])
+        if len(al) == 0 { return "no alerts" }
+        return join(al, "\n")
+    }
+    if a[0] == "run" and len(a) >= 4 and a[2] == "--" {
+        let got = load(state)
+        if got[1] != "" { return "locked: " + got[1] }
+        var g = got[0]
+        let codes = given_lines()
+        if len(codes) < 5 { return "refused: give the five gates' codes, one a line" }
+        let now = og.unix_now()
+        var said = ""
+        var last = now - 120
+        for line in codes {
+            let parts = split(trim(line), " ")
+            var at = now
+            if len(parts) == 2 {
+                // (the clock this program reads, boot time + uptime, can lag the system's
+                // date by a second or so)
+                if not number(parts[1]) or parts[1] == "-1" { return "refused: a code's time is not a Unix second" }
+                at = int(parts[1])
+                if at > now + 2 or at < last { return "refused: a code's time is outside the last 120 s or out of order" }
+                last = at
+            } else if len(parts) != 1 {
+                return "refused: a line is a code, or a code and the time it was typed"
+            }
+            let r = og.try_code(g, parts[0], at)
+            g = r[0]
+            said = r[1]
+            // (written before any answer: a lock and a used code outlive this program)
+            save(state, g)
+            if said != "open" and find(said, "gate ") != 0 { return said }
+        }
+        if said != "open" { return "refused: the five gates did not open" }
+        var argv = []
+        var i = 3
+        while i < len(a) {
+            push(argv, a[i])
+            i = i + 1
+        }
+        let r = execute(argv)
+        return "open\nstatus " + text(r[0]) + "\n" + r[1]
+    }
+    return "usage: aios-owner enroll STATE | aios-owner run STATE -- PROGRAM [ARGS...] | aios-owner alerts STATE"
+}
+
+print(main())

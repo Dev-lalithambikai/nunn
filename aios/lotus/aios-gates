@@ -1,0 +1,25 @@
+#!/bin/sh
+# aios-gates - the console prompt for the five Owner Gates (aios-owner.nn, decision 152):
+#
+#   aios-gates STATE -- PROGRAM [ARGS...]
+#
+# asks for each gate's code on the terminal (not shown as typed), notes the second each
+# was typed (the code is checked against that second, so the owner may take the whole
+# 120 s window), and hands the five to aios-owner run, which runs PROGRAM only when all
+# five pass. Its answer is printed as it is.
+set -eu
+[ $# -ge 3 ] && [ "$2" = -- ] || { echo "usage: aios-gates STATE -- PROGRAM [ARGS...]" >&2; exit 2; }
+OWNER=${AIOS_OWNER:-aios-owner}
+CODES=""
+old=$(stty -g < /dev/tty 2>/dev/null || true)
+trap '[ -n "$old" ] && stty "$old" < /dev/tty 2>/dev/null; true' EXIT INT TERM
+for n in 1 2 3 4 5; do
+    printf 'gate %s code: ' "$n" > /dev/tty
+    stty -echo < /dev/tty 2>/dev/null || true
+    read -r code < /dev/tty || code=""
+    [ -n "$old" ] && stty "$old" < /dev/tty 2>/dev/null || true
+    printf '\n' > /dev/tty
+    CODES="$CODES$code $(date +%s)
+"
+done
+printf '%s' "$CODES" | "$OWNER" run "$@"
