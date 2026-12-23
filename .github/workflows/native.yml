@@ -313,6 +313,8 @@ jobs:
               curl -sSfL --retry 6 --retry-delay 10 -o extra/$m/$f https://huggingface.co/HuggingFaceTB/$m/resolve/main/$f
             done
             python3 tests/check_real_spec.py extra/$m models/SmolLM2-135M-Instruct
+            # the router's bar on this pair (decision 104, tracker row 47): informative
+            if [ $m = SmolLM2-360M-Instruct ]; then python3 tests/check_real_router.py models/SmolLM2-135M-Instruct extra/$m; fi
             rm -rf extra/$m
           done
       - run: |
