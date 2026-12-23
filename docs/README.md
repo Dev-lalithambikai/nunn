@@ -2751,7 +2751,9 @@ Key decisions so far:
     (OpenSSL will not serve one; the signature check itself is compare_pki's). CI runs
     compare_tls.py --internet against github.com, huggingface.co and wikipedia.org. A
     handshake takes about 1 s in compiled code here (ECDSA and RSA in plain Nunn). Next:
-    the gate carrying an allowed request out over this (part 2, decision 154).
+    the gate carrying an allowed request out over this (part 2, decision 154). Added on
+    24 Dec: P-521 (ECDSA verification and ecdsa_secp521r1_sha512 handshakes), so all 115
+    system roots now read; compare_pki.py and compare_tls.py check P-521 too.
 
 154. The network edge, part 2: the Data Gate carries what the owner allows (23 Dec 2026;
     tracker row 43). Until now the gate only said allow / deny / ask and an app had no
@@ -2848,6 +2850,47 @@ Key decisions so far:
     client sends no alert when it refuses; DNS is not encrypted, so who is asked for is
     visible on the network. This was a review by the project itself, not an audit from
     outside.
+
+191. The kernel is pinned (24 Dec 2026; tracker row 49). Images were built from whatever
+    kernel the build machine happened to run, so nobody could say which one an image held.
+    aios/image/kernel.pin now names it for each machine: release, SHA-256 of the kernel
+    file, SHA-256 of Ubuntu's package and its address at Launchpad, which keeps every
+    version. tools/get_kernel.sh gives that kernel or none: a package or file with another
+    hash is refused and deleted, and there is no falling back to /boot (which is used only
+    if it holds the very same file). make_image.sh and make_usb_image.sh use it unless a
+    kernel is given by hand, which prints a warning; out/kernel.txt says what was used.
+    Pinned: Ubuntu's 7.0.0-1024-azure (x86-64) and 7.0.0-1020-azure (ARM64), the same
+    flavour the tested images had until now; the hashes came out the same from apt's
+    signed index, from Launchpad and from the CI machine's own /boot. A pin also stands
+    still while kernels get security fixes, so it must be moved about once a month: the
+    kernel-facts job prints the new line. tests/attack/kernel_pin.py: 13 checks.
+
+192. Secure Boot with the owner's own keys, in the emulator (24 Dec 2026; tracker row 49).
+    tools/make_secure_image.sh makes AIOS one program for UEFI: systemd's EFI stub (the
+    boot loader), the pinned kernel, the initramfs and the command line in a unified kernel
+    image, under one Authenticode signature by the owner's db key, which the firmware
+    checks before any of it runs. Chosen over GRUB (as in the test image) because GRUB
+    would need a second kind of signature for the initramfs and its configuration, and
+    more code before the check. The command line holds lockdown=integrity, so root cannot
+    change the running kernel; with Secure Boot on the stub takes no other command line.
+    tools/make_secure_keys.sh makes PK, KEK and db (RSA-2048, SHA-256: what every firmware
+    takes) on the owner's machine, readable by the owner alone, never inside a git
+    repository and never over keys that are there. Ready-made tools of the distribution
+    do the building and signing (ukify, sbsign, efitools); nothing of them is in the
+    repository. /init says "secure boot: on", "off" or "none".
+    tests/attack/secure_boot.py, in QEMU with OVMF's Secure Boot build and a machine that
+    trusts only the test's keys: the signed USB image starts with the kernel locked down;
+    refused by the firmware are the image without a signature, with one bit changed in
+    the loader, the kernel, the initramfs or the command line, signed with another key,
+    and Ubuntu's own loader signed by Microsoft; a command line given from outside
+    changes nothing; and the unsigned image does start with Secure Boot off, so the
+    refusals are the firmware's. The workflow secure-boot runs it with keys made for the
+    run and thrown away.
+    Not done: no real laptop has tried it (docs/secure-boot.md has the steps for the
+    founder and what could stop a laptop from starting: only add the db key, never
+    replace the maker's); nothing stops an older signed image from starting (no
+    revocation or version counter yet); no measured boot (TPM); ARM64; the kernel's
+    package is trusted as Ubuntu built it.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

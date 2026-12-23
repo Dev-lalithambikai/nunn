@@ -1,5 +1,5 @@
-// aios/lotus/ecdsa.nn - checking ECDSA signatures on the NIST curves P-256 and P-384
-// (FIPS 186-5, 6.4.2; curves from SP 800-186, 3.2.1.3 and 3.2.1.4), for the
+// aios/lotus/ecdsa.nn - checking ECDSA signatures on the NIST curves P-256, P-384 and
+// P-521 (FIPS 186-5, 6.4.2; curves from SP 800-186, 3.2.1.3-3.2.1.5), for the
 // certificates and handshakes of TLS (decision 153). Verification only: the Lotus signs
 // with ML-DSA-87, and nothing secret passes through here.
 //
@@ -13,6 +13,14 @@ import bignum as bn
 // A curve is a map: name, bytes (of a number), p and n (bignum.Mont), b, gx, gy (in
 // Montgomery's form modulo p).
 fn curve(name: text) -> map {
+    if name == "P-521" {
+        let p = bn.mont(bn.from_hex("01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+        let n = bn.mont(bn.from_hex("01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409"))
+        return {"name": name, "bytes": 66, "p": p, "n": n,
+                "b": bn.to_mont(p, bn.from_hex("0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00")),
+                "gx": bn.to_mont(p, bn.from_hex("00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66")),
+                "gy": bn.to_mont(p, bn.from_hex("011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650"))}
+    }
     if name == "P-384" {
         let p = bn.mont(bn.from_hex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff"))
         let n = bn.mont(bn.from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"))
@@ -111,7 +119,8 @@ fn verify(c: map, q, h: list, r: list, s: list) -> bool {
     if q == none { return false }
     let n = c["n"]
     if bn.is_zero(r) or bn.is_zero(s) or bn.cmp(r, n.n) >= 0 or bn.cmp(s, n.n) >= 0 { return false }
-    // the hash's leftmost bits, as many as n has (both curves are whole bytes long)
+    // the hash's leftmost bits, as many as n has (P-256 and P-384 are whole bytes long;
+    // P-521's n is longer than any hash taken here)
     var hb = h
     if len(hb) > c["bytes"] { hb = by.part(hb, 0, c["bytes"]) }
     let e = bn.reduce(bn.from_bytes(hb), n.n)
