@@ -13,6 +13,13 @@
 //                                       it); when all five pass, runs PROGRAM (no shell)
 //                                       and prints "open", then its status and output
 //     aios-owner alerts STATE           the failures so far (the owner's alerts)
+//     aios-owner notify STATE GATE HOST PATH COUNTRY
+//                                       sends each alert not sent before to the owner's
+//                                       phone: a POST to https://HOST/PATH carried by the
+//                                       Data Gate at the socket GATE (decision 155; e.g. a
+//                                       push service such as ntfy). The gate asks the owner
+//                                       the first time, like any request; what was sent is
+//                                       remembered in STATE.sent
 //
 // A code is checked at the time it was typed, so typing five codes may take the whole
 // 120 s window: a TIME must lie in the last 120 s (and not in the future), and each no
@@ -169,6 +176,9 @@ fn main() -> text {
         if len(al) == 0 { return "no alerts" }
         return join(al, "\n")
     }
+    if a[0] == "notify" and len(a) == 6 {
+        return notify(state, a[2], a[3], a[4], a[5])
+    }
     if a[0] == "run" and len(a) >= 4 and a[2] == "--" {
         let got = load(state)
         if got[1] != "" { return "locked: " + got[1] }
@@ -208,7 +218,66 @@ fn main() -> text {
         let r = execute(argv)
         return "open\nstatus " + text(r[0]) + "\n" + r[1]
     }
-    return "usage: aios-owner enroll STATE | aios-owner run STATE -- PROGRAM [ARGS...] | aios-owner alerts STATE"
+    return "usage: aios-owner enroll STATE | aios-owner run STATE -- PROGRAM [ARGS...] | aios-owner alerts STATE" +
+        " | aios-owner notify STATE GATE HOST PATH COUNTRY"
+}
+
+// What the phone is told: the alert without its Unix second (the gate would take a run
+// of ten digits for a phone number, and the push service stamps the time itself).
+fn message(alert: text) -> text {
+    var at = find(alert, " alert: ")
+    var m = alert
+    if at >= 0 { m = substring_of(alert, at + 8, len(alert)) }
+    return "AIOS: an Owner Gate refused (" + m + ")"
+}
+
+fn substring_of(s: text, a: int, b: int) -> text {
+    var out = ""
+    var i = a
+    while i < b and i < len(s) {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+fn notify(state: text, gate: text, host: text, path: text, country: text) -> text {
+    let got = load(state)
+    if got[1] != "" { return "locked: " + got[1] }
+    let sent_file = state + ".sent"
+    var sent = []
+    if exists(sent_file) {
+        for l in lines(read(sent_file)) {
+            if l != "" { push(sent, l) }
+        }
+    }
+    var told = 0
+    for al in og.alerts(got[0]) {
+        if not has(sent, al) {
+            let m = message(al)
+            let c = connect(gate)
+            send(c, "send to=" + host + " country=" + country + " kinds=none bytes=" + text(len(m)) +
+                 " every=always path=" + path + " method=POST data=" + m)
+            let answer = receive(c)
+            close(c)
+            if find(answer, "reply 2") != 0 {
+                var why = answer
+                if find(answer, "ask ") == 0 { why = "the owner has not yet allowed alerts to " + host + " (gate request " + substring_of(answer, 4, len(answer)) + ")" }
+                return "sent " + text(told) + "; stopped: " + head(why, 200)
+            }
+            push(sent, al)
+            // remembered at once: an alert is never sent twice
+            var keep = max(0, len(sent) - 60)
+            var out = ""
+            while keep < len(sent) {
+                out = out + sent[keep] + "\n"
+                keep = keep + 1
+            }
+            write(sent_file, out)
+            told = told + 1
+        }
+    }
+    return "sent " + text(told)
 }
 
 print(main())

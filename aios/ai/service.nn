@@ -330,7 +330,7 @@ var LAST_CONF = []
 
 var SIZES = []      // bytes of the weights of each model loaded with use_models()
 var HARD = [4]      // difficulty from which a request goes to the largest model first
-var SURE = [0.5]    // an answer less sure than this is asked again of a larger model
+var SURE = [0.6]    // an answer less sure than this is asked again of a larger model
 // speculative decoding (llama.speculate, decision 101): with SPECULATE[0] = k > 0 a larger
 // model writes with the smallest guessing k tokens ahead (the same text, sooner when the
 // draft often guesses right; one request at a time)

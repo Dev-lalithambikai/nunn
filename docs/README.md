@@ -2778,6 +2778,29 @@ Key decisions so far:
     (it has no network), answers bigger than 256 KiB, the country of an address (the
     app's country= is still its own word), HTTP/2.
 
+155. The router's bar from a real pair, and the owner's alerts to the phone (23 Dec 2026;
+    tracker rows 47 and 48). (a) tests/check_real_router.py ran in CI (run of 23 Dec on
+    02c5327): 24 short questions with known answers, SmolLM2-135M-Instruct as the small
+    model and SmolLM2-360M-Instruct as the large: 16 of 24 right alone, 19 of 24 for the
+    large alone. At the old bar (an answer less than 50% sure goes to the larger model)
+    the large model was never asked: the small model's sureness ran from 0.51 to 0.84,
+    and its wrong answers were as sure as its right ones (0.51-0.79). At 0.60 the large
+    model is asked 4 times in 24 and 18 are right; at 0.80, 22 times for 19. The default
+    is now 0.60 (aios-ai --sure 60; service.nn): two thirds of the large model's gain
+    for a sixth of its cost. Sureness (the mean probability of the chosen tokens) is a
+    weak signal on models this small; a better one (the large model checking the small
+    one's answer in one pass, as speculation does) is the next step if real use shows
+    the need. (b) aios-owner notify STATE GATE HOST PATH COUNTRY sends each Owner Gate
+    alert not sent before as a request the Data Gate carries (decision 154): a POST to
+    https://HOST/PATH, such as a push service on the owner's phone (ntfy and the like);
+    the gate asks the owner the first time, like any request, and the alert says what
+    failed without its Unix second (ten digits in a row would be taken for a phone
+    number by the gate's scan, and the push service stamps the time itself). What was
+    sent is remembered in STATE.sent, written after each one, so nothing is sent twice.
+    fuzz_owner.py drives it against a stand-in gate: it stops while the gate asks, sends
+    the three alerts once as carried POSTs with no long digit runs, then sends nothing
+    more (0 findings).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

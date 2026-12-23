@@ -47,8 +47,8 @@
 // kind (base or instruction-tuned) that fits in memory beside the chosen one is loaded
 // too. Each is signed and checked like the first. Easy requests go to the smallest, hard
 // ones to the largest, and an answer a model was less than P% sure of (--sure P, default
-// 50: the mean probability of the tokens it chose) is asked again of the next larger
-// one. --no-router: only one model. --speculate K: a larger model writes with the
+// 60, measured in decision 155: the mean probability of the tokens it chose) is asked
+// again of the next larger one. --no-router: only one model. --speculate K: a larger model writes with the
 // smallest guessing K tokens ahead (the same text; faster when the two agree often and
 // share their tokens; 2 measured best).
 // Agents (agent.nn): "agent: <goal>" through the socket runs the agent loop for that
@@ -113,7 +113,7 @@ var pool_at = []
 var pool_key = ""
 var tool_calls = false
 var router = true
-var sure_pct = 50
+var sure_pct = 60
 var first_path = ""
 var first_bits = 0
 var spec_k = 0
@@ -142,7 +142,7 @@ while i < len(given) {
         if digits and int(n) <= 100 {
             sure_pct = int(n)
         } else {
-            print("--sure takes a percentage from 0 to 100: keeping 50")
+            print("--sure takes a percentage from 0 to 100: keeping 60")
         }
         i = i + 1
     } else if given[i] == "--mode" and i + 1 < len(given) {

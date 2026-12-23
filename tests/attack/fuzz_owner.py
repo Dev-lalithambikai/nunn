@@ -7,11 +7,13 @@ The right five codes open the gates and the action runs (and only then). Tried a
 it: the same codes again (each code works once), a wrong code at gate 3, the right
 codes while locked, four codes, codes beyond the window of the lock written off, a
 damaged state file, a second enrolment over the first; after each refusal the action
-must not have run, and the owner's alerts must list it.
+must not have run, and the owner's alerts must list it. Then `notify` (decision 155)
+against a stand-in Data Gate: each alert is sent once, as a carried POST with no long
+digit runs, and sending stops while the gate is still asking the owner.
 
     python3 tests/attack/fuzz_owner.py
 """
-import base64, hashlib, hmac, pathlib, re, struct, subprocess, sys, tempfile, time
+import base64, hashlib, hmac, os, pathlib, re, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
@@ -127,6 +129,44 @@ def main():
         al = owner(["alerts", str(state)])
         check("the owner's alerts list each failure", al.count("alert:") == 3, al)
         check("a relative STATE is refused", owner(["run", "gates", "--", "/bin/true"], c).startswith("STATE is"))
+
+        # notify: a stand-in gate that records the lines and answers as told
+        sock = tmp / "gate.sock"
+        heard, answers = [], ["ask r7"]
+        ls = socket.socket(socket.AF_UNIX)
+        ls.bind(str(sock))
+        ls.listen(8)
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = ls.accept()
+                except OSError:
+                    return
+                data = b""
+                while not data.endswith(b"\n"):
+                    d = conn.recv(65536)
+                    if not d:
+                        break
+                    data += d
+                heard.append(data.decode())
+                conn.sendall((answers[0] + "\n").encode())
+                conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        args = ["notify", str(state), str(sock), "ntfy.example.org", "/aios-owner", "IN"]
+        out = owner(args)
+        check("notify stops while the gate asks the owner", "stopped" in out and "r7" in out and len(heard) == 1, out)
+        line = heard[0] if heard else ""
+        check("the alert goes as a carried POST to the owner's host",
+              line.startswith("send to=ntfy.example.org country=IN kinds=none") and " path=/aios-owner method=POST data=AIOS: " in line, line)
+        check("the alert holds no run of ten digits (the gate would take it for a phone number)",
+              not re.search(r"\d{10}", line.split("data=", 1)[-1]), line)
+        answers[0] = "reply 200 6f6b"
+        out = owner(args)
+        check("then every alert is sent once", out.strip() == "sent 3" and len(heard) == 4, out)
+        out = owner(args)
+        check("an alert is never sent twice", out.strip() == "sent 0" and len(heard) == 4, out)
+        ls.close()
     print(f"{len(failures)} findings" if failures else "0 findings")
     return 1 if failures else 0
 
