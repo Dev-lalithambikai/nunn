@@ -121,9 +121,8 @@ def main():
         run("sh", ROOT / "tools" / "make_secure_keys.sh", tmp / "thief")
         run("sbsign", "--key", tmp / "thief" / "db.key", "--cert", tmp / "thief" / "db.crt", "--output", tmp / "thief.efi", unsigned)
         refused("other key", "the image signed with someone else's key", tmp / "thief.efi")
-        shim = pathlib.Path("/usr/lib/shim/shimx64.efi.signed.latest")
-        shim = shim if shim.exists() else pathlib.Path("/usr/lib/shim/shimx64.efi.signed")
-        if shim.exists():
+        shim = next(iter(sorted(pathlib.Path("/usr/lib/shim").glob("shimx64*.signed*"))), None)
+        if shim:
             refused("microsoft", "Ubuntu's boot loader, signed by Microsoft,", shim)
         else:
             print("note: no signed shim here, so Microsoft's signature was not tried")

@@ -3,3 +3,5 @@
 # tools/get_kernel.sh takes no other. The packages are Ubuntu's, from Launchpad, which
 # keeps every version. To move to a newer kernel (security fixes!), change the line and
 # let CI boot the images.
+x86_64 7.0.0-1024-azure 44d53a228954ac4f814c8640985ab6801ec657b01d90c1234fbf02c28e2a4d2a a6aeda84a7383ea9fd258fb74b3ebe4eb3ae600d3bdc77db1b3688e4d320def5 https://launchpad.net/ubuntu/+archive/primary/+files/linux-image-7.0.0-1024-azure_7.0.0-1024.25_amd64.deb
+aarch64 7.0.0-1020-azure c7ad87f8f97c6dba352118cc9ff78f9873a6b95763fa53bdb18fed5f411b9a0d f21fd8b81c8edd5853b5738a8ab766cf64cf23b64def7006501ae2f09474bb9b https://launchpad.net/ubuntu/+archive/primary/+files/linux-image-7.0.0-1020-azure_7.0.0-1020.21~24.04.2_arm64.deb
