@@ -4,7 +4,9 @@
 # written in Nunn (the planner and the AI service, built as native code by nunnc), the
 # tiny language model and its notes.
 #
-#   sh tools/make_image.sh [kernel] [out folder]     (default kernel: /boot/vmlinuz-$(uname -r))
+#   sh tools/make_image.sh [kernel] [out folder]     (default kernel: the pinned one, see
+#               tools/get_kernel.sh and aios/image/kernel.pin; a kernel given by hand is
+#               used as it is, with a warning; out/kernel.txt says which kernel it was)
 #   x86-64: qemu-system-x86_64 -kernel out/vmlinuz -initrd out/aios.cpio.gz -append console=ttyS0 -nographic -m 512
 #   ARM64:  qemu-system-aarch64 -M virt -cpu max -kernel out/vmlinuz -initrd out/aios.cpio.gz \
 #               -append console=ttyAMA0 -nographic -m 1024
@@ -13,10 +15,15 @@
 # Needs: cargo, cc, a static busybox (Ubuntu: busybox-static), util-linux, a kernel image.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-KERNEL=${1:-/boot/vmlinuz-$(uname -r)}
+KERNEL=${1:-}
 OUT=${2:-$ROOT/aios/image/out}
 BUSYBOX=$(command -v busybox || true)
 [ -n "$BUSYBOX" ] || { echo "make_image.sh: needs busybox (a static one: apt install busybox-static)"; exit 1; }
+if [ -z "$KERNEL" ]; then
+    KERNEL=$(sh "$ROOT/tools/get_kernel.sh") || exit 1
+else
+    echo "make_image.sh: WARNING: $KERNEL is not checked against aios/image/kernel.pin"
+fi
 (cd "$ROOT/compiler" && cargo build --release -q)
 NUNNC="$ROOT/compiler/target/release/nunnc"
 mkdir -p "$OUT"
@@ -91,5 +98,9 @@ elif [ -r "$KERNEL" ]; then
     cp "$KERNEL" "$OUT/vmlinuz"
 else
     echo "make_image.sh: cannot read the kernel $KERNEL (try sudo, or give a kernel path); the initramfs is ready"
+fi
+if [ -r "$KERNEL" ]; then
+    echo "$(basename "$KERNEL") sha256 $(sha256sum < "$KERNEL" | cut -d' ' -f1)" > "$OUT/kernel.txt"
+    echo "kernel: $(cat "$OUT/kernel.txt")"
 fi
 echo "AIOS image in $OUT: vmlinuz and aios.cpio.gz"

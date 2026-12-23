@@ -1,0 +1,5 @@
+# The Linux kernel AIOS images are built from (decision 191): one line for each machine,
+#   machine  release  SHA-256 of the kernel file  SHA-256 of the package  the package's address
+# tools/get_kernel.sh takes no other. The packages are Ubuntu's, from Launchpad, which
+# keeps every version. To move to a newer kernel (security fixes!), change the line and
+# let CI boot the images.
