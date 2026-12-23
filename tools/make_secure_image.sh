@@ -49,7 +49,10 @@ MIB=$(( $(stat -c %s "$OUT/aios.efi") / 1048576 + 48 ))
 rm -f "$IMG"
 truncate -s "$((MIB + 2))M" "$IMG"
 printf 'label: gpt\nstart=2048, size=%s, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=AIOS\n' "$((MIB * 2048))" | sfdisk -q "$IMG"
-mformat -i "$IMG@@1M" -F -T "$((MIB * 2048))" -h 255 -s 63 -v AIOS ::
+# (FAT32 is told from FAT16 by having at least 65525 clusters, so small ones on a small disk)
+CLUSTER=8
+[ $MIB -ge 512 ] || CLUSTER=1
+mformat -i "$IMG@@1M" -F -c $CLUSTER -T "$((MIB * 2048))" -h 255 -s 63 -H 2048 -v AIOS ::
 mmd -i "$IMG@@1M" ::/EFI ::/EFI/BOOT ::/keys
 mcopy -i "$IMG@@1M" "$OUT/aios.efi" ::/EFI/BOOT/BOOTX64.EFI
 for k in PK KEK db; do
