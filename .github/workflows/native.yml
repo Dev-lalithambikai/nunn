@@ -260,6 +260,10 @@ jobs:
             done
             python3 tests/check_real_model.py $d
           done
+      # expert offload on MiniMind-3-MoE (decision 118, tracker row 50): the same ids whole
+      # and keeping 2 or 1 experts, peak memory and time measured; informative
+      - continue-on-error: true
+        run: python3 tests/check_real_moe.py extra/minimind-3-moe
       - run: python3 tests/check_real_embedder.py models/all-MiniLM-L6-v2
       - run: |
           # a Qwen2-family model: query/key/value biases and Qwen2's pre-tokenizer (single
