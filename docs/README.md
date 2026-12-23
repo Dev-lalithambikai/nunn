@@ -2597,6 +2597,17 @@ Key decisions so far:
     image holds it (bonsai-service.log), and the image's self-test prints the service's
     last lines when an answer is empty.
 
+147. Narrow products through wider kernels (23 Dec 2026; tracker row 50). Timing W · X
+    for a 2560 x 960 matrix and X of m columns (one thread) showed the column counts the
+    kernels serve badly: f32 three columns 1.31 ms against four 1.12, five 1.83 against
+    eight 1.50; 8-bit rows one column 1.83 ms against two 1.31. Speculation's check of
+    k + 1 rows hits exactly these (decision 144: k = 2 is three columns), and every
+    8-bit model's decoding is one column. Such products now go through the wider kernel
+    with zero columns beside X's and keep only X's: each result is its own sum of
+    products in order, so the bits are the same (compare_llama/qwen3/spec.py native =
+    interpreter). After: f32 three columns 1.00 ms, five 1.58; 8-bit one column 1.14 ms;
+    an 8-bit SmolLM2-360M-shaped model decodes 13% faster here.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

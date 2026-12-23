@@ -1242,6 +1242,20 @@ fn quant_times_vector(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], lo
     out
 }
 
+/// The width a product of m columns is worked out at: `to` lists (m, wider) pairs.
+fn padded_width(m: usize, to: &[(usize, usize)]) -> usize {
+    to.iter().find(|(a, _)| *a == m).map(|(_, b)| *b).unwrap_or(m)
+}
+
+/// B [k, m] with zero columns after its own, to `wide` columns.
+fn pad_columns(rb: &[f32], k: usize, m: usize, wide: usize) -> Vec<f32> {
+    let mut out = vec![0f32; k * wide];
+    for p in 0..k {
+        out[p * wide..p * wide + m].copy_from_slice(&rb[p * m..(p + 1) * m]);
+    }
+    out
+}
+
 /// Rows lo..hi of W · B for W quantized per row and B [k, m] (a whole prompt at once):
 /// each result row adds up its sums side by side, every sum still over p in order.
 fn quant_times_matrix(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usize, lo: usize, hi: usize)
@@ -1396,7 +1410,15 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
             let (q, rows, rb): (QView, &[f32], &[f32]) = (qa.view(), rows, rb);
             // cols: values a scale covers (k: one a row; less: one a group of a row)
             let g = *cols;
-            if k % g == 0 && m == 1 {
+            // (8-bit rows: one column, or three, go through the two- or four-column
+            // kernel with zero columns beside them, measured faster; each column's sum is
+            // its own, in order, so the bits are the same)
+            let wide = if matches!(q, QView::B8(_)) && k % g == 0 { padded_width(m, &[(1, 2), (3, 4)]) } else { m };
+            if wide != m {
+                let rp = pad_columns(rb, k, m, wide);
+                let got = par_rows(n, k * wide, |lo, hi| quant_times_matrix(q, rows, k, g, &rp, wide, lo, hi));
+                vals.extend(got.chunks_exact(wide).flat_map(|r| r[..m].iter()).map(|v| Num::F(*v as f64)));
+            } else if k % g == 0 && m == 1 {
                 vals.extend(par_rows(n, k, |lo, hi| quant_times_vector(q, rows, k, g, rb, lo, hi)).into_iter()
                     .map(|v| Num::F(v as f64)));
             } else if k % g == 0 {
@@ -1421,7 +1443,14 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
                 .map(|v| Num::F(v as f64)));
         } else if let (F32Src::Shared(ra), F32Src::Shared(rb)) = (&xa, &xb) {
             let (ra, rb): (&[f32], &[f32]) = (ra, rb);
-            if m == 1 {
+            // (three columns go through the four-column kernel, five to seven through the
+            // eight-column one, with zero columns beside them: measured faster, the same bits)
+            let wide = padded_width(m, &[(3, 4), (5, 8), (6, 8), (7, 8)]);
+            if wide != m {
+                let rp = pad_columns(rb, k, m, wide);
+                let got = par_rows(n, k * wide, |lo, hi| f32_times_matrix(ra, k, &rp, wide, lo, hi));
+                vals.extend(got.chunks_exact(wide).flat_map(|r| r[..m].iter()).map(|v| Num::F(*v as f64)));
+            } else if m == 1 {
                 vals.extend(par_rows(n, k, |lo, hi| f32_times_vector(ra, k, rb, lo, hi)).into_iter()
                     .map(|v| Num::F(v as f64)));
             } else {
