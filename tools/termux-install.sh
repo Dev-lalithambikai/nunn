@@ -81,14 +81,14 @@ for m in $MODELS; do
     d="$HOME_AIOS/models/$(basename "$m")"
     mkdir -p "$d"
     for f in config.json tokenizer.json model.safetensors; do
-        [ -s "$d/$f" ] || curl -sSfL --retry 3 -o "$d/$f" "https://huggingface.co/$m/resolve/main/$f"
+        [ -s "$d/$f" ] || curl -sSfL --retry 6 --retry-delay 10 -o "$d/$f" "https://huggingface.co/$m/resolve/main/$f"
     done
 done
 
 if [ -n "$BONSAI" ]; then
     d="$HOME_AIOS/models/$BONSAI"
     mkdir -p "$d"
-    [ -s "$d/model.gguf" ] || curl -sSfL --retry 3 -o "$d/model.gguf" \
+    [ -s "$d/model.gguf" ] || curl -sSfL --retry 6 --retry-delay 10 -o "$d/model.gguf" \
         "https://huggingface.co/prism-ml/$BONSAI-gguf/resolve/main/$BONSAI-PTQ1_0.gguf"
     # its size for the planner, read from the file's header (tools/gguf_size.py: Python)
     command -v python3 > /dev/null || [ -n "${NUNN_TEST_HOST:-}" ] || pkg install -y python > /dev/null
