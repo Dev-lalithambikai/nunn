@@ -36,6 +36,14 @@ jobs:
       - run: python3 tests/attack/kernel_pin.py
       - run: AIOS_KEYS="$RUNNER_TEMP/keys" AIOS_TEST=1 sh tools/make_secure_image.sh
       - run: python3 tests/attack/secure_boot.py aios/image/out/secure "$RUNNER_TEMP/keys"
+      # the same with a real model inside (a signed program of several hundred MB)
+      - run: |
+          d=models/SmolLM2-135M-Instruct; mkdir -p $d
+          for f in config.json model.safetensors tokenizer.json; do
+            curl -sSfL --retry 6 --retry-delay 10 -o $d/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
+          done
+      - run: AIOS_MODELS=models AIOS_KEYS="$RUNNER_TEMP/keys" AIOS_TEST=1 sh tools/make_secure_image.sh "" "$RUNNER_TEMP/large"
+      - run: python3 tests/attack/secure_boot.py "$RUNNER_TEMP/large" "$RUNNER_TEMP/keys" --start-only && grep -a "model answer" secure-boot-signed-large.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

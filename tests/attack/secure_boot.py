@@ -2,7 +2,7 @@
 """Attack lab: UEFI Secure Boot of the AIOS image with the owner's own keys (decision 192),
 in the emulator: QEMU with OVMF's Secure Boot build, its settings in protected flash.
 
-    python3 tests/attack/secure_boot.py OUT KEYS
+    python3 tests/attack/secure_boot.py OUT KEYS [--start-only]
 
 OUT: where `AIOS_TEST=1 sh tools/make_secure_image.sh` put aios.efi, aios-unsigned.efi and
 aios-secure.img; KEYS: the folder of tools/make_secure_keys.sh it was signed with. The
@@ -11,7 +11,8 @@ same image without a signature; with one bit changed in the loader, the kernel, 
 initramfs or the command line; signed with someone else's key; and (when it is installed)
 Ubuntu's boot loader with Microsoft's signature. A command line given from outside must
 change nothing. That the refused images do start with Secure Boot off is checked too, so a
-refusal is the firmware's and not a broken image's.
+refusal is the firmware's and not a broken image's. --start-only checks just that the
+signed image starts (for a second, larger image with real models in it).
 Needs qemu-system-x86_64, OVMF, virt-fw-vars (python3-virt-firmware), sbsign, efitools.
 """
 import os, pathlib, select, shutil, struct, subprocess, sys, tempfile, time
@@ -29,12 +30,12 @@ def run(*cmd):
     return r.stdout
 
 
-def boot(name, tmp, variables, *drive, seconds=240):
+def boot(name, tmp, variables, *drive, seconds=600):
     """Starts the machine; its console output until it is ready, refuses, or time is up."""
     v = tmp / "vars.fd"
     shutil.copy(variables, v)
     accel = ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.W_OK) else ["-accel", "tcg", "-cpu", "max"]
-    cmd = ["qemu-system-x86_64", "-machine", "q35,smm=on", *accel, "-m", "2048", "-nographic", "-no-reboot", "-net", "none",
+    cmd = ["qemu-system-x86_64", "-machine", "q35,smm=on", *accel, "-m", "4096", "-nographic", "-no-reboot", "-net", "none",
            "-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1",
            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={OVMF / 'OVMF_CODE_4M.secboot.fd'}",
            "-drive", f"if=pflash,format=raw,unit=1,file={v}", *map(str, drive)]
@@ -69,7 +70,8 @@ def section(efi, name):
 
 
 def main():
-    if len(sys.argv) != 3:
+    start_only = sys.argv[3:] == ["--start-only"]
+    if len(sys.argv) != 3 and not start_only:
         sys.exit(__doc__)
     out, keys = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
     failures = []
@@ -98,9 +100,12 @@ def main():
         img = ["-device", "qemu-xhci", "-drive", f"if=none,id=stick,format=raw,readonly=on,file={out / 'aios-secure.img'}",
                "-device", "usb-storage,drive=stick,bootindex=0"]
         signed, unsigned = out / "aios.efi", out / "aios-unsigned.efi"
-        r = boot("signed stick", tmp, ours, *img)
+        r = boot("signed large" if start_only else "signed stick", tmp, ours, *img)
         check("the signed USB image starts with Secure Boot on", READY in r and b"secure boot: on" in r, r)
         check("the kernel is locked down", b"kernel lockdown: integrity" in r, r)
+        if start_only:
+            print(f"{len(failures)} findings")
+            sys.exit(1 if failures else 0)
         r = boot("signed", tmp, ours, *stick(signed))
         check("the signed program starts from a plain disk too", READY in r and b"secure boot: on" in r, r)
         r = boot("unsigned off", tmp, off, *stick(unsigned))
