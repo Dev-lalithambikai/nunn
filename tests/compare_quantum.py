@@ -19,6 +19,8 @@ on each qubit after each gate, and with device_counts each measured bit read wro
 with chance r) are checked the same way against numpy's density matrix with the
 depolarizing channel after each gate, and the readout flips applied to its outcomes.
 
+The classical code of OpenQASM 3 (quantum/qasm3.nn) is checked in compare_qasm3.py.
+
     python3 tests/compare_quantum.py [seed] [count] [--native]
 """
 import json, math, pathlib, random, re, struct, subprocess, sys, tempfile
@@ -308,6 +310,7 @@ def to_v3(src):
         t = re.sub(r"^creg (\w+)\[(\d+)\];", r"bit[\2] \1;", t)
         t = re.sub(r"^if\((\w+)==(\d+)\) ", r"if (\1 == \2) ", t)
         t = re.sub(r"measure ([^;]+?) -> ([^;]+);", r"\2 = measure \1;", t)
+        t = t.replace("^", "**").replace("ln(", "log(")     # ^ is exclusive or in OpenQASM 3
         out.append(t)
     return "\n".join(out) + "\n"
 
@@ -322,7 +325,8 @@ def main():
     circuits = [random_circuit(rng) for _ in range(count)]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        (tmp / "quantum.nn").write_text((ROOT / "quantum" / "quantum.nn").read_text(encoding="utf-8"), encoding="utf-8")
+        for f in ("quantum.nn", "qasm3.nn"):
+            (tmp / f).write_text((ROOT / "quantum" / f).read_text(encoding="utf-8"), encoding="utf-8")
         prog = ["import quantum as q", "var out = []"]
         for k, (n, src, _) in enumerate(circuits):
             prog += [f"let c{k} = q.from_qasm({lit(src)})",

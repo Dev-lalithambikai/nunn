@@ -86,3 +86,27 @@ for src in ["OPENQASM 3; qubit[1] q; bit[1] c; if (c == 1) { if (c == 1) x q[0];
             "OPENQASM 3; qubit[1] q; if (c == 1) { qubit r; }", "OPENQASM 4.0; qubit q;"] {
     print(q.from_qasm(src).error)
 }
+
+// OpenQASM 3 with classical code: worked out to a circuit when nothing depends on a
+// measurement (here a quantum Fourier transform of 3 qubits)
+let qft = q.from_qasm("OPENQASM 3.0; const int n = 3; qubit[n] q; bit[n] c; x q[0]; for int i in [n - 1:-1:0] { h q[i]; for int j in [i - 1:-1:0] cp(pi / 2 ** (i - j)) q[j], q[i]; } for int i in [0:n / 2 - 1] swap q[i], q[-1 - i]; c = measure q;")
+print(qft.error, q.to_qasm(qft))
+// repeat until a qubit reads 1: the program is kept, and run for each shot
+let until = q.from_qasm("OPENQASM 3; qubit q; bit[3] n; bit c; uint[3] tries = 0; while (!c) { reset q; h q; c = measure q; tries += 1; } n = tries;")
+print(until.error, len(until.gates), q.to_qasm(until) == "", q.counts(until, 40, 3))
+// whole numbers wrap and divide as on a machine, and meet as in C: -1 against a uint[8]
+// is 255; ** binds tighter than a sign; == before &, & before |
+for e in ["uint[8](250) + 10", "int[8](127) + 1", "-7 / 2", "-7 % 2", "mod(-7, 3)", "-2 ** 2", "2 ** 3 ** 2 % 100", "1 | 6 & 3",
+          "~uint[4](5)", "int[8](-1) < uint[8](5)", "int[16](-1) < uint[8](5)", "7 & 3 == 3", "popcount(0b1011)", "1 << 3 + 1",
+          "uint[8](200) >> 3", "int[8](-9) >> 1", "int(3.99) + int(-3.99)", "\"0110\" ^ \"0011\"", "int[4](9)", "bool(4) && !false"] {
+    print(e, "=", q.counts(q.from_qasm("OPENQASM 3; qubit q; bit[10] c; c = uint[10](" + e + ");"), 1, 1))
+}
+q.most_statements(60)
+for src in ["while (true) { x q; }", "int i = 1; i = i / 0;", "for int i in [0:3] x q[i];", "const int k = 2; k = 3;", "x r;",
+            "break;", "def f(int a) { }", "int a = 1; int a = 2;", "if (c == 1) { int z = 3; } z = 1;", "float f = 1.5; f = f & 2;",
+            "gate g a { g a; } g q;", "for int i in {1, 2 { x q; }", "rx(1ns) q;", "for int i in [0:1] { x q; } rx(i) q;", "uint[99] w = 1;"] {
+    print(q.from_qasm("OPENQASM 3; qubit q; bit c; " + src).error)
+}
+// a loop that never ends on measured bits stops too, and says so
+let never = q.from_qasm("OPENQASM 3; qubit q; bit c; c = measure q; while (c == 0) { c = measure q; }")
+print(never.error == "", q.counts(never, 1, 1), q.run_error())

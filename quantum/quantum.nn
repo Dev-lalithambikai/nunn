@@ -26,6 +26,13 @@
 // Nunn. Opaque gates are not read yet. noisy_counts() adds depolarizing gate errors, and
 // device_counts() readout errors too (readout_counts(): different chances for 0 -> 1 and
 // 1 -> 0).
+//
+// OpenQASM 3 programs are read with their classical code (qasm3.nn: loops, variables,
+// arithmetic, if/else, while). When it can all be worked out beforehand the circuit is a
+// list of gates like any other. When it depends on what is measured (while (c[0] == 0)
+// { ... }) the circuit keeps the program: counts() and the noisy counts run it for each
+// shot, to_qasm3() gives it back, and state() and to_qasm() have nothing to say.
+import qasm3
 
 record Circuit {
     qubits: int
@@ -33,6 +40,8 @@ record Circuit {
     gates: list         // [name, qubits, parameters, classical bits, parameter texts,
                         //  condition: [] or [first bit, bits, value, statement]]
     error: text         // "" when the circuit is good
+    program: list = []  // OpenQASM 3 whose classical code needs the measured bits: [text];
+                        // gates is then empty
 }
 
 fn circuit(qubits: int, clbits: int) -> Circuit {
@@ -155,11 +164,48 @@ fn add_gate_if(c: Circuit, name: text, qs: list, params: list, bits: list, texts
     return out
 }
 
-// A number as OpenQASM text: whole numbers plainly, others with all 17 digits.
+// A number as OpenQASM text that reads back as exactly the same number: whole numbers
+// plainly, others with as many digits as that takes (text() stops at ten).
 fn num_text(x) -> text {
     if type(x) == "int" { return text(x) }
     if x == floor(x) and abs(x) < 1000000000000000.0 { return text(floor(x)) }
-    return text(x)
+    let short = text(x)
+    if not (abs(x) < 10.0 ^ 300) { return short }      // (OpenQASM has no word for infinity)
+    if reads_as(short, x) { return short }
+    // 17 digits as a whole number n (x is n · 10^(p - 16)): the first nine, then what they leave
+    let a = abs(x)
+    var p = floor(log(a) / log(10.0))
+    if a < 10.0 ^ p { p = p - 1 }
+    let head = floor(a / 10.0 ^ (p - 8))
+    let n = head * 100000000 + floor((a - float(text(head) + "e" + text(p - 8))) / 10.0 ^ (p - 16) + 0.5)
+    // (each step above may round: the right last digit is close by)
+    for d in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8] {
+        let t = decimal_text(n + d, p, x < 0)
+        if reads_as(t, x) { return t }
+    }
+    return short       // (none of 20000 random numbers from 1e-15 to 1e30 got here)
+}
+
+fn reads_as(t: text, x: f64) -> bool {
+    let v = expression(t)
+    return len(v) == 1 and v[0] == x
+}
+
+// The 17-digit whole number n times 10^(p - 16), written out without an exponent.
+fn decimal_text(n: int, p: int, minus: bool) -> text {
+    var t = text(n)
+    var i = p
+    while i < 0 {
+        t = "0" + t
+        i = i + 1
+    }
+    while len(t) <= i {
+        t = t + "0"
+    }
+    var out = cut(t, 0, i + 1) + "." + cut(t, i + 1, len(t))
+    if len(t) == i + 1 { out = out + "0" }
+    if minus { return "-" + out }
+    return out
 }
 
 // ------------------------------------------------------------ complex numbers as [re, im]
@@ -473,7 +519,9 @@ fn readout_counts(c: Circuit, shots: int, seed: int, noise: f64, p01: f64, p10: 
     RNG = seed % 2147483646 + 1
     var tally = {}
     let pw = powers(c.qubits)
-    if noise <= 0.0 and measured_at_end(c) {
+    if len(c.program) > 0 {
+        tally = program_counts(c, shots, noise, p01, p10)
+    } else if noise <= 0.0 and measured_at_end(c) {
         let probs = probabilities(c)
         var s = 0
         while s < shots {
@@ -527,16 +575,7 @@ fn readout_counts(c: Circuit, shots: int, seed: int, noise: f64, p01: f64, p10: 
                     st = r[0]
                     if r[1] == 1 { st = apply(st, c.qubits, matrix("x", []), g[1][0], []) }
                 } else {
-                    st = step(st, c.qubits, g)
-                    if noise > 0.0 and g[0] != "barrier" {
-                        for x in g[1] {
-                            let u = uniform()
-                            if u < noise {
-                                let e = ["x", "y", "z"][min(2, floor(u / noise * 3))]
-                                st = apply(st, c.qubits, matrix(e, []), x, [])
-                            }
-                        }
-                    }
+                    st = noisy_step(st, c.qubits, g, noise)
                 }
             }
             let key = outcome_text(bits)
@@ -544,30 +583,143 @@ fn readout_counts(c: Circuit, shots: int, seed: int, noise: f64, p01: f64, p10: 
             s = s + 1
         }
     }
-    // outcomes in order: as numbers, since they all have the same length
-    var sorted = {}
-    var by_number = {}
-    for k in keys(tally) { by_number[binary_value(k)] = k }
-    var v = 0
-    while v < pw_of(c.clbits) {
-        if has(by_number, v) { sorted[by_number[v]] = tally[by_number[v]] }
-        v = v + 1
+    // outcomes in order, as numbers: sorted bit by bit, the lowest (last written) first
+    var order = keys(tally)
+    var place = c.clbits - 1
+    while place >= 0 {
+        var next = []
+        for digit in ["0", "1"] {
+            for k in order {
+                if k[place] == digit { push(next, k) }
+            }
+        }
+        order = next
+        place = place - 1
     }
+    var sorted = {}
+    for k in order { sorted[k] = tally[k] }
     return sorted
 }
 
-fn binary_value(s: text) -> int {
-    var v = 0
-    var i = 0
-    while i < len(s) {
-        v = v * 2 + int(s[i])
-        i = i + 1
+// One gate, and then with chance `noise` an X, Y or Z error on each qubit it acted on.
+fn noisy_step(before: list, n: int, g: list, noise: f64) -> list {
+    var st = step(before, n, g)
+    if noise > 0.0 and g[0] != "barrier" {
+        for x in g[1] {
+            let u = uniform()
+            if u < noise {
+                let e = ["x", "y", "z"][min(2, floor(u / noise * 3))]
+                st = apply(st, n, matrix(e, []), x, [])
+            }
+        }
     }
-    return v
+    return st
 }
 
-fn pw_of(n: int) -> int {
-    return powers(n)[n]
+// ------------------------------------------------------------ OpenQASM 3 with classical code
+
+var EMPTY = []      // the circuit being worked out, without its gates
+var BUILT = []      // its gates so far (apart, so that adding one copies nothing)
+var SHOT = []       // the shot being run: [state, qubits, noise, p01, p10]
+
+fn build_gate(name: text, qs: list, params: list, texts: list, cond: list) {
+    var ts = []
+    var i = 0
+    while i < len(texts) {
+        if texts[i] == "" { push(ts, num_text(params[i])) } else { push(ts, texts[i]) }
+        i = i + 1
+    }
+    build(add_gate_if(EMPTY[0], name, qs, params, [], ts, cond))
+}
+
+fn build(one: Circuit) {
+    if one.error != "" { qasm3.fail(one.error) }
+    for g in one.gates { push(BUILT, g) }
+}
+
+fn build_measure(q: int, b: int, cond: list) -> int {
+    // (a measurement whose bit is thrown away still disturbs its qubit; a list of gates
+    // has no way to say it)
+    if b < 0 {
+        qasm3.needs("a measurement without a bit")
+        return -1
+    }
+    build(add_gate_if(EMPTY[0], "measure", [q], [], [b], [], cond))
+    return -1
+}
+
+fn build_reset(q: int, cond: list) {
+    build_gate("reset", [q], [], [], cond)
+}
+
+fn shot_gate(name: text, qs: list, params: list, texts: list, cond: list) {
+    // (the names and numbers were checked when the circuit was read, but for the parts
+    // no known bit led to)
+    let bad = add_gate(circuit(SHOT[1], 0), name, qs, params, [], texts).error
+    if bad != "" {
+        qasm3.fail(bad)
+        return
+    }
+    let st = SHOT[0]
+    SHOT[0] = []
+    SHOT[0] = noisy_step(st, SHOT[1], [name, qs, params], SHOT[2])
+}
+
+fn shot_measure(q: int, b: int, cond: list) -> int {
+    let r = collapse(SHOT[0], SHOT[1], q)
+    SHOT[0] = r[0]
+    if b < 0 { return r[1] }
+    return read_bit(r[1], SHOT[3], SHOT[4])
+}
+
+fn shot_reset(q: int, cond: list) {
+    let r = collapse(SHOT[0], SHOT[1], q)
+    SHOT[0] = r[0]
+    if r[1] == 1 { SHOT[0] = apply(SHOT[0], SHOT[1], matrix("x", []), q, []) }
+}
+
+// What went wrong in the last run of a program that depends on its measurements ("" when
+// nothing did): counts() then gives {}.
+fn run_error() -> text {
+    return qasm3.ERR
+}
+
+// The most statements one shot may run (a million unless set): a while loop on measured
+// bits may never end.
+fn most_statements(n: int) {
+    qasm3.set_most(n)
+}
+
+fn program_counts(c: Circuit, shots: int, noise: f64, p01: f64, p10: f64) -> map {
+    var tally = {}
+    let prog = qasm3.parse(c.program[0])
+    let size = qasm3.declare(prog)
+    qasm3.hooks(shot_gate, shot_measure, shot_reset)
+    var s = 0
+    while s < shots {
+        SHOT = [start_state(c.qubits), c.qubits, noise, p01, p10]
+        qasm3.run(prog, c.clbits, false)
+        if qasm3.ERR != "" { return {} }
+        let key = outcome_text(qasm3.BITS)
+        if has(tally, key) { tally[key] = tally[key] + 1 } else { tally[key] = 1 }
+        s = s + 1
+    }
+    return tally
+}
+
+// A circuit from OpenQASM 3 text.
+fn from_qasm3(src: text) -> Circuit {
+    let prog = qasm3.parse(src)
+    if qasm3.PERR != "" { return bad(qasm3.PERR) }
+    let size = qasm3.declare(prog)
+    if qasm3.ERR != "" { return bad(qasm3.ERR) }
+    EMPTY = [circuit(size[0], size[1])]
+    BUILT = []
+    qasm3.hooks(build_gate, build_measure, build_reset)
+    qasm3.run(prog, size[1], true)
+    if qasm3.ERR != "" { return bad(qasm3.ERR) }
+    if qasm3.NEEDS != "" { return Circuit(size[0], size[1], [], "", [src]) }
+    return Circuit(size[0], size[1], BUILT, "")
 }
 
 // ------------------------------------------------------------ OpenQASM 2.0 and 3
@@ -575,13 +727,16 @@ fn pw_of(n: int) -> int {
 // OpenQASM 2.0 text of the circuit. The classical bits are one register c, or, when
 // conditions look at parts of them, one register for each part (c0, c1, ...), since a
 // condition compares a whole register. Each gate is written as its own statement.
+// ("" for a circuit that keeps an OpenQASM 3 program: OpenQASM 2 cannot say it.)
 fn to_qasm(c: Circuit) -> text {
+    if len(c.program) > 0 { return "" }
     return qasm_text(c, 2)
 }
 
 // OpenQASM 3 text of the circuit: qubit[n] q; bit[m] c; c[0] = measure q[0];
 // if (c == 1) x q[1]; with the gates of stdgates.inc (which keeps u1, u2, u3 and cu3).
 fn to_qasm3(c: Circuit) -> text {
+    if len(c.program) > 0 { return c.program[0] }
     return qasm_text(c, 3)
 }
 
@@ -639,11 +794,31 @@ fn qasm_text(c: Circuit, version: int) -> text {
             }
         } else {
             head = head + g[0]
-            if len(g[4]) > 0 { head = head + "(" + join(g[4], ",") + ")" }
+            var ps = []
+            var pi = 0
+            while pi < len(g[4]) {
+                push(ps, parameter_text(g[4][pi], g[2][pi], version))
+                pi = pi + 1
+            }
+            if len(ps) > 0 { head = head + "(" + join(ps, ",") + ")" }
             push(out, head + " " + join(qs, ",") + ";")
         }
     }
     return join(out, "\n") + "\n"
+}
+
+// A gate's parameter as that version of OpenQASM reads it: the text it came with when it
+// gives the same number there, with ^ for ** or the other way round (2^-1 in OpenQASM 2
+// is 2**-1 in 3, where ^ is exclusive or), else the number (1/2 is 0 in OpenQASM 3).
+fn parameter_text(t: text, v: f64, version: int) -> text {
+    var tries = [t, replace(t, "**", "^")]
+    if version == 3 { tries = [t, replace(t, "^", "**")] }
+    for x in tries {
+        var got = []
+        if version == 3 { got = qasm3.constant_value(x) } else { got = expression(x) }
+        if len(got) == 1 and got[0] == v { return x }
+    }
+    return num_text(v)
 }
 
 fn index_of(xs: list, x: int) -> int {
@@ -655,11 +830,8 @@ fn index_of(xs: list, x: int) -> int {
     return -1
 }
 
-// A circuit from OpenQASM 2.0 or 3 text; its error says what could not be read. Of
-// OpenQASM 3 it reads what a circuit of OpenQASM 2.0 can say: qubit[n] and bit[n]
-// declarations, c = measure q (and measure q -> c), if (c == n) or if (c[i] == 1)
-// before one statement or a { block }, the gates of stdgates.inc (u, p, phase, cphase
-// too), gate definitions, reset and barrier, // and /* */ comments.
+// A circuit from OpenQASM 2.0 or 3 text (qasm3.nn lists what it reads of 3); its error
+// says what could not be read.
 fn from_qasm(src: text) -> Circuit {
     // comments out, then statements end at ";"
     var clean = []
@@ -667,7 +839,10 @@ fn from_qasm(src: text) -> Circuit {
         let at = find(line, "//")
         if at >= 0 { push(clean, cut(line, 0, at)) } else { push(clean, line) }
     }
-    let statements = statements_of(join(clean, " "))
+    let all = join(clean, " ")
+    let version = find(all, "OPENQASM")
+    if version >= 0 and find(trim(cut(all, version + 8, version + 40)), "3") == 0 { return from_qasm3(src) }
+    let statements = statements_of(all)
     GATES = {}
     var qregs = {}       // name -> [first qubit, size]
     var cregs = {}
@@ -676,19 +851,6 @@ fn from_qasm(src: text) -> Circuit {
     // first the registers, so the circuit knows its size
     for st in statements {
         let s = trim(st)
-        let d = declaration3(s)
-        if len(d) == 3 {
-            if d[2] <= 0 { return bad("cannot read the register '" + s + "'") }
-            if d[0] == "qubit" {
-                qregs[d[1]] = [nq, d[2]]
-                nq = nq + d[2]
-            } else {
-                cregs[d[1]] = [nc, d[2]]
-                nc = nc + d[2]
-            }
-        } else if len(d) > 0 {
-            return bad("cannot read the register '" + s + "'")
-        }
         if find(s, "qreg ") == 0 or find(s, "creg ") == 0 {
             let r = register(trim(cut(s, 5, len(s))))
             if len(r) == 0 { return bad("cannot read the register '" + s + "'") }
@@ -704,19 +866,12 @@ fn from_qasm(src: text) -> Circuit {
     var c = circuit(nq, nc)
     var seen_version = false
     var number = 0
-    // the statements still to read, each with the condition a { block } gave it
-    var todo = []
-    for st in statements { push(todo, [st, []]) }
-    var at = 0
-    while at < len(todo) {
-        let st = todo[at][0]
-        var cond = todo[at][1]
-        at = at + 1
-        if len(cond) == 0 { number = number + 1 }
+    for st in statements {
+        var cond = []
+        number = number + 1
         var s = trim(st)
         // if(c==3) <operation>: the operation runs only when register c holds 3
         if find(s, "if") == 0 and len(s) > 2 and (s[2] == "(" or s[2] == " ") {
-            if len(cond) > 0 { return bad("an if-statement inside an if-block is not read yet: '" + s + "'") }
             let rest = trim(cut(s, 2, len(s)))
             let close = closing(rest)
             if len(rest) == 0 or rest[0] != "(" or close < 0 { return bad("cannot read the condition in '" + s + "'") }
@@ -725,65 +880,20 @@ fn from_qasm(src: text) -> Circuit {
                 return bad("a condition is written if(register==number): '" + s + "'")
             }
             let reg = trim(parts[0])
-            let one_bit = operand(reg, cregs)
-            if find(reg, "[") > 0 and len(one_bit) == 1 {
-                // OpenQASM 3: one bit of a register
-                cond = [one_bit[0], 1, int(trim(parts[1])), number]
-            } else {
-                if not has(cregs, reg) { return bad("unknown classical register '" + reg + "' in '" + s + "'") }
-                cond = [cregs[reg][0], cregs[reg][1], int(trim(parts[1])), number]
-            }
+            if not has(cregs, reg) { return bad("unknown classical register '" + reg + "' in '" + s + "'") }
+            cond = [cregs[reg][0], cregs[reg][1], int(trim(parts[1])), number]
             s = trim(cut(rest, close + 1, len(rest)))
-            if len(s) > 1 and s[0] == "{" and s[len(s) - 1] == "}" {
-                // OpenQASM 3: a block under one condition, looked at once for all of it
-                var inner = []
-                for part in statements_of(cut(s, 1, len(s) - 1)) {
-                    let ps = trim(part)
-                    if find(ps, "gate ") == 0 or find(ps, "barrier") == 0 or find(ps, "qreg ") == 0 or find(ps, "creg ") == 0 or
-                            find(ps, "OPENQASM") == 0 or find(ps, "include ") == 0 or find(ps, "opaque ") == 0 or
-                            len(declaration3(ps)) > 0 {
-                        return bad("an if-statement runs a gate, a measurement or a reset, not '" + ps + "'")
-                    }
-                    if ps != "" { push(inner, [ps, cond]) }
-                }
-                var rest_todo = []
-                var j = at
-                while j < len(todo) {
-                    push(rest_todo, todo[j])
-                    j = j + 1
-                }
-                var fresh = []
-                j = 0
-                while j < at {
-                    push(fresh, todo[j])
-                    j = j + 1
-                }
-                for x in inner { push(fresh, x) }
-                for x in rest_todo { push(fresh, x) }
-                todo = fresh
-                s = ""
-            } else if s == "" or find(s, "if") == 0 or find(s, "gate ") == 0 or find(s, "barrier") == 0 or find(s, "qreg ") == 0 or
+            if s == "" or find(s, "if") == 0 or find(s, "gate ") == 0 or find(s, "barrier") == 0 or find(s, "qreg ") == 0 or
                     find(s, "creg ") == 0 or find(s, "OPENQASM") == 0 or find(s, "include ") == 0 or find(s, "opaque ") == 0 {
                 return bad("an if-statement runs a gate, a measurement or a reset, not '" + s + "'")
             }
         }
-        let assigned = measure_assignment(s)
-        if s == "" or find(s, "qreg ") == 0 or find(s, "creg ") == 0 or find(s, "include ") == 0 or len(declaration3(s)) > 0 {
+        if s == "" or find(s, "qreg ") == 0 or find(s, "creg ") == 0 or find(s, "include ") == 0 {
             // nothing more to do
         } else if find(s, "OPENQASM") == 0 {
             seen_version = true
             let v = trim(cut(s, 8, len(s)))
-            if v != "2.0" and v != "3" and v != "3.0" { return bad("only OpenQASM 2.0 and 3 are read, not '" + s + "'") }
-        } else if len(assigned) == 2 {
-            // OpenQASM 3: c = measure q;  c[0] = measure q[1];
-            let bs = operand(assigned[0], cregs)
-            let qs = operand(assigned[1], qregs)
-            if len(qs) == 0 or len(qs) != len(bs) { return bad("cannot read '" + s + "'") }
-            var i = 0
-            while i < len(qs) {
-                c = add_gate_if(c, "measure", [qs[i]], [], [bs[i]], [], cond)
-                i = i + 1
-            }
+            if v != "2.0" { return bad("only OpenQASM 2.0 and 3 are read, not '" + s + "'") }
         } else if find(s, "gate ") == 0 {
             let e = define_gate(s)
             if e != "" { return bad(e) }
@@ -809,35 +919,6 @@ fn from_qasm(src: text) -> Circuit {
     }
     if not seen_version { return bad("an OpenQASM program starts with: OPENQASM 2.0; (or OPENQASM 3.0;)") }
     return c
-}
-
-// "qubit[3] q" -> ["qubit", "q", 3]; "bit c" -> ["bit", "c", 1]; [] for anything else
-// (["?"] when it starts like a declaration but cannot be read).
-fn declaration3(s: text) -> list {
-    var kind = ""
-    if find(s, "qubit") == 0 { kind = "qubit" } else if find(s, "bit") == 0 { kind = "bit" }
-    if kind == "" { return [] }
-    let rest = cut(s, len(kind), len(s))
-    if len(rest) == 0 or (rest[0] != " " and rest[0] != "[") { return [] }
-    var size = 1
-    var name = trim(rest)
-    if rest[0] == "[" {
-        let close = find(rest, "]")
-        if close < 0 or not all_digits(trim(cut(rest, 1, close))) { return ["?"] }
-        size = int(trim(cut(rest, 1, close)))
-        name = trim(cut(rest, close + 1, len(rest)))
-    }
-    if name == "" or find(name, " ") >= 0 or find(name, "=") >= 0 { return ["?"] }
-    return [kind, name, size]
-}
-
-// "c[0] = measure q[1]" -> ["c[0]", "q[1]"]; [] for anything else
-fn measure_assignment(s: text) -> list {
-    let eq = find(s, "=")
-    if eq <= 0 or find(s, "==") >= 0 { return [] }
-    let right = trim(cut(s, eq + 1, len(s)))
-    if find(right, "measure ") != 0 { return [] }
-    return [trim(cut(s, 0, eq)), trim(cut(right, 8, len(right)))]
 }
 
 // The text with /* ... */ comments taken out.
@@ -946,8 +1027,6 @@ fn gate_statement(s: text, qregs: map) {
     }
     if name == "U" { name = "u3" }
     if name == "CX" { name = "cx" }
-    if name == "phase" and not has(GATES, "phase") { name = "p" }
-    if name == "cphase" and not has(GATES, "cphase") { name = "cp" }
     var groups = []
     var width = 1
     for arg in split(rest, ",") {
@@ -1013,7 +1092,7 @@ fn statements_of(src: text) -> list {
         if ch == ";" {
             push(out, cur)
             cur = ""
-        } else if ch == "{" and (find(trim(cur), "gate ") == 0 or find(trim(cur), "if") == 0) {
+        } else if ch == "{" and find(trim(cur), "gate ") == 0 {
             var j = i + 1
             while j < n and src[j] != "}" { j = j + 1 }
             push(out, cur + cut(src, i, j + 1))
