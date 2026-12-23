@@ -8,33 +8,6 @@ on:
     paths: ['aios/image/**', 'tools/**', 'tests/attack/secure_boot.py', 'tests/attack/kernel_pin.py', '.github/workflows/secure-boot.yml']
   workflow_dispatch:
 jobs:
-  usb-probe:
-    # temporary: why the USB image sometimes is "Not Found" to the firmware
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf systemd-ukify systemd-boot-efi sbsigntool mtools fdisk dosfstools busybox-static
-      - run: if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
-      - run: |
-          K=$(sh tools/get_kernel.sh)
-          mkdir -p fs/bin; cp $(command -v busybox) fs/bin/busybox; ln -s busybox fs/bin/sh
-          printf '#!/bin/sh\necho "=== AIOS: ready"\n/bin/busybox poweroff -f\n' > fs/init; chmod 755 fs/init
-          head -c 60000000 /dev/urandom > fs/pad
-          python3 tools/mkinitramfs.py fs rd.gz
-          ukify build --stub=/usr/lib/systemd/boot/efi/linuxx64.efi.stub --linux=$K --initrd=rd.gz --cmdline="console=ttyS0 panic=-1" --output=a.efi
-          ls -l a.efi
-          boot() { cp /usr/share/OVMF/OVMF_VARS_4M.fd v.fd; timeout 60 qemu-system-x86_64 -machine q35,smm=on -accel kvm -cpu host -m $1 -nographic -no-reboot -net none -global driver=cfi.pflash01,property=secure,value=on -drive if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd -drive if=pflash,format=raw,unit=1,file=v.fd -device qemu-xhci -drive if=none,id=s,format=raw,readonly=on,file=x.img -device usb-storage,drive=s,bootindex=0 < /dev/null > log 2>&1 || true; grep -aq "AIOS: ready" log && echo -n " ok" || echo -n " NO"; }
-          MIB=$(( $(stat -c %s a.efi) / 1048576 + 48 ))
-          for try in 1 2 3 4 5 6 7 8; do
-            rm -f x.img; truncate -s $((MIB + 2))M x.img
-            printf 'label: gpt\nstart=2048, size=%s, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=AIOS\n' "$((MIB * 2048))" | sfdisk -q x.img
-            mformat -i x.img@@1M -F -c 1 -T "$((MIB * 2048))" -h 255 -s 63 -H 2048 -v AIOS ::
-            mmd -i x.img@@1M ::/EFI ::/EFI/BOOT ::/keys; mcopy -i x.img@@1M a.efi ::/EFI/BOOT/BOOTX64.EFI
-            echo -n "image $try:"; boot 2048; boot 4096; boot 2048; boot 4096; echo
-            dd if=x.img bs=1M skip=1 count=$MIB of=p.img status=none; fsck.fat -n p.img | tail -3; xxd -l 96 p.img
-            sfdisk -d x.img | grep -i "id\|uuid"
-          done
   kernel-facts:
     # what a new line of aios/image/kernel.pin would be, for this month's runner
     strategy:

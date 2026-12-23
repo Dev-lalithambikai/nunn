@@ -2879,7 +2879,9 @@ Key decisions so far:
     do the building and signing (ukify, sbsign, efitools); nothing of them is in the
     repository. /init says "secure boot: on", "off" or "none".
     tests/attack/secure_boot.py, in QEMU with OVMF's Secure Boot build and a machine that
-    trusts only the test's keys: the signed USB image starts with the kernel locked down;
+    trusts only the test's keys: the signed disk image starts with the kernel locked down,
+    also with a real model inside, and from USB (where this emulated firmware finds the
+    same stick only in about half its starts, so the test tries a few times);
     refused by the firmware are the image without a signature, with one bit changed in
     the loader, the kernel, the initramfs or the command line, signed with another key,
     and Ubuntu's own loader signed by Microsoft; a command line given from outside
