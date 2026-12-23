@@ -2648,7 +2648,26 @@ Key decisions so far:
     before). A cargo test holds the fast path (aligned bytes, one and three columns) and
     the general one (codes unpacked, an unaligned start) to the definition written out
     plainly. Here: one 6144 x 2048 product 4.0 -> 1.6 ms; the Bonsai-shaped model decodes
-    0.64 -> 0.26 s a token (2.5x) and reads an 8-token prompt in 1.9 s (was 3.2).
+    0.64 -> 0.26 s a token (2.5x) and reads an 8-token prompt in 1.9 s (was 3.2). Tried
+    and dropped: eight rows in AVX2 registers (two rows a register, the same sums) was
+    slower here (1.6 -> 2.8 ms a product), the switches between the SSE code around it
+    and the AVX code costing more than the wider registers gave; it would need the whole
+    row loop in AVX code, with the CPU asked at run time.
+
+150. GPU and hot/cold neurons: where they stand (23 Dec 2026; tracker row 51). Nothing
+    here can run or test a GPU (this sandbox and GitHub's runners have none), and no
+    outside crates may be used, so a GPU path would be Vulkan compute reached through the
+    system's own libvulkan by hand (dlopen and its function pointers) with compute
+    shaders written as SPIR-V by Nunn itself: possible, but only worth starting with a
+    device to measure on (the founder's laptop's integrated GPU, a phone's Adreno or
+    Mali). PowerInfer's hot and cold neurons rely on ReLU models, where most of the MLP's
+    neurons are zero for a given token and can be skipped; the models AIOS runs (Llama,
+    Qwen, SmolLM, Bonsai) use SwiGLU, whose neurons are rarely zero, so there is little
+    to skip without retraining (PowerInfer's own ReLU-fied models). The CPU path is what
+    the founder's 4 GB laptop and phone will use, so the work went there (decisions
+    147-149: 8-bit decoding 1.75x, Bonsai 2.5x faster). Next for row 51, with a device:
+    measure Vulkan's matrix-vector speed against these CPU kernels on the founder's
+    hardware before writing more.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
