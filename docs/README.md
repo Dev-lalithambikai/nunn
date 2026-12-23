@@ -2801,6 +2801,120 @@ Key decisions so far:
     the three alerts once as carried POSTs with no long digit runs, then sends nothing
     more (0 findings).
 
+180. Gemma 3, sliding windows and Phi-3's long rope (24 Dec 2026; tracker row 26). The
+    last families decisions 74 and 75 left out. Gemma 3 text models ("gemma3_text": 270M,
+    1B): Gemma 2's extra norms without its soft caps, a norm on each head's query and key
+    (Qwen3's code), and local layers (layer_types, or all but every sixth) that see only the
+    newest sliding_window tokens and turn by rope_local_base_freq, while the global ones
+    turn by rope_theta with rope_scaling. The window works for Gemma 2 (every other layer),
+    Phi-3 and the first Mistral 7B too, which until now were run without it (their
+    windows, 2047 to 4096 tokens, matter only past that). It is not a second mask to keep in
+    step: a local layer's query adds past(positions), 0 for the rows it sees and -1e9 or
+    less for older ones, worked out from the positions alone, so whole caches, the f32
+    window, pages, a reused start and speculation need nothing more, and pages that lie
+    wholly before the window are not read. Shortcut: a local layer's cache still holds every
+    row (Gemma 3's memory saving on long contexts is not taken yet).
+    Phi-3's "longrope" ("su" in its first config.json): each rotation pair slowed by its own
+    short_factor, or long_factor once a sequence passes original_max_position_embeddings,
+    and cos and sin times sqrt(1 + ln(max / original) / ln(original)) at every length.
+    transformers changes over in the middle of an answer that passes the original context
+    and works the whole text out again; llama.nn chooses once, for the prompt and all the
+    tokens asked for (as llama.cpp does): a cache then holds rows turned one way, and a
+    phone is not asked to read 4096 tokens twice. The two differ only for a prompt shorter
+    than the original context whose answer may pass it. A kept prefix cache says which
+    factors its rows were turned by and is not reused with the others. partial_rotary_factor
+    (Phi-4-mini turns 3/4 of each head) is followed too.
+    tests/compare_gemma3.py: four random models (Gemma 3, Gemma 2 with a window of 4, Phi-3
+    with fused matrices and a window, Phi-4-mini's layout) = numpy within 5e-6 of the
+    largest score, in f32, 8-bit weights, four cache settings, whole and paged; chunked
+    prompts and prompts run together the same bits; reused starts within 3e-6 (attention
+    then sums over another number of hidden zeros: so on main before this too); speculation
+    the same text; six mutations (the window one off, the local base, a page skipped, the
+    window's slots not hidden, the long factors' reuse, the size of cos) all caught.
+    Measured here (2 cores, a random model of Gemma 3 270M's shape): 0.13-0.15 s a token in
+    f32 with 1.07 GiB, 0.11 s in 8 bits with 295 MiB (context 32); about 0.23-0.25 s a token
+    after 1000 tokens (377 MiB in 8 bits), which take 38 s to read; with the window off the
+    same within the noise. Real models: tests/check_real_longrope.py runs Phi-3-mini-128k
+    (MIT, 3.8B weights) in CI in 8 bits against numpy's 8-bit model with both lists of
+    factors, and asks it two questions. No real Gemma 3 is checked: Google's are published
+    only under the Gemma terms, which the owner must accept himself (the ungated copies are
+    the same weights), and the one Apache 2.0 model found
+    (sleeping-ai/Gemma3-270M-Tinystories) is a bare .pt file without a config or tokenizer.
+    Once accepted: python3 tests/check_real_model.py <folder of gemma-3-270m>. Not yet:
+    Gemma 3's picture models (4B on), Gemma and Phi-3 from GGUF files (their tokenizers
+    there are SentencePiece with scores, which llama.nn does not read yet), LoRA on either.
+
+181. OpenQASM 3's classical code (24 Dec 2026; tracker row 29). quantum/qasm3.nn reads
+    OpenQASM 3 into statements and walks them: int, uint, float, angle, bool and bit
+    values with their widths, every operator of the specification in its order, casts,
+    assignments, for over ranges, sets and bit registers, while, if / else, break,
+    continue, end, gate definitions with loops, and indices worked out. The same walk
+    serves two ends. If nothing depends on a measured bit, from_qasm() gives a plain list of
+    gates (loops unrolled), so everything a circuit could do still works, to_qasm()
+    included. If something does (repeat until a qubit reads 1, a counter of measured bits),
+    the circuit keeps the program and counts(), noisy_counts() and device_counts() run it
+    for each shot. A plain if (c == n) of gates stays a gate's condition, as before.
+    Whole numbers wrap at their width and divide towards zero as in C (32 bits when no
+    width is given, at most 62), and types meet as in C. Parsing is apart from quantum.nn's
+    OpenQASM 2 reader because the two languages disagree: ^ is a power in 2 and exclusive or
+    in 3, 1/2 is 0.5 in 2 and 0 in 3. Two faults this showed: to_qasm3() wrote ^ for a
+    power (other tools would read exclusive or) and now writes **, or the number where the
+    text would mean something else; and a parameter worked out from an expression was
+    written with 10 digits (text()'s), so a circuit read back was 1e-10 off: num_text() now
+    writes the 17 digits that give the same number. A program stops with a mistake after a
+    million statements (most_statements(n)); counts() also no longer walks through every
+    possible outcome to sort them (2^32 steps for a 32-bit register).
+    tests/compare_qasm3.py: random expressions at 3 to 60 bits = Python's exact integers,
+    random programs' amplitudes = numpy within 1.2e-16, and the counts of programs that
+    depend on their measurements within five deviations of the exact chances (every result
+    of every measurement followed), with readout errors too; interpreter = nunnc run =
+    native. Mutated programs (45000, not kept as a test) end in a mistake or a circuit, never
+    a crash: this found seven overflows and endless loops, now closed. Not read, each said so: def, extern,
+    arrays, let, input / output, timing, switch, gate modifiers (ctrl @). An angle is not
+    rounded to its n bits. Real hardware needs an account with a provider (the founder's).
+
+182. The AI service shares turns and memory (24 Dec 2026; tracker row 25). Row 25 asked for
+    one local service for every app; its parts were on main (files and socket, batches,
+    prefix caches per app, router, agents, signed models). Two things an app could still do
+    to the others were left. (1) serve() took every request waiting and answered none until
+    all were done: an app that left a hundred made everyone wait for them. It now takes at
+    most eight, one of each app in turn (turns(); the app is the uid the kernel gives; the
+    ask folder's files count as one app), and the rest wait. (2) The model is chosen so that
+    caches for models.CONTEXT (2048) tokens fit, but a request may be 4000 characters, which
+    in Tamil is several times as many tokens, and eight are worked on at once: together they
+    could take many times that memory. aios-ai now gives the service that room
+    (use_room(), counted in the bits the caches are kept in: 8-bit caches hold more
+    tokens); requests are worked on together only as far as they fit, with the same
+    answers, and one that needs more alone is refused with both numbers. Paged caches keep
+    one page in memory and have no such limit. tests/compare_service.py checks both;
+    fuzz_service.py and fuzz_prefix.py: 0 findings, as before. With this the row is done.
+    Not in it, for whoever owns those files: the ask and answers folders are open to every
+    app (aios-ai.service makes them 0777), so an app can read another's file requests and
+    answers; the socket has no such hole, and apps with secrets should use it. An agent's
+    own prompts are bounded by agent.nn, not by this room.
+
+183. Pictures: MiniMind-3V (24 Dec 2026; tracker row 40, step (c)). Its weights are
+    published under Apache 2.0 (jingyaogong/minimind-3v: 65M weights with the projector, a
+    PyTorch .bin; jingyaogong/siglip2-base-p32-256-ve: the frozen SigLIP 2 encoder, 95M),
+    so vision.nn runs it: the picture resized to 256 x 256 (Pillow's BILINEAR as two
+    matrices), cut into 64 squares, twelve transformer layers, a norm; a norm and two layers
+    to the language model's width; and those 64 vectors in place of a run of <|image_pad|>
+    tokens (llama.set_images). The language model is MiniMind-3 as it is. aios-see MODEL
+    ENCODER picture.png question... asks from the command line, signed models checked as
+    aios-ai checks them. Security: the tokens under a picture are the same for every
+    picture, so a kept prefix cache would give one picture's rows to another: such a run
+    neither takes nor leaves one, and the pictures are forgotten when it ends (each with a
+    test). The service does not take pictures from apps yet: a request can only name a file,
+    and the service must not read for one app what that app may not read itself; the picture
+    has to come through the socket first. tests/compare_vision.py: random small models on
+    four PNGs (colour, grey, alpha, larger and smaller) = numpy within 7e-6, the resized
+    picture within one level of Pillow's, answers the same, interpreter = nunnc run =
+    native. Measured here on random weights of the real sizes: 1.2 s a picture for the
+    encoder, 1.4 s for a 95-token prompt and 20 tokens, 1.02 GiB in all (everything in f32).
+    tests/check_real_vision.py runs the published weights in CI on the project's own
+    evaluation pictures. Compiled Nunn reads PNG, not JPEG: a photo has to be converted
+    first. Not yet: MiniMind-O (speech), the MoE picture model, the encoder in 8 bits.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

@@ -283,9 +283,9 @@ def key_pow2_scales(cfg, w, l, KV, hd):
     k_norm weight, or the k_proj row times the norm before it plus the bias; tied over
     each rotation pair (halves); the nearest power of two."""
     p = f"model.layers.{l}."
-    gemma = cfg.get("model_type") in ("gemma", "gemma2")
+    gemma = cfg.get("model_type") in ("gemma", "gemma2", "gemma3_text")
     if p + "self_attn.k_norm.weight" in w:
-        est = np.tile(np.abs(w[p + "self_attn.k_norm.weight"].astype("float32")), KV)
+        est = np.tile(np.abs(w[p + "self_attn.k_norm.weight"].astype("float32") + (1 if gemma else 0)), KV)
     elif p + "input_layernorm.weight" in w and (p + "self_attn.k_proj.weight" in w or p + "self_attn.qkv_proj.weight" in w):
         H = cfg["num_attention_heads"]
         W = (w[p + "self_attn.k_proj.weight"] if p + "self_attn.k_proj.weight" in w
@@ -297,7 +297,8 @@ def key_pow2_scales(cfg, w, l, KV, hd):
     else:
         return np.ones((KV, 1, hd), "float32")
     est = est.reshape(KV, hd)
-    big = np.maximum(est, np.roll(est, hd // 2, -1)).astype("float64")
+    n = int(hd * cfg.get("partial_rotary_factor", 1.0))   # only the first n channels turn
+    big = np.concatenate([np.maximum(est[:, :n], np.roll(est[:, :n], n // 2, -1)), est[:, n:]], -1).astype("float64")
     out = np.where(big > 0, 2.0 ** np.floor(np.log(np.where(big > 0, big, 1)) / np.log(2.0) + 0.5), 1.0)
     return out.astype("float32").reshape(KV, 1, hd)
 
@@ -317,11 +318,16 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
     kv[2] > 0: a query reads the rows of the newest kv[2] tokens (itself included) in f32,
     as llama.kv_window() keeps them; kv[3]: fewer-bit rows kept around their midpoints, as
     llama.kv_mid(true) keeps them. 8-bit keys are scaled by channel as llama.nn scales them
-    (key_pow2_scales) unless kv[4] says otherwise ("none": not scaled)."""
+    (key_pow2_scales) unless kv[4] says otherwise ("none": not scaled).
+
+    Gemma 3 (Gemma3ForCausalLM: q and k norms, two rotary bases), the sliding windows of
+    Gemma 2, Gemma 3, Phi-3 and Mistral (local_layers()), Phi-3's long rope and
+    partial_rotary_factor are followed too. cfg["_span"] (default: the ids' count) is how
+    long the whole run gets, which chooses the long rope's factors."""
     d, H, KV = cfg["hidden_size"], cfg["num_attention_heads"], cfg["num_key_value_heads"]
     hd, T, eps = cfg.get("head_dim", d // H), len(ids), cfg["rms_norm_eps"]
-    gemma = cfg.get("model_type") in ("gemma", "gemma2")
-    gemma2 = cfg.get("model_type") == "gemma2"
+    gemma = cfg.get("model_type") in ("gemma", "gemma2", "gemma3_text")
+    gemma2 = cfg.get("model_type") in ("gemma2", "gemma3_text")
     if gemma:   # norms multiply by 1 + weight
         rms = lambda x, g: x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * (1 + g)
     else:
@@ -330,10 +336,17 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
     act = ((lambda g: 0.5 * g * (1 + np.tanh(np.sqrt(2 / np.pi) * (g + 0.044715 * g ** 3)))) if gemma
            else (lambda g: g / (1 + np.exp(-g))))
     scale = cfg.get("query_pre_attn_scalar", hd) ** -0.5 if gemma else 1 / np.sqrt(hd)
-    inv = rope_scaling(cfg, 1.0 / cfg["rope_theta"] ** (np.arange(0, hd, 2) / hd))
-    ang = np.outer(np.arange(T), inv)
-    cos, sin = np.cos(np.concatenate([ang, ang], 1)), np.sin(np.concatenate([ang, ang], 1))
-    rot = lambda x: np.concatenate([-x[..., hd // 2:], x[..., :hd // 2]], -1)
+    n_rot = int(hd * cfg.get("partial_rotary_factor", 1.0))
+    def turns(inv, by=1.0):
+        ang = np.outer(np.arange(T), inv)
+        rest = np.zeros((T, hd - n_rot))
+        return (np.concatenate([np.cos(ang) * by, np.cos(ang) * by, rest + 1], 1),
+                np.concatenate([np.sin(ang) * by, np.sin(ang) * by, rest], 1))
+    base = lambda theta: 1.0 / theta ** (np.arange(0, n_rot, 2) / n_rot)
+    wide = turns(rope_scaling(cfg, base(cfg["rope_theta"]), cfg.get("_span", T)), long_rope_size(cfg))
+    near_turns = turns(base(cfg["rope_local_base_freq"])) if cfg.get("rope_local_base_freq") else wide
+    locals_ = local_layers(cfg)
+    rot = lambda x: np.concatenate([-x[..., n_rot // 2:n_rot], x[..., :n_rot // 2], np.zeros_like(x[..., n_rot:])], -1)
     x = w["model.embed_tokens.weight"][ids]
     if gemma:
         x = x * np.float32(np.sqrt(d))
@@ -346,6 +359,7 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
         v = (a @ w[p + "self_attn.v_proj.weight"].T + bias("v")).reshape(T, KV, hd).transpose(1, 0, 2)
         if p + "self_attn.q_norm.weight" in w:   # Qwen3: each head's q and k normalised first
             q, k = rms(q, w[p + "self_attn.q_norm.weight"]), rms(k, w[p + "self_attn.k_norm.weight"])
+        cos, sin = near_turns if locals_[l] else wide
         q, k = q * cos + rot(q) * sin, k * cos + rot(k) * sin
         mode = kv[4] if len(kv) > 4 else 0
         if mode == "collect":     # key_scales(): each channel's largest size, per layer
@@ -386,6 +400,8 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
         sq = cap(q @ rep(kq).transpose(0, 2, 1) * scale, c)
         sf = cap(q @ rep(k).transpose(0, 2, 1) * scale, c)
         att = np.where(near, sf, sq) + np.triu(np.full((T, T), -np.inf), 1)
+        if locals_[l]:      # row i sees j only while i - j < sliding_window
+            att = att + np.tril(np.full((T, T), -np.inf), -cfg["sliding_window"])
         att = np.exp(att - att.max(-1, keepdims=True))
         att /= att.sum(-1, keepdims=True)
         o = (np.where(near, att, 0) @ rep(v) + np.where(near, 0, att) @ rep(vq)).transpose(1, 0, 2).reshape(T, H * hd)
@@ -429,13 +445,38 @@ def moe(cfg, w, p, b, act):
     return out
 
 
-def rope_scaling(cfg, inv):
+def local_layers(cfg):
+    """For each layer, whether transformers gives it the sliding-window mask: layer_types,
+    or what the model's configuration class fills in when config.json has none."""
+    L, kind = cfg["num_hidden_layers"], cfg.get("model_type")
+    if not cfg.get("sliding_window") or kind not in ("gemma2", "gemma3_text", "phi3", "mistral"):
+        return [False] * L
+    if cfg.get("layer_types"):
+        return [t == "sliding_attention" for t in cfg["layer_types"]]
+    if kind in ("phi3", "mistral"):
+        return [True] * L
+    if kind == "gemma2":
+        return [bool((i + 1) % 2) for i in range(L)]
+    return [bool((i + 1) % cfg.get("sliding_window_pattern", 6)) for i in range(L)]
+
+def long_rope_size(cfg):
+    """What Phi-3's long rope multiplies cos and sin by (1 for other models)."""
+    sc = cfg.get("rope_scaling") or {}
+    if sc.get("rope_type", sc.get("type")) not in ("longrope", "su"):
+        return 1.0
+    factor = cfg["max_position_embeddings"] / cfg["original_max_position_embeddings"]
+    return np.sqrt(1 + np.log(factor) / np.log(cfg["original_max_position_embeddings"])) if factor > 1 else 1.0
+
+def rope_scaling(cfg, inv, span=0):
     """The rotary frequencies after config.json's rope_scaling, as transformers works
-    them out ("llama3": Llama 3.1/3.2; "linear")."""
+    them out ("llama3": Llama 3.1/3.2; "linear"; "longrope": Phi-3, whose long factors
+    serve a sequence of span tokens longer than the original context)."""
     sc = cfg.get("rope_scaling") or {}
     kind = sc.get("rope_type", sc.get("type"))
     if kind == "linear":
         return inv / sc["factor"]
+    if kind in ("longrope", "su"):
+        return inv / np.array(sc["long_factor" if span > cfg["original_max_position_embeddings"] else "short_factor"])
     if kind != "llama3":
         return inv
     factor, low, high = sc["factor"], sc.get("low_freq_factor", 1.0), sc.get("high_freq_factor", 4.0)
@@ -464,6 +505,8 @@ def mid_rows(a, bits=8):
 
 def greedy(cfg, w, ids, n):
     ids, out = list(ids), []
+    # (llama.nn chooses a long rope's factors once, for the prompt and its answer)
+    cfg = dict(cfg, _span=len(ids) + n - 1)
     for _ in range(n):
         nxt = int(np.argmax(forward(cfg, w, ids)))
         out.append(nxt)
