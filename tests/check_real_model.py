@@ -303,14 +303,31 @@ def main():
         V = w["model.embed_tokens.weight"].shape[0]
         spread = ref.key_scales(dict(cfg, head_dim=cfg.get("head_dim", cfg["hidden_size"] // cfg["num_attention_heads"])),
                                 w, [(i * 7919) % V for i in range(1, 65)])
-        sc = [0.0, 0.0, 0.0]
+        # and from the weights alone: each key channel's size for a unit-sized input (the
+        # row of k_proj times the norm before it, plus its bias), or with q/k norms the
+        # k_norm weight
+        H_ = cfg["num_attention_heads"]
+        hd_ = cfg.get("head_dim", cfg["hidden_size"] // H_)
+        KV_ = cfg.get("num_key_value_heads", H_)
+        static = []
+        for l in range(cfg["num_hidden_layers"]):
+            p_ = f"model.layers.{l}."
+            if p_ + "self_attn.k_norm.weight" in w:
+                est = np.tile(np.abs(w[p_ + "self_attn.k_norm.weight"]), KV_)
+            else:
+                wk = w[p_ + "self_attn.k_proj.weight"] * w[p_ + "input_layernorm.weight"][None, :]
+                est = np.sqrt((wk.astype("float64") ** 2).sum(1)) + np.abs(w.get(p_ + "self_attn.k_proj.bias", 0))
+            static.append(est.reshape(KV_, 1, hd_).astype("float32"))
+        sc = [0.0, 0.0, 0.0, 0.0]
         for p in PROMPTS:
             ids = encode(p, vocab, ranks, how)
             full = forward(cfg, w, ids)
-            for i, k in enumerate(((kb, vb, 0, 1, 3), (kb, vb, 0, 1, 4, cal), (kb, vb, 0, 1, 4, spread))):
+            for i, k in enumerate(((kb, vb, 0, 1, 3), (kb, vb, 0, 1, 4, cal), (kb, vb, 0, 1, 4, spread),
+                                   (kb, vb, 0, 1, 4, static))):
                 sc[i] += float(np.abs(forward(cfg, w, ids, k) - full).max() / np.abs(full).max()) / len(PROMPTS)
         print(f"info KV cache {kb}/{vb} bits on {folder.name}: keys scaled by channel pair (rows around midpoints) "
-              f"from the prompt {sc[0]:.2%}, from another text {sc[1]:.2%}, from spread token ids {sc[2]:.2%}")
+              f"from the prompt {sc[0]:.2%}, from another text {sc[1]:.2%}, from spread token ids {sc[2]:.2%}, "
+              f"from the weights {sc[3]:.2%}")
     print(f"{len(PROMPTS)} prompts on {folder.name}: {bad} differ")
     sys.exit(1 if bad else 0)
 
