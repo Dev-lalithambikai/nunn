@@ -148,7 +148,10 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    finds a/b.nn next to the file that imports it, else next to the main program, else
    in the folder above the main program (so aios/ai/ programs import aios/lotus/ as
    `lotus.signing`, and a library's modules import each other by their plain names).
-   Circular imports are an error.
+   Circular imports are an error. A folder with a `nunn.json` is a package (docs/README.md,
+   decision 170): `import a` where there is no a.nn but a package's folder a finds a/main.nn,
+   and a module of a package is refused when any file the package lists was changed, unless
+   the main program is inside the package itself.
 8. **Maps** keep the order entries were added; keys are text or numbers; looping
    over a map goes through its keys. `has(m, k)`, `keys(m)`, `values(m)`, and
    `remove(m, k)` (which needs a `var` map, like `push`).

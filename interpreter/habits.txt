@@ -102,6 +102,15 @@ let ,	declare one name at a time
 * =	write it in full: x = x * 1
 / =	write it in full: x = x / 1
 % =	write it in full: x = x % 1
+call +	a line starting with + is a new statement: put the + at the end of the line before
+( +	a line starting with + is a new statement: put the + at the end of the line before
+list +	a line starting with + is a new statement: put the + at the end of the line before
+map +	a line starting with + is a new statement: put the + at the end of the line before
+line +	a line starting with + is a new statement: put the + at the end of the line before
+call -	a line starting with - is a new statement: put the - at the end of the line before
+( -	a line starting with - is a new statement: put the - at the end of the line before
+list -	a line starting with - is a new statement: put the - at the end of the line before
+map -	a line starting with - is a new statement: put the - at the end of the line before
 + +	write x = x + 1
 .. =	a range includes both its ends: write 0..3
 : :	reach inside a module or record with a dot: name.thing
