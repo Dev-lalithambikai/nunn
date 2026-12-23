@@ -125,7 +125,7 @@ GGML_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8:
               42: "Q2_0", 142: "PQ2_0", 143: "PTQ1_0"}
 # type -> (bytes per block, values per block)
 GGML_SIZES = {0: (4, 1), 1: (2, 1), 30: (2, 1), 28: (8, 1), 24: (1, 1), 25: (2, 1), 26: (4, 1), 27: (8, 1),
-              8: (34, 32), 2: (18, 32), 3: (20, 32), 6: (22, 32), 7: (24, 32), 10: (84, 256), 11: (110, 256), 12: (144, 256), 13: (176, 256), 14: (210, 256),
+              8: (34, 32), 2: (18, 32), 3: (20, 32), 6: (22, 32), 7: (24, 32), 20: (18, 32), 23: (136, 256), 10: (84, 256), 11: (110, 256), 12: (144, 256), 13: (176, 256), 14: (210, 256),
               42: (18, 64), 142: (34, 128), 143: (28, 128)}
 
 
@@ -143,6 +143,30 @@ def _q4_1_q5(t, raw):
     if t != 6:
         arr = arr + b["m"].astype("float32")[:, None]
     return arr.reshape(-1)
+
+
+# IQ4_NL's 16 levels (ggml's kvalues_iq4nl)
+IQ4_LEVELS = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype="float32")
+
+
+def _iq4(t, raw):
+    """IQ4_NL (20: 32 values, an f16 d, 4-bit level numbers) and IQ4_XS (23: 256 values,
+    an f16 d and eight 6-bit sub-block scales less 32) as ggml dequantizes them: value j
+    and j + 16 of each 32 share byte j; each is (d * scale) * level, in f32."""
+    f32 = np.float32
+    if t == 20:
+        b = np.frombuffer(raw, dtype=np.dtype([("d", "<f2"), ("q", "u1", (16,))]))
+        q = np.concatenate([b["q"] & 0x0F, b["q"] >> 4], axis=1)
+        return (b["d"].astype("float32")[:, None] * IQ4_LEVELS[q]).reshape(-1)
+    b = np.frombuffer(raw, dtype=np.dtype([("d", "<f2"), ("h", "<u2"), ("l", "u1", (4,)), ("q", "u1", (128,))]))
+    out = np.empty((len(b), 256), dtype="float32")
+    for ib in range(8):
+        ls = ((b["l"][:, ib // 2] >> (4 * (ib % 2))) & 0xF) | (((b["h"] >> (2 * ib)) & 3) << 4)
+        dl = (b["d"].astype("float32") * (ls.astype("int32") - 32).astype("float32"))[:, None]
+        qs = b["q"][:, 16 * ib:16 * ib + 16]
+        out[:, 32 * ib:32 * ib + 16] = dl * IQ4_LEVELS[qs & 0x0F]
+        out[:, 32 * ib + 16:32 * ib + 32] = dl * IQ4_LEVELS[qs >> 4]
+    return out.reshape(-1)
 
 
 def _q2_0_is_g128(ne, room):
@@ -346,7 +370,7 @@ def read_gguf_bytes(data, name, quantize=None):
             t = 142   # an early Bonsai file: type 42 written in PrismML's 128-value layout
         if t not in GGML_SIZES:
             raise WeightsError(f"tensor '{tname}' in {name} has GGUF type {GGML_NAMES.get(t, str(t))}, which Nunn cannot load yet",
-                               "Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors")
+                               "Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors")
         count = 1
         for d in ne:
             count *= d
@@ -372,6 +396,8 @@ def read_gguf_bytes(data, name, quantize=None):
             arr = (blocks["d"].astype("float32")[:, None] * q).reshape(-1)
         elif t in (3, 6, 7):
             arr = _q4_1_q5(t, raw)
+        elif t in (20, 23):
+            arr = _iq4(t, raw)
         elif t in (10, 11, 12, 13, 14):
             arr = _k_quants(t, raw)
         elif t in (42, 142, 143):

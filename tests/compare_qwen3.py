@@ -42,6 +42,9 @@ def make(rng, V, eos):
         w[p + "self_attn.o_proj.weight"] = r(d, H * hd)
         w[p + "self_attn.q_norm.weight"] = 1 + r(hd) * 0.5
         w[p + "self_attn.k_norm.weight"] = 1 + r(hd) * 0.5
+        # one rotation pair of key channels far larger than the rest, as Qwen3's are
+        # (what keys scaled by channel are for, decision 143)
+        w[p + "self_attn.k_norm.weight"][[3, 3 + hd // 2]] *= 24
         w[p + "post_attention_layernorm.weight"] = 1 + r(d) * 0.3
         w[p + "mlp.gate_proj.weight"] = r(ff, d)
         w[p + "mlp.up_proj.weight"] = r(ff, d)
@@ -52,19 +55,20 @@ def make(rng, V, eos):
 
 def main():
     native = "--native" in sys.argv
-    bad, ways = check(make, "a Qwen3-shaped model", native, 31)
+    bad, ways = check(make, "a Qwen3-shaped model", native, 31, kv=True)
     sys.exit(1 if bad else 0)
 
 
-def check(make, label, native, seed, split=False):
+def check(make, label, native, seed, split=False, kv=False):
     """make(rng, vocab size, eos) -> (config.json, weights): the model is saved in the
     Hugging Face layout and run by the interpreter, nunnc run and (native) a native build;
     each prompt's scores and greedy text are held against compare_llama.forward, and the
     scores with the prompt sent through the layers 3 rows at a time (prefill_chunk) must
     be the same to the last bit. With split, the model is also copied with each expert in a
     file of its own (llama.split_experts) and run reading experts as they are routed,
-    keeping 1 in memory (expert_cache): the same bits again. Prints a line a prompt and
-    gives (differ, ways)."""
+    keeping 1 in memory (expert_cache): the same bits again. With kv, the scores with 8/8
+    and 4/4-bit key/value caches (keys scaled by channel, decision 143) must be numpy's
+    with the same rounding. Prints a line a prompt and gives (differ, ways)."""
     rng = np.random.default_rng(seed)
     bc = cl.byte_chars()
     merges = cl.train_bpe(cl.CORPUS, 300)
@@ -98,6 +102,8 @@ def check(make, label, native, seed, split=False):
             (tmp / "s").mkdir()
             lines += [f'print(llama.split_experts("{tmp / "m"}", "{tmp / "s"}"))',
                       f'let sp = llama.load("{tmp / "s"}")', "llama.expert_cache(1)"]
+        if kv:
+            per += 2
         for p in PROMPTS:
             lit = json.dumps(p, ensure_ascii=False)
             lines += [f"let ids_{len(lines)} = llama.encode(tok, {lit})"]
@@ -109,6 +115,11 @@ def check(make, label, native, seed, split=False):
                       'print(join(out, " "))', "llama.prefill_chunk(256)"]
             if split:
                 lines += ["out = []", f"for x in llama.next_scores(sp, {v}) {{ push(out, text(x)) }}", 'print(join(out, " "))']
+            if kv:
+                for kb, vb in ((8, 8), (4, 4)):
+                    lines += [f"llama.kv_bits({kb}, {vb})", "out = []", f"for x in llama.next_scores(m, {v}) {{ push(out, text(x)) }}",
+                              'print(join(out, " "))']
+                lines += ["llama.kv_bits(0, 0)"]
         if split:
             lines += ['print(llama.expert_stats()["reads"])']
         # a chat model with <tool_call>: agents may ask it for tool calls, and a turn does
@@ -157,8 +168,17 @@ def check(make, label, native, seed, split=False):
             err, err8 = np.abs(s - want).max() / scale, np.abs(s8 - want8).max() / scale
             cont = cl.greedy(cfg, w, ids, N)
             ok = g[0] == str(ids) and err < 1e-4 and g[2] == str(cont) and err8 < 1e-4 and g[4] == g[1] and (not split or g[5] == g[1])
+            kv_note = ""
+            if kv:
+                for j, (kb, vb) in enumerate(((8, 8), (4, 4))):
+                    sk = np.array([float(x) for x in g[per - 2 + j].split()])
+                    e = np.abs(sk - cl.forward(cfg, w, ids, (kb, vb, 0, 1))).max() / scale
+                    moved = np.abs(sk - want).max() / scale
+                    plain = np.abs(cl.forward(cfg, w, ids, (kb, vb, 0, 1, "none")) - want).max() / scale
+                    ok = ok and e < 1e-4
+                    kv_note += f"; KV {kb}/{vb} within {e:.1e} of numpy's, moves {moved:.1%} ({plain:.1%} unscaled)"
             bad += not ok
-            print(f"{'ok  ' if ok else 'DIFF'} {p!r}: scores within {err:.1e} (8-bit {err8:.1e}), greedy "
+            print(f"{'ok  ' if ok else 'DIFF'} {p!r}: scores within {err:.1e} (8-bit {err8:.1e}){kv_note}, greedy "
                   f"{'the same' if g[2] == str(cont) else g[2] + ' want ' + str(cont)}"
                   f"{'' if g[4] == g[1] else ', CHUNKED PROMPT GIVES OTHER SCORES'}"
                   f"{', experts read from their files: the same bits' if split and g[5] == g[1] else ''}"

@@ -81,6 +81,7 @@ After 10 to 60 seconds (longer from a slow stick):
     signatures checked: the model is signed by a trusted key
     model answer: ...
     petal answer: ...
+    petal guards: seccomp 2        (the petal's seccomp filter is on; decision 140)
     === AIOS: ready ===
 
 Loading the real model can take a minute or two on an old laptop. Then a prompt `/ #`
@@ -95,7 +96,9 @@ waits for you.
     nunnc run /usr/share/aios/examples/hello.nn
     nunnc run /usr/share/aios/examples/physics.nn
     mkdir /tmp/me; chown 2000 /tmp/me; aios-petal me 2000 /tmp/me -- /bin/sh
-                                    a shell inside a sandbox (a petal): try  ls /etc  or  ls /proc
+                                    a shell inside a sandbox (a petal): try  ls /etc  or  ls /proc,
+                                    echo x > /proc/self/comm (Landlock refuses it) or
+                                    grep Seccomp /proc/self/status (2: the filter is on)
     free -m                         memory used and free
 
 Teaching a model something on the laptop itself (nothing leaves it; it is all lost at

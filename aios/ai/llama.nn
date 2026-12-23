@@ -735,6 +735,9 @@ fn start(prompts: list, ns: list) -> list {
         let f = rg[3]
         f(prompts, ns)
     }
+    // keys' channel scales (decision 143), the same for every prompt of the run
+    var scales = zeros(1, 1, "f32")
+    if KV_BITS[0] > 0 { scales = key_scale_rows() }
     var rows = []
     var b = 0
     while b < len(prompts) {
@@ -769,6 +772,7 @@ fn start(prompts: list, ns: list) -> list {
         let n = M[0].layers * M[0].kv_heads
         if mids(KV_BITS[0]) { push(keys, zeros(n, ctx, "f32")) }
         if mids(KV_BITS[1]) { push(vals, zeros(n, ctx, "f32")) }
+        if KV_BITS[0] > 0 { push(keys, scales) }
         push(KEYS, keys)
         push(VALS, vals)
         push(HIDES, zeros(ctx, "f32") - 1000000000.0)
@@ -779,7 +783,12 @@ fn start(prompts: list, ns: list) -> list {
         var t = 0
         // (a Qwen3.5 model's linear layers keep a state, not rows: nothing is reused)
         // (rows kept around their midpoints are only of use with the same setting)
-        let same = len(REUSE) > b and len(REUSE[b]) == 3 and (len(REUSE[b][1]) > n) == mids(KV_BITS[0]) and (len(REUSE[b][2]) > n) == mids(KV_BITS[1])
+        // (and keys scaled by channel only with the same scales)
+        var same = len(REUSE) > b and len(REUSE[b]) == 3 and len(REUSE[b][1]) == len(keys) and len(REUSE[b][2]) == len(vals)
+        if same and KV_BITS[0] > 0 {
+            let old = REUSE[b][1][len(keys) - 1]
+            same = old.shape == scales.shape and max(abs(old - scales)) == 0
+        }
         if same and M[0].family != "qwen35" and not PAGED[0] and len(REMOTE) == 0 and len(OWN) == 0 {
             t = min(REUSE[b][0], len(prompts[b]) - 1)
             c = 0
@@ -1133,6 +1142,92 @@ fn mids(bits: int) -> bool {
     return KV_MID[0] and (bits == 8 or bits == 4)
 }
 
+// Keys scaled by channel (decision 143): some models (Qwen2.5, Qwen3) have a few key
+// channels far larger than the rest, and one scale per row then rounds the others away
+// (CI measured 15-21% score drift at 8 bits). With 8-bit keys each key channel is
+// divided by a power of two s before its row is rounded, and the query multiplied by the
+// same s, so q · k is unchanged (powers of two: exactly, at full width). s comes from the
+// weights alone, as a channel's size for a unit-sized input: the k_norm weight (Qwen3,
+// MiniMind-3) or the k_proj row times the norm before it, plus its bias; the same for
+// both channels of a rotation pair (the rotation mixes them). Measured in CI on seven
+// real models at 8/8 bits: Qwen3-0.6B 12.5% -> 3.3%, Qwen2.5-0.5B 27% -> 2.5%,
+// MiniMind-3-MoE 7.0% -> 1.5%, the others within 0.3 points; at 4 bits it helped some
+// and hurt others, so 4-bit keys are not scaled. One matrix [layers x key/value heads,
+// head_dim] after the caches (after the midpoints; all 1 when not scaled): a kept prefix
+// cache carries it, and is reused only with the same. kv_key_scales(false): all 1.
+var KEY_SCALES = [true]
+
+fn kv_key_scales(on: bool) {
+    KEY_SCALES = [on]
+}
+
+fn key_scale_rows() -> Tensor {
+    let n = M[0].layers * M[0].kv_heads
+    let hd = M[0].head_dim
+    var out = zeros(n, hd, "f32") + 1.0
+    if not KEY_SCALES[0] or KV_BITS[0] != 8 { return out }
+    var l = 0
+    while l < M[0].layers {
+        let p = "model.layers." + text(l) + "."
+        var est = []
+        if has(M[0].w, p + "self_attn.k_norm.weight") {
+            let g = abs(as_f32(M[0].w[p + "self_attn.k_norm.weight"]))
+            var h = 0
+            while h < M[0].kv_heads {
+                push(est, g)
+                h = h + 1
+            }
+        } else if has(M[0].w, p + "input_layernorm.weight") and (has(M[0].w, p + "self_attn.k_proj.weight") or has(M[0].w, p + "self_attn.qkv_proj.weight")) {
+            var W = zeros(1, 1, "f32")
+            if has(M[0].w, p + "self_attn.k_proj.weight") {
+                W = as_f32(M[0].w[p + "self_attn.k_proj.weight"])
+            } else {
+                W = rows_of(as_f32(M[0].w[p + "self_attn.qkv_proj.weight"]), M[0].heads * hd, M[0].kv_heads * hd)
+            }
+            let g = as_f32(M[0].w[p + "input_layernorm.weight"])
+            var e = sqrt((W * W) · (g * g))
+            if has(M[0].w, p + "self_attn.k_proj.bias") { e = e + abs(as_f32(M[0].w[p + "self_attn.k_proj.bias"])) }
+            var h = 0
+            while h < M[0].kv_heads {
+                var at = []
+                var i = 0
+                while i < hd {
+                    push(at, h * hd + i)
+                    i = i + 1
+                }
+                push(est, take(e, at, 0))
+                h = h + 1
+            }
+        }
+        var h = 0
+        while h < len(est) {
+            out[l * M[0].kv_heads + h] = pair_scales(est[h], hd)
+            h = h + 1
+        }
+        l = l + 1
+    }
+    return out
+}
+
+// The power of two nearest each pair's larger size (rotation pairs as rope() makes them:
+// (i, i + r/2) on halves, (2i, 2i + 1) interleaved; channels past rot_dims alone).
+fn pair_scales(e: Tensor, hd: int) -> Tensor {
+    var r = hd
+    if M[0].rot_dims > 0 { r = M[0].rot_dims }
+    var out = zeros(hd, "f32")
+    var i = 0
+    while i < hd {
+        var j = i
+        if i < r {
+            if M[0].interleaved { j = i + 1 - 2 * (i % 2) } else { j = (i + floor(r / 2)) % r }
+        }
+        let big = max(e[i], e[j])
+        if big > 0 { out[i] = 2.0 ^ floor(log(big) / log(2.0) + 0.5) } else { out[i] = 1.0 }
+        i = i + 1
+    }
+    return out
+}
+
 // Token t's key and value rows of cache c of prompt b into the caches.
 fn put_row(b: int, c: int, t: int, k: Tensor, v: Tensor) {
     put_row_at(b, c, t, t, k, v)
@@ -1200,8 +1295,12 @@ fn new_window(ctx: int) {
 
 // Token t's key and value rows (one per key/value head) of layer l of prompt b, into
 // the caches (or the window, whose oldest row then moves into the caches).
-fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
+fn kv_put(b: int, l: int, t: int, k_in: Tensor, v: Tensor) {
     let nk = M[0].kv_heads
+    var k = k_in
+    // fewer-bit keys: each channel divided by its scale (decision 143), here, so the
+    // caches, the window and the pages all hold the scaled rows
+    if KV_BITS[0] > 0 { k = k / rows_of(KEYS[b][len(KEYS[b]) - 1], l * nk, nk) }
     var h = 0
     if PAGED[0] and not windowed() {
         while h < nk {
@@ -1233,7 +1332,10 @@ fn kv_put(b: int, l: int, t: int, k: Tensor, v: Tensor) {
 
 // Attention of query q over cache c (of layer l) of prompt b: the softmax of the scores
 // (q · each key, times scale), times the values.
-fn kv_attend(b: int, l: int, c: int, q: Tensor, scale: f64) -> Tensor {
+fn kv_attend(b: int, l: int, c: int, q_in: Tensor, scale: f64) -> Tensor {
+    var q = q_in
+    // the query times the keys' channel scales: q · k unchanged (decision 143)
+    if KV_BITS[0] > 0 { q = q * KEYS[b][len(KEYS[b]) - 1][c] }
     if PAGED[0] { return page_attend(b, c, q, scale) }
     let n = M[0].layers * M[0].kv_heads
     var sc = KEYS[b][c] · q

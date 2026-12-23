@@ -228,7 +228,7 @@ jobs:
           grep -q "on aarch64" boot.log && grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log && grep -q "petal guards: seccomp 2" boot.log
   real-model:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m pip install --quiet numpy
@@ -297,15 +297,17 @@ jobs:
       # speculative decoding on real weights (decision 101, tracker row 50): SmolLM2-135M
       # drafting for SmolLM2-360M, the same ids, the speed-up measured; informative
       - continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
-          m=SmolLM2-360M-Instruct
-          mkdir -p extra/$m
-          for f in config.json model.safetensors tokenizer.json; do
-            curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/HuggingFaceTB/$m/resolve/main/$f
+          # (360M: the draft a third of the model, slower on 23 Dec; 1.7B: a tenth)
+          for m in SmolLM2-360M-Instruct SmolLM2-1.7B-Instruct; do
+            mkdir -p extra/$m
+            for f in config.json model.safetensors tokenizer.json; do
+              curl -sSfL --retry 3 -o extra/$m/$f https://huggingface.co/HuggingFaceTB/$m/resolve/main/$f
+            done
+            python3 tests/check_real_spec.py extra/$m models/SmolLM2-135M-Instruct
+            rm -rf extra/$m
           done
-          python3 tests/check_real_spec.py extra/$m models/SmolLM2-135M-Instruct
-          rm -rf extra/$m
       - run: |
           compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai
           mkdir -p ai/ask
@@ -358,14 +360,16 @@ jobs:
       - continue-on-error: true
         run: |
           # Q4_K_M holds Q5_0 tensors too (decision 139); Q3_K_M and Q2_K: Q3_K and Q2_K
-          # blocks (decision 142)
+          # blocks and IQ4_NL where a row is not a whole number of 256 (decision 142)
           mkdir -p gguf
-          for k in Q4_K_M Q3_K_M Q2_K; do
+          bad=0
+          for k in Q4_K_M Q3_K_M Q2_K IQ4_XS; do
             curl -sSfL --retry 3 -o gguf/smollm2.gguf \
-              https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-$k.gguf
+              https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-$k.gguf || { echo "== $k: no such file"; continue; }
             echo "== $k"
-            python3 tests/check_real_gguf.py gguf/smollm2.gguf models/SmolLM2-135M-Instruct
+            python3 tests/check_real_gguf.py gguf/smollm2.gguf models/SmolLM2-135M-Instruct || bad=1
           done
+          exit $bad
       # PrismML's Ternary Bonsai 2 2B (Qwen3.5, ternary weights in a Hadamard-rotated basis),
       # in the upstream Q2_0 packing and the smallest, PTQ1_0: known answers (gibberish if
       # the rotation or the layers were wrong); informative until the first green run

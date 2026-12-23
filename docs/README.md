@@ -2507,8 +2507,54 @@ Key decisions so far:
     compare_gguf.py decodes them independently, walking a block the way ggml-quants.c
     does (pointers and shifts, not the index arithmetic of the readers); two mutations
     (the Q3 offset, the Q2 minimum's bits) are caught. error_gguf_type.nn now names an
-    IQ format (IQ2_XXS), still refused. CI loads SmolLM2-135M-Instruct's Q4_K_M, Q3_K_M
-    and Q2_K files against its safetensors (check_real_gguf.py, informative).
+    IQ format (IQ2_XXS), still refused. CI loads SmolLM2-135M-Instruct's Q4_K_M, Q3_K_M,
+    Q2_K and IQ4_XS files against its safetensors (check_real_gguf.py, informative). The
+    first run showed that Q3_K_M files also hold IQ4_NL tensors (where a row of 576
+    values is not a whole number of 256-value blocks), so IQ4_NL (32 values: an f16 d and
+    4-bit numbers of 16 fixed levels, kvalues_iq4nl) and IQ4_XS (256 values: d, eight
+    6-bit sub-block scales less 32, the same levels) load too, (d * scale) * level in f32;
+    compare_gguf.py decodes them value by value (two mutations caught).
+
+143. 8-bit keys scaled by channel from the weights (23 Dec 2026; tracker row 35). The
+    real-model job's KV drift (decision 97's report) showed Qwen models far worse than
+    others with 8/8-bit caches: Qwen3-0.6B 12.5%, Qwen2.5-0.5B 27% of the largest score
+    (SmolLM, TinyLlama, Llama 3.2, MiniMind 0.6-1.4%): a few key channels are far larger
+    than the rest (Qwen2.5's key biases, Qwen3's k_norm), and one scale per row rounds
+    the others away. Four remedies were measured in numpy on the seven real models (CI,
+    check_real_model.py): keys centred by channel over the prompt, centred and scaled,
+    scaled only (by rotation pair; scales from the prompt, a calibration text, spread
+    token ids, or the weights alone), and keys in f32. Centred and scaled from the prompt
+    did best (Qwen3 1.1%, Qwen2.5 0.8%), but needs each request's keys before its first
+    row is rounded, a mean that the rotation would move, and a correction for Gemma 2's
+    soft cap; scaled from the weights alone came next at 8 bits (Qwen3 3.3%, Qwen2.5
+    2.5%, MiniMind-3-MoE 7.0% -> 1.5%, the others within 0.3 points of before) and needs
+    nothing per request. So llama.nn does that, with 8-bit keys only (at 4 bits it
+    helped Qwen3, 87% -> 44%, and hurt Qwen2.5 and Llama 3.2, 41% -> 46%, 13% -> 16%): s
+    per channel is the k_norm weight's size (Qwen3, MiniMind-3) or the k_proj row times
+    the norm before it plus the bias (a channel's size for a unit-sized input), the larger
+    of each rotation pair (halves, interleaved pairs or only the rotated dims), rounded to
+    the nearest power of two; kv_put divides each key by s, kv_attend multiplies the query
+    by s, so q · k is unchanged and, s being a power of two, exactly so at full width. The
+    scales are one more matrix after the caches (all 1 when not scaled), so a kept
+    prefix cache is reused only with the same scales. kv_key_scales(false) turns it off.
+    compare_qwen3.py's model now has one rotation pair of key channels 24 times the rest
+    and checks 8/8 and 4/4-bit caches against numpy with the same scales (with the
+    scaling taken out, 4 differ). Next, if Qwen's 3% matters: centring by channel (the
+    prompt's mean) on top.
+
+144. What CI measured on real models (23 Dec 2026; tracker rows 36, 40, 50). Bonsai:
+    check_real_bonsai.py passed on Ternary-Bonsai-2-2B in Q2_0 and PTQ1_0 (3 known
+    answers right each; peak 1.2 GiB, 1.4-1.8 tokens/s on the runner), so row 36 is done.
+    Speculative decoding (check_real_spec.py): SmolLM2-135M drafting for SmolLM2-360M kept
+    78% of 2-token and 68% of 4-token guesses, the same ids, but ran at 0.82x and 0.79x
+    the larger model alone (10.1 tokens/s): a draft a third the size of the model costs
+    more than it saves; it stays off by default (decision 101), worth trying with pairs
+    ten times apart (135M for 1.7B). Expert offload (check_real_moe.py, MiniMind-3-MoE, 32
+    experts): peak memory 1.52 GiB whole -> 138 MiB keeping 2 or 1 experts (11 times
+    less), 2.4-2.5 times slower, the same ids. LoRA on the device (aios-tune, SmolLM2-135M,
+    8-bit frozen weights, 30 steps): 66 s, 381 MiB peak, and the service then answers the
+    owner's note ("It is called Tilu."). MiniMind-3 and the GGUF Q4_K_M file now match
+    (decisions 138, 139).
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

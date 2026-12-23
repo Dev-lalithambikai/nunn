@@ -278,6 +278,30 @@ def save_gguf(path, cfg, w, vocab, merges):
     out += b"\0" * (-len(out) % 32)
     path.write_bytes(out + b"".join(blobs))
 
+def key_pow2_scales(cfg, w, l, KV, hd):
+    """llama.nn's key channel scales (decision 143) for layer l, [KV, 1, hd]: from the
+    k_norm weight, or the k_proj row times the norm before it plus the bias; tied over
+    each rotation pair (halves); the nearest power of two."""
+    p = f"model.layers.{l}."
+    gemma = cfg.get("model_type") in ("gemma", "gemma2")
+    if p + "self_attn.k_norm.weight" in w:
+        est = np.tile(np.abs(w[p + "self_attn.k_norm.weight"].astype("float32")), KV)
+    elif p + "input_layernorm.weight" in w and (p + "self_attn.k_proj.weight" in w or p + "self_attn.qkv_proj.weight" in w):
+        H = cfg["num_attention_heads"]
+        W = (w[p + "self_attn.k_proj.weight"] if p + "self_attn.k_proj.weight" in w
+             else w[p + "self_attn.qkv_proj.weight"][H * hd:H * hd + KV * hd]).astype("float32")
+        g = w[p + "input_layernorm.weight"].astype("float32") + (1 if gemma else 0)
+        est = np.sqrt((W * W) @ (g * g))
+        if p + "self_attn.k_proj.bias" in w:
+            est = est + np.abs(w[p + "self_attn.k_proj.bias"].astype("float32"))
+    else:
+        return np.ones((KV, 1, hd), "float32")
+    est = est.reshape(KV, hd)
+    big = np.maximum(est, np.roll(est, hd // 2, -1)).astype("float64")
+    out = np.where(big > 0, 2.0 ** np.floor(np.log(np.where(big > 0, big, 1)) / np.log(2.0) + 0.5), 1.0)
+    return out.astype("float32").reshape(KV, 1, hd)
+
+
 def key_scales(cfg, w, ids):
     """Each layer's keys' largest size per channel over ids (for forward()'s kv[4] = 4)."""
     got = []
@@ -292,7 +316,8 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
     each token's key and value rows kept in 8 or 4 bits as llama.kv_bits() keeps them;
     kv[2] > 0: a query reads the rows of the newest kv[2] tokens (itself included) in f32,
     as llama.kv_window() keeps them; kv[3]: fewer-bit rows kept around their midpoints, as
-    llama.kv_mid(true) keeps them."""
+    llama.kv_mid(true) keeps them. 8-bit keys are scaled by channel as llama.nn scales them
+    (key_pow2_scales) unless kv[4] says otherwise ("none": not scaled)."""
     d, H, KV = cfg["hidden_size"], cfg["num_attention_heads"], cfg["num_key_value_heads"]
     hd, T, eps = cfg.get("head_dim", d // H), len(ids), cfg["rms_norm_eps"]
     gemma = cfg.get("model_type") in ("gemma", "gemma2")
@@ -333,6 +358,8 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
             # the queries would carry)
             k = k - k.mean(1, keepdims=True)
         sc = np.abs(k).max(1, keepdims=True) + 1e-30 if mode == 2 else 1
+        if mode == 0 and kv[0] == 8:
+            sc = key_pow2_scales(cfg, w, l, KV, hd)   # as llama.nn scales 8-bit keys
         if mode in (3, 4):
             # scales only, the same for both channels of a rotation pair (so they could be
             # folded into the key and query weights, before the rotation): 3 from the prompt

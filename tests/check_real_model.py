@@ -282,9 +282,12 @@ def main():
             ids = encode(p, vocab, ranks, how)
             full = forward(cfg, w, ids)
             for i in (0, 1):
-                drift[i] += float(np.abs(forward(cfg, w, ids, (kb, vb, 0, i)) - full).max() / np.abs(full).max()) / len(PROMPTS)
+                drift[i] += float(np.abs(forward(cfg, w, ids, (kb, vb, 0, i, "none")) - full).max() / np.abs(full).max()) / len(PROMPTS)
+        now = sum(float(np.abs(forward(cfg, w, encode(p, vocab, ranks, how), (kb, vb, 0, 1)) - forward(cfg, w, encode(p, vocab, ranks, how))).max()
+                        / np.abs(forward(cfg, w, encode(p, vocab, ranks, how))).max()) for p in PROMPTS) / len(PROMPTS)
         print(f"info KV cache {kb}/{vb} bits on {folder.name}: scores move {drift[0]:.2%} (rows as they are), "
-              f"{drift[1]:.2%} (rows around their midpoints), mean over the prompts")
+              f"{drift[1]:.2%} (rows around their midpoints), {now:.2%} as llama.nn keeps them (keys scaled by "
+              f"channel from the weights, decision 143), mean over the prompts")
         # keys' channels centred over the prompt, and also scaled by channel (numpy only,
         # to choose what llama.nn does about models with outlier key channels, decision 143)
         more = [0.0, 0.0, 0.0]
