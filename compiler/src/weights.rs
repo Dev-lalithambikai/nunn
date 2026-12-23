@@ -534,6 +534,8 @@ fn ggml_size(t: u32) -> Option<(usize, usize)> {
         3 => (20, 32),
         6 => (22, 32),
         7 => (24, 32),
+        10 => (84, 256),
+        11 => (110, 256),
         12 => (144, 256),
         13 => (176, 256),
         14 => (210, 256),
@@ -617,6 +619,48 @@ fn k_quants(t: u32, raw: &[u8], out: &mut Vec<f32>) {
         let at = out.len();
         out.resize(at + 256, 0.0);
         let y = &mut out[at..];
+        if t == 10 {
+            // Q2_K: scales[16] (scale low, min high), qs[64] (2-bit values), d, dmin
+            let (d, dmin) = (f16(&b[80..82]), f16(&b[82..84]));
+            for n in 0..2 {
+                let q = &b[16 + 32 * n..48 + 32 * n];
+                for j in 0..4 {
+                    for half in 0..2 {
+                        let sc = b[8 * n + 2 * j + half];
+                        let (dl, ml) = (d * (sc & 0xf) as f32, dmin * (sc >> 4) as f32);
+                        for l in 0..16 {
+                            y[128 * n + 32 * j + 16 * half + l] = dl * ((q[l + 16 * half] >> (2 * j)) & 3) as f32 - ml;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if t == 11 {
+            // Q3_K: hmask[32], qs[64], scales[12] (16 six-bit scales less 32), d
+            let (hm, q, d) = (&b[0..32], &b[32..96], f16(&b[108..110]));
+            let w = |i: usize| u32::from_le_bytes(b[96 + 4 * i..100 + 4 * i].try_into().unwrap());
+            let (a0, a1, tmp) = (w(0), w(1), w(2));
+            let (k1, k2) = (0x0303_0303u32, 0x0f0f_0f0fu32);
+            let aux = [(a0 & k2) | ((tmp & k1) << 4), (a1 & k2) | (((tmp >> 2) & k1) << 4),
+                       ((a0 >> 4) & k2) | (((tmp >> 4) & k1) << 4), ((a1 >> 4) & k2) | (((tmp >> 6) & k1) << 4)];
+            let scale = |i: usize| (aux[i / 4] >> (8 * (i % 4))) as u8 as i8 as i32;
+            for n in 0..2 {
+                let qq = &q[32 * n..32 * n + 32];
+                for j in 0..4 {
+                    let m = 1u8 << (4 * n + j);
+                    for half in 0..2 {
+                        let dl = d * (scale(8 * n + 2 * j + half) - 32) as f32;
+                        for l in 0..16 {
+                            let i = l + 16 * half;
+                            let v = ((qq[i] >> (2 * j)) & 3) as i32 - if hm[i] & m != 0 { 0 } else { 4 };
+                            y[128 * n + 32 * j + 16 * half + l] = dl * v as f32;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         if t == 14 {
             let (ql, qh, sc, d) = (&b[0..128], &b[128..192], &b[192..208], f16(&b[208..210]));
             for n in 0..2 {
@@ -741,7 +785,7 @@ fn ternary_blocks(t: u32, raw: &[u8], out: &mut Vec<f32>) {
 /// The f32 values of a block-quantized tensor's bytes (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, a
 /// K-quant or ternary).
 fn gguf_blocks(t: u32, raw: &[u8], out: &mut Vec<f32>) {
-    if matches!(t, 12 | 13 | 14) {
+    if matches!(t, 10 | 11 | 12 | 13 | 14) {
         return k_quants(t, raw, out);
     }
     if matches!(t, 42 | 142 | 143) {
@@ -847,7 +891,7 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
         let dims: Vec<usize> = ne.iter().rev().cloned().collect();
         let Some((bsize, per)) = ggml_size(t) else {
             return Err((format!("tensor '{}' in {} has GGUF type {}, which Nunn cannot load yet", tname, name, ggml_name(t)),
-                        Some("Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors".into())));
+                        Some("Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors".into())));
         };
         let count: usize = ne.iter().product();
         let shape_err = |hint: &str| -> Result<Value, TErr> {

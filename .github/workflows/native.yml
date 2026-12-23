@@ -352,10 +352,15 @@ jobs:
       # informative until the first green run shows the file name is right
       - continue-on-error: true
         run: |
+          # Q4_K_M holds Q5_0 tensors too (decision 139); Q3_K_M and Q2_K: Q3_K and Q2_K
+          # blocks (decision 142)
           mkdir -p gguf
-          curl -sSfL --retry 3 -o gguf/smollm2.gguf \
-            https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf
-          python3 tests/check_real_gguf.py gguf/smollm2.gguf models/SmolLM2-135M-Instruct
+          for k in Q4_K_M Q3_K_M Q2_K; do
+            curl -sSfL --retry 3 -o gguf/smollm2.gguf \
+              https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-$k.gguf
+            echo "== $k"
+            python3 tests/check_real_gguf.py gguf/smollm2.gguf models/SmolLM2-135M-Instruct
+          done
       # PrismML's Ternary Bonsai 2 2B (Qwen3.5, ternary weights in a Hadamard-rotated basis),
       # in the upstream Q2_0 packing and the smallest, PTQ1_0: known answers (gibberish if
       # the rotation or the layers were wrong); informative until the first green run

@@ -1,2 +1,2 @@
-// Q2_K, Q3_K and the IQ formats are not read yet
+// Q3_K and Q2_K are read now (decision 142); the IQ formats (here IQ2_XXS) are not yet
 let g = read("data/k_quant.gguf")

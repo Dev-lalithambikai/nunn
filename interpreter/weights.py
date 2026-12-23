@@ -125,7 +125,7 @@ GGML_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8:
               42: "Q2_0", 142: "PQ2_0", 143: "PTQ1_0"}
 # type -> (bytes per block, values per block)
 GGML_SIZES = {0: (4, 1), 1: (2, 1), 30: (2, 1), 28: (8, 1), 24: (1, 1), 25: (2, 1), 26: (4, 1), 27: (8, 1),
-              8: (34, 32), 2: (18, 32), 3: (20, 32), 6: (22, 32), 7: (24, 32), 12: (144, 256), 13: (176, 256), 14: (210, 256),
+              8: (34, 32), 2: (18, 32), 3: (20, 32), 6: (22, 32), 7: (24, 32), 10: (84, 256), 11: (110, 256), 12: (144, 256), 13: (176, 256), 14: (210, 256),
               42: (18, 64), 142: (34, 128), 143: (28, 128)}
 
 
@@ -195,13 +195,51 @@ def _scale_min_k4(j, q):
     return (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4), (q[j + 4] >> 4) | ((q[j] >> 6) << 4)
 
 def _k_quants(t, raw):
-    """The f32 values of Q4_K (12), Q5_K (13) or Q6_K (14) blocks of 256 values, as
-    ggml's dequantize_row_q4_K/q5_K/q6_K give them: every product and difference in f32."""
+    """The f32 values of Q2_K (10), Q3_K (11), Q4_K (12), Q5_K (13) or Q6_K (14) blocks of
+    256 values, as ggml's dequantize_row_q2_K/q3_K/q4_K/q5_K/q6_K give them: every product
+    and difference in f32."""
     f32 = np.float32
     out = np.empty(len(raw) // GGML_SIZES[t][0] * 256, dtype="float32")
     y = 0
     for blk in range(len(raw) // GGML_SIZES[t][0]):
         b = raw[blk * GGML_SIZES[t][0]:(blk + 1) * GGML_SIZES[t][0]]
+        if t == 10:
+            # scales[16] (low 4 bits: scale, high: min), qs[64] (2-bit values), d, dmin
+            d = f32(np.frombuffer(b[80:82], dtype="<f2")[0])
+            dmin = f32(np.frombuffer(b[82:84], dtype="<f2")[0])
+            for n in range(2):
+                q = b[16 + 32 * n:48 + 32 * n]
+                for j in range(4):
+                    for half in range(2):
+                        sc = b[8 * n + 2 * j + half]
+                        dl, ml = d * f32(sc & 0xF), dmin * f32(sc >> 4)
+                        for l in range(16):
+                            out[y + 128 * n + 32 * j + 16 * half + l] = dl * f32((q[l + 16 * half] >> (2 * j)) & 3) - ml
+            y += 256
+            continue
+        if t == 11:
+            # hmask[32] (the third bit, set: no 4 taken away), qs[64] (low 2 bits),
+            # scales[12] (16 six-bit scales less 32, packed as ggml packs them), d
+            hm, q, raw_sc = b[0:32], b[32:96], b[96:108]
+            d = f32(np.frombuffer(b[108:110], dtype="<f2")[0])
+            aux = list(struct.unpack("<3I", raw_sc))
+            k1, k2 = 0x03030303, 0x0F0F0F0F
+            tmp = aux[2]
+            aux = [(aux[0] & k2) | (((tmp >> 0) & k1) << 4), (aux[1] & k2) | (((tmp >> 2) & k1) << 4),
+                   ((aux[0] >> 4) & k2) | (((tmp >> 4) & k1) << 4), ((aux[1] >> 4) & k2) | (((tmp >> 6) & k1) << 4)]
+            scales = np.frombuffer(struct.pack("<4I", *aux), dtype="i1")
+            for n in range(2):
+                qq = q[32 * n:32 * n + 32]
+                for j in range(4):
+                    m = 1 << (4 * n + j)
+                    for half in range(2):
+                        dl = d * f32(int(scales[8 * n + 2 * j + half]) - 32)
+                        for l in range(16):
+                            i = l + 16 * half
+                            v = ((qq[i] >> (2 * j)) & 3) - (0 if hm[i] & m else 4)
+                            out[y + 128 * n + 32 * j + 16 * half + l] = dl * f32(v)
+            y += 256
+            continue
         if t == 14:
             ql, qh, sc = b[0:128], b[128:192], np.frombuffer(b[192:208], dtype="i1")
             d = f32(np.frombuffer(b[208:210], dtype="<f2")[0])
@@ -308,7 +346,7 @@ def read_gguf_bytes(data, name, quantize=None):
             t = 142   # an early Bonsai file: type 42 written in PrismML's 128-value layout
         if t not in GGML_SIZES:
             raise WeightsError(f"tensor '{tname}' in {name} has GGUF type {GGML_NAMES.get(t, str(t))}, which Nunn cannot load yet",
-                               "Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors")
+                               "Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors")
         count = 1
         for d in ne:
             count *= d
@@ -334,7 +372,7 @@ def read_gguf_bytes(data, name, quantize=None):
             arr = (blocks["d"].astype("float32")[:, None] * q).reshape(-1)
         elif t in (3, 6, 7):
             arr = _q4_1_q5(t, raw)
-        elif t in (12, 13, 14):
+        elif t in (10, 11, 12, 13, 14):
             arr = _k_quants(t, raw)
         elif t in (42, 142, 143):
             arr = _ternary(t, raw)

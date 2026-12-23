@@ -3,7 +3,7 @@
 independently, value by value in plain Python.
 
 Random GGUF files are made here (every metadata type, arrays of arrays, F32, F16, BF16,
-F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4_K, Q5_K and Q6_K tensors (the K-quants against
+F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K tensors (the K-quants against
 a decoder written here the way ggml-quants.c walks a block), and Bonsai's ternary Q2_0,
 PQ2_0 and PTQ1_0 (packed here from chosen values, the way their quantizers pack), alignments of 32 and 64, versions 2 and
 3), plus broken ones. The interpreter's values must be the reference's bit for bit;
@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "interpreter"))
 import weights  # noqa: E402
 
 TYPES = {"F32": 0, "F16": 1, "Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "I8": 24, "I16": 25, "I32": 26, "I64": 27, "F64": 28, "BF16": 30,
-         "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "Q2_0": 42, "PQ2_0": 142, "PTQ1_0": 143,
+         "Q2_K": 10, "Q3_K": 11, "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "Q2_0": 42, "PQ2_0": 142, "PTQ1_0": 143,
          "Q2_0_g128": 42}   # early Bonsai files: type 42 in PrismML's 128-value layout
 TERNARY = {"Q2_0": 64, "PQ2_0": 128, "PTQ1_0": 128, "Q2_0_g128": 128}
 
@@ -40,7 +40,7 @@ def pack_ternary(kind, codes, d):
     qs += [byte([codes[80 + 8 * n + m] for n in range(5)]) for m in range(8)]
     qh = [byte([codes[120 + 2 * n + h] for n in range(4)]) for h in range(2)]
     return bytes(qs + qh) + draw
-KSIZE = {"Q4_K": 144, "Q5_K": 176, "Q6_K": 210}
+KSIZE = {"Q2_K": 84, "Q3_K": 110, "Q4_K": 144, "Q5_K": 176, "Q6_K": 210}
 
 
 def f32(x):
@@ -50,6 +50,46 @@ def f32(x):
 def ref_k_quant(kind, blk):
     """One K-quant block of 256 values, decoded the way ggml-quants.c walks it (written
     here with plain integers and f32 rounding after each operation)."""
+    if kind == "Q2_K":
+        # dequantize_row_q2_K: d, dmin at the end; q walks 32 bytes for each 128 values
+        d, dmin = f32(struct.unpack("<e", blk[80:82])[0]), f32(struct.unpack("<e", blk[82:84])[0])
+        scales, qs = list(blk[0:16]), list(blk[16:80])
+        out, q, is_ = [], 0, 0
+        for _ in range(2):
+            shift = 0
+            for _ in range(4):
+                for part in (0, 16):
+                    sc = scales[is_]
+                    is_ += 1
+                    dl, ml = f32(d * (sc & 0xF)), f32(dmin * (sc >> 4))
+                    out += [f32(f32(dl * ((qs[q + part + l] >> shift) & 3)) - ml) for l in range(16)]
+                shift += 2
+            q += 32
+        return out
+    if kind == "Q3_K":
+        # dequantize_row_q3_K: the 12 scale bytes unpacked through four 32-bit words with
+        # kmask1/kmask2, as ggml does; m walks the hmask bits
+        hm, qs, d = list(blk[0:32]), list(blk[32:96]), f32(struct.unpack("<e", blk[108:110])[0])
+        aux = list(struct.unpack("<3I", blk[96:108])) + [0]
+        kmask1, kmask2 = 0x03030303, 0x0F0F0F0F
+        tmp = aux[2]
+        aux[2] = ((aux[0] >> 4) & kmask2) | (((tmp >> 4) & kmask1) << 4)
+        aux[3] = ((aux[1] >> 4) & kmask2) | (((tmp >> 6) & kmask1) << 4)
+        aux[0] = (aux[0] & kmask2) | (((tmp >> 0) & kmask1) << 4)
+        aux[1] = (aux[1] & kmask2) | (((tmp >> 2) & kmask1) << 4)
+        scales = list(struct.unpack("<16b", struct.pack("<4I", *aux)))
+        out, q, is_, m = [], 0, 0, 1
+        for _ in range(2):
+            shift = 0
+            for _ in range(4):
+                for part in (0, 16):
+                    dl = f32(d * (scales[is_] - 32))
+                    is_ += 1
+                    out += [f32(dl * (((qs[q + part + l] >> shift) & 3) - (0 if hm[part + l] & m else 4))) for l in range(16)]
+                shift += 2
+                m <<= 1
+            q += 32
+        return out
     if kind == "Q6_K":
         ql, qh = list(blk[0:128]), list(blk[128:192])
         sc = list(struct.unpack("<16b", blk[192:208]))
@@ -161,6 +201,10 @@ def tensor_bytes(rng, kind, ne):
             scale = struct.pack("<e", float(np.float16(rng.uniform(-0.05, 0.05))))
             if kind == "Q6_K":
                 blk = body[:208] + scale
+            elif kind == "Q2_K":
+                blk = body[:80] + scale + struct.pack("<e", float(np.float16(rng.uniform(-0.05, 0.05))))
+            elif kind == "Q3_K":
+                blk = body[:108] + scale
             else:
                 blk = scale + struct.pack("<e", float(np.float16(rng.uniform(-0.05, 0.05)))) + body[4:]
             raw += blk

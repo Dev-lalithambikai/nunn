@@ -2497,6 +2497,19 @@ Key decisions so far:
     nearer the unrelated top, 0.07 from it, 0.06 from the related bottom); the check and
     compare_bert.py read the bar from memory.nn instead of carrying their own copy.
 
+142. GGUF Q2_K and Q3_K (23 Dec 2026). With Q4_1/Q5_0/Q5_1 (decision 139) these were the
+    common llama.cpp block formats Nunn still refused: Q3_K_M and Q2_K files (the
+    smallest an owner of a 4 GB machine is likely to download) are mostly these. They
+    load as ggml's dequantize_row_q2_K / q3_K give them (Q2_K: 16 sub-blocks of 16 with a
+    4-bit scale and a 4-bit minimum, d * s * q - dmin * m; Q3_K: 2 low bits, a third
+    from hmask, set meaning no 4 taken away, and 16 six-bit scales less 32 packed in 12
+    bytes as ggml packs them), every product in f32, interpreter and runtime alike.
+    compare_gguf.py decodes them independently, walking a block the way ggml-quants.c
+    does (pointers and shifts, not the index arithmetic of the readers); two mutations
+    (the Q3 offset, the Q2 minimum's bits) are caught. error_gguf_type.nn now names an
+    IQ format (IQ2_XXS), still refused. CI loads SmolLM2-135M-Instruct's Q4_K_M, Q3_K_M
+    and Q2_K files against its safetensors (check_real_gguf.py, informative).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
