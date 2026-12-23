@@ -12,11 +12,15 @@ way an app on the same machine, or someone with the disk, could.
     UTF-8: the gate must keep answering
   - the audit log on disk is changed, has a line taken out, or gets a forged rule: the
     gate refuses to start (nothing may leave)
+  - carried requests (path=, decision 154; needs the openssl command): the gate fetches
+    over TLS 1.3 only what the owner allowed, from a server whose certificate is for
+    the name asked; a GET with data, another method, a path with spaces, a server with
+    an untrusted certificate are refused; every carried request is in the audit log
 Apps run as other users when this runs as root; otherwise those checks are skipped.
 
     python3 tests/attack/fuzz_gate.py
 """
-import os, pathlib, socket, subprocess, sys, tempfile, time
+import os, pathlib, shutil, socket, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
@@ -33,14 +37,14 @@ def talk(path, data, uid=None, timeout=20.0):
     return r.stdout.decode(errors="replace").strip()
 
 class Gate:
-    def __init__(self, exe, folder):
+    def __init__(self, exe, folder, extra=()):
         self.exe, self.folder = exe, folder
         self.log = open(folder.parent / "gate.log", "a")
         # a socket file left by the last run (a stopped gate leaves its socket behind)
         if (folder / "socket").exists():
             os.remove(folder / "socket")
         self.started = time.time() - 1
-        self.proc = subprocess.Popen([str(exe), str(folder), "--owner", str(os.getuid())],
+        self.proc = subprocess.Popen([str(exe), str(folder), "--owner", str(os.getuid())] + list(extra),
                                      stdout=self.log, stderr=subprocess.STDOUT)
         self.sock = folder / "socket"
         for _ in range(200):
@@ -145,12 +149,98 @@ def main():
         expect(f"{name}: the gate refuses to start", not g.sock.exists() and "was changed" in out.splitlines()[-1])
         g.stop()
     log.write_text(good)
+    if shutil.which("openssl"):
+        carried(exe, tmp, A, expect)
+    else:
+        print("note: no openssl command, so carried requests were not checked")
     for f in findings:
         print("FINDING:", f)
     if not root:
         print("note: not root, so apps could not run as other users; those checks were skipped")
     print(f"{checks} checks on the Data Gate, {len(findings)} findings")
     sys.exit(1 if findings else 0)
+
+def carried(exe, tmp, A, expect):
+    """The gate carrying requests (path=) to a local `openssl s_server` for gate.test."""
+    d = tmp / "pki"
+    d.mkdir()
+
+    def sh(*cmd):
+        subprocess.run(cmd, check=True, capture_output=True)
+
+    def cert(name, cn, ext, issuer=None):
+        sh("openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(d / f"{name}.key"))
+        (d / f"{name}.cnf").write_text("[v3]\n" + ext + "\n")
+        sh("openssl", "req", "-new", "-key", str(d / f"{name}.key"), "-subj", f"/CN={cn}", "-out", str(d / f"{name}.csr"))
+        signer = ["-key", str(d / f"{name}.key")] if issuer is None else ["-CA", str(d / f"{issuer}.pem"), "-CAkey", str(d / f"{issuer}.key")]
+        sh("openssl", "x509", "-req", "-in", str(d / f"{name}.csr"), "-days", "5", "-extfile", str(d / f"{name}.cnf"),
+           "-extensions", "v3", "-out", str(d / f"{name}.pem"), *signer)
+    ca = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign"
+    leaf = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:gate.test"
+    cert("root", "Gate Test Root", ca)
+    cert("other", "Other Root", ca)
+    cert("leaf", "gate.test", leaf, "root")
+    cert("bad", "gate.test", leaf, "other")
+    hosts = d / "hosts"
+    hosts.write_text("127.0.0.1 gate.test\n127.0.0.1 untrusted.test\n")
+
+    def server(name):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        p = subprocess.Popen(["openssl", "s_server", "-accept", str(port), "-cert", str(d / f"{name}.pem"), "-key", str(d / f"{name}.key"),
+                              "-tls1_3", "-www", "-quiet"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        want = ":%04X" % port
+        for _ in range(200):
+            with open("/proc/net/tcp") as f:
+                if any(want in l.split()[1] and l.split()[3] == "0A" for l in f.readlines()[1:]):
+                    break
+            time.sleep(0.02)
+        return p, port
+    good, gport = server("leaf")
+    bad, bport = server("bad")
+    folder = tmp / "gate2"
+    g = Gate(exe, folder, ["--roots", str(d / "root.pem"), "--hosts", str(hosts)])
+    try:
+        req = f"send to=gate.test country=IN kinds=none bytes=0 every=once path=/ port={gport}\n".encode()
+        r = talk(g.sock, req, A, timeout=60)
+        expect(f"a carried request asks the owner first ({r[:60]})", r.startswith("ask "))
+        rid = r.split()[1] if r.startswith("ask ") else "r1"
+        expect("the owner allows it once", talk(g.sock, f"decide {rid} once\n".encode()).startswith("ok"))
+        r = talk(g.sock, req, A, timeout=120)
+        body = b""
+        if r.startswith("reply 200 "):
+            try:
+                body = bytes.fromhex(r.split()[2]) if len(r.split()) > 2 else b""
+            except ValueError:
+                body = b""
+        expect(f"the gate carries it and gives the server's answer ({r[:80]})", r.startswith("reply 200 ") and b"<HTML>" in body.upper())
+        r = talk(g.sock, req, A, timeout=60)
+        expect(f"once is not twice for carried requests ({r[:40]})", r.startswith("ask "))
+        for line, what in [(f"send to=gate.test country=IN kinds=none bytes=4 every=once path=/ data=abcd port={gport}", "a GET with data"),
+                           (f"send to=gate.test country=IN kinds=none bytes=0 every=once path=/ method=DELETE port={gport}", "another method"),
+                           (f"send to=gate.test country=IN kinds=none bytes=0 every=once path=x port={gport}", "a path without /"),
+                           (f"send to=gate.test country=IN kinds=none bytes=0 every=once path=/ port=99999", "a port too large")]:
+            r = talk(g.sock, line.encode() + b"\n", A)
+            expect(f"refused: {what} ({r[:60]})", r.startswith("deny"))
+        # a server whose certificate the roots do not vouch for
+        req = f"send to=untrusted.test country=IN kinds=none bytes=0 every=once path=/ port={bport}\n".encode()
+        r = talk(g.sock, req, A, timeout=60)
+        rid = r.split()[1] if r.startswith("ask ") else "r1"
+        talk(g.sock, f"decide {rid} always\n".encode())
+        r = talk(g.sock, req, A, timeout=120)
+        expect(f"an untrusted server is refused ({r[:90]})", r.startswith("deny could not reach untrusted.test"))
+        log = (folder / "log.txt").read_text() if (folder / "log.txt").exists() else ""
+        g.stop()
+        log = (folder / "log.txt").read_text()
+        expect("the carried requests are in the audit log", " carried " in log and "status=200" in log and "failed=" in log)
+    finally:
+        g.stop()
+        for p in (good, bad):
+            p.kill()
+            p.wait()
+
 
 if __name__ == "__main__":
     main()

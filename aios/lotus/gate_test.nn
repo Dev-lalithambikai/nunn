@@ -17,9 +17,16 @@ for line in ["get x", "send to=bad_name country=IN kinds=none bytes=1 every=once
              "send to=a.com country=India kinds=none bytes=1 every=once",
              "send to=a.com country=IN kinds=secrets bytes=1 every=once",
              "send to=a.com country=IN kinds=none bytes=2 every=once data=too long",
-             "send to=a.com ip=999.1.1.1 country=IN kinds=none bytes=1 every=once"] {
+             "send to=a.com ip=999.1.1.1 country=IN kinds=none bytes=1 every=once",
+             "send to=a.com country=IN kinds=none bytes=0 every=once path=/x method=PUT",
+             "send to=a.com country=IN kinds=none bytes=0 every=once path=x",
+             "send to=a.com country=IN kinds=none bytes=2 every=once path=/ data=hi",
+             "send to=a.com country=IN kinds=none bytes=0 every=once path=/ port=0"] {
     print(dg.parse(line)["error"])
 }
+// a request the gate carries (decision 154)
+let carried = dg.parse("send to=a.com country=IN kinds=none bytes=2 every=once path=/v1/x?q=1 method=POST port=8443 data=hi")
+print(carried["method"], carried["path"], carried["port"], carried["data"])
 
 var g = dg.new_gate()
 // the first time: the owner is asked

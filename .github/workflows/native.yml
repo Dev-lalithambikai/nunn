@@ -31,7 +31,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - run: uname -m && python3 --version && cargo --version
@@ -60,6 +60,7 @@ jobs:
       - run: sudo python3 tests/attack/fuzz_petal.py
       - run: python3 tests/attack/fuzz_lock.py
       - run: python3 tests/attack/fuzz_owner.py
+      - run: python3 tests/compare_pki.py --mutations 100 && python3 tests/compare_tls.py --internet
       - run: python3 tests/compare_qwen3.py --native && python3 tests/compare_moe.py --native
       - run: python3 tests/compare_paging.py --native
       - run: python3 tests/compare_train.py --native && python3 tests/compare_tune.py --native

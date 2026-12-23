@@ -1,0 +1,343 @@
+// aios/lotus/bignum.nn - whole numbers of any size, for checking other people's RSA and
+// ECDSA signatures (decision 153: the network edge's TLS needs them; the Lotus's own
+// signatures are ML-DSA-87).
+//
+// A number is a list of 26-bit limbs, the lowest first, never negative. 26 bits keep a
+// product of two limbs (52 bits) and the sums of a column far below 2^63, so no step can
+// overflow Nunn's 64-bit whole numbers. Multiplication modulo an odd n is Montgomery's
+// (CIOS form, as in Koc, Acar and Kaliski, "Analyzing and comparing Montgomery
+// multiplication algorithms", 1996). Only public values go through here (signatures,
+// public keys, hashes of public messages), so no step needs to take the same time for
+// every input.
+import bytes as by
+
+let BITS = 26
+let MASK = 67108863
+let BASE = 67108864
+
+// A number from big-endian bytes, and back to exactly n big-endian bytes (none if it
+// does not fit).
+fn from_bytes(b: list) -> list {
+    var out = []
+    var acc = 0
+    var have = 0
+    var i = len(b) - 1
+    while i >= 0 {
+        acc = bit_or(acc, shift_left(b[i], have))
+        have = have + 8
+        if have >= BITS {
+            push(out, bit_and(acc, MASK))
+            acc = shift_right(acc, BITS)
+            have = have - BITS
+        }
+        i = i - 1
+    }
+    if have > 0 { push(out, acc) }
+    return trim(out)
+}
+
+fn to_bytes(x: list, n: int) {
+    var le = []
+    var acc = 0
+    var have = 0
+    for limb in x {
+        acc = bit_or(acc, shift_left(limb, have))
+        have = have + BITS
+        while have >= 8 {
+            push(le, bit_and(acc, 255))
+            acc = shift_right(acc, 8)
+            have = have - 8
+        }
+    }
+    if have > 0 { push(le, acc) }
+    while len(le) > n {
+        if le[len(le) - 1] != 0 { return none }
+        le = by.part(le, 0, len(le) - 1)
+    }
+    while len(le) < n { push(le, 0) }
+    var out = []
+    var i = n - 1
+    while i >= 0 {
+        push(out, le[i])
+        i = i - 1
+    }
+    return out
+}
+
+fn small(v: int) -> list {
+    if v == 0 { return [] }
+    return trim([bit_and(v, MASK), shift_right(v, BITS)])
+}
+
+// Without its high zero limbs (zero is the empty list).
+fn trim(x: list) -> list {
+    var n = len(x)
+    while n > 0 and x[n - 1] == 0 { n = n - 1 }
+    if n == len(x) { return x }
+    return by.part(x, 0, n)
+}
+
+fn is_zero(x: list) -> bool {
+    return len(trim(x)) == 0
+}
+
+fn bit_length(x: list) -> int {
+    let t = trim(x)
+    if len(t) == 0 { return 0 }
+    var top = t[len(t) - 1]
+    var n = (len(t) - 1) * BITS
+    while top > 0 {
+        n = n + 1
+        top = shift_right(top, 1)
+    }
+    return n
+}
+
+// Bit i (0 the lowest).
+fn bit(x: list, i: int) -> int {
+    let k = int((i - i % BITS) / BITS)
+    if k >= len(x) { return 0 }
+    return bit_and(shift_right(x[k], i % BITS), 1)
+}
+
+// -1, 0 or 1 as a is less than, equal to or more than b.
+fn cmp(a: list, b: list) -> int {
+    let x = trim(a)
+    let y = trim(b)
+    if len(x) != len(y) {
+        if len(x) < len(y) { return -1 }
+        return 1
+    }
+    var i = len(x) - 1
+    while i >= 0 {
+        if x[i] != y[i] {
+            if x[i] < y[i] { return -1 }
+            return 1
+        }
+        i = i - 1
+    }
+    return 0
+}
+
+fn add(a: list, b: list) -> list {
+    var out = []
+    var carry = 0
+    var i = 0
+    while i < len(a) or i < len(b) or carry > 0 {
+        var s = carry
+        if i < len(a) { s = s + a[i] }
+        if i < len(b) { s = s + b[i] }
+        push(out, bit_and(s, MASK))
+        carry = shift_right(s, BITS)
+        i = i + 1
+    }
+    return trim(out)
+}
+
+// a - b, for a at least b.
+fn sub(a: list, b: list) -> list {
+    var out = []
+    var borrow = 0
+    for i in 0..len(a) - 1 {
+        var s = a[i] - borrow
+        if i < len(b) { s = s - b[i] }
+        if s < 0 {
+            s = s + BASE
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        push(out, s)
+    }
+    return trim(out)
+}
+
+fn mul(a: list, b: list) -> list {
+    if len(a) == 0 or len(b) == 0 { return [] }
+    var t = []
+    for i in 0..len(a) + len(b) { push(t, 0) }
+    for i in 0..len(a) - 1 {
+        var carry = 0
+        for j in 0..len(b) - 1 {
+            let s = t[i + j] + a[i] * b[j] + carry
+            t[i + j] = bit_and(s, MASK)
+            carry = shift_right(s, BITS)
+        }
+        var k = i + len(b)
+        while carry > 0 {
+            let s = t[k] + carry
+            t[k] = bit_and(s, MASK)
+            carry = shift_right(s, BITS)
+            k = k + 1
+        }
+    }
+    return trim(t)
+}
+
+// x shifted left by one bit.
+fn double(x: list) -> list {
+    return add(x, x)
+}
+
+// x shifted right by n bits.
+fn shr(x: list, n: int) -> list {
+    let r = n % BITS
+    var out = []
+    var i = int((n - r) / BITS)
+    while i < len(x) {
+        var v = shift_right(x[i], r)
+        if r > 0 and i + 1 < len(x) {
+            v = bit_or(v, bit_and(shift_left(x[i + 1], BITS - r), MASK))
+        }
+        push(out, v)
+        i = i + 1
+    }
+    return trim(out)
+}
+
+// x modulo m (m not zero), by shifting and subtracting: for setting up, not for loops.
+fn reduce(x: list, m: list) -> list {
+    if cmp(x, m) < 0 { return trim(x) }
+    var r = []
+    var i = bit_length(x) - 1
+    while i >= 0 {
+        r = double(r)
+        if bit(x, i) == 1 { r = add(r, [1]) }
+        if cmp(r, m) >= 0 { r = sub(r, m) }
+        i = i - 1
+    }
+    return r
+}
+
+// ------------------------------------------------------------------ Montgomery
+
+// What multiplying modulo the odd number n needs: n, its length in limbs k, -1/n
+// modulo 2^26 and R^2 modulo n, where R = 2^(26 k).
+record Mont {
+    n: list
+    k: int
+    ninv: int
+    r2: list
+}
+
+fn mont(n: list) -> Mont {
+    let m = trim(n)
+    let k = len(m)
+    // the inverse of n's lowest limb modulo 2^26 by Newton's steps (each doubles the
+    // bits that are right: 1 -> 2 -> 4 -> ... -> 32)
+    let n0 = m[0]
+    var inv = 1
+    for i in 1..5 {
+        inv = bit_and(inv * bit_and(2 - bit_and(n0 * inv, MASK) + BASE, MASK), MASK)
+    }
+    let ninv = bit_and(BASE - inv, MASK)
+    // R^2 mod n: 1 doubled 2 * 26 * k times, n taken away whenever it is passed
+    var r = [1]
+    for i in 1..2 * BITS * k {
+        r = double(r)
+        if cmp(r, m) >= 0 { r = sub(r, m) }
+    }
+    return Mont(n: m, k: k, ninv: ninv, r2: r)
+}
+
+// a * b / R modulo n, for a and b below n.
+fn mont_mul(c: Mont, a: list, b: list) -> list {
+    let k = c.k
+    let n = c.n
+    var t = []
+    for i in 0..k + 1 { push(t, 0) }
+    for i in 0..k - 1 {
+        var ai = 0
+        if i < len(a) { ai = a[i] }
+        // t += ai * b
+        var carry = 0
+        for j in 0..k - 1 {
+            var bj = 0
+            if j < len(b) { bj = b[j] }
+            let s = t[j] + ai * bj + carry
+            t[j] = bit_and(s, MASK)
+            carry = shift_right(s, BITS)
+        }
+        var s = t[k] + carry
+        t[k] = bit_and(s, MASK)
+        t[k + 1] = t[k + 1] + shift_right(s, BITS)
+        // t += m * n, with m chosen so the lowest limb becomes 0; then t /= 2^26
+        let m = bit_and(t[0] * c.ninv, MASK)
+        s = t[0] + m * n[0]
+        carry = shift_right(s, BITS)
+        for j in 1..k - 1 {
+            s = t[j] + m * n[j] + carry
+            t[j - 1] = bit_and(s, MASK)
+            carry = shift_right(s, BITS)
+        }
+        s = t[k] + carry
+        t[k - 1] = bit_and(s, MASK)
+        t[k] = t[k + 1] + shift_right(s, BITS)
+        t[k + 1] = 0
+    }
+    var out = trim(by.part(t, 0, k + 1))
+    if cmp(out, n) >= 0 { out = sub(out, n) }
+    return out
+}
+
+// Into and out of Montgomery's form (x R mod n).
+fn to_mont(c: Mont, x: list) -> list {
+    return mont_mul(c, reduce(x, c.n), c.r2)
+}
+
+fn from_mont(c: Mont, x: list) -> list {
+    return mont_mul(c, x, [1])
+}
+
+// base^e modulo n, with base and the answer as plain numbers (e public: square and
+// multiply).
+fn pow_mod(c: Mont, base: list, e: list) -> list {
+    let b = to_mont(c, base)
+    var acc = to_mont(c, [1])
+    var i = bit_length(e) - 1
+    while i >= 0 {
+        acc = mont_mul(c, acc, acc)
+        if bit(e, i) == 1 { acc = mont_mul(c, acc, b) }
+        i = i - 1
+    }
+    return from_mont(c, acc)
+}
+
+// (a + b) and (a - b) modulo n, for a and b below n (in either form).
+fn add_mod(c: Mont, a: list, b: list) -> list {
+    let s = add(a, b)
+    if cmp(s, c.n) >= 0 { return sub(s, c.n) }
+    return s
+}
+
+fn sub_mod(c: Mont, a: list, b: list) -> list {
+    if cmp(a, b) >= 0 { return sub(a, b) }
+    return sub(add(a, c.n), b)
+}
+
+// 1/x modulo the prime n (x not 0 modulo n), in Montgomery's form in and out:
+// x^(n - 2) by Fermat's little theorem.
+fn inv_mont(c: Mont, x: list) -> list {
+    let e = sub(c.n, [2])
+    var acc = to_mont(c, [1])
+    var i = bit_length(e) - 1
+    while i >= 0 {
+        acc = mont_mul(c, acc, acc)
+        if bit(e, i) == 1 { acc = mont_mul(c, acc, x) }
+        i = i - 1
+    }
+    return acc
+}
+
+// A number from hexadecimal digits.
+fn from_hex(t: text) -> list {
+    var h = t
+    if len(h) % 2 == 1 { h = "0" + h }
+    return from_bytes(by.from_hex(h))
+}
+
+fn hex(x: list) -> text {
+    let n = int((bit_length(x) + 7 - (bit_length(x) + 7) % 8) / 8)
+    if n == 0 { return "00" }
+    return by.hex(to_bytes(x, n))
+}

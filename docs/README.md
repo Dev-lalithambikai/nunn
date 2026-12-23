@@ -2712,6 +2712,72 @@ Key decisions so far:
     reads them at start, so for now an owner runs, e.g., aios-gates STATE -- aios-sign
     model ...), alerts sent to the owner's phone.
 
+153. The network edge, part 1: a TLS 1.3 client in Nunn (23 Dec 2026; tracker row 43).
+    The Data Gate can only carry what an owner allows to the internet if the gate itself
+    can speak to the internet, and today that means TLS. Nothing outside the language may
+    be used (no OpenSSL library, no outside crates), so the client is written in Nunn
+    from the RFCs, on the Lotus's ciphers, plus what other people's servers need: SHA-256
+    (sha2.nn; HKDF's extract and expand apart, as TLS uses them), whole numbers of any
+    size (bignum.nn: 26-bit limbs, Montgomery multiplication), RSA verification
+    (rsa.nn: PKCS #1 v1.5 and PSS, SHA-256/384/512; 2048-8192-bit keys), ECDSA
+    verification on P-256 and P-384 (ecdsa.nn: Jacobian points, Shamir's trick, the
+    public key checked to be on the curve), X.509 (x509.nn: strict DER; issuer and
+    subject compared as bytes; validity; basicConstraints with path lengths; keyUsage;
+    extKeyUsage serverAuth; host names only from subjectAltName, "*" only as the whole
+    left-most label of a name with two dots after it; an unknown critical extension
+    refuses the certificate; SHA-1 and MD5 signatures fail; the system's PEM bundle as
+    roots) and tls.nn itself: TLS 1.3 only, TLS_AES_256_GCM_SHA384 and
+    TLS_CHACHA20_POLY1305_SHA256, X25519 with a new key each time, CertificateVerify by
+    ECDSA or RSA-PSS, both Finished messages checked, KeyUpdate followed,
+    NewSessionTicket passed over; no TLS 1.2, no resumption, no early data, no client
+    certificates, no HelloRetryRequest (a server that will not take X25519 is refused).
+    Everything is verification of public values, so none of it needs constant time; the
+    one secret (the X25519 key) goes through x25519.nn's constant-time ladder. Two
+    built-ins carry the bytes: send_bytes(c, bytes) and receive_bytes(c, n), and
+    connect("net:HOST:PORT") reaches any machine by name (tcp: stays for the owner's own
+    network); interpreter and runtime alike. Checked: sha2_test.nn (FIPS 180-4, RFC 4231
+    and RFC 5869 vectors for SHA-256), bignum_test.nn (against Python's integers),
+    compare_crypto.py (SHA-256, HMAC and HKDF against hashlib: 410 cases, 0 differ),
+    tests/compare_pki.py (OpenSSL signs with RSA 2048/3072/4096, PKCS #1 and PSS, and
+    ECDSA P-256/P-384: every signature accepted, every changed one refused; a test PKI
+    of 19 chains judged exactly as `openssl verify -x509_strict -purpose sslserver
+    -verify_hostname` judges them; 300 chains with changed bytes: none accepted that
+    OpenSSL refuses; 114 of the 115 system roots read, the other is on P-521) and
+    tests/compare_tls.py (against `openssl s_server`: both suites with P-256, P-384
+    behind an intermediate and RSA certificates answer; TLS 1.2, AES-128 only, P-256
+    only, a client certificate asked for, another name, an untrusted root and a missing
+    intermediate refused; a proxy changing one bit of what the server sends: 40 of 40
+    noticed). Not tested by a hostile server: a CertificateVerify signed by the wrong key
+    (OpenSSL will not serve one; the signature check itself is compare_pki's). CI runs
+    compare_tls.py --internet against github.com, huggingface.co and wikipedia.org. A
+    handshake takes about 1 s in compiled code here (ECDSA and RSA in plain Nunn). Next:
+    the gate carrying an allowed request out over this (part 2, decision 154).
+
+154. The network edge, part 2: the Data Gate carries what the owner allows (23 Dec 2026;
+    tracker row 43). Until now the gate only said allow / deny / ask and an app had no
+    way out anyway. A request may now carry path= (with method=GET or POST, port=,
+    default 443): when the gate allows it (the owner's rule or a once-grant, after the
+    personal-data scan of the data, all as before), aios-gate itself opens TLS 1.3
+    (decision 153) to to=, checks the certificate is for that name against its roots
+    (--roots, default /etc/ssl/certs/ca-certificates.crt), sends "METHOD path HTTP/1.0"
+    with Host, Connection: close and, for a POST, the data as a text/plain body, and
+    answers the app "reply <status> <body in hexadecimal>" (at most 256 KiB) or "deny
+    <why>". HTTP/1.0 keeps the answer whole (no chunks to undo). The app never names an
+    address: the gate resolves to= itself, or uses the owner's --hosts pins ("address
+    name" lines). Every carried request is a line of the hash-chained audit log
+    ("carried uid-N to=... GET /path status=200 bytes=..." or "failed=why"). Refused
+    before anything is sent: another method, a GET with data, a path not starting with
+    "/" or holding spaces or control characters (so no header can be injected), a port
+    outside 1-65535; a gate with no roots refuses to carry at all. connect("net:...")
+    now gives 0, not a mistake, when no machine answers, so an unreachable name cannot
+    stop the gate. tests/attack/fuzz_gate.py gains a local `openssl s_server` for
+    gate.test: asked first, carried once with the server's page as the answer, not a
+    second time, the four bad requests refused, a server under another root refused,
+    the audit log holding both; 33 checks, 0 findings (with the certificate check
+    removed, the untrusted server's answer is caught). Not yet: the image runs no gate
+    (it has no network), answers bigger than 256 KiB, the country of an address (the
+    app's country= is still its own word), HTTP/2.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

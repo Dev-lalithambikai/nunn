@@ -78,6 +78,8 @@ python3 tests/check_real_model.py models/SmolLM-135M   # a real published model 
 python3 tests/check_real_embedder.py models/all-MiniLM-L6-v2   # a real embedding model in Nunn = numpy (CI too)
 python3 tests/check_real_bonsai.py Ternary-Bonsai-2-2B-Q2_0.gguf   # the real Bonsai 2 2B gives known answers (CI too)
 python3 tests/compare_crypto.py                  # the Lotus cryptography = Python's hashlib/hmac and OpenSSL, on random inputs
+python3 tests/compare_pki.py                     # RSA, ECDSA and X.509 chains (the network edge) = OpenSSL
+python3 tests/compare_tls.py                     # the TLS 1.3 client against openssl s_server, and a man in the middle
 python3 tests/attack/fuzz_lang.py --run          # attack lab: mutated programs must never crash the interpreter or nunnc
 python3 tests/attack/nesting.py                  # attack lab: code nested at and past the 256-level limit
 python3 tests/attack/timing.py                   # attack lab: the compiled cryptography is constant time (dudect-style t-test)

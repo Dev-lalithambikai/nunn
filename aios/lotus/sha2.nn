@@ -1,4 +1,6 @@
 // aios/lotus/sha2.nn - SHA-512 and SHA-384 (FIPS 180-4), and HMAC on them (FIPS 198-1).
+// SHA-256 too, only because other people's signatures and TLS use it (decision 153):
+// the Lotus's own keys and files stay on SHA-384/512.
 //
 // The hashes of the Lotus: CNSA 2.0 lists SHA-384 and SHA-512. Written from the
 // standard's text; the constants are the standard's (fractional parts of the cube and
@@ -114,17 +116,104 @@ fn sha384(m: list) -> list {
     return digest(IV384, m, 6)
 }
 
+// SHA-256's constants (FIPS 180-4, 4.2.2) and start (5.3.3).
+let K256 = by.words(join([
+    "428a2f98 71374491 b5c0fbcf e9b5dba5 3956c25b 59f111f1 923f82a4 ab1c5ed5",
+    "d807aa98 12835b01 243185be 550c7dc3 72be5d74 80deb1fe 9bdc06a7 c19bf174",
+    "e49b69c1 efbe4786 0fc19dc6 240ca1cc 2de92c6f 4a7484aa 5cb0a9dc 76f988da",
+    "983e5152 a831c66d b00327c8 bf597fc7 c6e00bf3 d5a79147 06ca6351 14292967",
+    "27b70a85 2e1b2138 4d2c6dfc 53380d13 650a7354 766a0abb 81c2c92e 92722c85",
+    "a2bfe8a1 a81a664b c24b8b70 c76c51a3 d192e819 d6990624 f40e3585 106aa070",
+    "19a4c116 1e376c08 2748774c 34b0bcb5 391c0cb3 4ed8aa4a 5b9cca4f 682e6ff3",
+    "748f82ee 78a5636f 84c87814 8cc70208 90befffa a4506ceb bef9a3f7 c67178f2"], " "))
+
+let IV256 = by.words("6a09e667 bb67ae85 3c6ef372 a54ff53a 510e527f 9b05688c 1f83d9ab 5be0cd19")
+
+// One 64-byte block of m, from position off, into SHA-256's state h (32-bit words).
+fn compress256(h: list, m: list, off: int) -> list {
+    var w = []
+    for t in 0..15 { push(w, by.get_be32(m, off + 4 * t)) }
+    for t in 16..63 {
+        let x = w[t - 15]
+        let y = w[t - 2]
+        let s0 = bit_xor(bit_xor(by.rotr32(x, 7), by.rotr32(x, 18)), shift_right(x, 3))
+        let s1 = bit_xor(bit_xor(by.rotr32(y, 17), by.rotr32(y, 19)), shift_right(y, 10))
+        push(w, by.add32(by.add32(s1, w[t - 7]), by.add32(s0, w[t - 16])))
+    }
+    var a = h[0]
+    var b = h[1]
+    var c = h[2]
+    var d = h[3]
+    var e = h[4]
+    var f = h[5]
+    var g = h[6]
+    var hh = h[7]
+    for t in 0..63 {
+        let big1 = bit_xor(bit_xor(by.rotr32(e, 6), by.rotr32(e, 11)), by.rotr32(e, 25))
+        let ch = bit_xor(bit_and(e, f), bit_and(bit_xor(e, 4294967295), g))
+        let t1 = by.add32(by.add32(by.add32(hh, big1), by.add32(ch, K256[t])), w[t])
+        let big0 = bit_xor(bit_xor(by.rotr32(a, 2), by.rotr32(a, 13)), by.rotr32(a, 22))
+        let maj = bit_xor(bit_xor(bit_and(a, b), bit_and(a, c)), bit_and(b, c))
+        let t2 = by.add32(big0, maj)
+        hh = g
+        g = f
+        f = e
+        e = by.add32(d, t1)
+        d = c
+        c = b
+        b = a
+        a = by.add32(t1, t2)
+    }
+    return [by.add32(h[0], a), by.add32(h[1], b), by.add32(h[2], c), by.add32(h[3], d),
+            by.add32(h[4], e), by.add32(h[5], f), by.add32(h[6], g), by.add32(h[7], hh)]
+}
+
+// The SHA-256 hash of some bytes (32 bytes).
+fn sha256(m: list) -> list {
+    var p = m
+    let n = len(m)
+    push(p, 128)
+    while len(p) % 64 != 56 { push(p, 0) }
+    for x in by.be64(n * 8) { push(p, x) }
+    var h = IV256
+    var off = 0
+    while off < len(p) {
+        h = compress256(h, p, off)
+        off = off + 64
+    }
+    var out = []
+    for x in h {
+        for y in by.be32(x) { push(out, y) }
+    }
+    return out
+}
+
 fn hash(name: text, m: list) -> list {
     if name == "sha384" { return sha384(m) }
+    if name == "sha256" { return sha256(m) }
     return sha512(m)
 }
 
-// HMAC (FIPS 198-1, RFC 2104) with SHA-512 or SHA-384 ("sha512" or "sha384"); both have
-// 128-byte blocks. A key longer than a block is hashed first.
+// Bytes in a hash's block: 64 for SHA-256, 128 for SHA-384 and SHA-512.
+fn block_size(name: text) -> int {
+    if name == "sha256" { return 64 }
+    return 128
+}
+
+// Bytes in a hash: 32, 48 or 64.
+fn hash_size(name: text) -> int {
+    if name == "sha256" { return 32 }
+    if name == "sha384" { return 48 }
+    return 64
+}
+
+// HMAC (FIPS 198-1, RFC 2104) with SHA-512, SHA-384 or SHA-256 ("sha512", "sha384",
+// "sha256"). A key longer than a block is hashed first.
 fn hmac(name: text, key: list, m: list) -> list {
+    let bs = block_size(name)
     var k = key
-    if len(k) > 128 { k = hash(name, k) }
-    while len(k) < 128 { push(k, 0) }
+    if len(k) > bs { k = hash(name, k) }
+    while len(k) < bs { push(k, 0) }
     var inner = []
     var outer = []
     for x in k {
@@ -136,11 +225,19 @@ fn hmac(name: text, key: list, m: list) -> list {
 
 // HKDF (RFC 5869): a key of n bytes from input key material, a salt and a context.
 fn hkdf(name: text, ikm: list, salt: list, info: list, n: int) -> list {
-    var hl = 64
-    if name == "sha384" { hl = 48 }
+    return hkdf_expand(name, hkdf_extract(name, salt, ikm), info, n)
+}
+
+// HKDF's two halves, which TLS 1.3 uses apart (RFC 8446, 7.1). Extract: a key from
+// input key material (an empty salt is a hash's length of zeros).
+fn hkdf_extract(name: text, salt: list, ikm: list) -> list {
     var s = salt
-    if len(s) == 0 { s = by.zeros_bytes(hl) }
-    let prk = hmac(name, s, ikm)
+    if len(s) == 0 { s = by.zeros_bytes(hash_size(name)) }
+    return hmac(name, s, ikm)
+}
+
+// Expand: n bytes from a key and a context (n at most 255 hashes long).
+fn hkdf_expand(name: text, prk: list, info: list, n: int) -> list {
     var out = []
     var t = []
     var i = 1

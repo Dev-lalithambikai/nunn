@@ -1135,7 +1135,7 @@ pub const BUILTINS: &[&str] = &[
     "silence", "volume", "mix", "loudness", "samples", "chunks", "tokens", "store", "vectors", "search", "embed",
     "get", "add", "listen", "connect", "accept", "waiting", "send", "receive", "close", "threads",
     "bit_and", "bit_or", "bit_xor", "bit_not", "shift_left", "shift_right", "wrap_add", "wrap_mul", "file_sha512", "random_bytes",
-    "peer", "clock", "execute",
+    "peer", "clock", "execute", "send_bytes", "receive_bytes",
 ];
 
 /// A 64-bit word for the bit built-ins (bit_and, shift_left, wrap_add, ...).
@@ -1453,6 +1453,33 @@ impl Listener {
 /// "tcp:HOST:PORT" for the owner's own network (decision 131): HOST an IPv4 address on
 /// this machine (127.x) or a private network (10.x, 172.16-31.x, 192.168.x), PORT
 /// 1-65535. None when the text is not a tcp: address; Err(message) when it is a bad one.
+/// Seconds a net: connection waits for the other side before giving up.
+const NET_WAIT: u64 = 30;
+
+/// "net:HOST:PORT" -> (host, port) for a connection out to any machine (decision 153):
+/// HOST a DNS name (letters, digits, '-' and '.') or an IPv4 address, PORT 1-65535; None
+/// when p is not a net: address. The same rules as the interpreter's _net_addr.
+fn net_addr(p: &str) -> Option<Result<(String, u16), String>> {
+    let rest = p.strip_prefix("net:")?;
+    let bad = || Some(Err(format!("{} is not a host name and port", p)));
+    let (host, port) = match rest.rfind(':') {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => return bad(),
+    };
+    let host = host.to_ascii_lowercase();
+    let ok = (1..=253).contains(&host.len())
+        && host.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'.')
+        && !host.starts_with('.') && !host.starts_with('-') && !host.contains("..")
+        && (1..=5).contains(&port.len()) && port.bytes().all(|c| c.is_ascii_digit()) && !port.starts_with('0');
+    if !ok {
+        return bad();
+    }
+    match port.parse::<u32>() {
+        Ok(n) if n <= 65535 => Some(Ok((host, n as u16))),
+        _ => bad(),
+    }
+}
+
 fn tcp_addr(p: &str) -> Option<Result<std::net::SocketAddrV4, String>> {
     let rest = p.strip_prefix("tcp:")?;
     let bad = || Err(format!("{} is not an address on this machine or the owner's own network", p));
@@ -1595,7 +1622,8 @@ const MAX_LINE: usize = 1 << 20;
 fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
-    if !matches!(name, "listen" | "connect" | "accept" | "waiting" | "send" | "receive" | "close" | "peer") {
+    if !matches!(name, "listen" | "connect" | "accept" | "waiting" | "send" | "receive" | "close" | "peer"
+                       | "send_bytes" | "receive_bytes") {
         return Ok(None);
     }
     let fail = |msg: String, hint: Option<&str>| {
@@ -1606,7 +1634,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
         }
     };
     let bad = || err(format!("{}() could not use those values", name), line);
-    let want = if name == "send" { 2 } else { 1 };
+    let want = if matches!(name, "send" | "send_bytes" | "receive_bytes") { 2 } else { 1 };
     if args.len() != want {
         return Err(bad());
     }
@@ -1619,6 +1647,24 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
     };
     if name == "listen" || name == "connect" {
         let p = show(&args[0]);
+        if let (Value::Text(t), "connect") = (&args[0], name) {
+            if let Some(hp) = net_addr(t) {
+                // out to any machine (decision 153: the Data Gate's way to the internet)
+                ignore_sigpipe();
+                let (host, port) = hp.map_err(|m| fail(m, Some("use net:HOST:PORT, e.g. net:example.org:443")))?;
+                use std::net::ToSocketAddrs;
+                let addrs: Vec<std::net::SocketAddr> = (host.as_str(), port).to_socket_addrs().map(|a| a.collect()).unwrap_or_default();
+                for a in addrs {
+                    if let Ok(c) = std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(10)) {
+                        let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(NET_WAIT)));
+                        let _ = c.set_write_timeout(Some(std::time::Duration::from_secs(NET_WAIT)));
+                        return Ok(Some(add(&mut st, Sock::Conn(Stream::T(c), Vec::new()))));
+                    }
+                }
+                // a net: address that does not answer is no mistake of the program's: 0
+                return Ok(Some(Value::Int(0)));
+            }
+        }
         if let Value::Text(t) = &args[0] {
             if let Some(a) = tcp_addr(t) {
                 ignore_sigpipe();
@@ -1667,7 +1713,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
     let at = st.open.iter().position(|(k, _)| *k == n);
     let kind_ok = |s: &Sock| match name {
         "accept" => matches!(s, Sock::Server(..)),
-        "send" | "receive" | "peer" => matches!(s, Sock::Conn(..)),
+        "send" | "receive" | "peer" | "send_bytes" | "receive_bytes" => matches!(s, Sock::Conn(..)),
         _ => true,
     };
     let at = match at {
@@ -1675,7 +1721,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
         _ => {
             return Err(match name {
                 "accept" => fail(format!("{} is not a server", n), Some("use the number listen() gave")),
-                "send" | "receive" | "peer" => fail(format!("{} is not an open connection", n),
+                "send" | "receive" | "peer" | "send_bytes" | "receive_bytes" => fail(format!("{} is not an open connection", n),
                                            Some("use the number connect() or accept() gave")),
                 _ => fail(format!("{} is not open", n), Some("it may be closed already")),
             })
@@ -1774,6 +1820,47 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             // false when the other side has gone: a program serving others must not be
             // stopped by one that hangs up
             Ok(Some(Value::Bool(c.write_all(&bytes).is_ok())))
+        }
+        "send_bytes" => {
+            // the bytes as they are, no newline added; false when the other side has gone
+            let bytes: Option<Vec<u8>> = match &args[1] {
+                Value::List(l) => l.borrow().iter().map(|v| match v {
+                    Value::Int(x) if (0..=255).contains(x) => Some(*x as u8),
+                    _ => None,
+                }).collect(),
+                _ => None,
+            };
+            let Some(bytes) = bytes else {
+                return Err(fail("this needs a list of bytes (whole numbers 0 to 255)".into(), None));
+            };
+            let Sock::Conn(c, _) = &mut st.open[at].1 else { unreachable!() };
+            Ok(Some(Value::Bool(c.write_all(&bytes).is_ok())))
+        }
+        "receive_bytes" => {
+            // up to n bytes as they come, at least one; [] once the other side has closed
+            // (or a net: connection has been silent NET_WAIT seconds)
+            let most = match &args[1] {
+                Value::Int(k) if (1..=MAX_LINE as i64).contains(k) => *k as usize,
+                _ => return Err(fail("this needs a whole number of bytes from 1 to 1048576".into(), None)),
+            };
+            let Sock::Conn(c, buf) = &mut st.open[at].1 else { unreachable!() };
+            let got: Vec<u8> = if !buf.is_empty() {
+                let k = most.min(buf.len());
+                let rest = buf.split_off(k);
+                std::mem::replace(buf, rest)
+            } else {
+                let mut chunk = vec![0u8; most];
+                let k = loop {
+                    match c.read(&mut chunk) {
+                        Ok(k) => break k,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break 0,
+                    }
+                };
+                chunk.truncate(k);
+                chunk
+            };
+            Ok(Some(Value::list(got.into_iter().map(|x| Value::Int(x as i64)).collect())))
         }
         _ => {
             // receive

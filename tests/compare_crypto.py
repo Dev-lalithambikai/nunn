@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The Lotus cryptography (aios/lotus/) against other implementations on random inputs:
-SHA-512, SHA-384, HMAC and HKDF against Python's hashlib and hmac, and, when the optional
+SHA-512, SHA-384, SHA-256, HMAC and HKDF against Python's hashlib and hmac, and, when the optional
 `cryptography` package (OpenSSL) is installed, ChaCha20-Poly1305 and AES-256-GCM against
 it. Nothing here is a dependency: without `cryptography` those two are skipped, and the
 published test vectors in aios/lotus/*_test.nn still check them.
@@ -42,6 +42,9 @@ for line in lines(read(args()[0])) {
         else if op == "hmac512" { print(by.hex(sha2.hmac("sha512", k, m))) }
         else if op == "hmac384" { print(by.hex(sha2.hmac("sha384", k, m))) }
         else if op == "hkdf512" { print(by.hex(sha2.hkdf("sha512", k, n, a, len(m)))) }
+        else if op == "sha256" { print(by.hex(sha2.sha256(m))) }
+        else if op == "hmac256" { print(by.hex(sha2.hmac("sha256", k, m))) }
+        else if op == "hkdf256" { print(by.hex(sha2.hkdf("sha256", k, n, a, len(m)))) }
         else if op == "chacha" { print(by.hex(cc.seal(k, n, a, m))) }
         else if op == "chacha_open" {
             let r = cc.open(k, n, a, m)
@@ -189,16 +192,18 @@ def main():
     for i in range(a.count):
         n = rng.choice(lengths) if i % 2 else rng.randrange(0, 400)
         m = rb(n)
-        op = ["sha512", "sha384", "hmac512", "hmac384", "hkdf512", "chacha", "aes", "chacha_open", "aes_open"][i % 9]
+        op = ["sha512", "sha384", "hmac512", "hmac384", "hkdf512", "chacha", "aes", "chacha_open", "aes_open", "sha256", "hmac256", "hkdf256"][i % 12]
         k, nonce, aad = rb(rng.choice([0, 1, 32, 64, 128, 129, 200]) if op.startswith(("hmac", "hkdf")) else 32), rb(12), rb(rng.randrange(0, 40))
         if op == "sha512": w = hashlib.sha512(m).hexdigest()
         elif op == "sha384": w = hashlib.sha384(m).hexdigest()
         elif op == "hmac512": w = hmac.new(k, m, hashlib.sha512).hexdigest()
         elif op == "hmac384": w = hmac.new(k, m, hashlib.sha384).hexdigest()
-        elif op == "hkdf512":
+        elif op == "sha256": w = hashlib.sha256(m).hexdigest()
+        elif op == "hmac256": w = hmac.new(k, m, hashlib.sha256).hexdigest()
+        elif op in ("hkdf512", "hkdf256"):
             nonce = rb(rng.randrange(0, 80))            # the salt
-            m = bytes(rng.randrange(1, 300))            # only its length matters: bytes wanted
-            w = hkdf(hashlib.sha512, k, nonce, aad, len(m)).hex()
+            m = bytes(rng.randrange(1, 300 if op == "hkdf512" else 200))  # only its length matters
+            w = hkdf(hashlib.sha512 if op == "hkdf512" else hashlib.sha256, k, nonce, aad, len(m)).hex()
         else:
             cls = {"chacha": ChaCha20Poly1305, "aes": AESGCM}[op.split("_")[0]]
             if cls is None:

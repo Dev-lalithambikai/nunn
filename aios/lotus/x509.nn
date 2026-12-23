@@ -1,0 +1,557 @@
+// aios/lotus/x509.nn - reading X.509 certificates (RFC 5280) and checking a server's
+// chain to a trusted root, for the network edge's TLS (decision 153).
+//
+// DER is read strictly (X.690: definite, shortest lengths only). A certificate is read
+// into a map: its signed part (tbs) and signature, issuer and subject (their DER bytes,
+// compared byte for byte, as RFC 5280 7.1 allows for the common case), validity, public
+// key (RSA, or ECDSA on P-256 / P-384) and the extensions a TLS client needs
+// (basicConstraints, keyUsage, extKeyUsage, subjectAltName). An extension marked
+// critical that is not one of those (nameConstraints, policy constraints, ...) makes the
+// certificate unusable: it is refused, never ignored. Host names are matched only
+// against subjectAltName's DNS names (RFC 6125; no common-name fallback), a "*" only as
+// the whole left-most label.
+import bytes as by
+import bignum as bn
+import rsa
+import ecdsa as ec
+import sha2
+
+// ------------------------------------------------------------------ DER
+
+// The element starting at b[i]: [tag, content start, content length, next position], or
+// none when it is not well-formed DER inside b[i .. end).
+fn tlv(b: list, i: int, end: int) {
+    if i + 2 > end { return none }
+    let tag = b[i]
+    if bit_and(tag, 31) == 31 { return none }        // multi-byte tags: not in X.509's use
+    var n = b[i + 1]
+    var at = i + 2
+    if n >= 128 {
+        let k = n - 128
+        if k == 0 or k > 3 or at + k > end { return none }
+        if b[at] == 0 { return none }                // a longer length than needed
+        n = 0
+        for j in 0..k - 1 { n = n * 256 + b[at + j] }
+        if n < 128 { return none }
+        at = at + k
+    }
+    if at + n > end { return none }
+    return [tag, at, n, at + n]
+}
+
+// The elements inside a constructed element e (from tlv), or none if any is broken.
+fn children(b: list, e: list) {
+    var out = []
+    var i = e[1]
+    let end = e[1] + e[2]
+    while i < end {
+        let c = tlv(b, i, end)
+        if c == none { return none }
+        push(out, c)
+        i = c[3]
+    }
+    return out
+}
+
+fn content(b: list, e: list) -> list {
+    return by.part(b, e[1], e[2])
+}
+
+fn whole(b: list, e: list) -> list {
+    let start = e[1] - header_length(e)
+    return by.part(b, start, e[3] - start)
+}
+
+fn header_length(e: list) -> int {
+    if e[2] < 128 { return 2 }
+    if e[2] < 256 { return 3 }
+    if e[2] < 65536 { return 4 }
+    return 5
+}
+
+// A positive INTEGER's value as a number (none if negative or not minimal).
+fn integer(b: list, e: list) {
+    if e[0] != 2 or e[2] == 0 { return none }
+    let v = content(b, e)
+    if v[0] >= 128 { return none }
+    if len(v) > 1 and v[0] == 0 and v[1] < 128 { return none }
+    return bn.from_bytes(v)
+}
+
+fn oid(b: list, e: list) -> text {
+    if e[0] != 6 { return "" }
+    return by.hex(content(b, e))
+}
+
+// ------------------------------------------------------------------ time
+
+// YYYYMMDDHHMMSS as one whole number, from UTCTime (YYMMDDHHMMSSZ, years 1950-2049) or
+// GeneralizedTime (YYYYMMDDHHMMSSZ), or 0 if it is neither (RFC 5280, 4.1.2.5).
+fn time_of(b: list, e: list) -> int {
+    let t = time_text(b, e)
+    if t == "" { return 0 }
+    return int(t)
+}
+
+fn time_text(b: list, e: list) -> text {
+    let t = by.part(b, e[1], e[2])
+    var s = ""
+    for x in t {
+        if x < 48 or x > 57 {
+            if x != 90 { return "" }
+        }
+        s = s + char(x)
+    }
+    if e[0] == 23 {
+        if len(s) != 13 or s[12] != "Z" { return "" }
+        var century = "20"
+        if int(substring(s, 0, 2)) >= 50 { century = "19" }
+        return century + substring(s, 0, 12)
+    }
+    if e[0] == 24 {
+        if len(s) != 15 or s[14] != "Z" { return "" }
+        return substring(s, 0, 14)
+    }
+    return ""
+}
+
+fn substring(s: text, a: int, b: int) -> text {
+    var out = ""
+    var i = a
+    while i < b and i < len(s) {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+fn two(n: int) -> text {
+    if n < 10 { return "0" + text(n) }
+    return text(n)
+}
+
+// Seconds since 1970 (UTC) as the whole number YYYYMMDDHHMMSS (days to a date: H.
+// Hinnant's civil_from_days).
+fn stamp(unix: int) -> int {
+    let days = int((unix - unix % 86400) / 86400)
+    let secs = unix % 86400
+    let z = days + 719468
+    let era = int((z - z % 146097) / 146097)
+    let doe = z - era * 146097
+    let yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+    let doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+    let mp = int((5 * doy + 2) / 153)
+    let d = doy - int((153 * mp + 2) / 5) + 1
+    var m = mp + 3
+    if mp >= 10 { m = mp - 9 }
+    var y = yoe + era * 400
+    if m <= 2 { y = y + 1 }
+    return int(text(y) + two(m) + two(d) + two(int(secs / 3600)) + two(int((secs % 3600) / 60)) + two(secs % 60))
+}
+
+// ------------------------------------------------------------------ certificates
+
+let OID_RSA = "2a864886f70d010101"
+let OID_PSS = "2a864886f70d01010a"
+let OID_EC = "2a8648ce3d0201"
+let OID_P256 = "2a8648ce3d030107"
+let OID_P384 = "2b81040022"
+
+// The signature algorithm of an AlgorithmIdentifier: [kind, hash, salt length], kind
+// "rsa", "pss" or "ecdsa"; none if it is one not accepted (SHA-1, MD5, DSA, ...).
+fn sig_alg(b: list, e: list) {
+    let parts = children(b, e)
+    if parts == none or len(parts) == 0 { return none }
+    let o = oid(b, parts[0])
+    if o == "2a864886f70d01010b" { return ["rsa", "sha256", 0] }
+    if o == "2a864886f70d01010c" { return ["rsa", "sha384", 0] }
+    if o == "2a864886f70d01010d" { return ["rsa", "sha512", 0] }
+    if o == "2a8648ce3d040302" { return ["ecdsa", "sha256", 0] }
+    if o == "2a8648ce3d040303" { return ["ecdsa", "sha384", 0] }
+    if o == "2a8648ce3d040304" { return ["ecdsa", "sha512", 0] }
+    if o == OID_PSS and len(parts) == 2 {
+        // RSASSA-PSS-params: [0] hash, [1] MGF1 with the same hash, [2] salt length
+        let ps = children(b, parts[1])
+        if ps == none { return none }
+        var h = "sha1"
+        var salt = 20
+        var mgf_hash = "sha1"
+        for p in ps {
+            let inner = children(b, p)
+            if inner == none or len(inner) != 1 { return none }
+            if p[0] == 160 { h = hash_name(b, inner[0]) }
+            else if p[0] == 161 {
+                let m = children(b, inner[0])
+                if m == none or len(m) != 2 or oid(b, m[0]) != "2a864886f70d010108" { return none }
+                mgf_hash = hash_name(b, m[1])
+            } else if p[0] == 162 {
+                let s = integer(b, inner[0])
+                if s == none or bn.bit_length(s) > 16 { return none }
+                salt = 0
+                for limb in s { salt = salt + limb }
+            } else if p[0] == 163 {
+                // trailerField: only 1 is defined
+            } else { return none }
+        }
+        if h != mgf_hash or not rsa.good_hash(h) { return none }
+        return ["pss", h, salt]
+    }
+    return none
+}
+
+fn hash_name(b: list, e: list) -> text {
+    let parts = children(b, e)
+    if parts == none or len(parts) == 0 { return "" }
+    let o = oid(b, parts[0])
+    if o == "608648016503040201" { return "sha256" }
+    if o == "608648016503040202" { return "sha384" }
+    if o == "608648016503040203" { return "sha512" }
+    return ""
+}
+
+// A SubjectPublicKeyInfo: {"kind": "rsa", "n", "e"} or {"kind": "ec", "curve", "point"}.
+fn public_key(b: list, e: list) {
+    let parts = children(b, e)
+    if parts == none or len(parts) != 2 or parts[1][0] != 3 { return none }
+    let alg = children(b, parts[0])
+    if alg == none or len(alg) == 0 { return none }
+    let bits = content(b, parts[1])
+    if len(bits) < 2 or bits[0] != 0 { return none }
+    let key = by.part(bits, 1, len(bits) - 1)
+    let o = oid(b, alg[0])
+    if o == OID_RSA {
+        let k = tlv(key, 0, len(key))
+        if k == none or k[3] != len(key) or k[0] != 48 { return none }
+        let ne = children(key, k)
+        if ne == none or len(ne) != 2 { return none }
+        let n = integer(key, ne[0])
+        let ex = integer(key, ne[1])
+        if n == none or ex == none { return none }
+        return {"kind": "rsa", "n": n, "e": ex}
+    }
+    if o == OID_EC and len(alg) == 2 {
+        let c = oid(b, alg[1])
+        var name = ""
+        if c == OID_P256 { name = "P-256" }
+        if c == OID_P384 { name = "P-384" }
+        if name == "" { return none }
+        return {"kind": "ec", "curve": name, "point": key}
+    }
+    return none
+}
+
+// A certificate from its DER bytes: a map, or {"error": why}.
+fn parse(der: list) -> map {
+    let top = tlv(der, 0, len(der))
+    if top == none or top[0] != 48 or top[3] != len(der) { return {"error": "not a DER certificate"} }
+    let parts = children(der, top)
+    if parts == none or len(parts) != 3 { return {"error": "a certificate has three parts"} }
+    if parts[0][0] != 48 or parts[2][0] != 3 { return {"error": "a broken certificate"} }
+    // a signature algorithm not accepted (SHA-1, ...) is kept as none: a root's own
+    // signature is never checked, and any other certificate's fails check_signature
+    let alg = sig_alg(der, parts[1])
+    let sig_bits = content(der, parts[2])
+    if len(sig_bits) < 2 or sig_bits[0] != 0 { return {"error": "a broken signature"} }
+    var c = {"tbs": whole(der, parts[0]), "alg": alg, "signature": by.part(sig_bits, 1, len(sig_bits) - 1),
+             "der": der, "ca": false, "path_len": -1, "key_usage": -1, "server_auth": true, "dns": [],
+             "version": 1}
+    let f = children(der, parts[0])
+    if f == none or len(f) < 6 { return {"error": "a broken certificate body"} }
+    var i = 0
+    if f[0][0] == 160 {
+        let v = children(der, f[0])
+        if v == none or len(v) != 1 { return {"error": "a broken version"} }
+        let vv = integer(der, v[0])
+        if vv == none or len(vv) > 1 { return {"error": "an unknown version"} }
+        var ver = 0
+        if len(vv) == 1 { ver = vv[0] }
+        if ver > 2 { return {"error": "an unknown version"} }
+        c["version"] = ver + 1
+        i = 1
+    }
+    if len(f) < i + 6 { return {"error": "a broken certificate body"} }
+    // serial (i), signature algorithm (i+1, must equal the outer one), issuer, validity,
+    // subject, public key
+    if not by.same(whole(der, f[i + 1]), whole(der, parts[1])) { return {"error": "the two signature algorithms differ"} }
+    if f[i + 2][0] != 48 or f[i + 4][0] != 48 { return {"error": "a broken name"} }
+    c["issuer"] = whole(der, f[i + 2])
+    c["subject"] = whole(der, f[i + 4])
+    let validity = children(der, f[i + 3])
+    if validity == none or len(validity) != 2 { return {"error": "a broken validity"} }
+    c["not_before"] = time_of(der, validity[0])
+    c["not_after"] = time_of(der, validity[1])
+    if c["not_before"] == 0 or c["not_after"] == 0 { return {"error": "a broken time"} }
+    let key = public_key(der, f[i + 5])
+    if key == none { return {"error": "a public key that is not accepted"} }
+    c["key"] = key
+    var j = i + 6
+    while j < len(f) {
+        if f[j][0] == 163 {
+            if c["version"] != 3 { return {"error": "extensions in a certificate before version 3"} }
+            let why = extensions(der, f[j], c)
+            if why[0] != "" { return {"error": why[0]} }
+            c = why[1]
+        } else if f[j][0] != 129 and f[j][0] != 130 {
+            return {"error": "a broken certificate body"}
+        }
+        j = j + 1
+    }
+    return c
+}
+
+// The extensions [3] into c: ["", c] or [why, c].
+fn extensions(b: list, e: list, cert: map) -> list {
+    var c = cert
+    let outer = children(b, e)
+    if outer == none or len(outer) != 1 { return ["broken extensions", c] }
+    let list_of = children(b, outer[0])
+    if list_of == none { return ["broken extensions", c] }
+    var seen = []
+    for x in list_of {
+        let p = children(b, x)
+        if p == none or len(p) < 2 or len(p) > 3 { return ["a broken extension", c] }
+        let o = oid(b, p[0])
+        if has(seen, o) { return ["an extension given twice", c] }
+        push(seen, o)
+        var critical = false
+        var v = p[1]
+        if len(p) == 3 {
+            if p[1][0] != 1 or p[1][2] != 1 { return ["a broken extension", c] }
+            critical = b[p[1][1]] == 255
+            v = p[2]
+        }
+        if v[0] != 4 { return ["a broken extension", c] }
+        let val = content(b, v)
+        let top = tlv(val, 0, len(val))
+        if top == none or top[3] != len(val) { return ["a broken extension value", c] }
+        if o == "551d13" {
+            // basicConstraints: SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLen INTEGER OPTIONAL }
+            let bc = children(val, top)
+            if bc == none { return ["broken basic constraints", c] }
+            for item in bc {
+                if item[0] == 1 and item[2] == 1 { c["ca"] = val[item[1]] == 255 }
+                else if item[0] == 2 {
+                    let n = integer(val, item)
+                    if n == none or len(n) > 1 { return ["broken basic constraints", c] }
+                    c["path_len"] = 0
+                    if len(n) == 1 { c["path_len"] = n[0] }
+                } else { return ["broken basic constraints", c] }
+            }
+        } else if o == "551d0f" {
+            // keyUsage: a BIT STRING, bit 0 digitalSignature ... bit 5 keyCertSign
+            if top[0] != 3 or top[2] < 2 { return ["broken key usage", c] }
+            var ku = 0
+            for k in 1..top[2] - 1 { ku = ku * 256 + val[top[1] + k] }
+            // as a number of 8 * (len - 1) bits; normalise to the first 16 bits
+            var nbytes = top[2] - 1
+            while nbytes < 2 {
+                ku = ku * 256
+                nbytes = nbytes + 1
+            }
+            while nbytes > 2 {
+                ku = int((ku - ku % 256) / 256)
+                nbytes = nbytes - 1
+            }
+            c["key_usage"] = ku
+        } else if o == "551d25" {
+            let ekus = children(val, top)
+            if ekus == none { return ["broken extended key usage", c] }
+            var ok = false
+            for k in ekus {
+                let ko = oid(val, k)
+                if ko == "2b06010505070301" or ko == "551d2500" { ok = true }
+            }
+            c["server_auth"] = ok
+        } else if o == "551d11" {
+            let names = children(val, top)
+            if names == none { return ["broken subject alternative names", c] }
+            var dns = []
+            for n in names {
+                if n[0] == 130 {
+                    var s = ""
+                    for k in 0..n[2] - 1 {
+                        let ch = val[n[1] + k]
+                        if ch < 33 or ch > 126 { return ["a DNS name that is not plain ASCII", c] }
+                        s = s + char(ch)
+                    }
+                    push(dns, lower(s))
+                }
+            }
+            c["dns"] = dns
+        } else if critical {
+            return ["a critical extension this client does not understand (" + o + ")", c]
+        }
+    }
+    return ["", c]
+}
+
+// Bit n of keyUsage (0 digitalSignature, 5 keyCertSign); true when there is no keyUsage.
+fn may(c: map, n: int) -> bool {
+    if c["key_usage"] < 0 { return true }
+    return bit_and(shift_right(c["key_usage"], 15 - n), 1) == 1
+}
+
+// Whether the signature sig, by algorithm alg ([kind, hash, salt]), over msg is good for
+// the public key key (from public_key).
+fn check_signature(key: map, alg, msg: list, sig: list) -> bool {
+    if alg == none { return false }
+    let h = sha2.hash(alg[1], msg)
+    if alg[0] == "rsa" or alg[0] == "pss" {
+        if key["kind"] != "rsa" { return false }
+        if alg[0] == "rsa" { return rsa.verify_pkcs1(key["n"], key["e"], sig, alg[1], h) }
+        return rsa.verify_pss(key["n"], key["e"], sig, alg[1], h, alg[2])
+    }
+    if alg[0] == "ecdsa" {
+        if key["kind"] != "ec" { return false }
+        let rs = ecdsa_sig(sig)
+        if rs == none { return false }
+        let c = ec.curve(key["curve"])
+        return ec.verify(c, ec.public_key(c, key["point"]), h, rs[0], rs[1])
+    }
+    return false
+}
+
+// Ecdsa-Sig-Value: SEQUENCE { r INTEGER, s INTEGER } -> [r, s].
+fn ecdsa_sig(sig: list) {
+    let top = tlv(sig, 0, len(sig))
+    if top == none or top[0] != 48 or top[3] != len(sig) { return none }
+    let p = children(sig, top)
+    if p == none or len(p) != 2 { return none }
+    let r = integer(sig, p[0])
+    let s = integer(sig, p[1])
+    if r == none or s == none { return none }
+    return [r, s]
+}
+
+// Whether the host name is one of the certificate's DNS names.
+fn host_matches(c: map, host: text) -> bool {
+    let h = lower(host)
+    for name in c["dns"] {
+        if name == h { return true }
+        if len(name) > 2 and name[0] == "*" and name[1] == "." {
+            let rest = substring(name, 1, len(name))
+            let dot = find(h, ".")
+            if dot > 0 and substring(h, dot, len(h)) == rest and count_dots(rest) >= 2 { return true }
+        }
+    }
+    return false
+}
+
+fn count_dots(s: text) -> int {
+    var n = 0
+    for i in 0..len(s) - 1 {
+        if s[i] == "." { n = n + 1 }
+    }
+    return n
+}
+
+// ------------------------------------------------------------------ PEM and roots
+
+fn b64_value(ch: text) -> int {
+    let a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    return find(a, ch)
+}
+
+// Base64 (RFC 4648) to bytes; none if it holds anything else.
+fn base64(t: text) {
+    var out = []
+    var acc = 0
+    var have = 0
+    var pad = 0
+    for i in 0..len(t) - 1 {
+        let ch = t[i]
+        if ch == "=" {
+            pad = pad + 1
+        } else if ch != "\n" and ch != "\r" and ch != " " {
+            if pad > 0 { return none }
+            let v = b64_value(ch)
+            if v < 0 { return none }
+            acc = bit_or(shift_left(bit_and(acc, 65535), 6), v)
+            have = have + 6
+            if have >= 8 {
+                have = have - 8
+                push(out, bit_and(shift_right(acc, have), 255))
+            }
+        }
+    }
+    return out
+}
+
+// Every CERTIFICATE block of a PEM text, as DER bytes.
+fn pem_blocks(t: text) -> list {
+    var out = []
+    var inside = false
+    var body = ""
+    for line in split(t, "\n") {
+        let l = replace(line, "\r", "")
+        if l == "-----BEGIN CERTIFICATE-----" {
+            inside = true
+            body = ""
+        } else if l == "-----END CERTIFICATE-----" {
+            if inside {
+                let der = base64(body)
+                if der != none { push(out, der) }
+            }
+            inside = false
+        } else if inside {
+            body = body + l
+        }
+    }
+    return out
+}
+
+// The trusted roots: certificates (parsed) from a PEM bundle; broken ones are left out.
+fn roots(pem: text) -> list {
+    var out = []
+    for der in pem_blocks(pem) {
+        let c = parse(der)
+        if not has(keys(c), "error") { push(out, c) }
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ chains
+
+// Whether the chain the server sent (DER certificates, its own first) leads from a
+// certificate for host to one of the roots, every certificate valid at now
+// (YYYYMMDDHHMMSS, from stamp()): "" or why not.
+fn check_chain(chain: list, host: text, roots_list: list, now: int) -> text {
+    if len(chain) == 0 { return "the server sent no certificate" }
+    var certs = []
+    for der in chain {
+        let c = parse(der)
+        if has(keys(c), "error") { return "a certificate of the server's: " + c["error"] }
+        push(certs, c)
+    }
+    let leaf = certs[0]
+    if not host_matches(leaf, host) { return "the certificate is not for " + host }
+    if not leaf["server_auth"] { return "the certificate is not for servers" }
+    if not may(leaf, 0) { return "the certificate's key may not sign" }
+    var cur = leaf
+    var depth = 0
+    while depth < 8 {
+        if now < cur["not_before"] or now > cur["not_after"] { return "a certificate that is not valid now" }
+        // a trusted root that issued cur and whose signature on it is good ends the chain
+        for r in roots_list {
+            if by.same(r["subject"], cur["issuer"]) and (r["ca"] or r["version"] == 1) and may(r, 5) and (r["path_len"] < 0 or r["path_len"] >= depth) {
+                if now >= r["not_before"] and now <= r["not_after"] {
+                    if check_signature(r["key"], cur["alg"], cur["tbs"], cur["signature"]) { return "" }
+                }
+            }
+        }
+        // else one of the server's own certificates, a CA allowed this depth
+        var next = none
+        for k in 1..len(certs) - 1 {
+            let c = certs[k]
+            if next == none and by.same(c["subject"], cur["issuer"]) and c["ca"] and may(c, 5) {
+                if c["path_len"] < 0 or c["path_len"] >= depth {
+                    if check_signature(c["key"], cur["alg"], cur["tbs"], cur["signature"]) { next = c }
+                }
+            }
+        }
+        if next == none { return "the certificate does not lead to a trusted root" }
+        cur = next
+        depth = depth + 1
+    }
+    return "the chain is too long"
+}

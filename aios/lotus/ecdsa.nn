@@ -1,0 +1,143 @@
+// aios/lotus/ecdsa.nn - checking ECDSA signatures on the NIST curves P-256 and P-384
+// (FIPS 186-5, 6.4.2; curves from SP 800-186, 3.2.1.3 and 3.2.1.4), for the
+// certificates and handshakes of TLS (decision 153). Verification only: the Lotus signs
+// with ML-DSA-87, and nothing secret passes through here.
+//
+// Points are kept in Jacobian coordinates (X, Y, Z for x = X/Z^2, y = Y/Z^3), their
+// numbers in Montgomery's form modulo p (bignum.nn); Z = 0 is the point at infinity.
+// Doubling is dbl-2001-b and adding add-2007-bl from the Explicit-Formulas Database
+// (a = -3 on both curves). u1 G + u2 Q is computed with Shamir's trick.
+import bytes as by
+import bignum as bn
+
+// A curve is a map: name, bytes (of a number), p and n (bignum.Mont), b, gx, gy (in
+// Montgomery's form modulo p).
+fn curve(name: text) -> map {
+    if name == "P-384" {
+        let p = bn.mont(bn.from_hex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff"))
+        let n = bn.mont(bn.from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"))
+        return {"name": name, "bytes": 48, "p": p, "n": n,
+                "b": bn.to_mont(p, bn.from_hex("b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef")),
+                "gx": bn.to_mont(p, bn.from_hex("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7")),
+                "gy": bn.to_mont(p, bn.from_hex("3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f"))}
+    }
+    let p = bn.mont(bn.from_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"))
+    let n = bn.mont(bn.from_hex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
+    return {"name": "P-256", "bytes": 32, "p": p, "n": n,
+            "b": bn.to_mont(p, bn.from_hex("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")),
+            "gx": bn.to_mont(p, bn.from_hex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296")),
+            "gy": bn.to_mont(p, bn.from_hex("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"))}
+}
+
+fn fmul(c: map, a: list, b: list) -> list { return bn.mont_mul(c["p"], a, b) }
+fn fadd(c: map, a: list, b: list) -> list { return bn.add_mod(c["p"], a, b) }
+fn fsub(c: map, a: list, b: list) -> list { return bn.sub_mod(c["p"], a, b) }
+
+// Whether the affine point (x, y), in Montgomery's form, is on the curve:
+// y^2 = x^3 - 3x + b.
+fn on_curve(c: map, x: list, y: list) -> bool {
+    let x3 = fmul(c, fmul(c, x, x), x)
+    let three_x = fadd(c, fadd(c, x, x), x)
+    let rhs = fadd(c, fsub(c, x3, three_x), c["b"])
+    return bn.cmp(fmul(c, y, y), rhs) == 0
+}
+
+fn double(c: map, pt: list) -> list {
+    let x1 = pt[0]
+    let y1 = pt[1]
+    let z1 = pt[2]
+    if bn.is_zero(z1) or bn.is_zero(y1) { return [[], [], []] }
+    let delta = fmul(c, z1, z1)
+    let gamma = fmul(c, y1, y1)
+    let beta = fmul(c, x1, gamma)
+    let t = fmul(c, fsub(c, x1, delta), fadd(c, x1, delta))
+    let alpha = fadd(c, fadd(c, t, t), t)
+    let beta4 = fadd(c, fadd(c, beta, beta), fadd(c, beta, beta))
+    let beta8 = fadd(c, beta4, beta4)
+    let x3 = fsub(c, fmul(c, alpha, alpha), beta8)
+    let yz = fadd(c, y1, z1)
+    let z3 = fsub(c, fsub(c, fmul(c, yz, yz), gamma), delta)
+    let g2 = fmul(c, gamma, gamma)
+    let g4 = fadd(c, g2, g2)
+    let g8 = fadd(c, fadd(c, g4, g4), fadd(c, g4, g4))
+    let y3 = fsub(c, fmul(c, alpha, fsub(c, beta4, x3)), g8)
+    return [x3, y3, z3]
+}
+
+fn add(c: map, p1: list, p2: list) -> list {
+    if bn.is_zero(p1[2]) { return p2 }
+    if bn.is_zero(p2[2]) { return p1 }
+    let z1z1 = fmul(c, p1[2], p1[2])
+    let z2z2 = fmul(c, p2[2], p2[2])
+    let u1 = fmul(c, p1[0], z2z2)
+    let u2 = fmul(c, p2[0], z1z1)
+    let s1 = fmul(c, fmul(c, p1[1], p2[2]), z2z2)
+    let s2 = fmul(c, fmul(c, p2[1], p1[2]), z1z1)
+    let h = fsub(c, u2, u1)
+    let rr = fsub(c, s2, s1)
+    if bn.is_zero(h) {
+        if bn.is_zero(rr) { return double(c, p1) }
+        return [[], [], []]
+    }
+    let h2 = fadd(c, h, h)
+    let i = fmul(c, h2, h2)
+    let j = fmul(c, h, i)
+    let r = fadd(c, rr, rr)
+    let v = fmul(c, u1, i)
+    let x3 = fsub(c, fsub(c, fmul(c, r, r), j), fadd(c, v, v))
+    let s1j = fmul(c, s1, j)
+    let y3 = fsub(c, fmul(c, r, fsub(c, v, x3)), fadd(c, s1j, s1j))
+    let zs = fadd(c, p1[2], p2[2])
+    let z3 = fmul(c, fsub(c, fsub(c, fmul(c, zs, zs), z1z1), z2z2), h)
+    return [x3, y3, z3]
+}
+
+// A public key from its uncompressed encoding (0x04, x, y; SEC 1, 2.3.4), checked to be
+// a point of the curve: [x, y] in Montgomery's form, or none.
+fn public_key(c: map, encoded: list) {
+    if len(encoded) != 1 + 2 * c["bytes"] or encoded[0] != 4 { return none }
+    let x = bn.from_bytes(by.part(encoded, 1, c["bytes"]))
+    let y = bn.from_bytes(by.part(encoded, 1 + c["bytes"], c["bytes"]))
+    if bn.cmp(x, c["p"].n) >= 0 or bn.cmp(y, c["p"].n) >= 0 { return none }
+    let mx = bn.to_mont(c["p"], x)
+    let my = bn.to_mont(c["p"], y)
+    if not on_curve(c, mx, my) { return none }
+    return [mx, my]
+}
+
+// Whether (r, s) is a signature by the public key q (from public_key) on the message
+// whose hash is h (FIPS 186-5, 6.4.2).
+fn verify(c: map, q, h: list, r: list, s: list) -> bool {
+    if q == none { return false }
+    let n = c["n"]
+    if bn.is_zero(r) or bn.is_zero(s) or bn.cmp(r, n.n) >= 0 or bn.cmp(s, n.n) >= 0 { return false }
+    // the hash's leftmost bits, as many as n has (both curves are whole bytes long)
+    var hb = h
+    if len(hb) > c["bytes"] { hb = by.part(hb, 0, c["bytes"]) }
+    let e = bn.reduce(bn.from_bytes(hb), n.n)
+    let w = bn.inv_mont(n, bn.to_mont(n, s))
+    let u1 = bn.from_mont(n, bn.mont_mul(n, bn.to_mont(n, e), w))
+    let u2 = bn.from_mont(n, bn.mont_mul(n, bn.to_mont(n, r), w))
+    let one = bn.to_mont(c["p"], [1])
+    let g = [c["gx"], c["gy"], one]
+    let qq = [q[0], q[1], one]
+    let gq = add(c, g, qq)
+    var acc = [[], [], []]
+    var i = bn.bit_length(u1)
+    if bn.bit_length(u2) > i { i = bn.bit_length(u2) }
+    i = i - 1
+    while i >= 0 {
+        acc = double(c, acc)
+        let a = bn.bit(u1, i)
+        let b = bn.bit(u2, i)
+        if a == 1 and b == 1 { acc = add(c, acc, gq) }
+        else if a == 1 { acc = add(c, acc, g) }
+        else if b == 1 { acc = add(c, acc, qq) }
+        i = i - 1
+    }
+    if bn.is_zero(acc[2]) { return false }
+    // x = X / Z^2, back to a plain number, then modulo n
+    let zi = bn.inv_mont(c["p"], acc[2])
+    let x = bn.from_mont(c["p"], fmul(c, acc[0], fmul(c, zi, zi)))
+    return bn.cmp(bn.reduce(x, n.n), r) == 0
+}

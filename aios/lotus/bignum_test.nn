@@ -1,0 +1,73 @@
+// aios/lotus/bignum_test.nn - whole numbers of any size (bignum.nn) against values
+// Python computed (its integers have no size limit); compare_pki.py checks RSA and ECDSA
+// on top of them against OpenSSL.
+import bignum as bn
+
+var failed = 0
+fn check(what: text, got: text, want: text) -> int {
+    if got == want {
+        print("ok  ", what)
+        return 0
+    }
+    print("FAIL", what, got, "!=", want)
+    return 1
+}
+
+let a0 = bn.from_hex("05d91818e811892f902bd23f0824128b2f330c5c7fd0a6a3a4506513270e269e0d37f2a74de4")
+let b0 = bn.from_hex("36f675cc81e74ef5e8e25d940ed90475")
+let n0 = bn.mont(bn.from_hex("06b0d5496f03677b"))
+failed = failed + check("product 0", bn.hex(bn.mul(a0, b0)), "01416c634cdcf789dca1a56088584f688eeb1b5034d1cc55e8421531c1a70e6da6c00083696e17d75acadd8643c0d56f9c4001f22934")
+failed = failed + check("sum 0", bn.hex(bn.add(a0, b0)), "05d91818e811892f902bd23f0824128b2f330c5c7fd0dd9a1a1ce6fa76040f806acc01805259")
+failed = failed + check("difference 0", bn.hex(bn.sub(a0, b0)), "05d91818e811892f902bd23f0824128b2f330c5c7fd06fad2e83e32bd8183dbbafa3e3ce496f")
+failed = failed + check("remainder 0", bn.hex(bn.reduce(a0, b0)), "134a9a6ac09a16268cd33a22ff24b8ee")
+failed = failed + check("shift 0", bn.hex(bn.shr(a0, 29)), "2ec8c0c7408c497c815e91f841209459799862e3fe85351d22832899387134f069bf")
+failed = failed + check("power modulo 0", bn.hex(bn.pow_mod(n0, a0, b0)), "0644f46a7d98a5c2")
+let a1 = bn.from_hex("0f6705c9")
+let b1 = bn.from_hex("08d117")
+let n1 = bn.mont(bn.from_hex("a09f76b5a170b33839263059f28c105d1fb17c2390c192cfd3ac94af0f21ddb7"))
+failed = failed + check("product 1", bn.hex(bn.mul(a1, b1)), "87ccac429e0f")
+failed = failed + check("sum 1", bn.hex(bn.add(a1, b1)), "0f6fd6e0")
+failed = failed + check("difference 1", bn.hex(bn.sub(a1, b1)), "0f5e34b2")
+failed = failed + check("remainder 1", bn.hex(bn.reduce(a1, b1)), "01eea0")
+failed = failed + check("shift 1", bn.hex(bn.shr(a1, 29)), "00")
+failed = failed + check("power modulo 1", bn.hex(bn.pow_mod(n1, a1, b1)), "3d8d806798f320f40ad457d7ab62e197e32c70621bca35a7e091b2eb20e66b27")
+let a2 = bn.from_hex("24ef4133")
+let b2 = bn.from_hex("3898d190f9ebdacc0cb1e29c658cda15")
+let n2 = bn.mont(bn.from_hex("ae97ba94d0eda82f8f6d05584ef8aa38922766581e27a1c08a6a63ec24ede6a46b4cb2424a23d5962217beaddbc496eb"))
+failed = failed + check("product 2", bn.hex(bn.mul(a2, b2)), "082a628e1d260d4ca2d343d04044781b8c09c72f")
+failed = failed + check("sum 2", bn.hex(bn.add(a2, b2)), "3898d190f9ebdacc0cb1e29c8a7c1b48")
+failed = failed + check("remainder 2", bn.hex(bn.reduce(a2, b2)), "24ef4133")
+failed = failed + check("shift 2", bn.hex(bn.shr(a2, 29)), "01")
+failed = failed + check("power modulo 2", bn.hex(bn.pow_mod(n2, a2, b2)), "09dea101d098c6e159f9a33395142220c1ae5dba44de7ae55a744cf430bbc1b26e8576b92e088d7d350b261823336aae")
+let a3 = bn.from_hex("0a923a736994e3bf911a61dbe2")
+let b3 = bn.from_hex("05f557")
+let n3 = bn.mont(bn.from_hex("0b64ce428c38fb29"))
+failed = failed + check("product 3", bn.hex(bn.mul(a3, b3)), "3efcade3612cd24d917c78ea1b03ce")
+failed = failed + check("sum 3", bn.hex(bn.add(a3, b3)), "0a923a736994e3bf911a67d139")
+failed = failed + check("difference 3", bn.hex(bn.sub(a3, b3)), "0a923a736994e3bf911a5be68b")
+failed = failed + check("remainder 3", bn.hex(bn.reduce(a3, b3)), "01fa60")
+failed = failed + check("shift 3", bn.hex(bn.shr(a3, 29)), "5491d39b4ca71dfc88")
+failed = failed + check("power modulo 3", bn.hex(bn.pow_mod(n3, a3, b3)), "089480d2043132af")
+let a4 = bn.from_hex("241e9c30")
+let b4 = bn.from_hex("09e777")
+let n4 = bn.mont(bn.from_hex("0ae2eb157f150525"))
+failed = failed + check("product 4", bn.hex(bn.mul(a4, b4)), "0165bbe6d9ea50")
+failed = failed + check("sum 4", bn.hex(bn.add(a4, b4)), "242883a7")
+failed = failed + check("difference 4", bn.hex(bn.sub(a4, b4)), "2414b4b9")
+failed = failed + check("remainder 4", bn.hex(bn.reduce(a4, b4)), "06077d")
+failed = failed + check("shift 4", bn.hex(bn.shr(a4, 29)), "01")
+failed = failed + check("power modulo 4", bn.hex(bn.pow_mod(n4, a4, b4)), "06fb1c5bc4d0459a")
+let a5 = bn.from_hex("0babced257ee05cde00902c77ebff206867347214cdd2055930d6eaf14f4733f3e7d1bfbc7a2ea20b2f14c942e05319acb5c74273f98e2774cbd87ad5c90a9587403e430ec66a78795e761d17731af10506bf2efc6f87718")
+let b5 = bn.from_hex("9be4bcfc49b64a09")
+let n5 = bn.mont(bn.from_hex("0830e07b1e398f31"))
+failed = failed + check("product 5", bn.hex(bn.mul(a5, b5)), "071b73db3af1caa144025994249fe72593fe30066298ab13c6df9a06370472dabf5766611f82528487301a0428480a94c19f53bcd154ccb27362e0c5fb2ff2d01c5047e29a1e5d1bc6e396a92d7ffd760a023069a592b3630ba4042c54391fd8")
+failed = failed + check("sum 5", bn.hex(bn.add(a5, b5)), "0babced257ee05cde00902c77ebff206867347214cdd2055930d6eaf14f4733f3e7d1bfbc7a2ea20b2f14c942e05319acb5c74273f98e2774cbd87ad5c90a9587403e430ec66a78795e761d17731af10ec50afec10aec121")
+failed = failed + check("difference 5", bn.hex(bn.sub(a5, b5)), "0babced257ee05cde00902c77ebff206867347214cdd2055930d6eaf14f4733f3e7d1bfbc7a2ea20b2f14c942e05319acb5c74273f98e2774cbd87ad5c90a9587403e430ec66a78795e761d17731af0fb48735f37d422d0f")
+failed = failed + check("remainder 5", bn.hex(bn.reduce(a5, b5)), "48465969080089ba")
+failed = failed + check("shift 5", bn.hex(bn.shr(a5, 29)), "5d5e7692bf702e6f0048163bf5ff9034339a390a66e902ac986b7578a7a399f9f3e8dfde3d175105978a64a170298cd65ae3a139fcc713ba65ec3d6ae4854ac3a01f218763353c3caf3b0e8bb98d7882835f977e")
+failed = failed + check("power modulo 5", bn.hex(bn.pow_mod(n5, a5, b5)), "06f3e80e73707121")
+let p = bn.mont(bn.from_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"))
+failed = failed + check("inverse modulo P-256's prime", bn.hex(bn.from_mont(p, bn.inv_mont(p, bn.to_mont(p, bn.from_hex("01afd1b17d2caf82eeeacbe226e875555790f82ec1d3fcff2a3af4d46b0a18e8"))))), "8b5799f56b0a539e7406d4856d80a7ead99fd8b82a75459f666e609bc4b263b5")
+failed = failed + check("to bytes, too short", text(bn.to_bytes(bn.from_hex("0100"), 1)), "none")
+failed = failed + check("to bytes, padded", text(bn.to_bytes(bn.from_hex("01"), 3)), "[0, 0, 1]")
+print(failed, "failed")

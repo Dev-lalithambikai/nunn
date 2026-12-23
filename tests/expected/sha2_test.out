@@ -28,4 +28,11 @@ ok   HMAC-SHA-512 RFC 4231 case 6
 ok   HMAC-SHA-384 RFC 4231 case 6
 ok   HMAC-SHA-512 RFC 4231 case 7
 ok   HMAC-SHA-384 RFC 4231 case 7
+ok   SHA-256 empty
+ok   SHA-256 abc (FIPS 180-4 example, one block)
+ok   SHA-256 FIPS 180-4 example, two blocks
+ok   HMAC-SHA-256 RFC 4231 case 1
+ok   HMAC-SHA-256 RFC 4231 case 2
+ok   HKDF-SHA-256 RFC 5869 case 1, extract
+ok   HKDF-SHA-256 RFC 5869 case 1
 0 failed

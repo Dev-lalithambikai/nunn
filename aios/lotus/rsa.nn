@@ -1,0 +1,94 @@
+// aios/lotus/rsa.nn - checking RSA signatures (RFC 8017: RSASSA-PKCS1-v1_5, 8.2.2, and
+// RSASSA-PSS, 8.1.2 with EMSA-PSS-VERIFY, 9.1.2, and MGF1, B.2.1), for the certificates
+// and handshakes of TLS (decision 153). Verification only, with SHA-256, SHA-384 or
+// SHA-512; SHA-1 and MD5 signatures are refused. Keys of 2048 to 8192 bits.
+import bytes as by
+import bignum as bn
+import sha2
+
+// The DER encodings of DigestInfo before the hash (RFC 8017, 9.2, note 1).
+fn digest_info(name: text) {
+    if name == "sha256" { return by.from_hex("3031300d060960864801650304020105000420") }
+    if name == "sha384" { return by.from_hex("3041300d060960864801650304020205000430") }
+    if name == "sha512" { return by.from_hex("3051300d060960864801650304020305000440") }
+    return none
+}
+
+fn good_hash(name: text) -> bool {
+    return name == "sha256" or name == "sha384" or name == "sha512"
+}
+
+// s^e mod n as exactly k bytes, k the length of n; none when s is not below n or the key
+// is outside what is accepted.
+fn public_op(n: list, e: list, sig: list) {
+    let bits = bn.bit_length(n)
+    if bits < 2048 or bits > 8192 or bn.bit(n, 0) == 0 { return none }
+    if bn.bit_length(e) < 2 or bn.bit(e, 0) == 0 or bn.bit_length(e) > 256 { return none }
+    let k = int((bits + 7 - (bits + 7) % 8) / 8)
+    if len(sig) != k { return none }
+    let s = bn.from_bytes(sig)
+    if bn.cmp(s, n) >= 0 { return none }
+    return bn.to_bytes(bn.pow_mod(bn.mont(n), s, e), k)
+}
+
+// RSASSA-PKCS1-v1_5: the whole encoding is rebuilt and compared, never parsed.
+fn verify_pkcs1(n: list, e: list, sig: list, name: text, h: list) -> bool {
+    if not good_hash(name) or len(h) != sha2.hash_size(name) { return false }
+    let em = public_op(n, e, sig)
+    if em == none { return false }
+    let t = by.concat(digest_info(name), h)
+    if len(em) < len(t) + 11 { return false }
+    var want = [0, 1]
+    for i in 1..len(em) - len(t) - 3 { push(want, 255) }
+    push(want, 0)
+    return by.same(em, by.concat(want, t))
+}
+
+// MGF1 (RFC 8017, B.2.1): n bytes from a seed.
+fn mgf1(name: text, seed: list, n: int) -> list {
+    var out = []
+    var counter = 0
+    while len(out) < n {
+        let c = [bit_and(shift_right(counter, 24), 255), bit_and(shift_right(counter, 16), 255),
+                 bit_and(shift_right(counter, 8), 255), bit_and(counter, 255)]
+        for x in sha2.hash(name, by.concat(seed, c)) {
+            if len(out) < n { push(out, x) }
+        }
+        counter = counter + 1
+    }
+    return out
+}
+
+// RSASSA-PSS with MGF1 on the same hash and a salt of salt_len bytes.
+fn verify_pss(n: list, e: list, sig: list, name: text, h: list, salt_len: int) -> bool {
+    if not good_hash(name) or len(h) != sha2.hash_size(name) or salt_len < 0 { return false }
+    let m = public_op(n, e, sig)
+    if m == none { return false }
+    let em_bits = bn.bit_length(n) - 1
+    let em_len = int((em_bits + 7 - (em_bits + 7) % 8) / 8)
+    // m is k bytes; when em_len is one less, its first byte must be zero
+    var em = m
+    if len(m) > em_len {
+        if m[0] != 0 { return false }
+        em = by.part(m, 1, em_len)
+    }
+    let hl = len(h)
+    if em_len < hl + salt_len + 2 { return false }
+    if em[em_len - 1] != 188 { return false }
+    let db_len = em_len - hl - 1
+    let masked = by.part(em, 0, db_len)
+    let hh = by.part(em, db_len, hl)
+    let zero_bits = 8 * em_len - em_bits
+    let top_mask = bit_and(shift_left(255, 8 - zero_bits), 255)
+    if zero_bits > 0 and bit_and(masked[0], top_mask) != 0 { return false }
+    var db = by.xor_bytes(masked, mgf1(name, hh, db_len))
+    db[0] = bit_and(db[0], shift_right(255, zero_bits))
+    let ps = db_len - salt_len - 1
+    for i in 0..ps - 1 {
+        if db[i] != 0 { return false }
+    }
+    if db[ps] != 1 { return false }
+    let salt = by.part(db, ps + 1, salt_len)
+    let m2 = by.concat(by.concat(by.zeros_bytes(8), h), salt)
+    return by.same(sha2.hash(name, m2), hh)
+}

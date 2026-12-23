@@ -227,7 +227,17 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     (`""` once the other side has closed; a line longer than 1 MiB comes in 1 MiB pieces),
     `waiting(server)` says whether a connection is waiting to be accepted (and
     `waiting(c)` whether a whole line has come, so `receive(c)` will not wait), and
-    `close(s)` closes either (a server's socket file is removed). `peer(c)` gives the user
+    `close(s)` closes either (a server's socket file is removed). Bytes that are not
+    lines (a TLS record, a file) go with `send_bytes(c, bytes)` (a list of whole numbers
+    0-255, sent as they are; false when the other side has gone) and `receive_bytes(c,
+    n)` (up to n bytes, 1 to 1 MiB, as they come, waiting for at least one; `[]` once
+    the other side has closed). `connect("tcp:HOST:PORT")` reaches this machine or the
+    owner's own network (127.x, 10.x, 172.16-31.x, 192.168.x), `listen("tcp:...")`
+    listens there, and `connect("net:HOST:PORT")` reaches any machine by DNS name or
+    address, or gives 0 when no such machine answers (a net: connection gives up after
+    30 s of silence): that is the Data
+    Gate's way out (decision 153); apps in AIOS petals have no network at all.
+    `peer(c)` gives the user
     (uid) the program at the other end of connection c runs as, from the kernel, so a
     program cannot pretend to be another. `clock()` gives the time since the program
     started (`s`), from a clock that never goes back, whatever the date is set to.

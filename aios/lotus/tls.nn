@@ -1,0 +1,443 @@
+// aios/lotus/tls.nn - a TLS 1.3 client (RFC 8446), the network edge's way to the
+// internet (decision 153). Only the Data Gate uses it: apps in petals have no network.
+//
+// What it offers and accepts, and nothing else:
+//   - TLS 1.3 only (supported_versions); a server that answers with TLS 1.2 or below is
+//     refused, so there is nothing to downgrade to;
+//   - TLS_AES_256_GCM_SHA384 and TLS_CHACHA20_POLY1305_SHA256 (aes.nn, chacha.nn);
+//   - X25519 key exchange (x25519.nn), a new key for every connection; a server asking
+//     for another group (HelloRetryRequest) is refused;
+//   - server certificates checked to a trusted root with x509.nn (host name, validity,
+//     CA rules), the handshake signature (CertificateVerify) with ECDSA P-256/P-384 or
+//     RSA-PSS, and the server's Finished, before a byte of the request is sent;
+//   - no resumption, no early data, no client certificates (a request for one is
+//     refused), no compression, no renegotiation (TLS 1.3 has none).
+// Every record is checked (lengths, types, AEAD tags, sequence numbers); anything wrong
+// ends the connection with an error, never with data that was not authenticated.
+import bytes as by
+import sha2
+import aes
+import chacha as cc
+import x25519 as xx
+import x509
+
+// ------------------------------------------------------------------ small encodings
+
+fn u16(n: int) -> list { return [bit_and(shift_right(n, 8), 255), bit_and(n, 255)] }
+fn u24(n: int) -> list { return [bit_and(shift_right(n, 16), 255), bit_and(shift_right(n, 8), 255), bit_and(n, 255)] }
+fn get16(b: list, i: int) -> int { return b[i] * 256 + b[i + 1] }
+fn get24(b: list, i: int) -> int { return (b[i] * 256 + b[i + 1]) * 256 + b[i + 2] }
+
+// bytes with a length in front (of 1, 2 or 3 bytes)
+fn vec8(b: list) -> list { return by.concat([len(b)], b) }
+fn vec16(b: list) -> list { return by.concat(u16(len(b)), b) }
+fn vec24(b: list) -> list { return by.concat(u24(len(b)), b) }
+
+fn extension(kind: int, body: list) -> list {
+    return by.concat(u16(kind), vec16(body))
+}
+
+// HKDF-Expand-Label and Derive-Secret (RFC 8446, 7.1).
+fn expand_label(h: text, secret: list, label: text, context: list, n: int) -> list {
+    let info = by.concat(by.concat(u16(n), vec8(by.utf8("tls13 " + label))), vec8(context))
+    return sha2.hkdf_expand(h, secret, info, n)
+}
+
+fn derive(h: text, secret: list, label: text, transcript: list) -> list {
+    return expand_label(h, secret, label, sha2.hash(h, transcript), sha2.hash_size(h))
+}
+
+// The suite's hash and AEAD: 0x1302 TLS_AES_256_GCM_SHA384, 0x1303
+// TLS_CHACHA20_POLY1305_SHA256.
+fn suite_hash(suite: int) -> text {
+    if suite == 4866 { return "sha384" }
+    return "sha256"
+}
+
+// Keys for one direction: [key, iv, sequence number].
+fn traffic_keys(h: text, secret: list) -> list {
+    return [expand_label(h, secret, "key", [], 32), expand_label(h, secret, "iv", [], 12), 0]
+}
+
+fn nonce(keys: list) -> list {
+    var n = keys[1]
+    let seq = by.be64(keys[2])
+    for i in 0..7 { n[4 + i] = bit_xor(n[4 + i], seq[i]) }
+    return n
+}
+
+fn seal_with(suite: int, key: list, n: list, aad: list, plain: list) -> list {
+    if suite == 4866 { return aes.seal(key, n, aad, plain) }
+    return cc.seal(key, n, aad, plain)
+}
+
+fn open_with(suite: int, key: list, n: list, aad: list, sealed: list) {
+    if suite == 4866 { return aes.open(key, n, aad, sealed) }
+    return cc.open(key, n, aad, sealed)
+}
+
+// ------------------------------------------------------------------ the connection
+
+// A connection is a map: "c" (the socket), "suite", "hash", "out" and "in" (traffic keys),
+// "buf" (bytes received, not yet a whole record), "hs" (handshake bytes not yet a whole
+// message), "transcript", "data" (application bytes received, not yet given), "closed",
+// "error" ("" while all is well).
+
+fn fail(t: map, why: text) -> map {
+    var s = t
+    if s["error"] == "" { s["error"] = why }
+    s["closed"] = true
+    return s
+}
+
+// Reads one record: [conn, type, body] (type 0 when the connection failed or ended).
+fn read_record(t: map) -> list {
+    var s = t
+    while len(s["buf"]) < 5 or len(s["buf"]) < 5 + get16(s["buf"], 3) {
+        if len(s["buf"]) >= 5 {
+            if get16(s["buf"], 3) > 16640 { return [fail(s, "a record longer than TLS allows"), 0, []] }
+        }
+        let got = receive_bytes(s["c"], 16645)
+        if len(got) == 0 {
+            if len(s["buf"]) > 0 { return [fail(s, "the connection ended inside a record"), 0, []] }
+            return [fail(s, "the server closed the connection without saying so"), 0, []]
+        }
+        s["buf"] = by.concat(s["buf"], got)
+    }
+    let b = s["buf"]
+    let kind = b[0]
+    let n = get16(b, 3)
+    if b[1] != 3 { return [fail(s, "a record of another protocol"), 0, []] }
+    let body = by.part(b, 5, n)
+    s["buf"] = by.part(b, 5 + n, len(b) - 5 - n)
+    if s["in"] == none {
+        if kind == 22 or kind == 21 { return [s, kind, body] }
+        return [fail(s, "an unexpected record before the keys were agreed"), 0, []]
+    }
+    // ChangeCipherSpec (one byte, 1) may come once for middleboxes; it is passed over
+    if kind == 20 {
+        if n == 1 and body[0] == 1 and not s["seen_ccs"] {
+            s["seen_ccs"] = true
+            return read_record(s)
+        }
+        return [fail(s, "an unexpected ChangeCipherSpec"), 0, []]
+    }
+    if kind != 23 { return [fail(s, "a record that is not encrypted"), 0, []] }
+    if n < 17 or n > 16640 { return [fail(s, "an encrypted record of a wrong length"), 0, []] }
+    var keys = s["in"]
+    let plain = open_with(s["suite"], keys[0], nonce(keys), by.concat([23, 3, 3], u16(n)), body)
+    if plain == none { return [fail(s, "a record that does not authenticate"), 0, []] }
+    keys[2] = keys[2] + 1
+    s["in"] = keys
+    // TLSInnerPlaintext: content, the true type, zeros
+    var end = len(plain) - 1
+    while end >= 0 and plain[end] == 0 { end = end - 1 }
+    if end < 0 { return [fail(s, "a record with no type"), 0, []] }
+    if end > 16384 { return [fail(s, "a record longer than TLS allows"), 0, []] }
+    return [s, plain[end], by.part(plain, 0, end)]
+}
+
+// Writes one record of a type (encrypted once the keys are agreed).
+fn write_record(t: map, kind: int, body: list) -> map {
+    var s = t
+    if s["out"] == none {
+        if not send_bytes(s["c"], by.concat(by.concat([kind, 3, 1], u16(len(body))), body)) { return fail(s, "the server has gone") }
+        return s
+    }
+    var keys = s["out"]
+    let inner = by.concat(body, [kind])
+    let n = len(inner) + 16
+    let sealed = seal_with(s["suite"], keys[0], nonce(keys), by.concat([23, 3, 3], u16(n)), inner)
+    keys[2] = keys[2] + 1
+    s["out"] = keys
+    if not send_bytes(s["c"], by.concat(by.concat([23, 3, 3], u16(n)), sealed)) { return fail(s, "the server has gone") }
+    return s
+}
+
+// The next handshake message: [conn, type, body, whole message].
+fn read_handshake(t: map) -> list {
+    var s = t
+    while len(s["hs"]) < 4 or len(s["hs"]) < 4 + get24(s["hs"], 1) {
+        if len(s["hs"]) >= 4 {
+            if get24(s["hs"], 1) > 65536 { return [fail(s, "a handshake message too long"), 0, [], []] }
+        }
+        let r = read_record(s)
+        s = r[0]
+        if r[1] == 21 { return [fail(s, alert_text(r[2])), 0, [], []] }
+        if r[1] != 22 {
+            if r[1] == 0 { return [s, 0, [], []] }
+            return [fail(s, "something else came in the middle of the handshake"), 0, [], []]
+        }
+        if len(r[2]) == 0 { return [fail(s, "an empty handshake record"), 0, [], []] }
+        s["hs"] = by.concat(s["hs"], r[2])
+    }
+    let b = s["hs"]
+    let n = get24(b, 1)
+    let whole = by.part(b, 0, 4 + n)
+    s["hs"] = by.part(b, 4 + n, len(b) - 4 - n)
+    return [s, b[0], by.part(b, 4, n), whole]
+}
+
+fn alert_text(body: list) -> text {
+    if len(body) != 2 { return "a broken alert" }
+    if body[1] == 0 { return "the server closed the connection" }
+    return "the server refused: TLS alert " + text(body[1])
+}
+
+// The ClientHello for a host: [message, private key].
+fn client_hello(host: text) -> list {
+    let secret = random_bytes(32)
+    let public = xx.public_key(secret)
+    let name = by.utf8(host)
+    var ext = []
+    ext = by.concat(ext, extension(0, vec16(by.concat([0], vec16(name)))))                     // server_name
+    ext = by.concat(ext, extension(10, vec16(u16(29))))                                       // supported_groups: x25519
+    var algs = []
+    for a in [1027, 1283, 2052, 2053, 2054, 1025, 1281, 1537] { algs = by.concat(algs, u16(a)) }
+    ext = by.concat(ext, extension(13, vec16(algs)))                                          // signature_algorithms
+    ext = by.concat(ext, extension(43, vec8(u16(772))))                                       // supported_versions: TLS 1.3
+    ext = by.concat(ext, extension(51, vec16(by.concat(u16(29), vec16(public)))))              // key_share
+    var body = by.concat([3, 3], random_bytes(32))
+    body = by.concat(body, vec8(random_bytes(32)))                                            // legacy session id
+    body = by.concat(body, vec16(by.concat(u16(4866), u16(4867))))                            // cipher suites
+    body = by.concat(body, [1, 0])                                                            // no compression
+    body = by.concat(body, vec16(ext))
+    return [by.concat(by.concat([1], u24(len(body))), body), secret]
+}
+
+let HRR = "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
+
+// The extensions of a message body from position i: a map from type to body, or none.
+fn read_extensions(b: list, i: int) {
+    if i + 2 > len(b) { return none }
+    let n = get16(b, i)
+    if i + 2 + n != len(b) { return none }
+    var out = {}
+    var j = i + 2
+    while j < i + 2 + n {
+        if j + 4 > len(b) { return none }
+        let kind = get16(b, j)
+        let k = get16(b, j + 2)
+        if j + 4 + k > i + 2 + n { return none }
+        let key = text(kind)
+        if has(keys(out), key) { return none }
+        out[key] = by.part(b, j + 4, k)
+        j = j + 4 + k
+    }
+    return out
+}
+
+// The signature algorithms TLS 1.3 allows in CertificateVerify, for the key in the
+// certificate: [kind, hash, salt length] as x509.check_signature takes them, or none.
+fn verify_alg(alg: int, key: map) {
+    if alg == 1027 and key["kind"] == "ec" and key["curve"] == "P-256" { return ["ecdsa", "sha256", 0] }
+    if alg == 1283 and key["kind"] == "ec" and key["curve"] == "P-384" { return ["ecdsa", "sha384", 0] }
+    if key["kind"] == "rsa" {
+        if alg == 2052 { return ["pss", "sha256", 32] }
+        if alg == 2053 { return ["pss", "sha384", 48] }
+        if alg == 2054 { return ["pss", "sha512", 64] }
+    }
+    return none
+}
+
+// Opens a TLS 1.3 connection to host:port, checking the server's certificates against
+// roots (x509.roots) at the time now (x509.stamp). Gives the connection map; its
+// "error" says why when it could not be made (and nothing was sent but the hello).
+fn connect_to(host: text, port: int, roots: list, now: int) -> map {
+    return connect_via(host, host, port, roots, now)
+}
+
+// The same, reaching the server at address (a name or an IP address) while checking
+// its certificate for host: for an owner who pins where a name is.
+fn connect_via(host: text, address: text, port: int, roots: list, now: int) -> map {
+    var s = {"c": 0, "suite": 0, "hash": "", "out": none, "in": none, "buf": [], "hs": [], "data": [],
+             "closed": true, "error": "", "seen_ccs": false, "host": host}
+    s["c"] = connect("net:" + address + ":" + text(port))
+    if s["c"] == 0 { return fail(s, "nothing answers at " + address) }
+    s["closed"] = false
+    let hello = client_hello(host)
+    var transcript = hello[0]
+    s = write_record(s, 22, hello[0])
+    if s["closed"] { return s }
+    // ServerHello
+    var r = read_handshake(s)
+    s = r[0]
+    if s["closed"] { return s }
+    if r[1] != 2 { return fail(s, "the server did not answer with a ServerHello") }
+    let sh = r[2]
+    if len(sh) < 38 or sh[0] != 3 or sh[1] != 3 { return fail(s, "a broken ServerHello") }
+    if by.hex(by.part(sh, 2, 32)) == HRR { return fail(s, "the server wants a key exchange this client does not offer (HelloRetryRequest)") }
+    let sid_len = sh[34]
+    if sid_len != 32 or len(sh) < 35 + sid_len + 3 { return fail(s, "a broken ServerHello") }
+    if not by.same(by.part(sh, 35, 32), by.part(hello[0], 39, 32)) { return fail(s, "the server changed the session id") }
+    let at = 35 + sid_len
+    let suite = get16(sh, at)
+    if suite != 4866 and suite != 4867 { return fail(s, "the server chose a cipher suite not offered") }
+    if sh[at + 2] != 0 { return fail(s, "the server chose compression") }
+    let exts = read_extensions(sh, at + 3)
+    if exts == none { return fail(s, "broken ServerHello extensions") }
+    if not has(keys(exts), "43") or not by.same(exts["43"], [3, 4]) { return fail(s, "the server does not speak TLS 1.3") }
+    for k in keys(exts) {
+        if k != "43" and k != "51" { return fail(s, "the server sent an extension not asked for") }
+    }
+    if not has(keys(exts), "51") { return fail(s, "the server sent no key share") }
+    let ks = exts["51"]
+    if len(ks) != 36 or get16(ks, 0) != 29 or get16(ks, 2) != 32 { return fail(s, "the server's key share is not X25519") }
+    let shared = xx.x25519(hello[1], by.part(ks, 4, 32))
+    if by.same(shared, by.zeros_bytes(32)) { return fail(s, "the server's key share is not a valid point") }
+    transcript = by.concat(transcript, r[3])
+    s["suite"] = suite
+    let h = suite_hash(suite)
+    s["hash"] = h
+    let hl = sha2.hash_size(h)
+    let early = sha2.hkdf_extract(h, [], by.zeros_bytes(hl))
+    let hs_secret = sha2.hkdf_extract(h, derive(h, early, "derived", []), shared)
+    let c_hs = derive(h, hs_secret, "c hs traffic", transcript)
+    let s_hs = derive(h, hs_secret, "s hs traffic", transcript)
+    let master = sha2.hkdf_extract(h, derive(h, hs_secret, "derived", []), by.zeros_bytes(hl))
+    s["in"] = traffic_keys(h, s_hs)
+    s["out"] = none
+    // EncryptedExtensions
+    r = read_handshake(s)
+    s = r[0]
+    if s["closed"] { return s }
+    if r[1] != 8 { return fail(s, "the server did not send EncryptedExtensions") }
+    let ee = read_extensions(r[2], 0)
+    if ee == none { return fail(s, "broken EncryptedExtensions") }
+    for k in keys(ee) {
+        // only server_name (empty: the name was used) and supported_groups (the server's
+        // preference) may answer what was sent
+        if k != "0" and k != "10" { return fail(s, "the server sent an extension not asked for (" + k + ")") }
+    }
+    transcript = by.concat(transcript, r[3])
+    // Certificate (a CertificateRequest is refused: this client has no certificate)
+    r = read_handshake(s)
+    s = r[0]
+    if s["closed"] { return s }
+    if r[1] == 13 { return fail(s, "the server asks for a client certificate") }
+    if r[1] != 11 { return fail(s, "the server sent no certificate") }
+    let cm = r[2]
+    if len(cm) < 4 or cm[0] != 0 or 1 + 3 + get24(cm, 1) != len(cm) { return fail(s, "a broken Certificate message") }
+    var ders = []
+    var i = 4
+    while i < len(cm) {
+        if i + 3 > len(cm) { return fail(s, "a broken Certificate message") }
+        let n = get24(cm, i)
+        if n == 0 or i + 3 + n + 2 > len(cm) { return fail(s, "a broken Certificate message") }
+        push(ders, by.part(cm, i + 3, n))
+        let e = get16(cm, i + 3 + n)
+        i = i + 3 + n + 2 + e
+        if i > len(cm) or len(ders) > 10 { return fail(s, "a broken Certificate message") }
+    }
+    let why = x509.check_chain(ders, host, roots, now)
+    if why != "" { return fail(s, "the server's certificate: " + why) }
+    transcript = by.concat(transcript, r[3])
+    // CertificateVerify: the server holds the certificate's key
+    r = read_handshake(s)
+    s = r[0]
+    if s["closed"] { return s }
+    if r[1] != 15 { return fail(s, "the server did not prove it holds the certificate's key") }
+    let cv = r[2]
+    if len(cv) < 4 or 4 + get16(cv, 2) != len(cv) { return fail(s, "a broken CertificateVerify") }
+    let leaf = x509.parse(ders[0])
+    let alg = verify_alg(get16(cv, 0), leaf["key"])
+    if alg == none { return fail(s, "a CertificateVerify algorithm not offered for this key") }
+    var signed = []
+    for k in 1..64 { push(signed, 32) }
+    signed = by.concat(by.concat(signed, by.utf8("TLS 1.3, server CertificateVerify")), [0])
+    signed = by.concat(signed, sha2.hash(h, transcript))
+    if not x509.check_signature(leaf["key"], alg, signed, by.part(cv, 4, len(cv) - 4)) {
+        return fail(s, "the server's handshake signature is wrong")
+    }
+    transcript = by.concat(transcript, r[3])
+    // the server's Finished
+    r = read_handshake(s)
+    s = r[0]
+    if s["closed"] { return s }
+    if r[1] != 20 { return fail(s, "the server did not finish the handshake") }
+    let s_fin = sha2.hmac(h, expand_label(h, s_hs, "finished", [], hl), sha2.hash(h, transcript))
+    if not by.same(s_fin, r[2]) { return fail(s, "the server's Finished is wrong") }
+    transcript = by.concat(transcript, r[3])
+    if len(s["hs"]) > 0 { return fail(s, "handshake bytes after the server's Finished") }
+    let c_ap = derive(h, master, "c ap traffic", transcript)
+    let s_ap = derive(h, master, "s ap traffic", transcript)
+    // our Finished, under the client handshake keys
+    s["out"] = traffic_keys(h, c_hs)
+    let c_fin = sha2.hmac(h, expand_label(h, c_hs, "finished", [], hl), sha2.hash(h, transcript))
+    s = write_record(s, 22, by.concat(by.concat([20], u24(hl)), c_fin))
+    s["in"] = traffic_keys(h, s_ap)
+    s["out"] = traffic_keys(h, c_ap)
+    s["in_secret"] = s_ap
+    s["out_secret"] = c_ap
+    return s
+}
+
+// Sends application bytes (in records of at most 16384).
+fn send(t: map, data: list) -> map {
+    var s = t
+    if s["closed"] { return fail(s, "the connection is closed") }
+    var i = 0
+    while i < len(data) {
+        var n = len(data) - i
+        if n > 16384 { n = 16384 }
+        s = write_record(s, 23, by.part(data, i, n))
+        if s["closed"] { return s }
+        i = i + n
+    }
+    return s
+}
+
+// The next application bytes: [conn, bytes]; [] when the server has closed (then
+// "error" is "" for a proper close_notify, else why).
+fn receive(t: map) -> list {
+    var s = t
+    while true {
+        if s["closed"] { return [s, []] }
+        let r = read_record(s)
+        s = r[0]
+        if r[1] == 23 {
+            if len(r[2]) > 0 { return [s, r[2]] }
+        } else if r[1] == 21 {
+            if len(r[2]) == 2 and r[2][1] == 0 {
+                s["closed"] = true
+                return [s, []]
+            }
+            return [fail(s, alert_text(r[2])), []]
+        } else if r[1] == 22 {
+            // after the handshake: NewSessionTicket (passed over), KeyUpdate
+            s["hs"] = by.concat(s["hs"], r[2])
+            while len(s["hs"]) >= 4 and len(s["hs"]) >= 4 + get24(s["hs"], 1) {
+                let b = s["hs"]
+                let n = get24(b, 1)
+                let kind = b[0]
+                let body = by.part(b, 4, n)
+                s["hs"] = by.part(b, 4 + n, len(b) - 4 - n)
+                if kind == 24 {
+                    if n != 1 or body[0] > 1 { return [fail(s, "a broken KeyUpdate"), []] }
+                    let h = s["hash"]
+                    s["in_secret"] = expand_label(h, s["in_secret"], "traffic upd", [], sha2.hash_size(h))
+                    s["in"] = traffic_keys(h, s["in_secret"])
+                    if body[0] == 1 {
+                        s = write_record(s, 22, [24, 0, 0, 1, 0])
+                        s["out_secret"] = expand_label(h, s["out_secret"], "traffic upd", [], sha2.hash_size(h))
+                        s["out"] = traffic_keys(h, s["out_secret"])
+                    }
+                } else if kind != 4 {
+                    return [fail(s, "an unexpected handshake message after the handshake"), []]
+                }
+            }
+        } else {
+            return [s, []]
+        }
+    }
+    return [s, []]
+}
+
+// Says goodbye (close_notify) and closes the socket.
+fn close_tls(t: map) -> map {
+    var s = t
+    if not s["closed"] { s = write_record(s, 21, [1, 0]) }
+    s["closed"] = true
+    if s["c"] != 0 { close(s["c"]) }
+    return s
+}

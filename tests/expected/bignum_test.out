@@ -1,0 +1,39 @@
+ok   product 0
+ok   sum 0
+ok   difference 0
+ok   remainder 0
+ok   shift 0
+ok   power modulo 0
+ok   product 1
+ok   sum 1
+ok   difference 1
+ok   remainder 1
+ok   shift 1
+ok   power modulo 1
+ok   product 2
+ok   sum 2
+ok   remainder 2
+ok   shift 2
+ok   power modulo 2
+ok   product 3
+ok   sum 3
+ok   difference 3
+ok   remainder 3
+ok   shift 3
+ok   power modulo 3
+ok   product 4
+ok   sum 4
+ok   difference 4
+ok   remainder 4
+ok   shift 4
+ok   power modulo 4
+ok   product 5
+ok   sum 5
+ok   difference 5
+ok   remainder 5
+ok   shift 5
+ok   power modulo 5
+ok   inverse modulo P-256's prime
+ok   to bytes, too short
+ok   to bytes, padded
+0 failed

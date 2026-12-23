@@ -1065,8 +1065,42 @@ def _listen(p):
         raise TensorError(f"could not listen at {p}", "the folder must exist and the path be shorter than 108 bytes")
     return _sock_new("server", s, [], path)
 
+NET_WAIT = 30   # seconds a net: connection waits for the other side before giving up
+
+def _net_addr(p):
+    """"net:HOST:PORT" -> (host, port) for a connection out to any machine (decision 153:
+    the Data Gate's way to the internet; apps in petals have no network at all). HOST is
+    a DNS name (letters, digits, '-' and '.') or an IPv4 address, PORT 1-65535; None when
+    p is not a net: address."""
+    if not isinstance(p, str) or not p.startswith("net:"):
+        return None
+    host, _, port = p[4:].rpartition(":")
+    ok = (1 <= len(host) <= 253 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-." for c in host.lower())
+          and not host.startswith((".", "-")) and ".." not in host
+          and 1 <= len(port) <= 5 and all(c in "0123456789" for c in port) and port[0] != "0" and int(port) <= 65535)
+    if not ok:
+        raise TensorError(f"{p} is not a host name and port", "use net:HOST:PORT, e.g. net:example.org:443")
+    return host.lower(), int(port)
+
 def _connect(p):
     import socket
+    net = _net_addr(p)
+    if net:
+        try:
+            infos = socket.getaddrinfo(net[0], net[1], type=socket.SOCK_STREAM)
+        except (OSError, UnicodeError):
+            infos = []
+        for fam, typ, proto, _, addr in infos:
+            s = socket.socket(fam, typ, proto)
+            s.settimeout(10)
+            try:
+                s.connect(addr)
+            except OSError:
+                s.close()
+                continue
+            s.settimeout(NET_WAIT)
+            return _sock_new("conn", s, b"")
+        return 0     # a net: address that does not answer is no mistake of the program's
     tcp = _tcp_addr(p)
     if tcp:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1102,6 +1136,7 @@ def _waiting(n):
     if s[0] == "conn":
         # a whole line (or the end) has arrived, so receive() would not wait
         if b"\n" in s[2] or len(s[2]) >= MAX_LINE: return True
+        before = s[1].gettimeout()
         s[1].setblocking(False)
         try:
             while True:
@@ -1114,7 +1149,7 @@ def _waiting(n):
         except OSError:
             return True
         finally:
-            s[1].setblocking(True)
+            s[1].settimeout(before)
     if s[2]: return True
     s[1].setblocking(False)
     try:
@@ -1161,6 +1196,33 @@ def _receive(n):
     i = buf.index(b"\n")
     s[2] = buf[i + 1:]
     return buf[:i].decode("utf-8", "replace")
+
+def _send_bytes(n, data):
+    """send_bytes(c, bytes): writes the bytes (whole numbers 0-255) as they are, no newline
+    added; false when the other side has gone."""
+    s = _sock_get(n, "conn")
+    if not isinstance(data, list) or any(type(x) is not int or not 0 <= x <= 255 for x in data):
+        raise TensorError("this needs a list of bytes (whole numbers 0 to 255)")
+    try:
+        s[1].sendall(bytes(data))
+        return True
+    except OSError:
+        return False
+
+def _receive_bytes(n, most):
+    """receive_bytes(c, n): up to n bytes (1 to 1 MiB) as they come, waiting for at least
+    one; [] once the other side has closed (or a net: connection has been silent 30 s)."""
+    s = _sock_get(n, "conn")
+    if type(most) is not int or not 1 <= most <= MAX_LINE:
+        raise TensorError("this needs a whole number of bytes from 1 to 1048576")
+    if s[2]:
+        out, s[2] = s[2][:most], s[2][most:]
+        return list(out)
+    try:
+        got = s[1].recv(most)
+    except OSError:
+        got = b""
+    return list(got)
 
 def _close(n):
     s = _sock_get(n, None)
@@ -1217,7 +1279,7 @@ def _peer(n):
     the kernel (SO_PEERCRED), so an app cannot claim to be another."""
     import socket as so, struct
     s = _sock_get(n, "conn")
-    if s[1].family == so.AF_INET:
+    if s[1].family != so.AF_UNIX:
         return -1       # another machine: no uid to tell (pool.nn authenticates by its key)
     try:
         pid, uid, gid = struct.unpack("3i", s[1].getsockopt(so.SOL_SOCKET, so.SO_PEERCRED, struct.calcsize("3i")))
@@ -1228,6 +1290,7 @@ def _peer(n):
 BUILTINS.update({k: _args(2 if k == "send" else 1, f) for k, f in {
     "listen": _listen, "connect": _connect, "accept": _accept, "waiting": _waiting,
     "send": _send, "receive": _receive, "close": _close, "peer": _peer}.items()})
+BUILTINS.update({"send_bytes": _args(2, _send_bytes), "receive_bytes": _args(2, _receive_bytes)})
 
 START = time.monotonic()
 

@@ -36,14 +36,18 @@ fn parse(line: text) -> map {
         data = substring(rest, at + 5, len(rest))
         rest = substring(rest, 0, at)
     }
-    var r = {"to": "", "ip": "", "country": "", "kinds": [], "bytes": -1, "every": "", "data": data}
+    var r = {"to": "", "ip": "", "country": "", "kinds": [], "bytes": -1, "every": "", "data": data,
+             "path": "", "method": "", "port": 443}
     for word in split_spaces(rest) {
         let eq = find(word, "=")
         if eq <= 0 { return {"error": "'" + word + "' is not name=value"} }
         let name = substring(word, 0, eq)
         let value = substring(word, eq + 1, len(word))
-        if name == "to" or name == "ip" or name == "country" or name == "every" {
+        if name == "to" or name == "ip" or name == "country" or name == "every" or name == "path" or name == "method" {
             r[name] = value
+        } else if name == "port" {
+            if not all_digits(value) or len(value) > 5 or value[0] == "0" or int(value) > 65535 { return {"error": "port= must be 1 to 65535"} }
+            r["port"] = int(value)
         } else if name == "kinds" {
             var ks = []
             for k in split(value, ",") {
@@ -67,6 +71,14 @@ fn parse(line: text) -> map {
     if r["bytes"] < 0 { return {"error": "bytes= must say how much"} }
     if not has(EVERY, r["every"]) { return {"error": "every= must be once, hour, day, week or always"} }
     if len(r["data"]) > r["bytes"] { return {"error": "the data is longer than bytes= says"} }
+    // path= asks the gate to carry the request itself (decision 154): HTTPS to to=, GET
+    // or POST (the data as the body; a GET carries none)
+    if r["path"] != "" or r["method"] != "" {
+        if r["method"] == "" { r["method"] = "GET" }
+        if r["method"] != "GET" and r["method"] != "POST" { return {"error": "method= must be GET or POST"} }
+        if not good_path(r["path"]) { return {"error": "path= must start with / and hold no spaces or control characters"} }
+        if r["method"] == "GET" and r["data"] != "" { return {"error": "a GET carries no data"} }
+    }
     return r
 }
 
@@ -78,6 +90,18 @@ fn substring(s: text, a: int, b: int) -> text {
         i = i + 1
     }
     return out
+}
+
+// "/", then printable ASCII without spaces, at most 2048 characters
+fn good_path(t: text) -> bool {
+    if len(t) == 0 or len(t) > 2048 or t[0] != "/" { return false }
+    var i = 0
+    while i < len(t) {
+        let c = code(t[i])
+        if c < 33 or c > 126 { return false }
+        i = i + 1
+    }
+    return true
 }
 
 fn split_spaces(t: text) -> list {
