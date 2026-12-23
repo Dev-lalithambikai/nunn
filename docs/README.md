@@ -2836,7 +2836,9 @@ Key decisions so far:
     after 1000 tokens (377 MiB in 8 bits), which take 38 s to read; with the window off the
     same within the noise. Real models: tests/check_real_longrope.py runs Phi-3-mini-128k
     (MIT, 3.8B weights) in CI in 8 bits against numpy's 8-bit model with both lists of
-    factors, and asks it two questions. No real Gemma 3 is checked: Google's are published
+    factors, and asks it two questions: first run (24 Dec 2026, fc7e6a7) scores within
+    2.9e-6 with either list, "Paris" and "42" answered, 68 s with loading, 6.6 GiB at the
+    peak (so not for the 4 GB laptop). No real Gemma 3 is checked: Google's are published
     only under the Gemma terms, which the owner must accept himself (the ungated copies are
     the same weights), and the one Apache 2.0 model found
     (sleeping-ai/Gemma3-270M-Tinystories) is a bare .pt file without a config or tokenizer.
@@ -2912,7 +2914,11 @@ Key decisions so far:
     native. Measured here on random weights of the real sizes: 1.2 s a picture for the
     encoder, 1.4 s for a 95-token prompt and 20 tokens, 1.02 GiB in all (everything in f32).
     tests/check_real_vision.py runs the published weights in CI on the project's own
-    evaluation pictures. Compiled Nunn reads PNG, not JPEG: a photo has to be converted
+    evaluation pictures: first run (24 Dec 2026, fc7e6a7) on six pictures, scores within
+    2.3e-6 of numpy's, 1.3 s a picture, 1.05 GiB; it names the golden retriever, the
+    umbrella, the bicycle, the yellow sports car, the superhero and the race car, and
+    invents details (the race car is "a Ford F-150"), more so in English than in Chinese,
+    as its makers say. Compiled Nunn reads PNG, not JPEG: a photo has to be converted
     first. Not yet: MiniMind-O (speech), the MoE picture model, the encoder in 8 bits.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
