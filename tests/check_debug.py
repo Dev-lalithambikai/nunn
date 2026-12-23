@@ -87,6 +87,7 @@ SESSION = [
     ("", "        m = 1\n-> 7 | return m\n"),
     ("m + n", "  1\n"),
     ("d 6", ""),
+    ("d", "  Error on line 1: 'd' has not been declared\n    1 | d\n  Hint: declare it first: let d = ...\n"),
     ("o", "        name = \"meena\"\n        total = 1\n-> 10 | total = add_one(total)\n"),
     ("p total = 40", ""),
     ("nope", "  Error on line 1: 'nope' has not been declared\n    1 | nope\n  Hint: declare it first: let nope = ...\n"),
