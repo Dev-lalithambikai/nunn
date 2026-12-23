@@ -147,7 +147,7 @@ def debugger(N, path, trace):
                 if word == "h" and not rest: print(HELP)
                 elif word == "b" and not rest:
                     for f, n in sorted(self.stops): print("  " + self.shown(f, n))
-                elif word in ("b", "d") and rest.split()[-1].isdigit(): self.mark(word, rest.split(), file)
+                elif word in ("b", "d") and rest and rest.split()[-1].isdigit(): self.mark(word, rest.split(), file)
                 elif word == "v" and not rest:
                     for k, v in self.variables(env).items(): print(f"  {k} = {v}")
                 elif word == "w" and not rest:
