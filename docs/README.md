@@ -2801,6 +2801,54 @@ Key decisions so far:
     the three alerts once as carried POSTs with no long digit runs, then sends nothing
     more (0 findings).
 
+190. The network edge reviewed as an attacker (24 Dec 2026; tracker row 43; decisions 153
+    and 154). A second agent, which had not written it, attacked the TLS client and the
+    carrying Data Gate with a TLS 1.3 server and a certificate maker of its own
+    (tests/attack/hostile_tls.py, from the RFCs with Python's standard library; OpenSSL's
+    s_server cannot be made to lie). What held: a server without the certificate's key,
+    with another host's, an expired, an untrusted or a forged certificate never got a
+    request; signatures, Finished, the transcript, version and suite choice, key shares,
+    nonces and record sizes were right, and 463 ECDSA signatures at the curve's edges
+    were judged as Python judges them. What broke, each now fixed with a test that fails
+    on the code before it:
+    (a) Anyone answering for a server the owner had allowed could stop the gate: a time
+    with a Z in the middle or a keyUsage longer than 7 bytes, read before any signature
+    is checked, was a mistake that ended the program. (b) An intermediate authority made
+    only for e-mail or clients (extended key usage) could vouch for a web server, one
+    limited to other names was taken as unlimited when its nameConstraints was not marked
+    critical, and a "critical" flag not written as DER's 255 passed for "not critical".
+    All refused now, as is a leaf good only for "any purpose" (as in OpenSSL). (c)
+    Personal data in the path of a carried request was not looked at, shown or counted:
+    an app allowed to send nothing personal could send an address book in the query. The
+    path is now scanned (also with %40 written out), counts towards bytes= and is on the
+    owner's list. (d) "always" and "once" covered any kind of data, any port and any
+    size, whatever the owner had been shown. They now cover the kinds and the port shown
+    (and for once the size); another kind or port asks again, and a rule line of before,
+    which names no kinds, allows nothing. (e) A grant given once was given again if the
+    gate stopped while carrying: the log is now on the disk before anything leaves. (f)
+    The gate serves one request at a time and could be held for ever by a server sending
+    a byte now and then, by empty records without end, by an app that never read its
+    answer, or by silent connections. A carried request now has 60 s in all
+    (--patience; a last silence of at most 30 s comes on top), send() on an accepted local
+    connection gives up after 30 s (the one change outside the Lotus: runtime.rs and
+    nunn.py), an app has at most 16 connections and 32 waiting requests, and the owner is
+    always served first, so the owner waits for one request at most. (g) Every failed
+    connection left a file open, so about a thousand of them ended the gate. (h) Smaller
+    breaches of RFC 8446: handshake bytes in the clear behind the ServerHello, messages
+    across a key change or cut by other records, unknown record types taken as the end of
+    the answer, ChangeCipherSpec after Finished, certificate extensions not asked for.
+    (i) Work a stranger could ask for: at most 8 signature checks a chain, RSA keys to
+    4096 bits and exponents to 33, 32 KeyUpdates.
+    Checked by tests/attack/fuzz_tls.py (scripts of a lying server, 60 kinds of bad
+    certificate, changed insides signed again) and tests/attack/fuzz_gate.py; both, with
+    compare_pki.py and compare_tls.py, run in CI's network-edge job. Known limits: the
+    scan finds what looks like personal data and is no proof (an app can encode what it
+    sends, so kinds= is still its word); how often (every=) and the country are shown but
+    not enforced or checked; no revocation (OCSP, CRL) or certificate transparency; the
+    client sends no alert when it refuses; DNS is not encrypted, so who is asked for is
+    visible on the network. This was a review by the project itself, not an audit from
+    outside.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

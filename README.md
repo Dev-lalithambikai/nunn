@@ -98,6 +98,7 @@ python3 tests/compare_pth.py                     # PyTorch .pth checkpoints read
 python3 tests/compare_minimind.py --native       # MiniMind's .pth checkpoints (both name layouts) run as models, against numpy
 python3 tests/attack/fuzz_tcp.py                 # attack lab: TCP sockets reach only this machine and the owner's own network
 python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: apps cannot decide, hide data, reuse "once"; a changed log stops it
+python3 tests/attack/fuzz_tls.py                 # attack lab: the TLS client against a server that lies: bad certificates, broken handshakes, endless answers
 python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: hostile paths, links and injected commands never reach outside
 python3 tests/attack/fuzz_toolcall.py            # attack lab: malformed <tool_call> JSON from the model never stops the agent loop
 sudo python3 tests/attack/fuzz_petal.py          # attack lab: app petals: a hostile app cannot write, read, reach the network or gain privilege outside its petal

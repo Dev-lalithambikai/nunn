@@ -1444,17 +1444,45 @@ impl Listener {
     }
     fn accept(&self) -> std::io::Result<Stream> {
         match self {
-            Listener::U(l) => l.accept().map(|(c, _)| Stream::U(c)),
+            // a program on this machine that asks and then never reads its answer must not
+            // hold the server for ever (decision 190): see send_within()
+            Listener::U(l) => l.accept().map(|(c, _)| {
+                let _ = c.set_write_timeout(Some(std::time::Duration::from_secs(NET_WAIT)));
+                Stream::U(c)
+            }),
             Listener::T(l) => l.accept().map(|(c, _)| Stream::T(c)),
         }
     }
 }
 
-/// "tcp:HOST:PORT" for the owner's own network (decision 131): HOST an IPv4 address on
-/// this machine (127.x) or a private network (10.x, 172.16-31.x, 192.168.x), PORT
-/// 1-65535. None when the text is not a tcp: address; Err(message) when it is a bad one.
-/// Seconds a net: connection waits for the other side before giving up.
+/// Seconds a net: connection waits for the other side before giving up, and an accepted
+/// local one for its reader.
 const NET_WAIT: u64 = 30;
+
+/// Writes all the bytes; false when the other side has gone or, on a connection with a
+/// time limit, when it has not taken them all NET_WAIT seconds after the first.
+fn send_within(c: &mut Stream, bytes: &[u8]) -> bool {
+    use std::io::Write;
+    let limited = match c {
+        Stream::U(c) => c.write_timeout(),
+        Stream::T(c) => c.write_timeout(),
+    }
+    .map_or(false, |t| t.is_some());
+    let start = std::time::Instant::now();
+    let mut left = bytes;
+    while !left.is_empty() {
+        if limited && start.elapsed().as_secs() >= NET_WAIT {
+            return false;
+        }
+        match c.write(left) {
+            Ok(0) => return false,
+            Ok(k) => left = &left[k..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    true
+}
 
 /// "net:HOST:PORT" -> (host, port) for a connection out to any machine (decision 153):
 /// HOST a DNS name (letters, digits, '-' and '.') or an IPv4 address, PORT 1-65535; None
@@ -1480,6 +1508,9 @@ fn net_addr(p: &str) -> Option<Result<(String, u16), String>> {
     }
 }
 
+/// "tcp:HOST:PORT" for the owner's own network (decision 131): HOST an IPv4 address on
+/// this machine (127.x) or a private network (10.x, 172.16-31.x, 192.168.x), PORT
+/// 1-65535. None when the text is not a tcp: address; Err(message) when it is a bad one.
 fn tcp_addr(p: &str) -> Option<Result<std::net::SocketAddrV4, String>> {
     let rest = p.strip_prefix("tcp:")?;
     let bad = || Err(format!("{} is not an address on this machine or the owner's own network", p));
@@ -1620,7 +1651,7 @@ pub fn start_time() -> std::time::Instant {
 const MAX_LINE: usize = 1 << 20;
 
 fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::os::unix::net::{UnixListener, UnixStream};
     if !matches!(name, "listen" | "connect" | "accept" | "waiting" | "send" | "receive" | "close" | "peer"
                        | "send_bytes" | "receive_bytes") {
@@ -1819,7 +1850,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             bytes.push(b'\n');
             // false when the other side has gone: a program serving others must not be
             // stopped by one that hangs up
-            Ok(Some(Value::Bool(c.write_all(&bytes).is_ok())))
+            Ok(Some(Value::Bool(send_within(c, &bytes))))
         }
         "send_bytes" => {
             // the bytes as they are, no newline added; false when the other side has gone
@@ -1834,7 +1865,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                 return Err(fail("this needs a list of bytes (whole numbers 0 to 255)".into(), None));
             };
             let Sock::Conn(c, _) = &mut st.open[at].1 else { unreachable!() };
-            Ok(Some(Value::Bool(c.write_all(&bytes).is_ok())))
+            Ok(Some(Value::Bool(send_within(c, &bytes))))
         }
         "receive_bytes" => {
             // up to n bytes as they come, at least one; [] once the other side has closed

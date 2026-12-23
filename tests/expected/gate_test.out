@@ -16,10 +16,11 @@ method= must be GET or POST
 path= must start with / and hold no spaces or control characters
 a GET carries no data
 port= must be 1 to 65535
+the data is longer than bytes= says
 POST /v1/x?q=1 8443 hi
 ask r1
-["r1", "uid-1000", "api.weather.example", "93.184.216.34", "US", ["location"], 64, "hour"]
-ok rule uid-1000|api.weather.example once
+["r1", "uid-1000", "api.weather.example", "93.184.216.34", "US", ["location"], 64, "hour", ""]
+ok rule uid-1000|api.weather.example once location 64
 allow
 ask r2
 allow
@@ -38,3 +39,33 @@ line 4 was changed, or a line before it was taken out
 line 5 is out of order or not a log line
 line 2 is out of order or not a log line
 line 13 was changed, or a line before it was taken out
+deny the data holds kinds it did not declare: contacts
+deny the data holds kinds it did not declare: contacts
+deny the data holds kinds it did not declare: contacts
+deny the data holds kinds it did not declare: contacts
+deny the data holds kinds it did not declare: location
+deny the data holds kinds it did not declare: money
+deny the data holds kinds it did not declare: money
+["location"] []
+ask r1
+["r1", "uid-1", "a.com", "", "IN", ["none"], 9, "once", "GET /"]
+allow 
+ask r2
+ask r3
+allow 
+allow 
+ask r4
+ask r5
+ask r6
+deny to= must be a domain name
+{"uid-2|b.com": [[["files"], 9]]}
+allow 
+ask r7
+{"uid-1|a.com": ["always", ["none", "health"]]}
+ask r1
+ask r1
+deny too many requests of this app are waiting for the owner
+ask r33
+33 true
+ask r1
+ask r2

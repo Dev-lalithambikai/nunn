@@ -223,7 +223,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     Local (Unix) sockets let programs on one machine talk: `listen(path)` gives a
     server, `connect(path)` and `accept(server)` give a connection (each a whole
     number counting up from 1), `send(c, line)` writes one line (it may not hold a
-    newline) and says true, or false when the other side has gone, `receive(c)` reads one
+    newline) and says true, or false when the other side has gone (or, on a connection
+    `accept()` gave, has not taken the line in 30 s), `receive(c)` reads one
     (`""` once the other side has closed; a line longer than 1 MiB comes in 1 MiB pieces),
     `waiting(server)` says whether a connection is waiting to be accepted (and
     `waiting(c)` whether a whole line has come, so `receive(c)` will not wait), and

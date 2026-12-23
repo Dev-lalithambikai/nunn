@@ -129,7 +129,7 @@ def main():
         tmp = pathlib.Path(tmp)
         pki = PKI(tmp)
         # 1. signatures
-        for kind in ["rsa2048", "rsa3072", "rsa4096", "P-256", "P-384"]:
+        for kind in ["rsa2048", "rsa2049", "rsa2055", "rsa3072", "rsa4096", "P-256", "P-384"]:
             k = pki.key(kind)
             pub = sh("openssl", "pkey", "-in", str(k), "-pubout", "-outform", "DER")
             for h in ["sha256", "sha384", "sha512"]:

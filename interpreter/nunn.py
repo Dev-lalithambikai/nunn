@@ -1122,6 +1122,7 @@ def _connect(p):
     return _sock_new("conn", s, b"")
 
 def _accept(n):
+    import socket
     s = _sock_get(n, "server")
     if s[2]:
         c = s[2].pop(0)
@@ -1129,7 +1130,8 @@ def _accept(n):
         s[1].setblocking(True)
         c, _ = s[1].accept()
     c.setblocking(True)
-    return _sock_new("conn", c, b"")
+    # "limited": a program here that never reads its answer must not hold the server (190)
+    return _sock_new("conn", c, b"", "limited" if c.family == socket.AF_UNIX else None)
 
 def _waiting(n):
     s = _sock_get(n, None)
@@ -1162,6 +1164,19 @@ def _waiting(n):
     s[2].append(c)
     return True
 
+def _send_all(s, data):
+    """All the bytes; false when the other side has gone or, on an accepted local connection,
+    has not taken them all in NET_WAIT seconds."""
+    before = s[1].gettimeout()
+    if s[3] == "limited": s[1].settimeout(NET_WAIT)
+    try:
+        s[1].sendall(data)
+        return True
+    except OSError:
+        return False
+    finally:
+        s[1].settimeout(before)
+
 def _send(n, line):
     s = _sock_get(n, "conn")
     if not isinstance(line, str):
@@ -1170,11 +1185,7 @@ def _send(n, line):
         raise TensorError("a line cannot hold a newline", "send each line on its own")
     # false when the other side has gone: a program serving others must not be stopped
     # by one that hangs up
-    try:
-        s[1].sendall(line.encode("utf-8", "surrogatepass") + b"\n")
-        return True
-    except OSError:
-        return False
+    return _send_all(s, line.encode("utf-8", "surrogatepass") + b"\n")
 
 MAX_LINE = 1 << 20   # receive() gives a longer line in pieces of this many bytes
 
@@ -1203,11 +1214,7 @@ def _send_bytes(n, data):
     s = _sock_get(n, "conn")
     if not isinstance(data, list) or any(type(x) is not int or not 0 <= x <= 255 for x in data):
         raise TensorError("this needs a list of bytes (whole numbers 0 to 255)")
-    try:
-        s[1].sendall(bytes(data))
-        return True
-    except OSError:
-        return False
+    return _send_all(s, bytes(data))
 
 def _receive_bytes(n, most):
     """receive_bytes(c, n): up to n bytes (1 to 1 MiB) as they come, waiting for at least
