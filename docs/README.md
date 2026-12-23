@@ -2629,6 +2629,27 @@ Key decisions so far:
     registers (AVX) need a check of the CPU at run time; the f32 products of several
     columns (prompts) stay as the compiler vectorizes them.
 
+149. Ternary products add in four lanes a row (23 Dec 2026; tracker rows 36, 38). A
+    Bonsai-2B-shaped model (synthetic, 28 layers, Q2_0) took 0.61 s a token here, 80% of
+    it in the ternary products, and two attempts to vectorize the old order (each row's
+    sum one value at a time) gained 0-10%: the order itself was the limit. So the
+    product of a ternary matrix (2-bit values v = c - 1, one scale a group of g values, g
+    a multiple of 4: every Bonsai file) is now defined as: group by group in order,
+    s = s + fold x scale, where fold = ((L0 + L1) + L2) + L3 and lane L_l is the sum in
+    order of v · b over the group's values l, l + 4, l + 8, ... Each v · b is exact (v is
+    -1, 0, 1 or 2), so only sums round, and four lanes are four SIMD lanes adding a row's
+    next four values at once (each byte's four codes made the four lane values from a
+    256-entry table). The interpreter adds in exactly this order (tensors.py
+    ternary_matmul), so interpreter, nunnc run and native agree to the bit; a column or
+    many, a row's result is the same (a prompt's columns are worked one at a time through
+    the same kernel). What changes: the 2-bit model's scores are no longer the bits of the
+    same model read at full width (dequantized, summed one value at a time), only within
+    rounding (compare_bonsai.py: 2.0e-6 and 1.6e-6 relative; that check was equality
+    before). A cargo test holds the fast path (aligned bytes, one and three columns) and
+    the general one (codes unpacked, an unaligned start) to the definition written out
+    plainly. Here: one 6144 x 2048 product 4.0 -> 1.6 ms; the Bonsai-shaped model decodes
+    0.64 -> 0.26 s a token (2.5x) and reads an 8-token prompt in 1.9 s (was 3.2).
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

@@ -1131,6 +1131,11 @@ where
 /// with one scale for each group of g values (g divides k; g = k: one a row).
 fn quant_times_vector(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], lo: usize, hi: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(hi - lo);
+    if let QView::B2(_, _) = q {
+        if g % 4 == 0 && k % g == 0 {
+            return ternary_times(q, rows, k, g, rb, 1, lo, hi);
+        }
+    }
     if let QView::B2(bytes, o) = q {
         if g % 4 == 0 && k % g == 0 && o % 4 == 0 {
             // 2-bit codes straight from their bytes: per group, code c's value (c - 1) ×
@@ -1336,6 +1341,74 @@ mod simd {
         out
     }
 
+    /// Each byte's four 2-bit codes as the values c - 1, as f32 (decision 149).
+    fn code_table() -> &'static [[f32; 4]; 256] {
+        static T: std::sync::OnceLock<[[f32; 4]; 256]> = std::sync::OnceLock::new();
+        T.get_or_init(|| std::array::from_fn(|b| std::array::from_fn(|v| ((b >> (2 * v)) & 3) as f32 - 1.0)))
+    }
+
+    /// Four rows' folds over one group (ternary_times): lane l of a row adds the
+    /// products of its values l, l + 4, ... with x in order, then ((L0 + L1) + L2) + L3.
+    #[cfg(target_arch = "x86_64")]
+    pub fn ternary_folds(b: [&[u8]; 4], x: &[f32]) -> [f32; 4] {
+        use std::arch::x86_64::*;
+        let t = code_table();
+        let mut out = [0f32; 4];
+        unsafe {
+            let mut acc = [_mm_setzero_ps(); 4];
+            for j in 0..b[0].len() {
+                let xv = _mm_loadu_ps(x.as_ptr().add(4 * j));
+                for r in 0..4 {
+                    acc[r] = _mm_add_ps(acc[r], _mm_mul_ps(_mm_loadu_ps(t[b[r][j] as usize].as_ptr()), xv));
+                }
+            }
+            for r in 0..4 {
+                let mut l = [0f32; 4];
+                _mm_storeu_ps(l.as_mut_ptr(), acc[r]);
+                out[r] = ((l[0] + l[1]) + l[2]) + l[3];
+            }
+        }
+        out
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub fn ternary_folds(b: [&[u8]; 4], x: &[f32]) -> [f32; 4] {
+        use std::arch::aarch64::*;
+        let t = code_table();
+        let mut out = [0f32; 4];
+        unsafe {
+            let mut acc = [vdupq_n_f32(0.0); 4];
+            for j in 0..b[0].len() {
+                let xv = vld1q_f32(x.as_ptr().add(4 * j));
+                for r in 0..4 {
+                    acc[r] = vaddq_f32(acc[r], vmulq_f32(vld1q_f32(t[b[r][j] as usize].as_ptr()), xv));
+                }
+            }
+            for r in 0..4 {
+                let mut l = [0f32; 4];
+                vst1q_f32(l.as_mut_ptr(), acc[r]);
+                out[r] = ((l[0] + l[1]) + l[2]) + l[3];
+            }
+        }
+        out
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub fn ternary_folds(b: [&[u8]; 4], x: &[f32]) -> [f32; 4] {
+        let t = code_table();
+        let mut out = [0f32; 4];
+        for r in 0..4 {
+            let mut l = [0f32; 4];
+            for j in 0..b[r].len() {
+                for v in 0..4 {
+                    l[v] = l[v] + t[b[r][j] as usize][v] * x[4 * j + v];
+                }
+            }
+            out[r] = ((l[0] + l[1]) + l[2]) + l[3];
+        }
+        out
+    }
+
     /// Rows lo..hi of W · x for W in 8 bits with one scale a row: (q × scale) × x added
     /// in order, as quant_times_vector does; four rows at a time, their values made f32
     /// (exactly) a block at a time and the sums going on block after block.
@@ -1373,6 +1446,82 @@ mod simd {
     }
 }
 
+/// Rows lo..hi of W · B for W ternary (2-bit codes c, values (c - 1) × one scale a group
+/// of g values, g a multiple of 4) and B [k, m] (decision 149). Each result is, group by
+/// group in order, s = s + fold × scale, where fold = ((L0 + L1) + L2) + L3 and lane L_l
+/// is 0 + the products (c - 1) · b of the group's values l, l + 4, l + 8, ... in order:
+/// products of -1, 0, 1 or 2 with b are exact, so a lane holds only rounded sums, and
+/// four lanes let SIMD registers add a row's four next values at once. The interpreter
+/// (tensors.py, ternary_matmul) adds in the same order, so the bits are the same
+/// everywhere; one column or many, a row's result is the same.
+fn ternary_times(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usize, lo: usize, hi: usize) -> Vec<f32> {
+    let groups = k / g;
+    let mut out = vec![0f32; (hi - lo) * m];
+    if let QView::B2(bytes, o) = q {
+        if o % 4 == 0 {
+            // codes straight from their bytes, four rows at a time, a column at a time (a
+            // prompt's columns copied out of B first): each result as the loop below
+            let nb = k / 4;
+            let row_bytes = |i: usize| &bytes[(o + i * k) / 4..(o + i * k) / 4 + nb];
+            let mut col = vec![0f32; k];
+            for j in 0..m {
+                let x: &[f32] = if m == 1 {
+                    &rb[..k]
+                } else {
+                    for (p, c) in col.iter_mut().enumerate() {
+                        *c = rb[p * m + j];
+                    }
+                    &col
+                };
+                let mut i = lo;
+                while i < hi {
+                    let n = (hi - i).min(4);
+                    let rbs: [&[u8]; 4] = std::array::from_fn(|r| row_bytes(i + r.min(n - 1)));
+                    let mut s = [0f32; 4];
+                    for gi in 0..groups {
+                        let sc: [f32; 4] = std::array::from_fn(|r| rows[(i + r.min(n - 1)) * groups + gi]);
+                        let b: [&[u8]; 4] = std::array::from_fn(|r| &rbs[r][gi * g / 4..(gi + 1) * g / 4]);
+                        let f = simd::ternary_folds(b, &x[gi * g..(gi + 1) * g]);
+                        for r in 0..4 {
+                            s[r] = s[r] + f[r] * sc[r];
+                        }
+                    }
+                    for r in 0..n {
+                        out[(i - lo + r) * m + j] = s[r];
+                    }
+                    i += n;
+                }
+            }
+            return out;
+        }
+    }
+    let mut buf = Vec::with_capacity(k);
+    let mut acc = vec![0f32; 4 * m];
+    for i in lo..hi {
+        let codes = q.row(i * k, k, &mut buf);
+        let s = &mut out[(i - lo) * m..(i - lo + 1) * m];
+        for gi in 0..groups {
+            acc.iter_mut().for_each(|a| *a = 0.0);
+            for t in 0..g / 4 {
+                for l in 0..4 {
+                    let p = gi * g + 4 * t + l;
+                    let v = codes[p] as f32;
+                    let (a, b) = (&mut acc[l * m..(l + 1) * m], &rb[p * m..(p + 1) * m]);
+                    for (aj, bj) in a.iter_mut().zip(b) {
+                        *aj = *aj + v * *bj;
+                    }
+                }
+            }
+            let sc = rows[i * groups + gi];
+            for j in 0..m {
+                let fold = ((acc[j] + acc[m + j]) + acc[2 * m + j]) + acc[3 * m + j];
+                s[j] = s[j] + fold * sc;
+            }
+        }
+    }
+    out
+}
+
 /// The width a product of m columns is worked out at: `to` lists (m, wider) pairs.
 fn padded_width(m: usize, to: &[(usize, usize)]) -> usize {
     to.iter().find(|(a, _)| *a == m).map(|(_, b)| *b).unwrap_or(m)
@@ -1391,6 +1540,11 @@ fn pad_columns(rb: &[f32], k: usize, m: usize, wide: usize) -> Vec<f32> {
 /// each result row adds up its sums side by side, every sum still over p in order.
 fn quant_times_matrix(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usize, lo: usize, hi: usize)
     -> Vec<f32> {
+    if let QView::B2(_, _) = q {
+        if g % 4 == 0 && k % g == 0 {
+            return ternary_times(q, rows, k, g, rb, m, lo, hi);
+        }
+    }
     let mut out = Vec::with_capacity((hi - lo) * m);
     let mut buf = Vec::with_capacity(k);
     // the row's real values (q × its scale), once for all m columns
@@ -2529,6 +2683,43 @@ mod simd_tests {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 3.0
         }).collect()
+    }
+
+    #[test]
+    fn ternary_products_follow_their_definition() {
+        // decision 149: the fast path (aligned bytes, any number of columns) and the
+        // general one (codes unpacked) against the definition written out plainly
+        let (rows, k, g) = (7usize, 256usize, 64usize);
+        let codes: Vec<i8> = values(rows * k, 3).iter().map(|v| ((v + 1.5) * 1.33) as i8 - 1).map(|c| c.clamp(-1, 2)).collect();
+        let packed = super::pack2(&codes);
+        let mut shifted = vec![0i8; 1];
+        shifted.extend(&codes);
+        let packed1 = super::pack2(&shifted);
+        let sc: Vec<f32> = values(rows * k / g, 11).iter().map(|v| v * 0.02).collect();
+        for &m in &[1usize, 3] {
+            let b = values(k * m, 5 + m as u64);
+            let want: Vec<f32> = (0..rows * m).map(|ij| {
+                let (i, j) = (ij / m, ij % m);
+                let mut s = 0.0f32;
+                for gi in 0..k / g {
+                    let mut l = [0f32; 4];
+                    for t in 0..g / 4 {
+                        for (lane, lv) in l.iter_mut().enumerate() {
+                            let p = gi * g + 4 * t + lane;
+                            *lv = *lv + codes[i * k + p] as f32 * b[p * m + j];
+                        }
+                    }
+                    s = s + (((l[0] + l[1]) + l[2]) + l[3]) * sc[i * (k / g) + gi];
+                }
+                s
+            }).collect();
+            for (name, q) in [("aligned", super::QView::B2(&packed, 0)), ("unaligned", super::QView::B2(&packed1, 1))] {
+                let got = super::ternary_times(q, &sc, k, g, &b, m, 0, rows);
+                for (x, y) in got.iter().zip(&want) {
+                    assert_eq!(x.to_bits(), y.to_bits(), "{} m = {}", name, m);
+                }
+            }
+        }
     }
 
     #[test]

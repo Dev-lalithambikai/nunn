@@ -247,7 +247,33 @@ def matmul(a, b):
         raise TensorError(f"cannot multiply shapes {shape_text(sa)} · {shape_text(sb)}: "
                           f"inner sizes {inner_a} and {inner_b} differ", hint)
     with np.errstate(over="ignore", invalid="ignore"):
+        if a.bits == 2 and len(sa) == 2 and (sa[1] // a.scale.shape[1]) % 4 == 0:
+            return wrap(ternary_matmul(a, b.real()))
         return wrap(_matmul(a.real(), b.real()))
+
+def ternary_matmul(a, B):
+    """A ternary matrix (2-bit values v = c - 1, one scale a group of g values, g a
+    multiple of 4) times B, as compiler/src/tensor.rs ternary_times adds (decision 149):
+    group by group in order, s = s + fold * scale, fold = ((L0 + L1) + L2) + L3, lane L_l
+    the sum in order of the products v * b of the group's values l, l + 4, ... (exact:
+    v is -1, 0, 1 or 2), every sum rounded to f32."""
+    rows, k = a.shape
+    G = a.scale.shape[1]
+    g = k // G
+    vec = B.ndim == 1
+    B2 = (B.reshape(-1, 1) if vec else B).astype("float32")
+    m = B2.shape[1]
+    V = a.a.astype("float32").reshape(rows, G, g // 4, 4)
+    Bv = B2.reshape(G, g // 4, 4, m)
+    sc = a.scale.astype("float32").reshape(rows, G)
+    s = np.zeros((rows, m), dtype="float32")
+    for gi in range(G):
+        acc = np.zeros((rows, 4, m), dtype="float32")
+        for t in range(g // 4):
+            acc = acc + V[:, gi, t, :, None] * Bv[None, gi, t, :, :]
+        fold = ((acc[:, 0] + acc[:, 1]) + acc[:, 2]) + acc[:, 3]
+        s = s + fold * sc[:, gi:gi + 1]
+    return s[:, 0] if vec else s
 
 def index(t, i):
     if isinstance(i, bool) or not isinstance(i, int):
