@@ -36,7 +36,10 @@ i=0
 while [ ! -S /run/aios/ai/socket ] && [ $i -lt $WAIT ]; do usleep 100000; i=$((i+1)); done
 grep -E "^(chose|no installed model|signatures|refused)" /run/aios/ai.log
 if [ "$MODEL" = /usr/share/aios/models ]; then
-    echo "model answer: $(aios-ask 'What is the capital of France?')"
+    ANS=$(aios-ask 'What is the capital of France?')
+    echo "model answer: $ANS"
+    # no answer: what the service said, and the kernel if it ran out of memory
+    [ -n "$ANS" ] || { tail -n 8 /run/aios/ai.log | sed 's/^/ai.log: /'; dmesg | grep -i "out of memory" | tail -n 2; }
 else
     echo "socket answer: $(aios-ask 'When does water freeze?')"
 fi
