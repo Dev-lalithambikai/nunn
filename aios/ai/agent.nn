@@ -74,11 +74,19 @@ record Agent {
 // The Data Gate the agents' SEND requests go to (one per service, like its audit log).
 var GATE = [gt.new_gate()]
 
-// How RUN starts a petal: [aios-petal's path, CPU seconds, MiB of memory, processes].
-var PETAL = ["/usr/local/bin/aios-petal", "10", "512", "16"]
+// How RUN starts a petal: [aios-petal's path, CPU seconds, MiB of memory, processes,
+// seconds on the clock]. A command is a task with a contract: it is stopped when it
+// passes its memory, its CPU time or its time on the clock (a command that only waits
+// would otherwise hold the agent for good).
+var PETAL = ["/usr/local/bin/aios-petal", "10", "512", "16", "30"]
 
 fn use_petal(path: text, cpu: int, mem: int, procs: int) {
-    PETAL = [path, text(cpu), text(mem), text(procs)]
+    PETAL = [path, text(cpu), text(mem), text(procs), PETAL[4]]
+}
+
+// The seconds on the clock a RUN command may take (0: no limit but its CPU time).
+fn use_wall(seconds: int) {
+    PETAL[4] = text(max(seconds, 0))
 }
 
 // The memory petal the agents' RECALL and NOTE use (none until use_memory()).
@@ -196,7 +204,12 @@ fn step(a: Agent, line: text) -> list {
         if why == "" and (find(s.app, "uid-") != 0 or not gt.all_digits(uid)) { why = "commands run only for an app the kernel named" }
         if why == "" { why = copied(s, rest) }
         if why == "" {
-            var argv = [PETAL[0], "agent", uid, s.writes[0], "--cpu", PETAL[1], "--mem", PETAL[2], "--procs", PETAL[3], "--"]
+            var argv = [PETAL[0], "agent", uid, s.writes[0], "--cpu", PETAL[1], "--mem", PETAL[2], "--procs", PETAL[3]]
+            if PETAL[4] != "0" {
+                push(argv, "--wall")
+                push(argv, PETAL[4])
+            }
+            push(argv, "--")
             for w in cmd { push(argv, w) }
             for w in split(trim(after_word(rest)), " ") {
                 if w != "" { push(argv, w) }

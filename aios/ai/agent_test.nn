@@ -168,7 +168,7 @@ runner.runs = [["ls", ["/bin/ls", "-l"]]]
 SHOWN = []
 runner = agent.run(runner, script(["RUN ls  /home   extra", "RUN rm -rf /", "ANSWER ok"]))
 print("run:", runner.steps[0])
-print("run shown:", find(SHOWN[1], "<<data from RUN ls") >= 0, find(SHOWN[1], "agent 1000 out/agent/work --cpu 10 --mem 512 --procs 16 -- /bin/ls -l /home extra") >= 0)
+print("run shown:", find(SHOWN[1], "<<data from RUN ls") >= 0, find(SHOWN[1], "agent 1000 out/agent/work --cpu 10 --mem 512 --procs 16 --wall 30 -- /bin/ls -l /home extra") >= 0)
 print("not allowed:", runner.steps[1])
 print("listed in the prompt:", find(SHOWN[0], "You may RUN <name> [words]: ls") >= 0)
 var nowhere = agent.new_agent("uid-1000", "x")

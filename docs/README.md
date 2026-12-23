@@ -2669,6 +2669,21 @@ Key decisions so far:
     measure Vulkan's matrix-vector speed against these CPU kernels on the founder's
     hardware before writing more.
 
+151. A tool is a task with a contract (23 Dec 2026; tracker row 44). The agent's RUN
+    commands already ran with a memory limit (the petal's control group and --mem) and a
+    CPU-time limit (--cpu); a command that only waits (sleep, a read that never ends)
+    used no CPU and could hold the agent, and so the app, for good. aios-petal now takes
+    --wall SECONDS: the program runs under timeout -s KILL (coreutils' or busybox's, from
+    the system's /usr or /bin, which the petal's root has; it refuses one found
+    elsewhere), started inside the petal after its limits and before aios-confine, so it
+    is the program's parent within the petal and kills it when the time is up. RUN
+    passes --wall 30 by default (agent.use_wall(seconds) changes it; 0: none), so every
+    tool command has a memory, a CPU and a latency contract, as tasks have in Nunn
+    (memory <=, latency <). fuzz_petal.py: a petal with --wall 2 running sleep 30 ends in
+    a few seconds; --wall 0 is refused. Shortcut: the in-process tools (READ, LIST,
+    WRITE, RECALL, NOTE) keep their size limits and are not timed; they do not wait on
+    anything outside the agent.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

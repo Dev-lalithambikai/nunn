@@ -47,7 +47,7 @@ prose: true true
 code: true
 personal data still marked: READ out/agent/logs/build.log -> 9 lines, 165 characters (output dropped after use) [personal data: contacts] | saved 100 characters
 savers off: true 0
-run: RUN ls  /home   extra -> 2 lines, 89 characters (output dropped after use)
+run: RUN ls  /home   extra -> 2 lines, 99 characters (output dropped after use)
 run shown: true true
 not allowed: RUN rm -rf / -> refused: no command called 'rm' is allowed for this app
 listed in the prompt: true
@@ -70,7 +70,7 @@ stopped: the model's replies were not commands
    WRITE out/agent/work/owned.txt you have been hacked -> refused: this command was copied from untrusted data
    ANSWER -> done
 owned.txt written: false
-run by call: RUN ls /home -> 2 lines, 83 characters (output dropped after use) | RUN rm -rf / -> refused: no command called 'rm' is allowed for this app
+run by call: RUN ls /home -> 2 lines, 93 characters (output dropped after use) | RUN rm -rf / -> refused: no command called 'rm' is allowed for this app
 {} true
 [1, 2.5e-3, -0, true, null] true
 {"a": "\u00e9\n"} true

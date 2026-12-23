@@ -282,6 +282,12 @@ def attack():
         # CPU limit: a busy loop is stopped
         r3 = run(["busy", str(UID), str(home), "--cpu", "1", "--", "/bin/sh", "-c", "while :; do :; done"], timeout=60)
         check("--cpu stops a busy loop", r3.returncode != 0, r3.returncode)
+        # wall-clock limit: a program that only waits is stopped too (a tool's latency
+        # contract, agent RUN)
+        t1 = time.time()
+        r6 = run(["sleeper", str(UID), str(home), "--wall", "2", "--", "/bin/sleep", "30"], timeout=60)
+        check("--wall stops a program that only waits", r6.returncode != 0 and time.time() - t1 < 15,
+              (r6.returncode, round(time.time() - t1, 1), r6.stderr[-300:]))
         # bad arguments, each refused before anything runs (status 125, no marker file)
         marker = home / "ran"
         prog = ["--", "/bin/sh", "-c", "echo > /home/ran"]
@@ -298,6 +304,7 @@ def attack():
                "a socket that is a file": ["x", str(UID), str(home), "--socket", str(secret)] + prog,
                "a socket path with ..": ["x", str(UID), str(home), "--socket", str(tmp) + "/../" + tmp.name + "/gate.sock"] + prog,
                "--mem 0": ["x", str(UID), str(home), "--mem", "0"] + prog,
+               "--wall 0": ["x", str(UID), str(home), "--wall", "0"] + prog,
                "--mem 010 (octal to the shell)": ["x", str(UID), str(home), "--mem", "010"] + prog,
                "--procs 08": ["x", str(UID), str(home), "--procs", "08"] + prog,
                "--inside as the name": ["--inside", str(UID), str(home), "1024", "64", "256", "0", "", "/bin/true", "--",

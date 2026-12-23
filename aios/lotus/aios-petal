@@ -2,7 +2,7 @@
 # aios-petal - run one app in its own petal (sandbox), the Lotus's outer ring for apps.
 #
 #   aios-petal NAME UID HOME [--mem MiB] [--procs N] [--files N] [--cpu SECONDS]
-#              [--socket PATH]... -- PROGRAM [ARGS...]
+#              [--wall SECONDS] [--socket PATH]... -- PROGRAM [ARGS...]
 #
 # Run as root. The app runs as UID (never 0), in new mount, network, process, IPC and
 # host-name namespaces, with:
@@ -17,6 +17,8 @@
 #     no extra groups, a clean environment;
 #   - limits: address space (--mem, default 1024 MiB), processes for UID (--procs,
 #     default 64), open files (--files, default 256), CPU time (--cpu, default none),
+#     time on the clock (--wall: the program is killed after that many seconds even when
+#     it only waits; default none),
 #     no core files; and, when the kernel has control groups, a group of its own with
 #     --mem as the memory it may really use and --procs as its processes (decision 130);
 #   - when the program ends, every process it started ends with it (it is process 1);
@@ -44,8 +46,8 @@ if [ "${1:-}" = --inside ]; then
     # "--inside" as the name) it would change the host's mounts, so it is refused.
     [ "$$" = 1 ] || die "--inside is aios-petal's own step inside the new namespaces"
     shift
-    NAME=$1 UID_=$2 HOME_=$3 MEM=$4 PROCS=$5 FILES=$6 CPU=$7 SOCKS=$8 SETPRIV=$9 CONFINE=${10}
-    shift 10
+    NAME=$1 UID_=$2 HOME_=$3 MEM=$4 PROCS=$5 FILES=$6 CPU=$7 SOCKS=$8 SETPRIV=$9 CONFINE=${10} WALL=${11}
+    shift 11
     shift   # the "--"
     R=/run/aios/petal
     mount --make-rprivate / 2>/dev/null || true
@@ -88,11 +90,19 @@ if [ "${1:-}" = --inside ]; then
     LIMITS="--core=0 --as=$((MEM * 1048576)) --nproc=$PROCS --nofile=$FILES"
     [ "$CPU" = 0 ] || LIMITS="$LIMITS --cpu=$CPU"
     PRLIMIT=$(tool prlimit)
+    # a wall-clock limit: timeout (coreutils or busybox, from the system's /usr or /bin,
+    # which the petal's root has) kills the program when the time is up
+    CLOCK=""
+    if [ "$WALL" != 0 ]; then
+        T=$(command -v timeout) || die "--wall needs timeout (coreutils or busybox)"
+        case $T in /usr/*|/bin/*) ;; *) die "timeout must be under /usr or /bin: $T" ;; esac
+        CLOCK="$T -s KILL $WALL"
+    fi
     # chroot keeps root for one more step; setpriv then drops to UID with nothing left.
     exec chroot "$R" "$SETPRIV" --reuid="$UID_" --regid="$UID_" --clear-groups \
         --inh-caps=-all --bounding-set=-all --no-new-privs \
         env -i HOME=/home USER="$NAME" PATH=/usr/local/bin:/usr/bin:/bin TMPDIR=/tmp \
-        "$PRLIMIT" $LIMITS -- "$CONFINE" --write /home --write /tmp --dev /dev/null --dev /dev/zero -- "$@"
+        "$PRLIMIT" $LIMITS -- $CLOCK "$CONFINE" --write /home --write /tmp --dev /dev/null --dev /dev/zero -- "$@"
 fi
 
 [ "$(id -u)" = 0 ] || die "must be started by root (it gives the app a uid of its own)"
@@ -106,7 +116,7 @@ case $UID_ in ''|*[!0-9]*) die "the uid must be a whole number" ;; esac
 case $HOME_ in /*) ;; *) die "HOME must be an absolute path" ;; esac
 [ ! -L "$HOME_" ] && [ -d "$HOME_" ] || die "HOME must be a folder, not a symbolic link"
 [ "$(stat -c %u "$HOME_")" = "$UID_" ] || die "HOME must belong to uid $UID_"
-MEM=1024 PROCS=64 FILES=256 CPU=0 SOCKS=
+MEM=1024 PROCS=64 FILES=256 CPU=0 WALL=0 SOCKS=
 # (no leading zero: the shell's arithmetic would read 010 as octal, 8)
 num() { case $2 in ''|*[!0-9]*|0*) die "$1 needs a whole number of 1 or more, without a leading 0" ;; esac; }
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -116,6 +126,7 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
         --procs) num "$1" "$2"; PROCS=$2 ;;
         --files) num "$1" "$2"; FILES=$2 ;;
         --cpu) num "$1" "$2"; CPU=$2 ;;
+        --wall) num "$1" "$2"; WALL=$2 ;;
         --socket)
             case $2 in /run/*) ;; *) die "a socket must be under /run" ;; esac
             case $2 in *..*|*'
@@ -187,4 +198,4 @@ else
     fi
 fi
 exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
-    /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$CONFINE" "$@"
+    /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$CONFINE" "$WALL" "$@"
