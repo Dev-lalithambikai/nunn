@@ -4,7 +4,7 @@
 // DER is read strictly (X.690: definite, shortest lengths only). A certificate is read
 // into a map: its signed part (tbs) and signature, issuer and subject (their DER bytes,
 // compared byte for byte, as RFC 5280 7.1 allows for the common case), validity, public
-// key (RSA, or ECDSA on P-256 / P-384) and the extensions a TLS client needs
+// key (RSA, or ECDSA on P-256 / P-384 / P-521) and the extensions a TLS client needs
 // (basicConstraints, keyUsage, extKeyUsage, subjectAltName). An extension marked
 // critical that is not one of those (nameConstraints, policy constraints, ...) makes the
 // certificate unusable: it is refused, never ignored. Host names are matched only
@@ -156,6 +156,7 @@ let OID_PSS = "2a864886f70d01010a"
 let OID_EC = "2a8648ce3d0201"
 let OID_P256 = "2a8648ce3d030107"
 let OID_P384 = "2b81040022"
+let OID_P521 = "2b81040023"
 
 // The signature algorithm of an AlgorithmIdentifier: [kind, hash, salt length], kind
 // "rsa", "pss" or "ecdsa"; none if it is one not accepted (SHA-1, MD5, DSA, ...).
@@ -234,6 +235,7 @@ fn public_key(b: list, e: list) {
         var name = ""
         if c == OID_P256 { name = "P-256" }
         if c == OID_P384 { name = "P-384" }
+        if c == OID_P521 { name = "P-521" }
         if name == "" { return none }
         return {"kind": "ec", "curve": name, "point": key}
     }

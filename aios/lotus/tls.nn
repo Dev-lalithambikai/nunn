@@ -8,7 +8,7 @@
 //   - X25519 key exchange (x25519.nn), a new key for every connection; a server asking
 //     for another group (HelloRetryRequest) is refused;
 //   - server certificates checked to a trusted root with x509.nn (host name, validity,
-//     CA rules), the handshake signature (CertificateVerify) with ECDSA P-256/P-384 or
+//     CA rules), the handshake signature (CertificateVerify) with ECDSA P-256/384/521 or
 //     RSA-PSS, and the server's Finished, before a byte of the request is sent;
 //   - no resumption, no early data, no client certificates (a request for one is
 //     refused), no compression, no renegotiation (TLS 1.3 has none).
@@ -193,7 +193,7 @@ fn client_hello(host: text) -> list {
     ext = by.concat(ext, extension(0, vec16(by.concat([0], vec16(name)))))                     // server_name
     ext = by.concat(ext, extension(10, vec16(u16(29))))                                       // supported_groups: x25519
     var algs = []
-    for a in [1027, 1283, 2052, 2053, 2054, 1025, 1281, 1537] { algs = by.concat(algs, u16(a)) }
+    for a in [1027, 1283, 1539, 2052, 2053, 2054, 1025, 1281, 1537] { algs = by.concat(algs, u16(a)) }
     ext = by.concat(ext, extension(13, vec16(algs)))                                          // signature_algorithms
     ext = by.concat(ext, extension(43, vec8(u16(772))))                                       // supported_versions: TLS 1.3
     ext = by.concat(ext, extension(51, vec16(by.concat(u16(29), vec16(public)))))              // key_share
@@ -232,6 +232,7 @@ fn read_extensions(b: list, i: int) {
 fn verify_alg(alg: int, key: map) {
     if alg == 1027 and key["kind"] == "ec" and key["curve"] == "P-256" { return ["ecdsa", "sha256", 0] }
     if alg == 1283 and key["kind"] == "ec" and key["curve"] == "P-384" { return ["ecdsa", "sha384", 0] }
+    if alg == 1539 and key["kind"] == "ec" and key["curve"] == "P-521" { return ["ecdsa", "sha512", 0] }
     if key["kind"] == "rsa" {
         if alg == 2052 { return ["pss", "sha256", 32] }
         if alg == 2053 { return ["pss", "sha384", 48] }

@@ -3,7 +3,7 @@
 `openssl s_server`.
 
 1. Handshakes: every cipher suite the client offers (TLS_AES_256_GCM_SHA384,
-   TLS_CHACHA20_POLY1305_SHA256) with ECDSA P-256, ECDSA P-384 (behind an intermediate)
+   TLS_CHACHA20_POLY1305_SHA256) with ECDSA P-256, P-521, ECDSA P-384 (behind an intermediate)
    and RSA (RSA-PSS handshake signatures) server certificates; the client sends a
    request and must get the server's whole answer (`-www`'s status page) and a proper
    close_notify.
@@ -192,7 +192,7 @@ def main():
         ik = key("P-256", "inter")
         inter = cert("inter", ik, ca, root, rk, cn="Test Inter")
         leaves = {}
-        for kind in ["P-256", "rsa"]:
+        for kind in ["P-256", "rsa", "P-521"]:
             k = key(kind, f"leaf{kind}")
             leaves[kind] = (cert(f"leaf{kind}", k, leaf, root, rk), k, None)
         k = key("P-384", "leaf384")

@@ -2751,7 +2751,9 @@ Key decisions so far:
     (OpenSSL will not serve one; the signature check itself is compare_pki's). CI runs
     compare_tls.py --internet against github.com, huggingface.co and wikipedia.org. A
     handshake takes about 1 s in compiled code here (ECDSA and RSA in plain Nunn). Next:
-    the gate carrying an allowed request out over this (part 2, decision 154).
+    the gate carrying an allowed request out over this (part 2, decision 154). Added on
+    24 Dec: P-521 (ECDSA verification and ecdsa_secp521r1_sha512 handshakes), so all 115
+    system roots now read; compare_pki.py and compare_tls.py check P-521 too.
 
 154. The network edge, part 2: the Data Gate carries what the owner allows (23 Dec 2026;
     tracker row 43). Until now the gate only said allow / deny / ask and an app had no
