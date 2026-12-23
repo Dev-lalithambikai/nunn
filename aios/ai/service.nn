@@ -49,8 +49,15 @@ fn use_adapter(path: text) -> text {
     return "adapters added from " + path + " (" + text(n) + " matrices)"
 }
 
-fn use_model_bits(path: text, bits: int) -> text {
+// A model folder holding a GGUF model (decision 145) is loaded from its model.gguf.
+fn model_file(path: text) -> text {
+    if not exists(path + "/config.json") and exists(path + "/model.gguf") { return path + "/model.gguf" }
+    return path
+}
+
+fn use_model_bits(path_in: text, bits: int) -> text {
     SIZES = []
+    let path = model_file(path_in)
     if exists(path + "/config.json") or llama.is_gguf(path) {
         llama.use_bits(path, bits)
         KIND = "llama"
@@ -350,7 +357,7 @@ fn use_models_bits(paths: list, bits: list) -> text {
     SIZES = []
     var i = 0
     while i < len(paths) {
-        llama.use_bits(paths[i], bits[i])
+        llama.use_bits(model_file(paths[i]), bits[i])
         llama.keep_loaded()
         push(SIZES, value(sizeof(llama.M[0].w) to B))
         i = i + 1

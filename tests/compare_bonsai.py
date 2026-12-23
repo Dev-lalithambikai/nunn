@@ -355,8 +355,41 @@ def main():
                   f"{'several prompts at once each the same as alone' if ok else 'PROMPTS AT ONCE DIFFER FROM ALONE'}, "
                   f"{'weights in 2 bits give the same scores' if two else 'WEIGHTS IN 2 BITS DIFFER'} "
                   f"(weights {' '.join(sizes.split()[:2])} -> {' '.join(sizes.split()[2:])})")
+        bad += service_folder(tmp, tmp / "ptq1_tied.gguf")
     print(f"{len(PROMPTS)} prompts on {len(models)} Qwen3.5 models, {len(runs)} ways of running Nunn: {bad} differ")
     sys.exit(1 if bad else 0)
+
+
+def service_folder(tmp, gguf):
+    """A GGUF model in a folder of models, as the founder's USB image carries Bonsai
+    (decision 145): model.gguf and the aios-model.json tools/gguf_size.py writes, signed
+    with aios-sign; the AI service (aios-ai, built natively) must choose it, check its
+    signature, keep its ternary matrices in 2 bits and answer. Gives 1 if not."""
+    import shutil
+    folder = tmp / "models" / "bonsai-test"
+    folder.mkdir(parents=True)
+    shutil.copy(gguf, folder / "model.gguf")
+    subprocess.run([sys.executable, str(ROOT / "tools" / "gguf_size.py"), str(folder / "model.gguf")], check=True, capture_output=True)
+    for name, src in (("aios-sign", ROOT / "aios" / "lotus" / "aios-sign.nn"), ("aios-ai", ROOT / "aios" / "ai" / "aios-ai.nn")):
+        subprocess.run([str(NUNNC), "build", str(src), "-o", str(tmp / name)], check=True, capture_output=True)
+    keys = tmp / "keys"
+    keys.mkdir()
+    subprocess.run([str(tmp / "aios-sign"), "keygen", str(tmp / "owner")], check=True, capture_output=True)
+    shutil.copy(tmp / "owner.pub", keys / "owner.pub")
+    subprocess.run([str(tmp / "aios-sign"), "model", str(folder), str(tmp / "owner.key")], check=True, capture_output=True)
+    ai = tmp / "ai"
+    (ai / "ask").mkdir(parents=True)
+    (ai / "ask" / "1.txt").write_text("The Sun is a star.\n")
+    notes = tmp / "notes.txt"
+    notes.write_text("The Sun is a star.\n")
+    r = subprocess.run([str(tmp / "aios-ai"), str(ai), str(tmp / "models"), str(notes), "--once", "--keys", str(keys), "--no-router"],
+                       capture_output=True, text=True, timeout=600)
+    answer = (ai / "answers" / "1.txt").read_text() if (ai / "answers" / "1.txt").exists() else ""
+    ok = ("chose bonsai-test" in r.stdout and "signatures checked" in r.stdout and "ternary matrices in 2 bits" in r.stdout
+          and answer.strip() != "")
+    print(f"{'ok  ' if ok else 'DIFF'} a GGUF model folder in the service: chosen, signature checked, ternary in 2 bits, "
+          f"answered {answer.strip()[:40]!r}" + ("" if ok else f"\n{r.stdout[-1500:]}{r.stderr[-1500:]}"))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

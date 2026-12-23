@@ -30,6 +30,13 @@ fn cfg_or(cfg: map, key: text, default) {
 // between), "bytes8" (the same with 8-bit matrices) and "layers". An empty map when the
 // folder holds no config.json.
 fn size(folder: text) -> map {
+    // a GGUF model (decision 145): folder/model.gguf, sized at install time by
+    // tools/gguf_size.py into aios-model.json (its weights as the service holds them:
+    // ternary matrices in 2 bits)
+    if not exists(folder + "/config.json") and exists(folder + "/model.gguf") and exists(folder + "/aios-model.json") {
+        let g = from_json(read(folder + "/aios-model.json"))
+        return {"weights": g["weights"], "bytes": float(g["bytes"]), "bytes8": float(g["bytes"]), "layers": g["layers"], "gguf": true}
+    }
     if not exists(folder + "/config.json") { return {} }
     let cfg = from_json(read(folder + "/config.json"))
     let dim = cfg["hidden_size"]

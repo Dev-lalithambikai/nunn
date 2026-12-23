@@ -280,10 +280,13 @@ if is_folder and len(models.installed(model)) > 0 {
             if len(first) > 0 {
                 first_path = first["path"]
                 first_bits = first["bits"]
+                if first_bits == 0 and has(first, "gguf") { first_bits = 2 }
             }
         }
         model = pick["path"]
         if bits == 0 { bits = pick["bits"] }
+        // a GGUF model folder (decision 145): ternary matrices stay in their 2 bits
+        if bits == 0 and has(pick, "gguf") { bits = 2 }
         if experts_kept == 0 and has(pick, "keep_experts") {
             // a split mixture-of-experts model that fits only with some experts on disk
             experts_kept = pick["keep_experts"]

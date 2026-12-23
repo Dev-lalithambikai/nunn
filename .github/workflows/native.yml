@@ -144,7 +144,7 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 ovmf grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
       - run: sudo chmod a+r /boot/vmlinuz-* && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
       - run: |
-          # (one small model: a bundled initrd over ~900 MB breaks GRUB's load address)
+          # (small models only: a bundled initrd over ~900 MB breaks GRUB's load address)
           for m in HuggingFaceTB/SmolLM2-135M-Instruct; do
             d=models/$(basename $m)
             mkdir -p $d
@@ -152,6 +152,12 @@ jobs:
               curl -sSfL --retry 3 -o $d/$f https://huggingface.co/$m/resolve/main/$f
             done
           done
+          # PrismML's Ternary Bonsai 2 2B (Apache 2.0), the founder's choice, in its smallest
+          # packing (PTQ1_0, 0.43 GB) as a GGUF model folder (decision 145)
+          mkdir -p models/Ternary-Bonsai-2-2B
+          curl -sSfL --retry 3 -o models/Ternary-Bonsai-2-2B/model.gguf \
+            https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-PTQ1_0.gguf
+          python3 tools/gguf_size.py models/Ternary-Bonsai-2-2B/model.gguf
           ls -l models/*
       - run: AIOS_MODELS=models AIOS_TEST=1 sh tools/make_usb_image.sh
       - run: |

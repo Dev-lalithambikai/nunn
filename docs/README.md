@@ -2556,6 +2556,26 @@ Key decisions so far:
     owner's note ("It is called Tilu."). MiniMind-3 and the GGUF Q4_K_M file now match
     (decisions 138, 139).
 
+145. Bonsai on the founder's USB stick: GGUF models in a folder of models (23 Dec 2026;
+    tracker rows 36, 38). The founder asked for Bonsai 2 2B or smaller on the 4 GB
+    laptop's stick; Bonsai passed its known-answer test (decision 144), so the usb-image
+    job now puts Ternary-Bonsai-2-2B (Apache 2.0) in its smallest packing, PTQ1_0 (0.43
+    GB), beside SmolLM2-135M-Instruct. A folder of models could hold only Hugging Face
+    folders; now a folder may hold model.gguf and aios-model.json, which
+    tools/gguf_size.py writes at install time (the weights counted from the file's
+    tensors; the bytes the service holds: ternary matrices in 2 bits, the rest f32, the
+    caches for 512 tokens, a tenth on top), so the planner sizes it without reading 0.4
+    GB of weights at every start. models.size() reads it; aios-ai keeps a chosen GGUF
+    folder's ternary matrices in 2 bits (as for a .gguf file); service.model_file() loads
+    folder/model.gguf; aios-sign signs the folder as any other, and checked reads see
+    the signed hashes. Found on the way: a model with padding rows past its tokens (Qwen
+    pads 151669 tokens to 151936 rows) could choose one, and decode() then stopped the
+    service; continuation() now skips ids with no token. compare_bonsai.py builds a
+    synthetic Bonsai folder, signs it and has the natively built service choose it, check
+    it, keep it in 2 bits and answer. Shortcut: a model whose initrd would pass GRUB's
+    ~900 MB limit (SmolLM2 0.27 GB + Bonsai 0.43 GB + the rest stays under) is not
+    checked for here; CI's boot log says which model was chosen.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

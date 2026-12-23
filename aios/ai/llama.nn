@@ -2787,6 +2787,9 @@ fn decode(tok: Tokenizer, ids: list) -> text {
 fn continuation(tok: Tokenizer, ids: list) -> text {
     var bytes = []
     for id in ids {
+        // (a model's padding rows past its tokens, as Qwen's 151936 rows for 151669
+        // tokens, are no text: a random or odd model may still choose one)
+        if id < 0 or id >= len(tok.tokens) { continue }
         let t = tok.tokens[id]
         if tok.sp != "" {
             if len(t) == 6 and substring(t, 0, 3) == "<0x" and t[5] == ">" {
