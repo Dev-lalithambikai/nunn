@@ -64,14 +64,18 @@ say "Choosing models for this phone's memory"
 TOTAL_KB=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
 TOTAL_GB=$((TOTAL_KB / 1048576))
 # what to download: the service later picks the largest that fits what is free
+# (and from 3.5 GB, PrismML's Ternary Bonsai 2 2B, the founder's choice: a GGUF model,
+# 0.43 GB in its PTQ1_0 packing, about 1.2 GB in use; decision 145)
+BONSAI=""
 if [ -n "${NUNN_MODELS:-}" ]; then
     MODELS=$NUNN_MODELS
 elif [ "$TOTAL_KB" -lt 3145728 ]; then
     MODELS="HuggingFaceTB/SmolLM2-135M-Instruct"
 else
     MODELS="HuggingFaceTB/SmolLM2-135M-Instruct Qwen/Qwen2.5-0.5B-Instruct"
+    [ "$TOTAL_KB" -lt 3670016 ] || BONSAI=Ternary-Bonsai-2-2B
 fi
-echo "   memory: about $TOTAL_GB GB; models: $MODELS"
+echo "   memory: about $TOTAL_GB GB; models: $MODELS $BONSAI"
 [ "$MODELS" = none ] && MODELS=""
 for m in $MODELS; do
     d="$HOME_AIOS/models/$(basename "$m")"
@@ -80,6 +84,16 @@ for m in $MODELS; do
         [ -s "$d/$f" ] || curl -sSfL --retry 3 -o "$d/$f" "https://huggingface.co/$m/resolve/main/$f"
     done
 done
+
+if [ -n "$BONSAI" ]; then
+    d="$HOME_AIOS/models/$BONSAI"
+    mkdir -p "$d"
+    [ -s "$d/model.gguf" ] || curl -sSfL --retry 3 -o "$d/model.gguf" \
+        "https://huggingface.co/prism-ml/$BONSAI-gguf/resolve/main/$BONSAI-PTQ1_0.gguf"
+    # its size for the planner, read from the file's header (tools/gguf_size.py: Python)
+    command -v python3 > /dev/null || [ -n "${NUNN_TEST_HOST:-}" ] || pkg install -y python > /dev/null
+    python3 "$SRC/tools/gguf_size.py" "$d/model.gguf" > /dev/null
+fi
 
 say "Signing the models with this phone's own key"
 if [ ! -e "$HOME_AIOS/keys/phone.key" ]; then

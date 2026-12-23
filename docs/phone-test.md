@@ -6,9 +6,9 @@ removes all of it. The phone must be 64-bit ARM (almost every Android phone sinc
 
 What you get: `nunn` (run Nunn programs), `aios-plan` (what the AIOS planner sees on the
 phone), and the AI service with a small local model chosen for the phone's memory
-(SmolLM2-135M-Instruct on phones under 3 GB, and Qwen2.5-0.5B-Instruct as well on larger
-ones; when the service starts it runs the largest one that fits the memory free at that
-moment). The models are signed with a key made on the phone, and the service checks the
+(SmolLM2-135M-Instruct on phones under 3 GB, Qwen2.5-0.5B-Instruct as well on larger
+ones, and from 3.5 GB PrismML's Ternary Bonsai 2 2B too; when the service starts it runs
+the largest one that fits the memory free at that moment). The models are signed with a key made on the phone, and the service checks the
 signature before loading them.
 
 Status (11 Dec 2026): the install script was checked on a Linux PC (with a random test
@@ -34,7 +34,8 @@ If `curl` is missing, first run `pkg install -y curl`.
 
 It takes a while (10 to 30 minutes on a phone): it installs Termux's Rust and C compilers
 (about 600 MB), builds the Nunn compiler, builds the AIOS programs as native ARM64 code,
-and downloads the models (about 270 MB, plus about 1 GB for the second on larger phones).
+and downloads the models (about 270 MB, plus about 1 GB for the second on larger phones,
+and 430 MB for Bonsai, with Termux's Python to read its size, from 3.5 GB).
 Keep the phone plugged in and the screen on; use Wi-Fi. It ends with `== Done`.
 
 ## 3. Things to try
