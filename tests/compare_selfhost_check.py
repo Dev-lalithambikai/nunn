@@ -10,8 +10,7 @@ changed, let instead of var, a misspelt name, an operator changed).
     python3 tests/compare_selfhost_check.py [--native] [--interpreter]
 
 Without an option the checker runs compiled (`nunnc run`); --native builds it to machine
-code first (fastest); --interpreter runs it in interpreter/nunn.py (slow). Parse errors
-only need the same first line. PER_PROGRAM=n sets how many realistic mistakes each
+code first (fastest); --interpreter runs it in interpreter/nunn.py (slow). PER_PROGRAM=n sets how many realistic mistakes each
 program gets (15), SHOW=n how many differences are printed (5).
 """
 import os, pathlib, random, re, signal, subprocess, sys, tempfile
@@ -168,12 +167,6 @@ def main():
                 agree += 1
                 if want != "ok" and not parse_error(p):
                     nunn_found += 1
-                continue
-            if parse_error(p):
-                if mine.splitlines()[0] == want.splitlines()[0]:
-                    agree += 1
-                    continue
-                bad.append((name, mine, want))
                 continue
             bad.append((name, mine, want))
         for name, mine, want in bad[:int(os.environ.get("SHOW", "5"))]:

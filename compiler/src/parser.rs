@@ -3,6 +3,7 @@
 
 use crate::ast::*;
 use crate::error::{NunnError, Result};
+use crate::habits::habit;
 use crate::lexer::{Kind, Tok};
 use crate::similar::closest;
 use crate::units::UNIT_NAMES;
@@ -24,6 +25,10 @@ pub struct Parser {
     fns: usize,
     /// How deeply the code being read is nested (MAX_NEST).
     nest: usize,
+    /// Names this program gives to things.
+    names: std::collections::HashSet<String>,
+    /// The first word that looks like another language's (primary).
+    foreign: Option<(String, usize)>,
 }
 
 /// How deeply code may be nested: brackets, blocks, operators in a chain, calls and fields
@@ -33,7 +38,7 @@ pub const MAX_NEST: usize = 256;
 
 impl Parser {
     pub fn new(toks: Vec<Tok>) -> Self {
-        Parser { t: toks, p: 0, loops: 0, fns: 0, nest: 0 }
+        Parser { t: toks, p: 0, loops: 0, fns: 0, nest: 0, names: Default::default(), foreign: None }
     }
 
     // ------------------------------------------------------------ token helpers
@@ -56,15 +61,33 @@ impl Parser {
         matches!(&self.peek().kind, Kind::Op(s) if vals.contains(&s.as_str()))
     }
     fn expect(&mut self, val: &str, hint: Option<&str>) -> Result<Tok> {
+        self.expect_in(val, hint, val, None)
+    }
+    /// The next token, which must be val. `place` names the place in interpreter/habits.txt;
+    /// `opened` is the token of the bracket this may be missing the end of.
+    fn expect_in(&mut self, val: &str, hint: Option<&str>, place: &str, opened: Option<&Tok>) -> Result<Tok> {
         if !self.at(val) {
             let tok = self.peek();
-            let mut e = NunnError::new(format!("expected '{}' but found {}", val, tok.found()), tok.line);
-            if let Some(h) = hint {
-                e = e.hint(h);
+            let word = tok.text();
+            let known = match tok.kind {
+                Kind::Id(_) if self.is_foreign(tok) => habit(&word),
+                Kind::Op(_) | Kind::Kw(_) => habit(&format!("{} {}", place, word)),
+                _ => None,
+            };
+            let mut hint = hint.map(String::from);
+            if let Some(h) = known {
+                hint = Some(h.into());
+            } else if let Some(o) = opened.filter(|_| tok.nl) {
+                let close = format!("close the {} from line {}", o.text(), o.line);
+                hint = Some(hint.filter(|_| val == ",").map(|h| format!("{}, or {}", h, close)).unwrap_or(close));
             }
-            return Err(e);
+            return Err(NunnError::new(format!("expected '{}' but found {}", val, tok.found()), tok.line).maybe_hint(hint));
         }
         Ok(self.next())
+    }
+    /// A word from another language that this program does not use as a name of its own.
+    fn is_foreign(&self, tok: &Tok) -> bool {
+        matches!(&tok.kind, Kind::Id(s) if habit(s).is_some() && !self.names.contains(s))
     }
     fn ident(&mut self, what: &str) -> Result<String> {
         let tok = self.peek();
@@ -72,6 +95,7 @@ impl Parser {
             Kind::Id(s) => {
                 let s = s.clone();
                 self.p += 1;
+                self.names.insert(s.clone());
                 Ok(s)
             }
             _ => Err(NunnError::new(format!("expected {} but found {}", what, tok.found()), tok.line)),
@@ -94,7 +118,14 @@ impl Parser {
     pub fn program(&mut self) -> Result<Vec<Stmt>> {
         let mut body = Vec::new();
         while self.peek().kind != Kind::Eof {
-            body.push(self.statement()?);
+            match self.statement() {
+                Ok(s) => body.push(s),
+                // `def add(a, b):` is the mistake, not the : it ends with
+                Err(e) => return Err(match &self.foreign {
+                    Some((w, line)) => NunnError::new(format!("Nunn has no '{}'", w), *line).maybe_hint(habit(w).map(String::from)),
+                    None => e,
+                }),
+            }
         }
         Ok(body)
     }
@@ -105,7 +136,7 @@ impl Parser {
         let mut body = Vec::new();
         while !self.at("}") {
             if self.peek().kind == Kind::Eof {
-                return Err(NunnError::new("a block was opened with { but never closed", self.peek().line)
+                return Err(NunnError::new("a block was opened with { but never closed", line)
                     .hint("add a closing }"));
             }
             body.push(self.statement()?);
@@ -208,7 +239,11 @@ impl Parser {
                 self.next();
                 ty = Some(self.parse_type()?);
             }
-            self.expect("=", Some(&format!("give {} a value, e.g. let {} = 0", name, name)))?;
+            let mut hint = format!("give {} a value, e.g. let {} = 0", name, name);
+            if let (Some(h), Kind::Id(_)) = (habit(&name), &self.peek().kind) {
+                hint = h.into(); // let mut x = 5
+            }
+            self.expect_in("=", Some(&hint), "let", None)?;
             let value = self.expr()?;
             return Ok(Stmt::Decl { line, name, ty, value, mutable });
         }
@@ -226,7 +261,7 @@ impl Parser {
                 }
                 params.push(Param { name: pname, ty });
                 if !self.at(")") {
-                    self.expect(",", Some("separate parameters with commas"))?;
+                    self.expect_in(",", Some("separate parameters with commas"), "params", None)?;
                 }
             }
             self.next();
@@ -594,7 +629,7 @@ impl Parser {
                         args.push(self.expr()?);
                     }
                     if !self.at(")") {
-                        self.expect(",", Some("separate arguments with commas"))?;
+                        self.expect_in(",", Some("separate arguments with commas"), "call", Some(&tok))?;
                     }
                 }
                 self.next();
@@ -606,7 +641,7 @@ impl Parser {
             } else if self.at("[") && !tok.nl {
                 self.next();
                 let idx = self.expr()?;
-                self.expect("]", None)?;
+                self.expect_in("]", None, "[", Some(&tok))?;
                 e = Expr::Index(tok.line, Box::new(e), Box::new(idx));
             } else if self.at("²") || self.at("³") {
                 self.next();
@@ -636,7 +671,19 @@ impl Parser {
                 return Ok(num);
             }
             Kind::Str(s) => return Ok(Expr::Str(line, s.clone())),
-            Kind::Id(s) => return Ok(Expr::Name(line, s.clone())),
+            Kind::Id(s) => {
+                // `def add`, `elif x`, `loop {`: a word, then something on the same line
+                let nxt = self.peek();
+                let follows = match &nxt.kind {
+                    Kind::Op(o) => o == "{" || o == "(" && s == "elif",
+                    Kind::Eof => false,
+                    _ => true,
+                };
+                if self.foreign.is_none() && follows && !nxt.nl && self.is_foreign(&tok) {
+                    self.foreign = Some((s.clone(), line));
+                }
+                return Ok(Expr::Name(line, s.clone()));
+            }
             _ => {}
         }
         match tok.text().as_str() {
@@ -645,7 +692,7 @@ impl Parser {
             "none" if matches!(tok.kind, Kind::Kw(_)) => Ok(Expr::None(line)),
             "(" if matches!(tok.kind, Kind::Op(_)) => {
                 let e = self.expr()?;
-                self.expect(")", Some("every ( needs a matching )"))?;
+                self.expect_in(")", Some("every ( needs a matching )"), "(", Some(&tok))?;
                 Ok(e)
             }
             "[" if matches!(tok.kind, Kind::Op(_)) => {
@@ -653,7 +700,7 @@ impl Parser {
                 while !self.at("]") {
                     items.push(self.expr()?);
                     if !self.at("]") {
-                        self.expect(",", Some("separate list items with commas"))?;
+                        self.expect_in(",", Some("separate list items with commas"), "list", Some(&tok))?;
                     }
                 }
                 self.next();
@@ -667,7 +714,7 @@ impl Parser {
                     let value = self.expr()?;
                     pairs.push((key, value));
                     if !self.at("}") {
-                        self.expect(",", Some("separate map entries with commas"))?;
+                        self.expect_in(",", Some("separate map entries with commas"), "map", Some(&tok))?;
                     }
                 }
                 self.next();
@@ -684,7 +731,20 @@ impl Parser {
                 self.nest -= 1;
                 Ok(Expr::Sum(line, var, Box::new(iter), Box::new(body)))
             }
-            _ => Err(NunnError::new(format!("expected a value but found {}", tok.found()), line)),
+            word => {
+                let mut before = if self.p > 1 { self.t[self.p - 2].text() } else { String::new() };
+                if word == "," && !["(", "[", "{", ","].contains(&before.as_str()) {
+                    before = "return".into();
+                }
+                if word == ":" && self.at(":") {
+                    before = ":".into();
+                }
+                if word == "+" && tok.nl {
+                    before = "line".into();
+                }
+                Err(NunnError::new(format!("expected a value but found {}", tok.found()), line)
+                    .maybe_hint(habit(&format!("{} {}", before, word)).map(String::from)))
+            }
         }
     }
 }

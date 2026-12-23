@@ -15,6 +15,7 @@
 mod ast;
 mod check;
 mod error;
+mod habits;
 mod ir;
 mod lower;
 mod opt;
@@ -27,6 +28,7 @@ mod i386;
 mod armv7;
 mod riscv64;
 mod lexer;
+mod package;
 mod parser;
 mod similar;
 mod store;

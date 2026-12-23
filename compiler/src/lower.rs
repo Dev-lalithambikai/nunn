@@ -321,10 +321,14 @@ const TASKS_KEY: &str = "@tasks";
 
 /// Where `import a.b` finds a/b.nn: next to the file that imports it (`here`), next to
 /// the main program (`root`), or in the folder above the main program; the first that
-/// exists (else the main program's, for the "cannot find module" message).
+/// exists (else the main program's, for the "cannot find module" message). Where there is
+/// no such file but a package's folder (package.rs) of that name, it is the package's main.nn.
 pub fn find_module(root: &std::path::Path, here: &std::path::Path, rel: &std::path::Path) -> std::path::PathBuf {
     for folder in [here.to_path_buf(), root.to_path_buf(), root.join("..")] {
-        let full = folder.join(rel);
+        let mut full = folder.join(rel);
+        if !full.exists() && full.with_extension("").join(crate::package::MANIFEST).exists() {
+            full = full.with_extension("").join("main.nn");
+        }
         if full.exists() {
             return full;
         }
@@ -647,7 +651,7 @@ impl Lowerer {
         let (ns_index, init) = match self.module_paths.get(&key) {
             Some(x) => *x,
             None => {
-                let src = std::fs::read_to_string(&full).map_err(|_| {
+                let src = crate::package::read_module(&full, &self.root, line, false).map_err(LErr::Fail)?.ok_or_else(|| {
                     LErr::Fail(NunnError::new(format!("cannot find module '{}'", path), line))
                 })?;
                 let prog = crate::parser::parse(&src).map_err(LErr::Fail)?;

@@ -9,6 +9,8 @@
 // Unicode kind, exactly as the Rust lexer does: a name starts with a letter, _ or
 // π τ ∞, and goes on with letters, numbers (not ² ³) and combining marks.
 
+import habits as hb
+
 record Token {
     kind: text           // Int, Float, Str, Id, Kw, Op, Eof, or Error (value = the message)
     value: text          // the digits, the text, the name or the symbol
@@ -51,6 +53,9 @@ fn name_char(c: text) -> bool {
     return k == "letter" or k == "number" or k == "mark"
 }
 
+// the hint that goes with an Error token
+var HINT = ""
+
 // SRC holds the characters being lexed, as a list: indexing text outside ASCII counts
 // from the start every time, and a list passed to a function would be copied.
 var SRC = []
@@ -65,6 +70,7 @@ fn starts_with(i: int, s: text) -> bool {
 }
 
 fn lex(source: text) -> list {
+    HINT = ""
     SRC = []
     for ch in source { push(SRC, ch) }
     var toks = []
@@ -135,6 +141,7 @@ fn lex(source: text) -> list {
                     j = j + 2
                 } else {
                     if SRC[j] == "\n" {
+                        HINT = "end the text with \""
                         push(toks, Token("Error", "text is missing its closing quote", line, nl))
                         return toks
                     }
@@ -143,6 +150,7 @@ fn lex(source: text) -> list {
                 }
             }
             if j >= n {
+                HINT = "end the text with \""
                 push(toks, Token("Error", "text is missing its closing quote", line, nl))
                 return toks
             }
@@ -170,6 +178,7 @@ fn lex(source: text) -> list {
             if found == "" and s[0] == c and starts_with(i, s) { found = s }
         }
         if found == "" {
+            HINT = hb.habit(c, "")
             push(toks, Token("Error", "I don't recognise the character '" + c + "'", line, nl))
             return toks
         }
