@@ -2623,9 +2623,11 @@ Key decisions so far:
     after block. x86-64 (SSE2, every one) and ARM64 (NEON, every one); 32-bit x86, 32-bit
     ARM and RISC-V keep the scalar loops. One 8-bit 2560 x 960 product: 1.83 ms -> 0.75
     ms; an 8-bit 360M-shaped model decodes 0.20 -> 0.11 s a token here (f32 weights are
-    held back by memory: 0.13 -> 0.115). Not done: FMA or wider registers (AVX) need a
-    check of the CPU at run time; the f32 products of several columns (prompts) stay
-    scalar.
+    held back by memory: 0.13 -> 0.115). Bonsai's 2-bit rows were tried the same way
+    (codes to (c - 1) x scale in lanes) and gave nothing over the scalar 8-row loop (4.0
+    ms both for a 6144 x 2048 Q2_0 matrix): left as they were. Not done: FMA or wider
+    registers (AVX) need a check of the CPU at run time; the f32 products of several
+    columns (prompts) stay as the compiler vectorizes them.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
