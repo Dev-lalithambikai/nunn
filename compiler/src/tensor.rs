@@ -1242,6 +1242,137 @@ fn quant_times_vector(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], lo
     out
 }
 
+/// SIMD for the products a model's decoding spends its time in (decision 148): four rows
+/// in four lanes, a lane a row, so each row's sum is still 0 + w0·x0 + w1·x1 + ... in
+/// order, each product and each sum rounded on its own (no fused multiply-add): the same
+/// bits as the scalar loops. Four rows' next four values are loaded and transposed in
+/// registers, so the lanes read along their rows. SSE2 (every x86-64) and NEON (every
+/// ARM64); elsewhere ON is false and the scalar loops run.
+mod simd {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub const ON: bool = true;
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub const ON: bool = false;
+
+    /// The four rows' sums with x going on from `init` (0 + ... for a fresh sum), each
+    /// value first times its row's scale when `scaled`.
+    #[cfg(target_arch = "x86_64")]
+    pub fn dot4(init: [f32; 4], r: [&[f32]; 4], x: &[f32], sc: [f32; 4], scaled: bool) -> [f32; 4] {
+        use std::arch::x86_64::*;
+        let k = x.len();
+        let mut out = [0f32; 4];
+        let mut p = 0;
+        unsafe {
+            let mut s = _mm_loadu_ps(init.as_ptr());
+            let scv = _mm_loadu_ps(sc.as_ptr());
+            while p + 4 <= k {
+                let a0 = _mm_loadu_ps(r[0].as_ptr().add(p));
+                let a1 = _mm_loadu_ps(r[1].as_ptr().add(p));
+                let a2 = _mm_loadu_ps(r[2].as_ptr().add(p));
+                let a3 = _mm_loadu_ps(r[3].as_ptr().add(p));
+                let (t0, t1) = (_mm_unpacklo_ps(a0, a1), _mm_unpacklo_ps(a2, a3));
+                let (t2, t3) = (_mm_unpackhi_ps(a0, a1), _mm_unpackhi_ps(a2, a3));
+                let c = [_mm_movelh_ps(t0, t1), _mm_movehl_ps(t1, t0), _mm_movelh_ps(t2, t3), _mm_movehl_ps(t3, t2)];
+                for (j, cj) in c.iter().enumerate() {
+                    let w = if scaled { _mm_mul_ps(*cj, scv) } else { *cj };
+                    s = _mm_add_ps(s, _mm_mul_ps(w, _mm_set1_ps(x[p + j])));
+                }
+                p += 4;
+            }
+            _mm_storeu_ps(out.as_mut_ptr(), s);
+        }
+        tail(out, r, x, sc, scaled, p)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    pub fn dot4(init: [f32; 4], r: [&[f32]; 4], x: &[f32], sc: [f32; 4], scaled: bool) -> [f32; 4] {
+        use std::arch::aarch64::*;
+        let k = x.len();
+        let mut out = [0f32; 4];
+        let mut p = 0;
+        unsafe {
+            let mut s = vld1q_f32(init.as_ptr());
+            let scv = vld1q_f32(sc.as_ptr());
+            while p + 4 <= k {
+                let a0 = vld1q_f32(r[0].as_ptr().add(p));
+                let a1 = vld1q_f32(r[1].as_ptr().add(p));
+                let a2 = vld1q_f32(r[2].as_ptr().add(p));
+                let a3 = vld1q_f32(r[3].as_ptr().add(p));
+                // 4 x 4 transpose: zip pairs of rows, then pairs of 64-bit halves
+                let t0 = vreinterpretq_f64_f32(vzip1q_f32(a0, a1)); // a0_0 a1_0 a0_1 a1_1
+                let t1 = vreinterpretq_f64_f32(vzip1q_f32(a2, a3)); // a2_0 a3_0 a2_1 a3_1
+                let t2 = vreinterpretq_f64_f32(vzip2q_f32(a0, a1)); // a0_2 a1_2 a0_3 a1_3
+                let t3 = vreinterpretq_f64_f32(vzip2q_f32(a2, a3)); // a2_2 a3_2 a2_3 a3_3
+                let c = [
+                    vreinterpretq_f32_f64(vzip1q_f64(t0, t1)),
+                    vreinterpretq_f32_f64(vzip2q_f64(t0, t1)),
+                    vreinterpretq_f32_f64(vzip1q_f64(t2, t3)),
+                    vreinterpretq_f32_f64(vzip2q_f64(t2, t3)),
+                ];
+                for (j, cj) in c.iter().enumerate() {
+                    let w = if scaled { vmulq_f32(*cj, scv) } else { *cj };
+                    s = vaddq_f32(s, vmulq_f32(w, vdupq_n_f32(x[p + j])));
+                }
+                p += 4;
+            }
+            vst1q_f32(out.as_mut_ptr(), s);
+        }
+        tail(out, r, x, sc, scaled, p)
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    pub fn dot4(init: [f32; 4], r: [&[f32]; 4], x: &[f32], sc: [f32; 4], scaled: bool) -> [f32; 4] {
+        tail(init, r, x, sc, scaled, 0)
+    }
+
+    /// The values from p on, one at a time, as the scalar loops add them.
+    fn tail(mut out: [f32; 4], r: [&[f32]; 4], x: &[f32], sc: [f32; 4], scaled: bool, p: usize) -> [f32; 4] {
+        for q in p..x.len() {
+            for l in 0..4 {
+                let w = if scaled { r[l][q] * sc[l] } else { r[l][q] };
+                out[l] = out[l] + w * x[q];
+            }
+        }
+        out
+    }
+
+    /// Rows lo..hi of W · x for W in 8 bits with one scale a row: (q × scale) × x added
+    /// in order, as quant_times_vector does; four rows at a time, their values made f32
+    /// (exactly) a block at a time and the sums going on block after block.
+    pub fn quant8_rows(q: &[i8], rows: &[f32], k: usize, x: &[f32], lo: usize, hi: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(hi - lo);
+        const B: usize = 512;
+        let mut buf = vec![[0f32; B]; 4];
+        let mut i = lo;
+        while i + 4 <= hi {
+            let sc = [rows[i], rows[i + 1], rows[i + 2], rows[i + 3]];
+            let mut acc = [0f32; 4];
+            let mut p0 = 0;
+            while p0 < k {
+                let w = (k - p0).min(B);
+                for (l, b) in buf.iter_mut().enumerate() {
+                    for (d, v) in b[..w].iter_mut().zip(&q[(i + l) * k + p0..(i + l) * k + p0 + w]) {
+                        *d = *v as f32;
+                    }
+                }
+                acc = dot4(acc, [&buf[0][..w], &buf[1][..w], &buf[2][..w], &buf[3][..w]], &x[p0..p0 + w], sc, true);
+                p0 += w;
+            }
+            out.extend_from_slice(&acc);
+            i += 4;
+        }
+        for r in i..hi {
+            let (row, sc) = (&q[r * k..(r + 1) * k], rows[r]);
+            let mut s = 0.0f32;
+            for p in 0..k {
+                s = s + (row[p] as f32 * sc) * x[p];
+            }
+            out.push(s);
+        }
+        out
+    }
+}
+
 /// The width a product of m columns is worked out at: `to` lists (m, wider) pairs.
 fn padded_width(m: usize, to: &[(usize, usize)]) -> usize {
     to.iter().find(|(a, _)| *a == m).map(|(_, b)| *b).unwrap_or(m)
@@ -1299,6 +1430,12 @@ fn quant_times_matrix(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m:
 fn f32_times_vector(ra: &[f32], k: usize, rb: &[f32], lo: usize, hi: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(hi - lo);
     let mut i = lo;
+    // four rows at once in SIMD lanes, a lane a row (decision 148): the same sums
+    while simd::ON && i + 4 <= hi {
+        let rows = [&ra[i * k..(i + 1) * k], &ra[(i + 1) * k..(i + 2) * k], &ra[(i + 2) * k..(i + 3) * k], &ra[(i + 3) * k..(i + 4) * k]];
+        out.extend_from_slice(&simd::dot4([0.0; 4], rows, &rb[..k], [1.0; 4], false));
+        i += 4;
+    }
     while i + 4 <= hi {
         let (r0, r1) = (&ra[i * k..(i + 1) * k], &ra[(i + 1) * k..(i + 2) * k]);
         let (r2, r3) = (&ra[(i + 2) * k..(i + 3) * k], &ra[(i + 3) * k..(i + 4) * k]);
@@ -1414,7 +1551,12 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
             // kernel with zero columns beside them, measured faster; each column's sum is
             // its own, in order, so the bits are the same)
             let wide = if matches!(q, QView::B8(_)) && k % g == 0 { padded_width(m, &[(1, 2), (3, 4)]) } else { m };
-            if wide != m {
+            if let (true, 1, true, QView::B8(q8)) = (simd::ON, m, g == k, q) {
+                // 8-bit rows with one scale each, one column: four rows in SIMD lanes
+                // (decision 148), each value (q × scale) × x added in order, as below
+                vals.extend(par_rows(n, k, |lo, hi| simd::quant8_rows(q8, rows, k, rb, lo, hi)).into_iter()
+                    .map(|v| Num::F(v as f64)));
+            } else if wide != m {
                 let rp = pad_columns(rb, k, m, wide);
                 let got = par_rows(n, k * wide, |lo, hi| quant_times_matrix(q, rows, k, g, &rp, wide, lo, hi));
                 vals.extend(got.chunks_exact(wide).flat_map(|r| r[..m].iter()).map(|v| Num::F(*v as f64)));
@@ -2375,4 +2517,43 @@ pub fn take(t: &Tensor, indices: &Value, axis: &Value) -> TRes<Value> {
 fn gathered(t: &Tensor, src: &[usize], shape: Vec<usize>) -> Tensor {
     let v = t.nums();
     Tensor::new(t.dtype, shape, src.iter().map(|&i| v[i].clone()).collect())
+}
+
+#[cfg(test)]
+mod simd_tests {
+    // The SIMD products (decision 148) give the scalar loops' bits: lengths not a whole
+    // number of 4 or of quant8_rows' 512-value blocks, row counts not a whole number of 4.
+    fn values(n: usize, seed: u64) -> Vec<f32> {
+        let mut x = seed;
+        (0..n).map(|_| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 3.0
+        }).collect()
+    }
+
+    #[test]
+    fn simd_products_are_the_scalar_ones() {
+        for &(rows, k) in &[(4, 4), (5, 7), (8, 513), (11, 1030), (3, 9)] {
+            let w = values(rows * k, 1 + k as u64);
+            let x = values(k, 7 + rows as u64);
+            let got = super::f32_times_vector(&w, k, &x, 0, rows);
+            for r in 0..rows {
+                let mut s = 0.0f32;
+                for p in 0..k {
+                    s = s + w[r * k + p] * x[p];
+                }
+                assert_eq!(got[r].to_bits(), s.to_bits(), "f32 row {} of {}x{}", r, rows, k);
+            }
+            let q: Vec<i8> = w.iter().map(|v| (v * 40.0) as i8).collect();
+            let sc: Vec<f32> = values(rows, 99).iter().map(|v| v.abs() * 0.01 + 0.001).collect();
+            let got8 = super::simd::quant8_rows(&q, &sc, k, &x, 0, rows);
+            for r in 0..rows {
+                let mut s = 0.0f32;
+                for p in 0..k {
+                    s = s + (q[r * k + p] as f32 * sc[r]) * x[p];
+                }
+                assert_eq!(got8[r].to_bits(), s.to_bits(), "8-bit row {} of {}x{}", r, rows, k);
+            }
+        }
+    }
 }

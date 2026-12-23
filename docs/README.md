@@ -2608,6 +2608,25 @@ Key decisions so far:
     interpreter). After: f32 three columns 1.00 ms, five 1.58; 8-bit one column 1.14 ms;
     an 8-bit SmolLM2-360M-shaped model decodes 13% faster here.
 
+148. SIMD for decoding's products, the same bits (23 Dec 2026; tracker rows 35, 50).
+    Timing a SmolLM2-360M-shaped model token by token (instrumented llama.nn) put 94% of
+    a token's time in the weight products, one column each, run as scalar loops so each
+    sum stays 0 + w0·x0 + w1·x1 + ... in order (the interpreter's _matmul, so every
+    machine gives the same answer). The lanes of a SIMD register can each hold a
+    different row's sum: four rows' next four values are loaded and transposed in
+    registers (SSE2's unpack/movelh/movehl; NEON's zip), then each lane adds its row's
+    products one value at a time, multiply and add rounded apart as the scalar loop
+    does: exactly its bits (a cargo test against the scalar loops over lengths that are
+    not whole numbers of 4 or of the 512-value blocks; a swapped shuffle fails it;
+    compare_llama/qwen3/spec/paging/tensors.py native = interpreter). For 8-bit rows (one
+    scale a row) the values are made f32 (exact) 512 at a time and the sums go on block
+    after block. x86-64 (SSE2, every one) and ARM64 (NEON, every one); 32-bit x86, 32-bit
+    ARM and RISC-V keep the scalar loops. One 8-bit 2560 x 960 product: 1.83 ms -> 0.75
+    ms; an 8-bit 360M-shaped model decodes 0.20 -> 0.11 s a token here (f32 weights are
+    held back by memory: 0.13 -> 0.115). Not done: FMA or wider registers (AVX) need a
+    check of the CPU at run time; the f32 products of several columns (prompts) stay
+    scalar.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
