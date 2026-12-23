@@ -29,7 +29,7 @@ Error on line 1: unknown type 'integer'
 --
 Error on line 1: 'return' can only be used inside a function
 --
-Error on line 2: a block was opened with { but never closed
+Error on line 1: a block was opened with { but never closed
 --
 Error on line 1: field 'a' appears twice in record R
 --
