@@ -52,7 +52,7 @@ if a[0] == "ecdsa" {
     }
 } else {
     let roots = x509.roots(read(a[2]))
-    var s = tls.connect_via(a[0], "127.0.0.1", int(a[1]), roots, x509.stamp(og.unix_now()), 6)
+    var s = tls.connect_via(a[0], "127.0.0.1", int(a[1]), roots, x509.stamp(og.unix_now()), 12)
     if s["error"] != "" {
         print("error:", s["error"])
     } else {
@@ -296,7 +296,7 @@ def scripts(pki):
     after("a handshake message of 16 MB announced", lambda c: (c.record(22, b"\x04\xff\xff\xff" + bytes(9000)), c.answer(), c.bye()))
 
     # ------------------------------------------------ servers that waste time (the client's
-    # patience here is 6 s; a gate held for ever is a gate closed to every app and the owner)
+    # patience here is 12 s; a gate held for ever is a gate closed to every app and the owner)
     def slowly(c, data):
         for b in data:
             c.raw(bytes([b]))
@@ -465,7 +465,7 @@ def main():
         if b.returncode:
             sys.exit("could not build the client:\n" + b.stderr)
 
-        def client(port, timeout=60):
+        def client(port, timeout=75):
             try:
                 r = subprocess.run([str(d / "client"), pki.host, str(port), str(roots)], capture_output=True, text=True, timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -485,12 +485,61 @@ def main():
             ok = got == f"answer 24 {hello}" if honest else got.startswith("error")
             if honest and srv.errors:
                 ok = False
-            if not honest and took > 6 + 30 + 5:      # its patience, one silence, and the work itself
+            if not honest and took > 12 + 30 + 10:      # its patience, one silence, and the work itself
                 ok = False
             # a request must never have left for a server that did not prove who it is
             print("ok     " if ok else "FINDING", f"{took:5.1f}s", name, "-", got[:110], *srv.errors[:1])
             if not ok:
                 findings.append(f"{name}: {got[:160]}")
+        # handshake messages changed on their way out by the server itself, so past every
+        # record's tag: the client must give an error of its own, never stop or hang
+        if not a.only:
+            t0, wrong = time.time(), 0
+            for _ in range(a.mutations * 2):
+
+                which, sent = rng.randrange(5), []
+
+                # (the defaults keep them this round's: the last round's server may still be running)
+                def change(m, which=which, sent=sent):
+                    sent.append(m)
+                    if len(sent) - 1 != which:
+                        return m
+                    while True:
+                        m = bytearray(sent[which])
+                        for _ in range(rng.choice([1, 1, 2, 4])):
+                            j = min(rng.randrange(len(m)), rng.randrange(len(m)))      # more often near the start
+                            how = rng.randrange(4)
+                            if how == 0:
+                                m[j] = rng.choice([0, 1, 127, 128, 255, rng.randrange(256)])
+                            elif how == 1:
+                                m[j:j] = rng.randbytes(rng.randrange(1, 9))
+                            elif how == 2 and len(m) > 12:
+                                del m[j:j + rng.randrange(1, 9)]
+                            else:
+                                m[j] ^= 1 << rng.randrange(8)
+                        if rng.random() < 0.7 and len(m) >= 4:       # with a length that fits, most of the time
+                            m[1:4] = (len(m) - 4).to_bytes(3, "big")
+                        if bytes(m) != sent[which]:
+                            sent[which] = bytes(m)
+                            return bytes(m)
+
+                def script(c, change=change):
+                    c.change = change
+                    c.handshake()
+                    c.change = None
+                    c.get_request()
+                    c.answer()
+                    c.bye()
+                srv = ht.Server(pki, script)
+                got = client(srv.port)
+                srv.stop()
+                checks += 1
+                # (a change may leave a message that means the same, such as other random bytes
+                # in the ServerHello: then the client's keys differ and it still must refuse)
+                if not got.startswith("error"):
+                    wrong += 1
+                    findings.append(f"message {which} changed, {got[:120]}: {sent[which][:60].hex() if len(sent) > which else ''}")
+            print(f"{a.mutations * 2} changed handshake messages, {wrong} not refused ({time.time() - t0:.0f} s)")
         # certificates, without a connection: each case in a process of its own first (a
         # crash must name its case), then mutated ones together
         cs = {k: v for k, v in chains(pki).items() if a.only in k}

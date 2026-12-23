@@ -246,6 +246,7 @@ class Conn:
     def __init__(self, sock, pki):
         self.s, self.pki, self.out, self.inn, self.buf, self.tr = sock, pki, None, None, b"", b""
         self.request = b""
+        self.change = None        # a function of a handshake message's bytes, on its way out
         self.alerts = []
 
     # records
@@ -315,12 +316,16 @@ class Conn:
         self.master = _extract(_expand(hs, b"derived", _h(b""), 32), bytes(32))
         if keep_plain:
             return sh
+        if self.change:
+            sh = self.change(sh)
         self.record(22, sh)
         self.out = self.keys(self.s_hs)
 
     def hs(self, kind, body, send=True):
         m = msg(kind, body)
         self.tr += m
+        if self.change:
+            m = self.change(m)
         if send:
             self.record(22, m)
         return m
