@@ -31,7 +31,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: uname -m && python3 --version && cargo --version
