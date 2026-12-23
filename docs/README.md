@@ -2569,8 +2569,8 @@ Key decisions so far:
     job now puts Ternary-Bonsai-2-2B (Apache 2.0) in its smallest packing, PTQ1_0 (0.43
     GB), beside SmolLM2-135M-Instruct. A folder of models could hold only Hugging Face
     folders; now a folder may hold model.gguf and aios-model.json, which
-    tools/gguf_size.py writes at install time (the weights counted from the file's
-    tensors; the bytes the service holds: ternary matrices in 2 bits, the rest f32, the
+    tools/gguf_size.py writes at install time from the file's header alone (plain
+    Python: the weights counted from the tensors' sizes; the bytes the service holds: ternary matrices in 2 bits, the rest f32, the
     caches for 512 tokens, a tenth on top), so the planner sizes it without reading 0.4
     GB of weights at every start. models.size() reads it; aios-ai keeps a chosen GGUF
     folder's ternary matrices in 2 bits (as for a .gguf file); service.model_file() loads
