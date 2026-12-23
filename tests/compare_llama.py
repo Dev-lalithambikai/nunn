@@ -350,6 +350,10 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
         mode = kv[4] if len(kv) > 4 else 0
         if mode == "collect":     # key_scales(): each channel's largest size, per layer
             kv[5].append(np.abs(k).max(1, keepdims=True))
+        if mode == 5:
+            # informative: centred by the prompt's mean, then the weights' scales (what
+            # decision 143's next step would add)
+            k = k - k.mean(1, keepdims=True)
         if mode in (1, 2):
             # informative only (check_real_model.py): each channel of a head's keys less
             # its mean over the prompt (the scores of one query all move by the same
@@ -358,7 +362,7 @@ def forward(cfg, w, ids, kv=(0, 0, 0, 0)):
             # the queries would carry)
             k = k - k.mean(1, keepdims=True)
         sc = np.abs(k).max(1, keepdims=True) + 1e-30 if mode == 2 else 1
-        if mode == 0 and kv[0] == 8:
+        if (mode == 0 and kv[0] == 8) or mode == 5:
             sc = key_pow2_scales(cfg, w, l, KV, hd)   # as llama.nn scales 8-bit keys
         if mode in (3, 4):
             # scales only, the same for both channels of a rotation pair (so they could be

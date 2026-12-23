@@ -285,6 +285,10 @@ def main():
                 drift[i] += float(np.abs(forward(cfg, w, ids, (kb, vb, 0, i, "none")) - full).max() / np.abs(full).max()) / len(PROMPTS)
         now = sum(float(np.abs(forward(cfg, w, encode(p, vocab, ranks, how), (kb, vb, 0, 1)) - forward(cfg, w, encode(p, vocab, ranks, how))).max()
                         / np.abs(forward(cfg, w, encode(p, vocab, ranks, how))).max()) for p in PROMPTS) / len(PROMPTS)
+        centred = sum(float(np.abs(forward(cfg, w, encode(p, vocab, ranks, how), (kb, vb, 0, 1, 5)) - forward(cfg, w, encode(p, vocab, ranks, how))).max()
+                            / np.abs(forward(cfg, w, encode(p, vocab, ranks, how))).max()) for p in PROMPTS) / len(PROMPTS)
+        print(f"info KV cache {kb}/{vb} bits on {folder.name}: centred by the prompt's mean and scaled from the weights "
+              f"{centred:.2%}")
         print(f"info KV cache {kb}/{vb} bits on {folder.name}: scores move {drift[0]:.2%} (rows as they are), "
               f"{drift[1]:.2%} (rows around their midpoints), {now:.2%} as llama.nn keeps them (keys scaled by "
               f"channel from the weights, decision 143), mean over the prompts")
