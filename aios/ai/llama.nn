@@ -2183,7 +2183,8 @@ fn complete_ids(ids: list, kinds: list, ns: list) -> list {
 fn turn_stops() -> map {
     var stops = {}
     for sp in T[0].special {
-        if sp != "<tool_call>" and sp != "</tool_call>" { stops[T[0].vocab[sp]] = true }
+        // (a thought, <think> ... </think>, does not end the turn either)
+        if sp != "<tool_call>" and sp != "</tool_call>" and sp != "<think>" and sp != "</think>" { stops[T[0].vocab[sp]] = true }
     }
     return stops
 }
@@ -2225,6 +2226,10 @@ fn chat_prompt_of(chat: text, system: text, user: text) -> text {
         if system == "" { return "[INST] " + user + " [/INST]" }
         return "[INST] <<SYS>>\n" + system + "\n<</SYS>>\n\n" + user + " [/INST]"
     }
+    // Qwen3's template with thinking off: an empty thought, then the answer (else the
+    // model's first token, <think>, ends the turn at once or a short answer is all
+    // thought; decision 146)
+    if chat == "chatml_think" { return chatml(system, user) + "<think>\n\n</think>\n\n" }
     if chat != "llama3" { return chatml(system, user) }
     var out = ""
     if system != "" { out = "<|start_header_id|>system<|end_header_id|>\n\n" + system + "<|eot_id|>" }
@@ -2252,7 +2257,7 @@ record Tokenizer {
     prepend: text       // where "▁" goes before a text: "always" (each text between added
                         // tokens), "first" (only at the very start) or "never"
     strip: bool         // decoding drops one space at the start (SentencePiece decoders)
-    chat: text          // the chat form: "chatml", "llama3", "zephyr", "inst" or ""
+    chat: text          // the chat form: "chatml", "chatml_think", "llama3", "zephyr", "inst" or ""
 }
 
 // GPT-2's map from bytes to printable characters: printable bytes stand for
@@ -2398,6 +2403,8 @@ fn chat_form(folder: text, special: list) -> text {
 // chat_form() from the added tokens and a chat template (text, or anything else for none).
 fn chat_from(special: list, template) -> text {
     if has(special, "<start_of_turn>") { return "gemma" }
+    // a ChatML model that thinks first (Qwen3, Bonsai's Qwen3.5): asked without thinking
+    if has(special, "<|im_start|>") and has(special, "<think>") { return "chatml_think" }
     if has(special, "<|im_start|>") { return "chatml" }
     if has(special, "<|start_header_id|>") { return "llama3" }
     if type(template) != "text" { return "" }

@@ -2583,6 +2583,20 @@ Key decisions so far:
     ~900 MB limit (SmolLM2 0.27 GB + Bonsai 0.43 GB + the rest stays under) is not
     checked for here; CI's boot log says which model was chosen.
 
+146. Thinking models asked with thinking off (23 Dec 2026; tracker rows 36, 38). The
+    first USB boot with Bonsai chose it and checked its signature, but the model's answer
+    was empty: Qwen3-family chat models (Qwen3, Bonsai's Qwen3.5) write <think> first,
+    an added token, and the service ends a turn at any added token but the tool-call ones
+    (decision 120), so the turn ended at once. A ChatML tokenizer that has <think> is now
+    the chat form "chatml_think", which asks as Qwen3's own template does with thinking
+    off: the assistant's turn opens with an empty thought, "<think>\n\n</think>\n\n",
+    and the answer follows; <think> and </think> no longer end a turn (a model that
+    thinks anyway goes on to its answer). aios-tune trains with the same prompt form, so
+    adapters learn what the service asks. compare_qwen3.py's tokenizer has the two tokens
+    and checks both. CI asks Bonsai through the service from a folder of models, as the
+    image holds it (bonsai-service.log), and the image's self-test prints the service's
+    last lines when an answer is empty.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

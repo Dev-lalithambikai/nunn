@@ -76,7 +76,7 @@ def check(make, label, native, seed, split=False, kv=False):
     for a, b in merges:
         vocab.setdefault(a + b, len(vocab))
     eos = len(vocab)
-    added = cl.SPECIAL + ["<tool_call>", "</tool_call>"]
+    added = cl.SPECIAL + ["<tool_call>", "</tool_call>", "<think>", "</think>"]
     for t in added:
         vocab[t] = len(vocab)
     ranks = {m: i for i, m in enumerate(merges)}
@@ -124,7 +124,8 @@ def check(make, label, native, seed, split=False, kv=False):
             lines += ['print(llama.expert_stats()["reads"])']
         # a chat model with <tool_call>: agents may ask it for tool calls, and a turn does
         # not end at the call's tokens (decision 120)
-        lines += [f'llama.use("{tmp / "m"}")', "print(llama.tool_calls(), keys(llama.turn_stops()))"]
+        lines += [f'llama.use("{tmp / "m"}")', "print(llama.tool_calls(), keys(llama.turn_stops()))",
+                  'print(find(llama.chat_prompt("", "Hi"), "<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n") >= 0)']
         prog = tmp / "qwen3_check.nn"
         prog.write_text("\n".join(lines) + "\n", encoding="utf-8")
         runs = {"interpreter": [sys.executable, str(ROOT / "interpreter" / "nunn.py"), str(prog)],
@@ -142,10 +143,15 @@ def check(make, label, native, seed, split=False, kv=False):
                 print(f"DIFFER: {k} prints something else than the interpreter")
                 bad += 1
         got = outs["interpreter"].stdout.splitlines()
+        # a model that thinks (it has <think>) is asked with thinking off (decision 146)
+        ok = got[-1] == "true"
+        bad += not ok
+        print(f"{'ok  ' if ok else 'DIFF'} a thinking model is asked with an empty thought first")
+        got = got[:-1]
         want_stops = f"true {[vocab[t] for t in cl.SPECIAL]}"
         ok = got[-1] == want_stops
         bad += not ok
-        print(f"{'ok  ' if ok else 'DIFF'} tool calls: <tool_call> found, turns stop only at the other added "
+        print(f"{'ok  ' if ok else 'DIFF'} tool calls: <tool_call> found, turns stop only at the other added (not <think>) "
               f"tokens ({got[-1]}{'' if ok else ', want ' + want_stops})")
         got = got[:-1]
         if split:
