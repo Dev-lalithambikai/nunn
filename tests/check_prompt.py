@@ -88,6 +88,7 @@ def keys(check, tmp):
                 except OSError: return
         until(b"nunn> ")
         for keys_, wait in typed:
+            time.sleep(0.5)      # the prompt is on the screen a moment before the keys are read
             os.write(fd, keys_.encode())
             if wait == "pause": time.sleep(1.5)
             else: until(wait.encode())
@@ -99,7 +100,7 @@ def keys(check, tmp):
     out = session(("\x1b[A\x1b[A\x1b[A\x1b[A\r", "42\r\nnunn> "))
     check("the lines of the session before", "42\r\n" in out, True)
     check("the history is the owner's alone", oct((pathlib.Path(tmp) / ".nunn_history").stat().st_mode & 0o777), "0o600")
-    out = session(("while true { }\r", "pause"), ("\x03", "nunn> "), ("6 * 7\r", "42\r\nnunn> "), ("1 + \x03", "nunn> "), ("5 * 5\r", "25\r\nnunn> "))
+    out = session(("while true { }\r", "pause"), ("\x03", "nunn> "), ("6 * 7\r", "42\r\nnunn> "), ("1 + ", "+ "), ("\x03", "\r\nnunn> "), ("5 * 5\r", "25\r\nnunn> "))
     check("Ctrl-C stops what runs, then the line being typed", ("stopped" in out, "42\r\n" in out, "25\r\n" in out), (True, True, True))
 
 if __name__ == "__main__":

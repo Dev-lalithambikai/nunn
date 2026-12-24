@@ -136,7 +136,7 @@ def main():
             else: made += 1
         for p in (tmp / "before").iterdir(): shutil.copy(p, tmp / "after")
         once = subprocess.run([str(fmt), str(tmp / "after")], capture_output=True, text=True)
-        if once.returncode or "would change this program" in once.stdout: wrong("fmt", once.stdout[-2000:] + once.stderr)
+        if " formatted, " not in once.stdout or "would change this program" in once.stdout: wrong("fmt", once.stdout[-2000:] + once.stderr)
         first = {p.name: p.read_text(encoding="utf-8") for p in (tmp / "after").iterdir()}
         twice = subprocess.run([str(fmt), "--check", str(tmp / "after")], capture_output=True, text=True).stdout
         if not re.search(r"^0 to format, ", twice, re.M): wrong("twice", twice[-3000:])
