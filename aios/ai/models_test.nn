@@ -67,6 +67,7 @@ for b in [1.0, 0.2, 0.15, 0.12, 0.1, 0.08] {
 }
 // what sees pictures (decision 221): a vision encoder is no language model, and answers
 // about pictures only beside a model with a place for them
+if exists("out/models-see/mini/config.json") { delete("out/models-see/mini/config.json") }     // (from a run of a changed copy)
 write("out/models-see/enc/config.json", "{\"model_type\": \"siglip_vision_model\", \"hidden_size\": 768, \"num_hidden_layers\": 12, \"intermediate_size\": 3072}")
 print("only an encoder:", models.seeing("out/models-see"), len(models.installed("out/models-see")), "language models")
 write("out/models-sees/enc/config.json", read("out/models-see/enc/config.json"))

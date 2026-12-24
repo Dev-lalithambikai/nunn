@@ -1686,9 +1686,8 @@ fn math(d: int, name: text, args: list, line: int) {
         if t == "i64" {
             emit("movq " + slot(src) + ", %rax")
         } else {
-            var mode = "10"
-            if name == "floor" { mode = "9" }
-            emit("roundsd $" + mode + ", %xmm0, %xmm0")
+            // the C library's, not roundsd: processors before about 2008 lack SSE4.1 (decision 210)
+            emit("call " + name + "@PLT")
             emit("cvttsd2siq %xmm0, %rax")
         }
         emit("movq %rax, " + slot(d))

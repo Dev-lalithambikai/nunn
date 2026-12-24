@@ -12,6 +12,7 @@
 # command line than its own. Then out/aios-secure.img, a disk image for a USB stick (GPT,
 # one EFI system partition) with the program where every firmware looks for it and the
 # public halves of the keys in /keys, for the firmware's own key menu.
+# AIOS_PARTS=folder signs the image make_image.sh made there earlier, or on another machine.
 # AIOS_TEST=1 boots into the self-test and powers off (CI does). x86-64 with UEFI only.
 # Needs, besides what make_image.sh needs: ukify with systemd's EFI stub, sbsign and
 # sbverify, mtools and sfdisk (apt install systemd-ukify systemd-boot-efi sbsigntool mtools fdisk).
@@ -29,12 +30,18 @@ KEYS=${AIOS_KEYS:?the folder made by tools/make_secure_keys.sh}
 KEYS=$(cd "$KEYS" && pwd)
 case "$KEYS/" in "$ROOT"/*) die "the keys must not be inside the repository" ;; esac
 [ -r "$KEYS/db.key" ] && [ -r "$KEYS/db.crt" ] || die "no db.key and db.crt in $KEYS (tools/make_secure_keys.sh makes them)"
-sh "$ROOT/tools/make_image.sh" "${1:-}" "$OUT"
+if [ -n "${AIOS_PARTS:-}" ]; then
+    mkdir -p "$OUT"
+    cp "$AIOS_PARTS/vmlinuz" "$AIOS_PARTS/aios.cpio.gz" "$AIOS_PARTS/kernel.txt" "$OUT/"
+else
+    sh "$ROOT/tools/make_image.sh" "${1:-}" "$OUT"
+fi
 OUT=$(cd "$OUT" && pwd)
 [ -s "$OUT/vmlinuz" ] || die "no kernel in $OUT"
 # (the last console= is the one /init and the shell use, as in make_usb_image.sh)
-CMDLINE="console=ttyS0,115200 console=tty0 quiet lockdown=integrity"
-[ "${AIOS_TEST:-0}" != 1 ] || CMDLINE="console=tty0 console=ttyS0,115200 quiet lockdown=integrity aios.test panic=-1"
+# (libata.force=disable: the computer's own disks are left alone, decision 212)
+CMDLINE="console=ttyS0,115200 console=tty0 quiet lockdown=integrity libata.force=disable"
+[ "${AIOS_TEST:-0}" != 1 ] || CMDLINE="console=tty0 console=ttyS0,115200 quiet lockdown=integrity libata.force=disable aios.test panic=-1"
 printf 'NAME=AIOS\nID=aios\nPRETTY_NAME=AIOS\nVERSION_ID=0.1\n' > "$OUT/os-release"
 rm -f "$OUT/aios-unsigned.efi" "$OUT/aios.efi"
 ukify build --stub="$STUB" --linux="$OUT/vmlinuz" --initrd="$OUT/aios.cpio.gz" --cmdline="$CMDLINE" \

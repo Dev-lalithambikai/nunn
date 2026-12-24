@@ -1,42 +1,46 @@
 # The AIOS founder test image (USB stick, old 4 GB laptop)
 
-This image starts AIOS on a 64-bit Intel or AMD laptop from a USB stick. It runs
-entirely in the laptop's memory: it never mounts, reads or writes the laptop's own disk,
-so Windows (or whatever is installed) is exactly as it was when you take the stick out.
-It works with both kinds of start-up firmware: the older BIOS and the newer UEFI.
+This image starts AIOS on a 64-bit Intel or AMD computer from a USB stick. It never mounts,
+reads or writes the computer's own disk: the image has no drivers for today's disks, tells
+the kernel to give up the older kind before reading them, and mounts only its own stick,
+read-only. Windows (or whatever is installed) is exactly as it was when you take the stick
+out. It works with the older BIOS and the newer UEFI, with Secure Boot on or off.
 
 What it has: a text console, Nunn (`nunnc run`), the AIOS hardware planner, the AI
 service with real local models (PrismML's Ternary Bonsai 2 2B, the founder's choice, and
 SmolLM2-135M-Instruct, signed with the image's own key; the service checks the signature
-and picks the largest model that fits the laptop's memory: Bonsai on a 4 GB laptop), the Data Gate and petals (each app in its own sandbox).
+and picks the largest model that fits the memory: Bonsai with 2 GB or more), the Data Gate and petals (each app in its own sandbox).
 There is no Wi-Fi, no desktop and no installer yet.
 
-Status (23 Dec 2026): GitHub builds the image and boots it automatically (workflow
-`native`, job `usb-image`) as a USB stick in an emulated 4 GB laptop, once with a BIOS and
-once with UEFI; use an image only from a run where that job is green. It is green: in the
-emulated laptop the service chooses Bonsai and answers "The capital of France is Paris."
-both ways. No real laptop has tried it yet: you will be the first. On the CI's machine
-Bonsai wrote about 1.5 tokens (pieces of words) a second before 23 Dec; Nunn's ternary products have since
-become about 2.5 times faster, so expect a few tokens a second on an old laptop (please
-report what you see).
+**Which computers.** Any with a 64-bit Intel or AMD processor (most since 2006) and 2 GB of
+memory or more. The oldest processors tried, in the emulator, are Intel's Core 2 Duo (2006)
+and AMD's Phenom (2007). A 32-bit processor gets a message that says so. Not tried: Macs.
+
+Status (24 Dec 2026): GitHub builds the image and starts it on emulated computers (workflow
+`laptop`): six older processors and a plain 64-bit one; 4, 3 and 2 GB; BIOS and UEFI, used
+through the screen and a built-in or USB keyboard; Secure Boot; and beside four kinds of
+disk, none of which was read once or changed. **No real laptop has tried it yet: you will
+be the first.**
 
 ## 1. Get the image
 
 1. On GitHub, open the repository Dev-lalithambikai/nunn, then **Actions**, the workflow
-   **native**, and the newest run on `main` with a green tick on the job **usb-image**.
+   **laptop**, and the newest run on `main` where **every** job has a green tick.
 2. At the bottom of the run's page, under **Artifacts**, download **aios-usb-image**
-   (about 1.5 GB) and unzip it. You get `aios-usb.img` and `aios-usb.img.sha256`.
+   (about 0.8 GB) and unzip it. You get `aios-usb.img` and `aios-usb.img.sha256`.
 3. Check the download is whole: the number in `aios-usb.img.sha256` must match
    - Windows (PowerShell): `Get-FileHash aios-usb.img -Algorithm SHA256`
    - Linux: `sha256sum aios-usb.img`
 
-You can also build it yourself on Ubuntu: install `busybox-static grub-pc-bin
-grub-efi-amd64-bin grub-common xorriso mtools`, put model folders in `models/`, and run
-`AIOS_MODELS=models sh tools/make_usb_image.sh` (the image is in `aios/image/usb/`).
+You can also build it yourself on **Ubuntu 24.04** (newer Ubuntus may have packages that old
+processors cannot run; the tool refuses those): install `busybox-static grub-pc-bin
+grub-common grub-efi-amd64-signed shim-signed systemd-boot-efi mtools fdisk kmod zstd`, put
+model folders in `models/`, and run `AIOS_MODELS=models sh tools/make_usb_image.sh` (the
+image is in `aios/image/usb/`).
 
 ## 2. Make the USB stick
 
-Use a stick of 4 GB or more. **Everything on the stick is erased.**
+Use a stick of 2 GB or more, USB 3 if you have one. **Everything on the stick is erased.**
 
 ### On Windows
 
@@ -49,6 +53,9 @@ Use a stick of 4 GB or more. **Everything on the stick is erased.**
 
 (balenaEtcher works too: Flash from file, Select target, Flash.)
 
+Windows then shows the stick as a drive called AIOS. Do not change or add files on it, and
+if Windows offers to format or repair it, say no.
+
 ### On Linux
 
 1. Plug in the stick and find its name: `lsblk -o NAME,SIZE,MODEL,TRAN` (the one with
@@ -60,39 +67,59 @@ Use a stick of 4 GB or more. **Everything on the stick is erased.**
 
 ## 3. Start the laptop from the stick
 
-1. Switch the laptop off, plug in the stick, switch it on and press the boot-menu key
-   at once, several times: usually **F12** (Dell, Lenovo, Acer, Toshiba), **F9** (HP),
-   **Esc** (ASUS, some HP), **F11** (MSI) or **F10**.
-2. Choose the USB stick. If it is listed twice, "UEFI: ..." starts it in UEFI mode, the
-   other in BIOS mode: please try both, one after the other, and tell us which worked.
-3. If the laptop refuses to start it in UEFI mode ("Secure Boot violation" or it just
-   returns to the menu): open the firmware settings (usually **F2** or **Del** at start),
-   turn **Secure Boot** off, save, and try again. (The test image's boot loader is not
-   signed by Microsoft; you can turn Secure Boot back on afterwards.
-   An image your own key signs: [secure-boot.md](secure-boot.md).)
-4. A menu appears for 5 seconds. The first entry starts AIOS. If the screen stays black
-   after a while, restart and choose the second entry, **safe graphics**.
+**First, in Windows:** if the laptop uses BitLocker or "device encryption", write down the
+recovery key before anything else (account.microsoft.com/devices/recoverykey). Nothing here
+changes Windows, but changing firmware settings can make it ask for that key.
+
+1. Plug in the stick and the charger. In Windows hold **Shift** while you click **Restart**,
+   then choose **Use a device** and the USB stick. (A plain "Shut down" in Windows 8 and
+   later is only half a shutdown, and many laptops then skip the boot menu.)
+   If there is no "Use a device": switch off with Shift held down, switch on, and press the
+   boot-menu key at once, several times: usually **F12** (Dell, Lenovo, Acer, Toshiba),
+   **F9** (HP), **Esc** (ASUS, some HP), **F11** (MSI) or **F10**.
+2. If the stick is listed twice, "UEFI: ..." starts it in UEFI mode, the other in BIOS mode:
+   please try both, one after the other, and tell us which worked.
+3. Secure Boot can stay on: the first loaders are Ubuntu's, signed by Microsoft. If the
+   laptop still refuses ("Secure Boot violation"), take a photo. Then you may turn **Secure
+   Boot** off in the firmware settings (usually **F2** or **Del** at start), with the
+   recovery key above at hand, and on again afterwards. If the stick is not listed at all,
+   try another USB port (a USB 2 one, black inside, if there is one).
+   (An image that your own key signs from end to end: [secure-boot.md](secure-boot.md).)
+4. A menu appears for 5 seconds. The first line starts AIOS. The others are for trouble:
+   - the screen stays black, or it stops: the second line, **showing every message**
+   - "THE AIOS STICK WAS NOT FOUND": the third line, **models copied into memory first**
+     (it can take several minutes, and needs 3 GB of memory or more)
+
+**Leave the stick in** while AIOS runs: it reads the models from it.
 
 ## 4. What you should see
 
-After 10 to 60 seconds (longer from a slow stick):
+After 10 to 60 seconds (longer from a slow stick or on an old BIOS):
 
     === AIOS: booted (Linux ... on x86_64, N cores) ===
+    the models are read from the stick (/dev/sda1, read-only): please leave it in
     === Hardware ===   (the planner's view of the laptop)
     ...
     answer 1: At 100 degrees Celsius ...   (the tiny built-in model)
     chose Ternary-Bonsai-2-2B (0.6 GB) for 2.4 GB of memory (balanced mode)
     signatures checked: the model is signed by a trusted key
+    asking it: What is the capital of France?
     model answer: The capital of France is Paris.
-    petal answer: ...
     petal guards: seccomp 2        (the petal's seccomp filter is on; decision 140)
     === AIOS: ready ===
 
-Loading the real model can take a minute or two on an old laptop. Then a prompt `/ #`
-waits for you.
+**The first answer takes the longest: one to two minutes on GitHub's fast machines, so expect
+several minutes on an old laptop.** It has not stopped. Meanwhile **Alt+F2** opens a second
+screen with a prompt, and **Alt+F1** goes back. Afterwards a prompt `aios:/#` waits for you.
+
+**Then type `aios-report`, press Enter, and photograph the whole screen.** It shows the
+laptop's model, processor, memory, BIOS or UEFI, Secure Boot, screen, keyboard, which disks
+AIOS sees (only the stick), how long starting took, the model, its first answer and how long
+that took, and the last errors. It leaves out serial numbers and network addresses.
 
 ## 5. Things to try
 
+    aios-report                     all about this start on one screen, to photograph
     aios-ask 'Explain photosynthesis in one sentence'
     aios-ask 'What is 17 times 23?'
     cat /run/aios/plan.txt          the planner's view and choice
@@ -116,27 +143,23 @@ weights; each prints its loss as it goes and the seconds it took at the end:
                                     (LoRA works with the Llama-family models such as SmolLM2;
                                     Bonsai's Qwen3.5 layers are not tuned yet)
 
-While `aios-tune` runs, `free -m` in a second console (Alt+F2, if there is one) shows the
+While `aios-tune` runs, `free -m` on the second screen (Alt+F2) shows the
 memory it takes. Please report both times, and whether either stopped with a message.
-    poweroff -f                     switch off; then take the stick out
+    poweroff                        switch off; then take the stick out
 
 Writing your own Nunn program: `vi /tmp/mine.nn` (i to type, Esc then :wq to save), then
-`nunnc run /tmp/mine.nn`. Everything you write is lost at power-off (it is all in memory).
+`nunnc run /tmp/mine.nn`. Everything you write is lost at power-off (it is all in memory), except what
+`aios-keep` keeps (see the end of this page).
 
 ## 6. Reporting what happened
 
-Please write down, or photograph the screen:
+Please send:
 
-1. The laptop's make and model, its memory (4 GB), and whether it was BIOS or UEFI mode.
-2. How far it got: the boot menu? text scrolling? `AIOS: ready`? the prompt?
-3. If something went wrong: the last lines on the screen (a phone photo is perfect), and,
-   if you reach the prompt, the output of
-
-       cat /run/aios/ai.log
-       dmesg | tail -n 40
-       free -m
-
-4. How long the model took to answer `aios-ask 'What is the capital of France?'`.
+1. A photograph of `aios-report` (section 4), and of anything that looks wrong.
+2. Which way of starting you chose (BIOS or UEFI), and whether the other works too.
+3. If you never reached a prompt: how far it got (the boot menu? "Starting AIOS..."? text?)
+   and a photo of the last lines after starting with the menu's second line.
+4. If the AI did not answer: `cat /run/aios/ai.log` and `dmesg | tail -n 20`.
 5. If you tried the training lines in section 5: the seconds each printed at the end, and
    what `free -m` showed while `aios-tune` ran.
 
@@ -145,8 +168,16 @@ whatever way is easiest for you; the next session will pick it up.
 
 ## Known limits of this test image
 
-- The models are inside the image and so live in memory: about 1.3 GB of the 4 GB is
-  taken by them before the AI service starts. A later image will read them from the
-  stick instead.
+- It needs the stick while it runs. A model that is loaded stays in memory (Bonsai about 0.6 GB).
 - No Wi-Fi, sound or desktop; the keyboard layout is US.
-- Nothing is saved: every start is fresh.
+- Nothing is saved, unless you ask: put files in `/root/files` and run `aios-keep`, and the
+  next start from this stick finds them there. Run it again after each change; `aios-keep
+  off` deletes them. They are **not encrypted**: whoever has the stick can read them. There
+  is room for about 60 MB.
+- The firmware checks the loader and the kernel under Secure Boot, but not AIOS itself (that
+  needs your own key, [secure-boot.md](secure-boot.md)); the models are checked by AIOS.
+- Keyboards other than PS/2 and USB ones (a few tablets and thin laptops from 2015 on have
+  one on I2C or SPI) do not work: use a USB keyboard.
+- Computers with 32-bit UEFI and a 64-bit processor (some cheap ones from 2013 to 2015) must
+  turn Secure Boot off, and starting on them is **untested**: the emulator's own 32-bit
+  firmware crashed before it read the stick.

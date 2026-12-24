@@ -3015,6 +3015,71 @@ Key decisions so far:
     revocation or version counter yet); no measured boot (TPM); ARM64; the kernel's
     package is trusted as Ubuntu built it.
 
+210. The oldest processor (24 Dec 2026; tracker row 38). On 11 Dec the image died at once in
+    the emulator's default processor, and the test was moved to `-cpu max`. The program was
+    busybox and the instruction vmovdqa (AVX, 2011): GitHub's ubuntu-latest (26.04) installs
+    amd64v3 packages, for processors from 2013 on, and the image takes busybox, util-linux
+    and the C library from the machine that builds it. An older laptop would have stopped the
+    same way. Images are now built on Ubuntu 24.04, whose packages run on every 64-bit
+    processor, and make_image.sh refuses a machine with v2 to v4 packages. nunnc itself used
+    one such instruction, roundsd (SSE4.1, 2008), for floor and ceil: now the C library's
+    functions, in both compilers. So **the oldest processor is any 64-bit one**. The whole
+    image with the real model starts and answers, emulated in software (which refuses what
+    the processor lacks), as core2duo, Penryn, Nehalem, Westmere, SandyBridge, phenom
+    and qemu64 (workflow `laptop`); native.yml's job `image` runs qemu64 on every branch.
+    GRUB tells a 32-bit processor in plain words that AIOS cannot run. Seen on the way: the
+    runtime uses SSE2 for models on every processor, so AVX2 would make newer ones faster.
+
+211. A stick for real computers (24 Dec 2026; tracker rows 28 and 38). (a) The kernel is
+    Ubuntu's generic one instead of the Azure one, which has no USB 2 (EHCI) driver at all
+    and built-in NVMe; the image also held no drivers for USB keyboards and sticks. The same
+    pinning (kernel.pin) covers its drivers (modules.pin, tools/get_modules.sh), and
+    tools/pin_kernel.sh moves both, compared with apt's signed index. Only aios/image/modules
+    goes into the image, in loading order. (b) The screen: VGA text with a BIOS, simpledrm on
+    the firmware's own picture with UEFI; no Intel or AMD graphics drivers, which need
+    firmware files and can turn a working screen black. (c) The stick is one FAT32 partition
+    that starts three ways: BIOS GRUB in front of it; Ubuntu's shim (signed with Microsoft's
+    2011 certificate, which old laptops know) and signed GRUB, so Secure Boot can stay on; and
+    systemd's 32-bit loader for 32-bit UEFI, as Ubuntu's 32-bit GRUB 2.12 is reported
+    not to start a 64-bit kernel (Launchpad 2043941); this last way is untested, since Ubuntu
+    24.04's emulated 32-bit firmware crashes before it reads the stick and newer Ubuntus
+    have none (check_image.py screen uefi32-ps2 is there for a firmware that works). These loaders are the distribution's packages, copied
+    at build time (shim BSD-2-Clause, GRUB GPL-3, systemd LGPL-2.1); none is in the
+    repository. (d) tests/check_image.py works the stick by its screen and its PS/2 or USB
+    keyboard, reads the characters and checks a picture of the screen. secure_boot.py needs
+    QEMU 10 or newer for its last check (older ones write into the program given with
+    -kernel, which breaks the signature), so that workflow builds on 24.04 and tries on
+    ubuntu-latest.
+
+212. Models from the stick, and the computer's own disk (24 Dec 2026; tracker rows 28 and 38).
+    The models were in the initramfs, twice in memory (1.3 GB of 4). /init now mounts the
+    stick read-only (nodev, nosuid, noexec) and the service reads them from there: 2.6 GB are
+    free after the start instead of about 1.3, and Bonsai answers in 4, 3 and 2 GB. It
+    mounts only a disk on USB whose first partition is FAT32 with this image's own number,
+    given on the command line. The computer's own disk: drivers for SATA (AHCI), NVMe and
+    eMMC are not in the image, and the old IDE drivers that Ubuntu builds into the kernel give
+    each disk up before reading it (libata.force=disable, in the signed image too). Tested
+    beside IDE, AHCI, NVMe and eMMC disks: zero reads and zero writes counted by the
+    emulator, and the same bytes after. What the firmware reads before AIOS starts is not
+    in our hands. Models are still checked by signature; if the stick is not found, the menu
+    has a line that lets GRUB copy them into memory.
+
+213. aios-report (24 Dec 2026; tracker row 38): one screen (80 x 25) for a phone photo: model,
+    firmware, Secure Boot, processor and its newest instructions, memory, kernel, screen,
+    keyboard, disks seen, times, the model, its first answer and the last errors. Serial
+    numbers, UUIDs and hardware addresses are left out. A second and third screen (Alt+F2, F3)
+    are open from the start, since the first answer can take minutes on an old computer.
+    Not done: I2C keyboards; Wi-Fi.
+
+214. The owner's files on the stick, only when asked (24 Dec 2026; tracker row 38).
+    `aios-keep` copies /root/files to the stick's own partition, and the next start copies
+    them back; `aios-keep off` deletes them. Nothing is written unless the owner runs it,
+    the stick is writable only for that moment, and a copy is whole before it replaces the
+    last. Tested on a copy of the stick (tests/check_image.py keep): the rest of the stick
+    and the computer's disk stay the same. Not encrypted (said each time): sealing them
+    needs a passphrase or the key core of ring 1. A command, not a background save, so that
+    pulling the stick out at any other time can lose nothing on it.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
