@@ -93,7 +93,60 @@ cp(pi/8) q[0],q[1];
 
 {"000": 49, "111": 51}
  true true
-an if-statement inside an if-block is not read yet: 'if (c == 1) x q[0]'
-cannot read the register 'bit[2] c = "00"'
-unknown classical register 'c' in 'if (c == 1) { qubit r; }'
+
+
+registers are declared outside blocks: 'qubit r'
 only OpenQASM 2.0 and 3 are read, not 'OPENQASM 4.0'
+ OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[3];
+creg c[3];
+x q[0];
+h q[2];
+cp(1.5707963267948966) q[1],q[2];
+cp(0.78539816339744830) q[0],q[2];
+h q[1];
+cp(1.5707963267948966) q[0],q[1];
+h q[0];
+swap q[0],q[2];
+measure q[0] -> c[0];
+measure q[1] -> c[1];
+measure q[2] -> c[2];
+
+ 0 true {"1001": 24, "1010": 8, "1011": 1, "1100": 5, "1101": 1, "1110": 1}
+uint[8](250) + 10 = {"0000000100": 1}
+int[8](127) + 1 = {"1110000000": 1}
+-7 / 2 = {"1111111101": 1}
+-7 % 2 = {"1111111111": 1}
+mod(-7, 3) = {"0000000010": 1}
+-2 ** 2 = {"1111111100": 1}
+2 ** 3 ** 2 % 100 = {"0000001100": 1}
+1 | 6 & 3 = {"0000000011": 1}
+~uint[4](5) = {"0000001010": 1}
+int[8](-1) < uint[8](5) = {"0000000000": 1}
+int[16](-1) < uint[8](5) = {"0000000001": 1}
+7 & 3 == 3 = {"0000000001": 1}
+popcount(0b1011) = {"0000000011": 1}
+1 << 3 + 1 = {"0000010000": 1}
+uint[8](200) >> 3 = {"0000011001": 1}
+int[8](-9) >> 1 = {"1111111011": 1}
+int(3.99) + int(-3.99) = {"0000000000": 1}
+"0110" ^ "0011" = {"0000000101": 1}
+int[4](9) = {"1111111001": 1}
+bool(4) && !false = {"0000000001": 1}
+the program runs more than 60 statements
+division by zero
+'q[1]' is outside the register's 1
+'k' does not change: 'k = 3'
+unknown register 'r'
+'break' outside a loop
+'def' statements are not read yet: 'def f(int a) { }'
+'a' is declared twice: 'int a = 2'
+unknown name 'z' in 'z = 1'
+'&' works on whole numbers and bits
+the gate 'g' is defined in terms of itself
+expected ',' at '{ x q; }'
+cannot read the number '1n' (durations are not read yet)
+unknown name 'i'
+a width of 99 bits: 1 to 62 are read
+true {} the program runs more than 60 statements

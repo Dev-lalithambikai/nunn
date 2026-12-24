@@ -69,6 +69,15 @@ record Llama {
     // token goes through, norm_topk_prob, its folder, bits]; layers with mlp.gate.weight
     // route each token (the folder and bits find experts kept in files of their own)
     moe: list = []
+    // sliding-window attention (Gemma 3, Gemma 2; decision 180): layers with locals[l]
+    // true see only the newest `window` tokens, and turn by local_theta when it is not 0
+    // (Gemma 3) in place of theta and freqs
+    window: int = 0
+    locals: list = []
+    local_theta: f64 = 0.0
+    // Phi-3's long rope (decision 180), or []: [the original context, what cos and sin are
+    // multiplied by, the long frequencies] (freqs then holds the short ones)
+    long: list = []
 }
 
 fn cfg_or(cfg: map, key: text, default) {
@@ -89,25 +98,56 @@ fn load_bits(folder: text, bits: int) -> Llama {
     var eos = cfg_or(cfg, "eos_token_id", -1)
     if type(eos) == "list" { eos = eos[0] }
     let family = cfg_or(cfg, "model_type", "")
-    if family == "gemma" or family == "gemma2" {
+    if family == "gemma" or family == "gemma2" or family == "gemma3_text" {
         // Gemma: norms multiply by 1 + weight, embeddings are scaled by sqrt(dim), the MLP
         // uses GELU (tanh form), output tied to the embeddings; Gemma 2 also soft-caps
-        // attention and output scores and scales queries by query_pre_attn_scalar
+        // attention and output scores and scales queries by query_pre_attn_scalar; Gemma 3
+        // has Gemma 2's extra norms without the caps, Qwen3's q and k norms, and two
+        // rotary bases (local and global layers)
         let hd = cfg_or(cfg, "head_dim", floor(dim / heads))
         var qs = 1 / sqrt(hd)
         if has(cfg, "query_pre_attn_scalar") { qs = 1 / sqrt(cfg["query_pre_attn_scalar"]) }
         return Llama(gemma_weights(weights(folder, bits)), cfg["num_hidden_layers"], heads,
                      cfg_or(cfg, "num_key_value_heads", heads), hd, dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
-                     float(cfg_or(cfg, "rope_theta", 10000.0)), true, eos, false, [], family, "gelu_tanh", qs,
-                     float(cfg_or(cfg, "attn_logit_softcapping", 0.0)), float(cfg_or(cfg, "final_logit_softcapping", 0.0)))
+                     float(cfg_or(cfg, "rope_theta", 10000.0)), true, eos, false, rope_freqs(cfg, hd), family, "gelu_tanh", qs,
+                     float(cfg_or(cfg, "attn_logit_softcapping", 0.0)), float(cfg_or(cfg, "final_logit_softcapping", 0.0)),
+                     window: cfg_or(cfg, "sliding_window", 0), locals: local_layers(cfg, family),
+                     local_theta: float(cfg_or(cfg, "rope_local_base_freq", 0.0)))
     }
+    // (Phi-4-mini turns only the first partial_rotary_factor of each head)
+    let hd = cfg_or(cfg, "head_dim", floor(dim / heads))
+    let rot = floor(hd * cfg_or(cfg, "partial_rotary_factor", 1.0))
+    var rot_dims = 0
+    if rot < hd { rot_dims = rot }
     // the weights go straight into the record: binding them to a name first would copy them
     return Llama(weights(folder, bits), cfg["num_hidden_layers"], heads, cfg_or(cfg, "num_key_value_heads", heads),
-                 cfg_or(cfg, "head_dim", floor(dim / heads)), dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
+                 hd, dim, float(cfg_or(cfg, "rms_norm_eps", 0.000001)),
                  float(cfg_or(cfg, "rope_theta", 10000.0)),
                  cfg_or(cfg, "tie_word_embeddings", false), eos, false,
-                 rope_freqs(cfg, cfg_or(cfg, "head_dim", floor(dim / heads))),
-                 moe: [cfg_or(cfg, "num_experts_per_tok", 1), cfg_or(cfg, "norm_topk_prob", false), folder, bits])
+                 rope_freqs(cfg, rot), rot_dims: rot_dims,
+                 window: cfg_or(cfg, "sliding_window", 0), locals: local_layers(cfg, family),
+                 moe: [cfg_or(cfg, "num_experts_per_tok", 1), cfg_or(cfg, "norm_topk_prob", false), folder, bits],
+                 long: rope_long(cfg, rot))
+}
+
+// Which layers see only the newest sliding_window tokens: config.json's layer_types, else
+// all but every sliding_window_pattern-th (Gemma 3: 6; Gemma 2: 2), or all (Phi-3 and
+// the first Mistral 7B); [] for any other model (Qwen's use_sliding_window is not used by
+// its published models) or without a window.
+fn local_layers(cfg: map, family: text) -> list {
+    var every = 0
+    if family == "gemma2" { every = 2 }
+    if family == "phi3" or family == "mistral" { every = cfg["num_hidden_layers"] + 1 }
+    if family == "gemma3_text" { every = cfg_or(cfg, "sliding_window_pattern", cfg_or(cfg, "_sliding_window_pattern", 6)) }
+    if every == 0 or cfg_or(cfg, "sliding_window", 0) == 0 { return [] }
+    let types = cfg_or(cfg, "layer_types", [])
+    var out = []
+    var l = 0
+    while l < cfg["num_hidden_layers"] {
+        if len(types) > 0 { push(out, types[l] == "sliding_attention") } else { push(out, (l + 1) % every != 0) }
+        l = l + 1
+    }
+    return out
 }
 
 // Gemma's norm weights are stored as offsets from 1 (it multiplies by 1 + weight): add
@@ -139,14 +179,17 @@ fn soft_cap(x: Tensor, cap: f64) -> Tensor {
 // The rotary frequencies config.json's rope_scaling asks for (one per pair of a head of
 // n values), or [] when it asks for none. "llama3" (Llama 3.1 and 3.2): pairs that turn
 // slower than the original context are slowed by `factor`, fast ones kept, the ones in
-// between blended; "linear": all slowed by `factor`. Other kinds are left out (no
-// scaling), which only matters for prompts longer than the original context.
+// between blended; "linear": all slowed by `factor`; "longrope" (Phi-3's 128k models;
+// "su" in its first config.json): each pair slowed by its own short_factor (rope_long()
+// has the long ones). Other kinds are left out (no scaling), which only matters for
+// prompts longer than the original context.
 fn rope_freqs(cfg: map, n: int) -> list {
     let sc = cfg_or(cfg, "rope_scaling", {})
     if type(sc) != "map" { return [] }
     let kind = cfg_or(sc, "rope_type", cfg_or(sc, "type", ""))
-    if kind != "llama3" and kind != "linear" { return [] }
     let theta = float(cfg_or(cfg, "rope_theta", 10000.0))
+    if is_longrope(kind) { return slowed(theta, sc["short_factor"], n) }
+    if kind != "llama3" and kind != "linear" { return [] }
     let factor = float(sc["factor"])
     var out = []
     var i = 0
@@ -171,6 +214,35 @@ fn rope_freqs(cfg: map, n: int) -> list {
         i = i + 1
     }
     return out
+}
+
+fn is_longrope(kind: text) -> bool {
+    return kind == "longrope" or kind == "su"
+}
+
+// Each pair's frequency divided by its own factor.
+fn slowed(theta: f64, by: list, n: int) -> list {
+    if len(by) != floor(n / 2) { print("rope_scaling: " + text(len(by)) + " factors for " + text(floor(n / 2)) + " rotation pairs") }
+    var out = []
+    var i = 0
+    while i < floor(n / 2) {
+        push(out, 1 / (by[i] * theta ^ (2.0 * i / n)))
+        i = i + 1
+    }
+    return out
+}
+
+// Phi-3's long rope: [the original context, what cos and sin are multiplied by (at every
+// length), the frequencies for longer sequences], or [] for any other model.
+fn rope_long(cfg: map, n: int) -> list {
+    let sc = cfg_or(cfg, "rope_scaling", {})
+    if type(sc) != "map" { return [] }
+    if not is_longrope(cfg_or(sc, "rope_type", cfg_or(sc, "type", ""))) { return [] }
+    let old = cfg_or(cfg, "original_max_position_embeddings", cfg_or(sc, "original_max_position_embeddings", 4096))
+    let factor = cfg_or(cfg, "max_position_embeddings", old) / old
+    var m = 1.0
+    if factor > 1 { m = sqrt(1 + log(factor) / log(old)) }
+    return [old, float(cfg_or(sc, "attention_factor", m)), slowed(float(cfg_or(cfg, "rope_theta", 10000.0)), sc["long_factor"], n)]
 }
 
 // ------------------------------------------------------------------ GGUF files
@@ -730,6 +802,8 @@ fn start(prompts: list, ns: list) -> list {
     KEYS = []
     VALS = []
     HIDES = []
+    SPAN = []
+    RAMP = []
     page_start()
     for rg in REMOTE {
         let f = rg[3]
@@ -773,6 +847,10 @@ fn start(prompts: list, ns: list) -> list {
         if mids(KV_BITS[0]) { push(keys, zeros(n, ctx, "f32")) }
         if mids(KV_BITS[1]) { push(vals, zeros(n, ctx, "f32")) }
         if KV_BITS[0] > 0 { push(keys, scales) }
+        push(SPAN, len(prompts[b]) + max(ns[b] - 1, 0))
+        push(RAMP, ramp(ctx))
+        // a long-rope model's rows say which frequencies they were turned by
+        if len(M[0].long) > 0 { push(vals, zeros(1, 1, "f32") + long_run(b)) }
         push(KEYS, keys)
         push(VALS, vals)
         push(HIDES, zeros(ctx, "f32") - 1000000000.0)
@@ -789,7 +867,9 @@ fn start(prompts: list, ns: list) -> list {
             let old = REUSE[b][1][len(keys) - 1]
             same = old.shape == scales.shape and max(abs(old - scales)) == 0
         }
-        if same and M[0].family != "qwen35" and not PAGED[0] and len(REMOTE) == 0 and len(OWN) == 0 {
+        // (and a long-rope model's only when they turned by the same frequencies)
+        if same and len(M[0].long) > 0 { same = max(REUSE[b][2][len(vals) - 1]) == long_run(b) }
+        if same and len(IMAGES) == 0 and M[0].family != "qwen35" and not PAGED[0] and len(REMOTE) == 0 and len(OWN) == 0 {
             t = min(REUSE[b][0], len(prompts[b]) - 1)
             c = 0
             while c < n {
@@ -828,6 +908,43 @@ fn start(prompts: list, ns: list) -> list {
         b = b + 1
     }
     return rows
+}
+
+// How many tokens go through the model for each prompt of the run (its own and all but
+// the last of the new ones asked for), and 0, 1, 2, ... as long as its caches.
+var SPAN = []
+var RAMP = []
+
+fn ramp(n: int) -> Tensor {
+    var out = []
+    var i = 0
+    while i < n {
+        push(out, i)
+        i = i + 1
+    }
+    return tensor(out, "f32")
+}
+
+// 1 when prompt b turns by a long-rope model's long frequencies, else 0: when prompt and
+// answer together may pass the original context. Chosen once for a run, as llama.cpp
+// does: a cache holds rows turned one way only. (transformers changes over in the middle
+// of an answer that passes it, working the whole text out again; the two differ only for
+// a prompt shorter than the original context whose answer may pass it.)
+fn long_run(b: int) -> int {
+    if len(M[0].long) > 0 and SPAN[b] > M[0].long[0] { return 1 }
+    return 0
+}
+
+// [cos, sin] for position t of prompt b.
+fn turn(b: int, t: int, hd: int) -> list {
+    var f = M[0].freqs
+    if long_run(b) == 1 { f = M[0].long[2] }
+    var n = hd
+    if M[0].rot_dims > 0 { n = M[0].rot_dims }
+    var cs = rope_scaled(t, n, M[0].theta, M[0].interleaved, f)
+    if len(M[0].long) > 0 { cs = [cs[0] * M[0].long[1], cs[1] * M[0].long[1]] }
+    if n < hd { return padded(cs, hd) }
+    return cs
 }
 
 // The scores (one row each, after the final norm, the output matrix and its soft cap)
@@ -871,11 +988,12 @@ fn end_run(prompts: list) {
         if windowed() { flush_windows() }
         b = 0
         while b < len(prompts) {
-            push(KEPT, [prompts[b], KEYS[b], VALS[b]])
+            if len(IMAGES) == 0 { push(KEPT, [prompts[b], KEYS[b], VALS[b]]) } else { push(KEPT, [[], [], []]) }
             b = b + 1
         }
     }
     REUSE = []
+    IMAGES = []
     KEYS = []
     VALS = []
     HIDES = []
@@ -912,7 +1030,7 @@ fn no_speculation() {
 }
 
 fn can_speculate(prompts: list, ns: list) -> bool {
-    if paging_on() or len(REMOTE) > 0 { return false }
+    if paging_on() or len(REMOTE) > 0 or len(IMAGES) > 0 { return false }
     if len(DRAFT) == 0 or len(prompts) != 1 or ns[0] < 2 or TEMPERATURE > 0.0 or windowed() { return false }
     if M[0].family == "qwen35" or DRAFT[0].family == "qwen35" or DRAFT[0].eos != M[0].eos { return false }
     // the same vocabulary: as many rows in both embeddings (read in place, not copied)
@@ -1330,6 +1448,16 @@ fn kv_put(b: int, l: int, t: int, k_in: Tensor, v: Tensor) {
     RHIDE[b][l][s] = 0
 }
 
+// The first position the query in hand may see (0: all; decision 180): a local layer's
+// queries see only the newest M[0].window tokens. The rows before it stay in the caches
+// and are hidden by past(), added to their scores: enough to make their weight 0.
+// shortcut: a local layer could keep only `window` rows; the caches stay whole here.
+var FIRST = [0]
+
+fn past(at: Tensor) -> Tensor {
+    return relu(FIRST[0] - at) * -1000000000.0
+}
+
 // Attention of query q over cache c (of layer l) of prompt b: the softmax of the scores
 // (q · each key, times scale), times the values.
 fn kv_attend(b: int, l: int, c: int, q_in: Tensor, scale: f64) -> Tensor {
@@ -1341,13 +1469,19 @@ fn kv_attend(b: int, l: int, c: int, q_in: Tensor, scale: f64) -> Tensor {
     var sc = KEYS[b][c] · q
     if mids(KV_BITS[0]) { sc = sc + KEYS[b][n][c] * sum(q) }
     if not windowed() {
-        let att = softmax(soft_cap(sc * scale, M[0].attn_cap) + HIDES[b])
+        sc = soft_cap(sc * scale, M[0].attn_cap) + HIDES[b]
+        if FIRST[0] > 0 { sc = sc + past(RAMP[b]) }
+        let att = softmax(sc)
         if mids(KV_BITS[1]) { return att · VALS[b][c] + att · VALS[b][n][c] }
         return att · VALS[b][c]
     }
     // one softmax over the fewer-bit positions and the window's together
-    let s1 = soft_cap(sc * scale, M[0].attn_cap) + QHIDE[b][l]
-    let s2 = soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l]
+    var s1 = soft_cap(sc * scale, M[0].attn_cap) + QHIDE[b][l]
+    var s2 = soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l]
+    if FIRST[0] > 0 {
+        s1 = s1 + past(RAMP[b])
+        s2 = s2 + past(tensor(RPOS[b][l], "f32"))
+    }
     let top = max(max(s1), max(s2))
     let e1 = exp(s1 - top)
     let e2 = exp(s2 - top)
@@ -1527,20 +1661,27 @@ fn page_attend(b: int, c: int, q: Tensor, scale: f64) -> Tensor {
     if km { sc = sc + take(KEYS[b][n][c], at, 0) * sq }
     var hide = HIDES[b]
     if windowed() { hide = QHIDE[b][l] }
-    let s = soft_cap(sc * scale, M[0].attn_cap) + take(hide, at, 0)
+    var s = soft_cap(sc * scale, M[0].attn_cap) + take(hide, at, 0)
+    var s2 = zeros(1, "f32")
+    if windowed() { s2 = soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l] }
+    if FIRST[0] > 0 {
+        s = s + past(take(RAMP[b], at, 0))
+        if windowed() { s2 = s2 + past(tensor(RPOS[b][l], "f32")) }
+    }
     if np == 0 and not windowed() and not vm { return softmax(s) · VALS[b][c] }
     var top = max(s)
-    if windowed() { top = max(top, max(soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l])) }
+    if windowed() { top = max(top, max(s2)) }
     var e = exp(s - top)
     var z = sum(e)
     var acc = e · VALS[b][c]
     if vm { acc = acc + e · take(VALS[b][n][c], at, 0) }
     if windowed() {
-        let e2 = exp(soft_cap(RKEYS[b][c] · q * scale, M[0].attn_cap) + RHIDE[b][l] - top)
+        let e2 = exp(s2 - top)
         z = z + sum(e2)
         acc = acc + e2 · RVALS[b][c]
     }
-    i = 0
+    // (pages a local layer's query sees nothing of are not read)
+    i = floor(FIRST[0] / p)
     while i < np {
         let file = page_file(b, c, i)
         if not exists(file) or file_sha512(file) != PAGE_HASH[b][c][i] {
@@ -1557,7 +1698,8 @@ fn page_attend(b: int, c: int, q: Tensor, scale: f64) -> Tensor {
         }
         var ki = m["k"] · q
         if km { ki = ki + take(KEYS[b][n][c], rows, 0) * sq }
-        let si = soft_cap(ki * scale, M[0].attn_cap)
+        var si = soft_cap(ki * scale, M[0].attn_cap)
+        if FIRST[0] > i * p { si = si + past(take(RAMP[b], rows, 0)) }
         let mi = max(si)
         if mi > top {
             let f = exp(top - mi)
@@ -1619,6 +1761,16 @@ fn kv_bytes_per_token(m: Llama, k: int, v: int) -> int {
     return per * m.layers * m.kv_heads
 }
 
+// Pictures in the next run's one prompt (vision.nn, decision 183): each [first position,
+// vectors], one row a position in place of the word vectors of the tokens there. Used once:
+// the run forgets them. Such a run neither reuses nor leaves a prefix cache (the tokens
+// under a picture are the same for every picture) and no draft guesses along.
+var IMAGES = []
+
+fn set_images(at: list) {
+    IMAGES = at
+}
+
 // The rows ([prompt, position, token id], a prompt's rows in order) through every layer:
 // row r of the result is that token's vector after the last layer.
 fn forward_rows(rows: list) -> Tensor {
@@ -1630,6 +1782,10 @@ fn forward_rows(rows: list) -> Tensor {
     var r = 0
     while r < n {
         X[r] = M[0].w["model.embed_tokens.weight"][rows[r][2]]
+        for im in IMAGES {
+            let k = rows[r][1] - im[0]
+            if k >= 0 and k < len(im[1]) { X[r] = im[1][k] }
+        }
         r = r + 1
     }
     if M[0].family == "qwen35" {
@@ -1682,12 +1838,17 @@ fn forward_layers(rows: list, X_in: Tensor, from: int, to: int) -> Tensor {
     let group = floor(M[0].heads / M[0].kv_heads)
     var scale = 1 / sqrt(hd)
     if M[0].query_scale > 0.0 { scale = M[0].query_scale }
-    let rot = rotate_matrix(hd, M[0].interleaved)
+    var rot = zeros(1, 1, "f32")
+    if M[0].rot_dims > 0 { rot = partial_rotate_matrix(hd, M[0].rot_dims) } else { rot = rotate_matrix(hd, M[0].interleaved) }
     let n = len(rows)
     var ropes = []
-    for row in rows { push(ropes, rope_scaled(row[1], hd, M[0].theta, M[0].interleaved, M[0].freqs)) }
+    for row in rows { push(ropes, turn(row[0], row[1], hd)) }
+    var near = []      // the same for local layers, when they turn by a base of their own
+    if M[0].local_theta > 0.0 {
+        for row in rows { push(near, rope_for(row[1], hd, M[0].local_theta, M[0].interleaved)) }
+    }
     var r = 0
-    let gemma2 = M[0].family == "gemma2"
+    let gemma2 = M[0].family == "gemma2" or M[0].family == "gemma3_text"
     var l = from
     while l < to {
         let p = "model.layers." + text(l) + "."
@@ -1712,6 +1873,7 @@ fn forward_layers(rows: list, X_in: Tensor, from: int, to: int) -> Tensor {
             K = K + M[0].w[p + "self_attn.k_proj.bias"]
             V = V + M[0].w[p + "self_attn.v_proj.bias"]
         }
+        let local = len(M[0].locals) > 0 and M[0].locals[l]
         var O = zeros(n, M[0].heads * hd, "f32")
         // the positions these rows fill are hidden until their row comes
         for row in rows { HIDES[row[0]][row[1]] = -1000000000.0 }
@@ -1720,7 +1882,10 @@ fn forward_layers(rows: list, X_in: Tensor, from: int, to: int) -> Tensor {
             let b = rows[r][0]
             let t = rows[r][1]
             HIDES[b][t] = 0
-            let cs = ropes[r]
+            var cs = ropes[r]
+            if local and len(near) > 0 { cs = near[r] }
+            FIRST = [0]
+            if local { FIRST = [max(t - M[0].window + 1, 0)] }
             var q = Q
             var k = Q
             var v = Q
@@ -1752,8 +1917,9 @@ fn forward_layers(rows: list, X_in: Tensor, from: int, to: int) -> Tensor {
             O[r] = reshape(o, [M[0].heads * hd])
             r = r + 1
         }
+        FIRST = [0]
         let attn = transpose(M[0].w[p + "self_attn.o_proj.weight"] · transpose(O))
-        // Gemma 2 normalises the attention's and the MLP's results before adding them,
+        // Gemma 2 (and 3) normalises the attention's and the MLP's results before adding them,
         // and calls the norm before the MLP pre_feedforward_layernorm
         var Bt = At
         if gemma2 {
@@ -2928,7 +3094,12 @@ fn softplus(x: Tensor) -> Tensor {
 
 // rope_for() on the first `rot` of n values only (halves of rot): cos 1, sin 0 beyond.
 fn rope_partial(t: int, n: int, rot: int, theta: f64) -> list {
-    let cs = rope_scaled(t, rot, theta, false, [])
+    return padded(rope_scaled(t, rot, theta, false, []), n)
+}
+
+// [cos, sin] of a head's first values made n long: cos 1, sin 0 for the rest.
+fn padded(cs: list, n: int) -> list {
+    let rot = len(cs[0])
     var c = zeros(n, "f32") + 1
     var s = zeros(n, "f32")
     var k = 0

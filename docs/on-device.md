@@ -79,3 +79,16 @@ MiniMind-3, and the older ones (`tok_embeddings`, `layers.0.attention.wq`, ...),
 rotary positions Nunn rearranges so the model is exactly the same (decision 136).
 MiniMind's mixture-of-experts checkpoints (`*_moe.pth`, with shared experts) do not run
 yet.
+
+## Asking about a picture
+
+MiniMind-3V (Apache 2.0, about 160M weights in all) describes pictures on the device. Two
+folders: `lm` with `config.json`, `tokenizer.json` and `pytorch_model.bin` of
+jingyaogong/minimind-3v (saved as `model.pth`), and `enc` with `config.json` and
+`model.safetensors` of jingyaogong/siglip2-base-p32-256-ve. Then:
+
+    nunnc build aios/ai/aios-see.nn -o aios-see
+    ./aios-see lm enc photo.png What is in this picture?
+
+The picture must be a PNG (convert a JPEG first). It is a very small model: its makers say
+it gets the gist of a picture and invents details (decision 183).

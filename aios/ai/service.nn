@@ -244,6 +244,9 @@ fn answer_all_for(requests: list, owners: list) -> list {
         var p = plan(r)
         // an agent runs now, on its own (it asks the model once a step), for its app
         if p[0] == "agent" { p = ["text", run_agent(p[1], owners[k])] }
+        if KIND == "llama" and p[0] != "text" and ROOM[0] > 0 and tokens_of(p) > ROOM[0] {
+            p = ["text", "(request too long for this machine: it needs " + text(tokens_of(p)) + " tokens with its answer, the most is " + text(ROOM[0]) + ")"]
+        }
         push(plans, p)
         k = k + 1
     }
@@ -270,6 +273,33 @@ fn answer_all_for(requests: list, owners: list) -> list {
     return out
 }
 
+// The most tokens (prompts and answers) the requests worked on together may take: what the
+// memory estimate left room for when the model was chosen (models.CONTEXT; decision 182).
+// Without it eight long requests, or one in a script of many tokens a character, would
+// take the memory of every other app. 0: no limit (paged caches keep one page in memory).
+var ROOM = [0]
+
+fn use_room(tokens: int) {
+    ROOM = [max(tokens, 0)]
+}
+
+// How many tokens' caches fit where `tokens` tokens' f32 caches do (use_kv_bits).
+fn tokens_in(tokens: int) -> int {
+    if KIND != "llama" { return 0 }
+    let m = llama.M[0]
+    return floor(tokens * llama.kv_bytes_per_token(m, 0, 0) / llama.kv_bytes_per_token(m, llama.KV_BITS[0], llama.KV_BITS[1]))
+}
+
+// How many tokens a planned request takes at most, its answer included.
+fn tokens_of(p: list) -> int {
+    var n = 64
+    if p[0] == "turn" { n = TURN_TOKENS }
+    // (a token stands for at least one byte, a character for at most four: short prompts
+    // need no counting)
+    if 4 * len(p[1]) + n + 1 <= floor(ROOM[0] / BATCH) { return 4 * len(p[1]) + n + 1 }
+    return len(llama.encode(llama.T[0], p[1])) + n
+}
+
 // The model in use's texts for the plans that need one (in order), and how sure it was
 // of each (llama.CONF): [texts, confidences]. With `cached`, apps' prefix caches are used.
 fn model_texts(plans: list, owners: list, cached: bool) -> list {
@@ -277,9 +307,11 @@ fn model_texts(plans: list, owners: list, cached: bool) -> list {
     var kinds = []
     var ns = []
     var whose = []
+    var takes = []
     var k = 0
     for p in plans {
         if p[0] != "text" {
+            if ROOM[0] > 0 { push(takes, tokens_of(p)) } else { push(takes, 0) }
             push(prompts, p[1])
             push(kinds, p[0])
             push(whose, owners[k])
@@ -291,7 +323,13 @@ fn model_texts(plans: list, owners: list, cached: bool) -> list {
     var confs = []
     var at = 0
     while at < len(prompts) {
-        let end = min(at + BATCH, len(prompts))
+        // as many as BATCH allows and there is room for (at least one)
+        var end = at + 1
+        var used = takes[at]
+        while end < min(at + BATCH, len(prompts)) and used + takes[end] <= ROOM[0] {
+            used = used + takes[end]
+            end = end + 1
+        }
         var ps = []
         var ks = []
         var nn = []
@@ -556,7 +594,32 @@ fn run_agent(goal: text, app: text) -> text {
 
 // Answers every request waiting in folder/ask; gives how many there were.
 fn serve_once(folder: text) -> int {
-    return serve(folder, 0)
+    var all = 0
+    var n = serve(folder, 0)
+    while n > 0 {
+        all = all + n
+        n = serve(folder, 0)
+    }
+    return all
+}
+
+// Which of the requests waiting (owners[i]: the app that sent request i) are answered
+// now: at most `room`, one of each app in turn, so an app that sends hundreds waits for
+// its own and not the others for it. Gives i -> true.
+fn turns(owners: list, room: int) -> map {
+    var picked = {}
+    while len(picked) < min(room, len(owners)) {
+        var had = {}
+        var i = 0
+        while i < len(owners) and len(picked) < room {
+            if not has(picked, i) and not has(had, owners[i]) {
+                picked[i] = true
+                had[owners[i]] = true
+            }
+            i = i + 1
+        }
+    }
+    return picked
 }
 
 // ---------------------------------------------------------------- the socket
@@ -611,42 +674,57 @@ fn open_socket(folder: text) -> int {
     return listen(folder + "/socket")
 }
 
-// Answers every request waiting: the connections at the server whose request has come
-// (when server is above 0) and the files in folder/ask, all as one batch. Gives how many
-// there were.
+// Answers requests waiting: the connections at the server whose request has come (when
+// server is above 0) and the files in folder/ask, up to BATCH of them as one batch, taking
+// the apps in turn (turns()); the rest wait for the next call. Gives how many it answered.
 fn serve(folder: text, server: int) -> int {
-    var conns = []
-    var requests = []
-    var owners = []
+    var ready = []       // connections whose whole request is in: receive() will not wait
+    var whose = []       // the app of each, then "" for each file
+    var still = []
     if server > 0 {
         while waiting(server) { push(PENDING, [accept(server), 0]) }
-        // only connections whose whole request is in: receive() will not wait for them
-        var still = []
         for p in PENDING {
             if waiting(p[0]) {
-                push(conns, p[0])
+                push(ready, p)
                 // which app this is, from the kernel: the user it runs as
-                push(owners, "uid-" + text(peer(p[0])))
-                let got = receive(p[0])
-                // too long to be answered: not even unpacked (see plan)
-                if len(got) > 2 * MAX_REQUEST {
-                    push(requests, got)
-                } else {
-                    push(requests, trim(unpack(got)))
-                }
+                push(whose, "uid-" + text(peer(p[0])))
             } else if p[1] + 1 >= PATIENCE {
                 close(p[0])
             } else {
                 push(still, [p[0], p[1] + 1])
             }
         }
-        PENDING = still
     }
-    let names = files(folder + "/ask")
-    for name in names {
-        push(requests, trim(read(folder + "/ask/" + name)))
-        // a file in the ask folder could have been written by any app: no prefix cache
-        push(owners, "")
+    let asked = files(folder + "/ask")
+    // a file in the ask folder could have been written by any app: no prefix cache, and
+    // all of them take turns as one app
+    for name in asked { push(whose, "") }
+    let now = turns(whose, BATCH)
+    var conns = []
+    var requests = []
+    var owners = []
+    var names = []
+    var k = 0
+    for p in ready {
+        if has(now, k) {
+            push(conns, p[0])
+            push(owners, whose[k])
+            let got = receive(p[0])
+            // too long to be answered: not even unpacked (see plan)
+            if len(got) > 2 * MAX_REQUEST { push(requests, got) } else { push(requests, trim(unpack(got))) }
+        } else {
+            push(still, p)
+        }
+        k = k + 1
+    }
+    PENDING = still
+    for name in asked {
+        if has(now, k) {
+            push(names, name)
+            push(requests, trim(read(folder + "/ask/" + name)))
+            push(owners, "")
+        }
+        k = k + 1
     }
     if len(requests) == 0 { return 0 }
     var answers = []

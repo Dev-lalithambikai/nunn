@@ -360,7 +360,12 @@ if refused != "" {
     if calls_line != "" { print(calls_line) }
     let experts_line = service.use_expert_cache(experts_kept)
     if experts_line != "" { print(experts_line) }
-    if service.kv_paged() { prefix_tokens = 0 }
+    if service.kv_paged() {
+        prefix_tokens = 0
+    } else {
+        // the caches' room when the model was chosen, in the bits they are kept in
+        service.use_room(service.tokens_in(models.CONTEXT))
+    }
     let prefix_line = service.use_prefix_cache(prefix_tokens, kv_pages)
     if prefix_line != "" { print(prefix_line) }
     if embedder != "" {
@@ -378,7 +383,7 @@ if refused != "" {
     while true {
         let n = service.serve(folder, server)
         answered = answered + n
-        if once { break }
+        if once and n == 0 { break }
         if n == 0 { sleep(10 ms) }
     }
     close(server)
