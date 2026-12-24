@@ -1,2 +1,0 @@
-import devtools.checks as ch
-for f in args() { write(f + ".out", ch.rewrite(read(f), [], {}, 0, "K")) }

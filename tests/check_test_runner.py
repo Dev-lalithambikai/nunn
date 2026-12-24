@@ -6,7 +6,7 @@ file in the repository and on random programs.
 
     python3 tests/check_test_runner.py [--programs 300] [--seed 1]"""
 import argparse, pathlib, random, re, subprocess, sys, tempfile
-from check_format import Maker
+from check_format import Maker, programs as every_program
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUNNER = str(ROOT / "devtools" / "test.nn")
@@ -128,7 +128,7 @@ def rewriting(check, programs, seed):
     rnd = random.Random(seed)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        files = [p for p in ROOT.rglob("*.nn") if not any(x.startswith(".") or x == "target" for x in p.relative_to(ROOT).parts)]
+        files = every_program()
         texts = [p.read_text(encoding="utf-8") for p in files] + [Maker(rnd).body(3) for _ in range(programs * 3)]
         paths = {}
         for n, text in enumerate(texts):

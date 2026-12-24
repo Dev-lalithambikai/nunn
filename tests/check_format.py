@@ -12,6 +12,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 PIECE = re.compile(r'(//[^\n]*)|("(?:\\[^\n]|[^"\\\n])*")|(\n)|([ \t\r]+)|([0-9][0-9_]*(?:\.[0-9]+)?)|(->|\.\.|[=!<>]=|\*\*)|([^\W\d]\w*)|(.)')
 
+def programs():
+    """Every Nunn program in the repository (as git knows them: other tests write scratch files)."""
+    names = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.nn"], capture_output=True, text=True, check=True).stdout.split("\n")
+    return [ROOT / n for n in names if n and (ROOT / n).exists()]
+
 def tree(path):
     r = subprocess.run([str(NUNNC), "sexpr", str(path)], capture_output=True, text=True)
     return None if r.returncode else re.sub(r"\((\w+) \d+", r"(\1", r.stdout)
@@ -120,7 +125,7 @@ def main():
         subprocess.run([str(NUNNC), "build", str(ROOT / "devtools" / "fmt.nn"), "-o", str(fmt)], check=True)
         for sub in ("before", "after"): (tmp / sub).mkdir()
         shaken_of = {}
-        files = [p for p in ROOT.rglob("*.nn") if not any(x.startswith(".") or x in ("target", "node_modules") for x in p.relative_to(ROOT).parts)]
+        files = programs()
         for n, p in enumerate(sorted(files)):
             text = p.read_text(encoding="utf-8")
             name = "file%03d_%s" % (n, p.name)
