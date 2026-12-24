@@ -1,0 +1,12 @@
+// The first program in a petal: it knows the gate and nothing else.
+let me = hw_call(5, 0, 0)
+fn sum_of_squares(n: int) -> int {
+    var sum = 0
+    for i in 1..n { sum = sum + i * i }
+    return sum
+}
+print("hello, my number is", me)
+for turn in 1..3 {
+    print("turn", turn, "sum of squares to", turn * 100, "is", sum_of_squares(turn * 100))
+    hw_call(1, 0, 0)                        // let the others go on
+}

@@ -1,0 +1,238 @@
+// What only x86-64 has: the frame a trap leaves, the interrupt table, the interrupt
+// controller and the timer, the kernel's own page tables, and the loader's memory map.
+// Sources: Intel SDM volume 3 (chapters 4 to 8), the 8259A and 8254 data sheets, the
+// Multiboot specification 0.6.96.
+let F_RDI = 88
+let F_RSI = 96
+let F_RAX = 128
+let F_VECTOR = 136
+let F_ERROR = 144
+let F_AT = 152
+let F_CODE = 160
+let F_FLAGS = 168
+let F_STACK = 176
+let F_DATA = 184
+let FRAME_SIZE = 192
+
+let MOST_MEMORY = 4294967296                // shortcut: memory above 4 GiB is not used yet
+let LARGE_PAGE = 2097152
+
+var clock_ticks = 0
+
+// A number in base 16, for addresses.
+fn put_hex(n: int) {
+    hw_putc(48)
+    hw_putc(120)
+    var started = false
+    for i in 0..15 {
+        let digit = hw_and(hw_shr(n, 60 - 4 * i), 15)
+        if digit > 0 or i == 15 { started = true }
+        if started {
+            if digit < 10 { hw_putc(48 + digit) } else { hw_putc(87 + digit) }
+        }
+    }
+}
+
+// The frame of a task that has not run yet, at the top of its kernel stack.
+fn frame_new(top: int, start: int, is_program: bool) -> int {
+    let frame = top - 16 - FRAME_SIZE
+    hw_fill(frame, 0, FRAME_SIZE)
+    hw_poke64(frame + F_AT, start)
+    hw_poke64(frame + F_FLAGS, 514)         // interrupts on
+    if is_program {
+        hw_poke64(frame + F_CODE, 27)       // the program segments, privilege 3
+        hw_poke64(frame + F_DATA, 35)
+        hw_poke64(frame + F_STACK, PROGRAM_STACK + PROGRAM_STACK_SIZE)
+    } else {
+        hw_poke64(frame + F_CODE, 8)
+        hw_poke64(frame + F_DATA, 16)
+        hw_poke64(frame + F_STACK, top - 8)
+        hw_poke64(top - 8, hw_kernel_task_end())    // where its function returns to
+    }
+    return frame
+}
+
+fn frame_answer(frame: int, value: int) { hw_poke64(frame + F_RAX, value) }
+
+// The stack the processor takes when a program traps.
+fn trap_stack(top: int) { hw_poke64(hw_tss() + 4, top) }
+
+fn say_fault(frame: int, vector: int) {
+    put_hex(hw_peek64(frame + F_AT))
+    print(" is where it was, fault", vector, "error", hw_peek64(frame + F_ERROR))
+    if vector == 14 {
+        put_hex(hw_fault_address())
+        print(" is the address it wanted")
+    }
+}
+
+// Called by trap.s for everything that interrupts; gives the frame to go on with.
+fn trap(frame: int) -> int {
+    let vector = hw_peek64(frame + F_VECTOR)
+    let from_program = hw_and(hw_peek64(frame + F_CODE), 3) == 3
+    if vector == 32 {
+        clock_ticks = clock_ticks + 1
+        hw_out8(32, 32)                     // tell the controller it was handled
+        return task_tick(frame)
+    }
+    if vector == 128 {
+        return gate(frame, hw_peek64(frame + F_RAX), hw_peek64(frame + F_RDI), hw_peek64(frame + F_RSI))
+    }
+    if vector > 31 { return frame }         // the controller's false alarms (all else is off)
+    if not from_program {
+        print("kernel: a fault in the kernel itself, stopping")
+        say_fault(frame, vector)
+        hw_halt()
+    }
+    print("kernel: stopped petal", task_now, "- it did what a program may not")
+    say_fault(frame, vector)
+    return task_end(frame, KILLED)
+}
+
+fn traps_start() {
+    for i in 0..48 {
+        var vector = i
+        var kind = 142                      // an interrupt gate only the kernel may call
+        if i == 48 {
+            vector = 128
+            kind = 238                      // the gate: programs may
+        }
+        var stack = 0                       // stacks of their own (boot.s): a double fault
+        if vector == 8 { stack = 1 }        // and a non-maskable interrupt can come when
+        if vector == 2 { stack = 2 }        // the kernel's stack is what is broken
+        let stub = hw_stubs() + 16 * i
+        let low = hw_and(stub, 65535) + 8 * 65536 + hw_shl(stack, 32) + hw_shl(kind, 40)
+        hw_poke64(hw_idt() + 16 * vector, hw_or(low, hw_shl(hw_and(hw_shr(stub, 16), 65535), 48)))
+        hw_poke64(hw_idt() + 16 * vector + 8, hw_shr(stub, 32))
+    }
+    hw_load_idt(hw_idt(), 4096)
+}
+
+// 100 ticks a second from the 8254 timer, through the 8259A controllers. Nothing is
+// interrupted until a task runs or hw_wait() is called.
+fn clock_start() {
+    hw_out8(32, 17)                         // both controllers: set up in four steps,
+    hw_out8(160, 17)
+    hw_out8(33, 32)                         // their interrupts are 32-39 and 40-47,
+    hw_out8(161, 40)
+    hw_out8(33, 4)                          // the second is on the first's line 2,
+    hw_out8(161, 2)
+    hw_out8(33, 1)
+    hw_out8(161, 1)
+    hw_out8(33, 254)                        // and only the timer may come through
+    hw_out8(161, 255)
+    hw_out8(67, 52)                         // channel 0, a pulse every
+    hw_out8(64, 156)                        // 11932 beats of 1193182 a second
+    hw_out8(64, 46)
+}
+
+// The first serial port: 115200 bits a second, 8 bits, no parity.
+fn serial_start() {
+    hw_out8(1017, 0)
+    hw_out8(1019, 128)
+    hw_out8(1016, 1)
+    hw_out8(1017, 0)
+    hw_out8(1019, 3)
+    hw_out8(1018, 199)
+    hw_out8(1020, 3)
+}
+
+// The kernel's own space: memory at its own address in 2 MiB pages, the kernel's code
+// fixed, everything else never run, and address 0 to 4095 nothing, so that following an
+// address that was never set is a fault.
+fn kernel_tables() -> int {
+    let top = page_take()
+    let second = page_take()
+    let first = page_take()
+    if top == 0 or second == 0 or first == 0 { return 0 }
+    hw_poke64(top, second + PRESENT + WRITE)
+    for g in 0..3 {
+        let third = page_take()
+        if third == 0 { return 0 }
+        hw_poke64(second + 8 * g, third + PRESENT + WRITE)
+        for i in 0..511 {
+            let at = (g * 512 + i) * LARGE_PAGE
+            var entry = hw_or(at + PRESENT + WRITE + LARGE, NO_RUN)
+            if at == LARGE_PAGE { entry = at + PRESENT + LARGE }    // the code (kernel.ld)
+            if at == 0 { entry = first + PRESENT + WRITE }
+            hw_poke64(third + 8 * i, entry)
+        }
+    }
+    for i in 1..511 {
+        hw_poke64(first + 8 * i, hw_or(i * 4096 + PRESENT + WRITE, NO_RUN))
+    }
+    return top
+}
+
+// Reads the loader's memory map into the page allocator. False: there is none to use.
+// The map is read before any page is handed out, as it may lie in memory we then use.
+fn memory_start() -> bool {
+    if hw_boot_magic() != 732803074 { return false }        // a Multiboot loader
+    let info = hw_boot_info()
+    if hw_and(hw_peek32(info), 64) == 0 { return false }    // it gave a memory map
+    let map_end = hw_peek32(info + 48) + hw_peek32(info + 44)
+    let kernel_end = page_of(hw_kernel_end() + 4095) * 4096
+    // how far memory goes, and a place for the allocator's own table after the kernel
+    var most = 0
+    var at = hw_peek32(info + 48)
+    while at < map_end {
+        let from = hw_peek64(at + 4)
+        if hw_peek32(at + 20) == 1 and from >= 0 and from < MOST_MEMORY {
+            let end = part_end(from, hw_peek64(at + 12))
+            if end > most { most = end }
+        }
+        at = at + hw_peek32(at) + 4
+    }
+    let count = page_of(most)
+    var place = 0
+    at = hw_peek32(info + 48)
+    while at < map_end {
+        let from = hw_peek64(at + 4)
+        if hw_peek32(at + 20) == 1 and from >= 0 and from < MOST_MEMORY {
+            var start = page_of(from + 4095) * 4096
+            if start < kernel_end { start = kernel_end }
+            if place == 0 and start + count <= part_end(from, hw_peek64(at + 12)) { place = start }
+        }
+        at = at + hw_peek32(at) + 4
+    }
+    if place == 0 { return false }
+    pages_start(place, count)
+    for pass in 1..2 {
+        at = hw_peek32(info + 48)
+        while at < map_end {
+            let from = hw_peek64(at + 4)
+            if from >= 0 and from < MOST_MEMORY {
+                let end = part_end(from, hw_peek64(at + 12))
+                let usable = hw_peek32(at + 20) == 1
+                // where parts overlap, the one that is not memory wins
+                if pass == 1 and usable { pages_add(from, end) }
+                if pass == 2 and not usable { pages_remove(from, end) }
+            }
+            at = at + hw_peek32(at) + 4
+        }
+    }
+    pages_remove(0, 1048576)                // the first MiB: firmware and old devices
+    pages_remove(LARGE_PAGE, kernel_end)
+    pages_remove(place, place + count)
+    return true
+}
+
+fn part_end(from: int, length: int) -> int {
+    if length < 0 or length > MOST_MEMORY - from { return MOST_MEMORY }
+    return from + length
+}
+
+// The number after "test=" on the loader's command line, or 0 (tests/run.py).
+fn test_number() -> int {
+    let info = hw_boot_info()
+    if hw_and(hw_peek32(info), 4) == 0 { return 0 }
+    var at = hw_peek32(info + 16)
+    for i in 0..1000 {
+        if hw_peek8(at) == 0 { return 0 }
+        if hw_peek32(at) == 1953719668 and hw_peek8(at + 4) == 61 {     // "test" "="
+            return hw_peek8(at + 5) - 48
+        }
+        at = at + 1
+    }
+    return 0
+}

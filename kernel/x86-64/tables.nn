@@ -1,0 +1,21 @@
+// What a page table entry looks like on x86-64 (Intel SDM volume 3, chapter 4). Four
+// levels of 512 entries; ARM64 and RISC-V (Sv48) have the same shape with other bits.
+let PRESENT = 1
+let WRITE = 2
+let USER = 4
+let LARGE = 128
+let NO_RUN = hw_shl(1, 63)
+let ADDRESS = 4503599627366400              // bits 12 to 51
+let TABLE_ENTRY = 7                         // a table: the last level alone decides
+let PROGRAM_MACHINE = 62                    // x86-64 in a program file
+
+fn entry_flags(can_write: bool, can_run: bool) -> int {
+    var flags = hw_or(PRESENT, USER)
+    if can_write { flags = hw_or(flags, WRITE) }
+    if not can_run { flags = hw_or(flags, NO_RUN) }
+    return flags
+}
+
+fn entry_runs(entry: int) -> bool {
+    return entry != 0 and hw_and(entry, NO_RUN) == 0
+}

@@ -1,0 +1,30 @@
+// Instructions of the processor (cpu.s). The bodies here only tell the checker the types:
+// bare.py puts the instruction in their place.
+// bit_and and its kind answer with a `val`, which would need the big runtime; these do not
+fn hw_and(a: int, b: int) -> int { return 0 }
+fn hw_or(a: int, b: int) -> int { return 0 }
+fn hw_shl(a: int, count: int) -> int { return 0 }
+fn hw_shr(a: int, count: int) -> int { return 0 }
+fn hw_peek8(at: int) -> int { return 0 }
+fn hw_peek16(at: int) -> int { return 0 }
+fn hw_peek32(at: int) -> int { return 0 }
+fn hw_peek64(at: int) -> int { return 0 }
+fn hw_poke8(at: int, value: int) { }
+fn hw_poke64(at: int, value: int) { }
+fn hw_fill(at: int, value: int, count: int) { }
+fn hw_copy(into: int, from: int, count: int) { }
+fn hw_in8(port: int) -> int { return 0 }
+fn hw_out8(port: int, value: int) { }
+fn hw_putc(c: int) { }
+fn hw_wait() { }
+fn hw_halt() { }
+fn hw_use_tables(top: int) { }
+fn hw_fault_address() -> int { return 0 }
+fn hw_load_idt(at: int, size: int) { }
+fn hw_guard() -> int { return 0 }
+fn hw_call(number: int, a: int, b: int) -> int { return 0 }
+// for tests of what must go wrong
+fn hw_jump(at: int) { }
+fn hw_bad_stack() { }
+fn hw_sse() { }
+fn hw_fake_timer() { }
