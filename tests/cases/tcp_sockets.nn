@@ -1,12 +1,18 @@
 // TCP sockets to the owner's own network (decision 131): the same listen/connect/accept/
 // send/receive as local sockets, at "tcp:HOST:PORT" with HOST on this machine (127.x)
 // or a private network; peer() is -1 (another machine has no uid to tell).
+// arrives(): waiting() comes true, soon. TCP does not promise that a line is there the moment
+// send() is back: on Linux it is, on macOS a little later.
+fn arrives(c: int) -> bool {
+    for i in 1..200000 { if waiting(c) { return true } }
+    return false
+}
 let server = listen("tcp:127.0.0.1:47213")
 let c = connect("tcp:127.0.0.1:47213")
 print("waiting:", waiting(server))
 let a = accept(server)
 print(send(c, "hello over TCP, நுண்"), receive(a), "peer:", peer(a))
-print(send(a, "and back"), waiting(c), receive(c))
+print(send(a, "and back"), arrives(c), receive(c))
 close(c)
 print("closed:", receive(a) == "")
 close(a)

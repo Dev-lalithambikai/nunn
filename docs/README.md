@@ -3172,7 +3172,8 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 
 290. Nunn on Windows and macOS (24 Dec 2026). nunnc builds on both from the same source, still
     without outside crates, and `nunnc run` runs every test program there except the ones
-    tests/run_tests.py lists by name with the reason (12 on Windows, none on macOS). What was
+    tests/run_tests.py lists by name with the reason (12 on Windows; on macOS one,
+    which reads Linux's /proc). What was
     Unix only: random numbers come from BCryptGenRandom on Windows; local sockets (a path)
     say they are not there on Windows yet, since Rust's library has none, and
     tcp:127.0.0.1:... works; execute() takes a Windows path; "x/." is a folder only, as on
