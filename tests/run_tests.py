@@ -31,7 +31,10 @@ def run(prog):
         cmd = [str(NUNNC), "run", str(prog)]
     else:
         cmd = [sys.executable, str(NUNN), str(prog)]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=600)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=600)
+    except subprocess.TimeoutExpired:
+        return "(still running after 10 minutes)\n"
     exp = EXPECTED / (prog.stem + ".out")
     if "--nunnc" in sys.argv and not r.stdout and r.stderr and exp.exists():
         # the checker found the mistake before the program printed anything: the same mistake

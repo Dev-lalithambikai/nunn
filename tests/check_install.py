@@ -104,7 +104,6 @@ def main():
     env = dict(os.environ, NUNN_URL=f"http://127.0.0.1:{server.server_port}")
     if WINDOWS:
         env.update(LOCALAPPDATA=str(home), TEMP=str(tmp), TMP=str(tmp))
-        env.pop("PSModulePath", None)   # PowerShell 7's, when this was started from it
         folder = home / "Programs" / "Nunn"
         bin, exe = folder, ".exe"
         path_before = user_path()
@@ -149,6 +148,7 @@ def main():
         ok("the user's Path is as it was", user_path()[0].strip(";") == path_before[0].strip(";"), (path_before, user_path()))
     else:
         ok("the shell's file is as it was", rc.read_text() == "export MINE=1\n", rc.read_text())
+    env.pop("PSMODULEPATH", None)   # PowerShell 7's, on GitHub: above with it, from here without
     (site / "sub").mkdir()
     shutil.copy2(site / pack, site / "sub")
     got = run(from_file(site / "sub" / pack), env)

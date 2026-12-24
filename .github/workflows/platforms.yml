@@ -37,6 +37,26 @@ jobs:
         if: '!cancelled()'
       - uses: actions/upload-artifact@v4
         with: {name: package-windows-x86-64, path: packages, if-no-files-found: error}
+  # the same package on the oldest Windows GitHub has (Server 2022, close to Windows 10) and
+  # on Windows 11 itself (on an ARM processor, which runs the x86-64 programs by emulation)
+  other-windows:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: package-windows-x86-64, path: packages}
+      - run: (Get-CimInstance Win32_OperatingSystem).Caption; [Environment]::OSVersion.VersionString; python --version
+      - run: python tests/check_install.py packages nunn-windows-x86-64.zip
+      - run: Expand-Archive packages/nunn-windows-x86-64.zip unpacked; $env:NUNNC = "$PWD/unpacked/nunn/nunnc.exe"; python tests/run_tests.py --nunnc
+        if: '!cancelled()'
   linux:
     strategy:
       fail-fast: false
@@ -91,9 +111,12 @@ jobs:
         with: {name: 'package-linux-${{ matrix.cpu }}', path: packages}
       # as an ordinary user with an empty home folder
       - run: |
+          mkdir unpacked && tar -xzf packages/*.tar.gz -C unpacked
           docker run --rm --user 1000:1000 -e HOME=/tmp/home -v "$PWD:/nunn:ro" ${{ matrix.image }} sh -euc '
             mkdir -p /tmp/home; ldd --version 2>&1 | head -1
-            sh /nunn/tools/install.sh --from /nunn/packages/nunn-linux-${{ matrix.cpu }}.tar.gz
+            # (openSUSE's image has no tar, a real one has: there from the unpacked package)
+            if command -v tar; then sh /nunn/tools/install.sh --from /nunn/packages/nunn-linux-${{ matrix.cpu }}.tar.gz
+            else sh /nunn/unpacked/nunn/install.sh; fi
             ~/.local/bin/nunn ~/.local/share/nunn/examples/hello.nn > /tmp/out
             cat /tmp/out; [ "$(cat /tmp/out)" = "$(cat /nunn/tests/expected/hello.out)" ]
             sh ~/.local/share/nunn/install.sh --remove; [ ! -e ~/.local/share/nunn ]'

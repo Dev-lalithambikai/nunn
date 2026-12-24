@@ -91,12 +91,13 @@ main() {
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     here=$(dirname "$0")
+    untar() { command -v tar > /dev/null || die "this needs tar to unpack the package"; tar -xzf "$1" -C "$tmp"; }
     if [ -n "$from" ]; then
         sums="$(dirname "$from")/SHA256SUMS"
         [ -f "$sums" ] || sums="${from%.tar.gz}.sha256"
         [ -f "$sums" ] || die "SHA256SUMS must be next to $from, so it can be checked"
         check "$from" "$sums"
-        tar -xzf "$from" -C "$tmp"
+        untar "$from"
     elif [ "$(basename "$0")" = install.sh ] && [ -f "$here/nunnc" ]; then
         [ "$(cd "$here" && pwd -P)" != "$(cd "$DIR" 2> /dev/null && pwd -P)" ] || die "Nunn is installed already (--remove removes it)"
         mkdir "$tmp/nunn"
@@ -108,7 +109,7 @@ main() {
         download "$url/$pack" "$tmp/$pack" && download "$url/SHA256SUMS" "$tmp/SHA256SUMS" ||
             die "could not download $url/$pack (is there a network, and a published release?)"
         check "$tmp/$pack" "$tmp/SHA256SUMS"
-        tar -xzf "$tmp/$pack" -C "$tmp"
+        untar "$tmp/$pack"
     fi
     # it must run here before anything installed is replaced
     version=$("$tmp/nunn/nunnc" --version) ||

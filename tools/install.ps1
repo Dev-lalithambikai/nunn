@@ -35,7 +35,9 @@ function Install-Nunn([string]$From, [bool]$Remove, [string]$Here) {
         $name = Split-Path $file -Leaf
         $line = Get-Content $sums | Where-Object { ($_ -split "\s+")[1] -eq $name } | Select-Object -First 1
         if (-not $line) { throw "$(Split-Path $sums -Leaf) has no SHA-256 for $name" }
-        if ((Get-FileHash $file -Algorithm SHA256).Hash -ne ($line -split "\s+")[0]) {
+        # (.NET's own: Get-FileHash is missing when PowerShell 7 started this one)
+        $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($file))) -replace "-"
+        if ($hash -ne ($line -split "\s+")[0]) {
             throw "$name is damaged or was changed: its SHA-256 is not the one published. Nothing was installed."
         }
     }
@@ -78,7 +80,8 @@ function Install-Nunn([string]$From, [bool]$Remove, [string]$Here) {
                 }
             }
             Test-Package $file $sums
-            Expand-Archive $file $tmp
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [IO.Compression.ZipFile]::ExtractToDirectory($file, $tmp)
             $new = Join-Path $tmp "nunn"
         }
         # it must run here before anything installed is replaced

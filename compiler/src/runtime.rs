@@ -1561,6 +1561,21 @@ extern "C" {
     fn getpeereid(fd: i32, uid: *mut u32, gid: *mut u32) -> i32;
 }
 
+/// Lets a local socket hold as many unread bytes as Linux does: macOS gives 8 KB, and a
+/// program that is its own reader would wait for itself after a long line.
+#[cfg(unix)]
+fn roomy(_socket: &impl std::os::unix::io::AsRawFd) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        extern "C" {
+            fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+        }
+        for name in [0x1001, 0x1002] {
+            setsockopt(_socket.as_raw_fd(), 0xffff, name, &212992, 4); // SO_SNDBUF, SO_RCVBUF
+        }
+    }
+}
+
 /// Writing to a closed connection is a mistake the program sees, not a signal that ends it
 /// (Windows has no such signal).
 fn ignore_sigpipe() {
@@ -1784,14 +1799,20 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                 }
             }
             match UnixListener::bind(&path) {
-                Ok(l) => Ok(Some(add(&mut st, Sock::Server(Listener::U(l), Vec::new(), Some(path.clone()))))),
+                Ok(l) => {
+                    roomy(&l); // the connections it accepts take it over
+                    Ok(Some(add(&mut st, Sock::Server(Listener::U(l), Vec::new(), Some(path.clone())))))
+                }
                 Err(_) => Err(fail(format!("could not listen at {}", p),
                                    Some("the folder must exist and the path be shorter than 108 bytes"))),
             }
         } else {
             ignore_sigpipe();
             match UnixStream::connect(&path) {
-                Ok(c) => Ok(Some(add(&mut st, Sock::Conn(Stream::U(c), Vec::new())))),
+                Ok(c) => {
+                    roomy(&c);
+                    Ok(Some(add(&mut st, Sock::Conn(Stream::U(c), Vec::new()))))
+                }
                 Err(_) => Err(fail(format!("nothing is listening at {}", p), Some("start the server with listen() first"))),
             }
         };
