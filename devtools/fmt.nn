@@ -8,6 +8,8 @@
 import devtools.source as sr
 import devtools.format as fm
 
+var NOT_RIGHT = false  // --check found a file to format, or a file has a mistake
+
 fn main(words: list) {
     var mode = ""
     var places = []
@@ -51,6 +53,16 @@ fn main(words: list) {
     var what = " formatted, "
     if mode == "--check" { what = " to format, " }
     print(text(changed) + what + text(all - changed - wrong) + " already right, " + text(wrong) + " with mistakes")
+    NOT_RIGHT = wrong > 0 or mode == "--check" and changed > 0
+}
+
+// a status other than 0 for scripts, as in test.nn
+record Right {}
+record Wrong {}
+fn outcome() {
+    if NOT_RIGHT { return Wrong() }
+    return Right()
 }
 
 main(args())
+let files: Right = outcome()

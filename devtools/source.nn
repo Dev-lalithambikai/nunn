@@ -5,14 +5,14 @@
 import selfhost.lexer as lx
 
 record Piece {
-    kind: text           // Num, Str, Id, Kw, Op, Comment, or Bad (a character Nunn does not know)
-    raw: text            // as typed
-    line: int            // from 1
-    col: int             // characters before it on its line
-    nl: bool             // the first piece on its line, comments not counted
+    kind: text  // Num, Str, Id, Kw, Op, Comment, or Bad (a character Nunn does not know)
+    raw: text   // as typed
+    line: int   // from 1
+    col: int    // characters before it on its line
+    nl: bool    // the first piece on its line, comments not counted
 }
 
-var CS = []              // the characters being read (a list: text outside ASCII is slow to index)
+var CS = []  // the characters being read (a list: text outside ASCII is slow to index)
 
 fn slice(from: int, to: int) -> text {
     var out = ""

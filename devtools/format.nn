@@ -48,12 +48,12 @@ fn spaces(n: int) -> text {
 //   "head"    a { } block's first word (if, fn ...), until its { has come
 fn roles(p: list) -> list {
     var role = []
-    var stack = []          // the brackets that are open, as places in p; it never gets shorter
+    var stack = []  // the brackets that are open, as places in p; it never gets shorter
     var open = 0
-    var pending = []        // for each open bracket: is a block's { still to come here?
+    var pending = []  // for each open bracket: is a block's { still to come here?
     push(pending, false)
     var types = 0
-    var unit = false        // inside a unit
+    var unit = false  // inside a unit
     var i = 0
     while i < len(p) {
         let c = p[i]
@@ -140,22 +140,22 @@ fn goes_on(a, b) -> bool {
 }
 
 fn lay_out(all: list) -> text {
-    var p = []              // the code, without comments
+    var p = []  // the code, without comments
     for c in all { if c.kind != "Comment" { push(p, c) } }
     let role = roles(p)
-    var rows = []           // [indentation, code, comment, empty line before, goes on from the comment above]
+    var rows = []  // [indentation, code, comment, empty line before, goes on from the comment above]
     var open = 0
-    var inner = []          // for each open bracket: where lines inside it start,
-    var outer = []          // where a line that begins with its closing one starts,
-    var blocks = []         // and is it a block
-    var header = -1         // the bracket depth of an unfinished if, fn, task ..., or -1,
-    var header_at = 0       // its place in p, and its line's indentation
+    var inner = []     // for each open bracket: where lines inside it start,
+    var outer = []     // where a line that begins with its closing one starts,
+    var blocks = []    // and is it a block
+    var header = -1    // the bracket depth of an unfinished if, fn, task ..., or -1,
+    var header_at = 0  // its place in p, and its line's indentation
     var header_indent = 0
-    var k = 0               // in all
-    var i = 0               // in p
+    var k = 0  // in all
+    var i = 0  // in p
     var last_line = 0
-    var opened = false      // did the last line end with a {
-    var note_col = -1       // where the comment after the last line's code stood
+    var opened = false  // did the last line end with a {
+    var note_col = -1   // where the comment after the last line's code stood
     while k < len(all) {
         let line = all[k].line
         let first = all[k]

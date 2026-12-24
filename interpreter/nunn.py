@@ -1442,6 +1442,9 @@ class Interpreter:
             base.vars[k], base.mut[k] = v, False
         for k, f in BUILTINS.items():
             base.vars[k], base.mut[k] = _builtin(f, k), False
+        # built-ins that only look at a value: no copy is made for them outside a task (in one,
+        # copies count against its memory), or len(xs) would take as long as copying xs
+        self.lookers = {base.vars[k] for k in ("len", "has", "type")}
         self.globals = Env(base)
         self.regions = []  # active task regions, innermost last
         base.vars["memory_used"], base.mut["memory_used"] = self.memory_used, False
@@ -1837,7 +1840,8 @@ class Interpreter:
                 self.alloc(8, line)
                 lst.append(v)
                 return None
-            args = [self.own(a, self.eval(a, env), line) for a in e[3]]
+            looks = callable(f) and not self.regions and f in self.lookers
+            args = [self.eval(a, env) if looks else self.own(a, self.eval(a, env), line) for a in e[3]]
             kw = {k: self.own(n, self.eval(n, env), line) for k, n in named}
             if isinstance(f, RecordType):
                 return self.construct(f, args, kw, line)
