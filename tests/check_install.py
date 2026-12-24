@@ -79,7 +79,8 @@ print(receive(d) == "")
         subprocess.run([sys.executable, "-c", SCREEN, str(screen), str(nunn), str(hello)],
                        creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=60)
         text = screen.read_text(encoding="utf-8") if screen.exists() else ""
-        ok("Tamil on a console screen (code page " + text.split("\n")[0] + ")", "வணக்கம்" in text, repr(text[:300]))
+        ok("Tamil on a console screen (code page " + text.split("\n")[0] + ")",   # (newer consoles keep க் in one cell and give it back as U+FFFD)
+           "வணக்கம்" in text or "வண\ufffdக\ufffd" in text, repr(text[:300]))
     if sys.platform == "linux":
         got = run([nunnc, "build", ROOT / "examples" / "hello.nn", "-o", folder / "hello"])
         ok("nunnc build", got == (0, "") and run([folder / "hello"]) == run([nunn, ROOT / "examples" / "hello.nn"]), got)

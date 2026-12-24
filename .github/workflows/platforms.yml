@@ -109,12 +109,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {name: 'package-linux-${{ matrix.cpu }}', path: packages}
-      # as an ordinary user with an empty home folder
+      # as an ordinary user with an empty home folder (openSUSE's image has no tar, a real
+      # openSUSE has: there from the unpacked package)
       - run: |
           mkdir unpacked && tar -xzf packages/*.tar.gz -C unpacked
           docker run --rm --user 1000:1000 -e HOME=/tmp/home -v "$PWD:/nunn:ro" ${{ matrix.image }} sh -euc '
             mkdir -p /tmp/home; ldd --version 2>&1 | head -1
-            # (openSUSE's image has no tar, a real one has: there from the unpacked package)
             if command -v tar; then sh /nunn/tools/install.sh --from /nunn/packages/nunn-linux-${{ matrix.cpu }}.tar.gz
             else sh /nunn/unpacked/nunn/install.sh; fi
             ~/.local/bin/nunn ~/.local/share/nunn/examples/hello.nn > /tmp/out

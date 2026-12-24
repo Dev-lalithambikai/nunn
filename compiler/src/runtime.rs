@@ -2234,7 +2234,9 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             if std::fs::metadata(&argv[0]).is_err() {
                 return Err(err(format!("execute(): could not start {}", argv[0]), line));
             }
-            let mut child = Command::new(&argv[0]).args(&argv[1..])
+            // (Windows' cmd.exe would take the /c of C:/Windows/System32/cmd.exe for an option)
+            let program = if cfg!(windows) { argv[0].replace('/', "\\") } else { argv[0].clone() };
+            let mut child = Command::new(program).args(&argv[1..])
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
                 .spawn()
                 .map_err(|_| err(format!("execute(): could not start {}", argv[0]), line))?;

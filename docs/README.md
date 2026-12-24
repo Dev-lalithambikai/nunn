@@ -3169,3 +3169,48 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     do: two programs with the same uid are one app to the service (on a phone in Termux
     everything is); root sees everything; and an app can still notice that the service is
     busy, not with whose question or what.
+
+290. Nunn on Windows and macOS (24 Dec 2026). nunnc builds on both from the same source, still
+    without outside crates, and `nunnc run` runs every test program there except the ones
+    tests/run_tests.py lists by name with the reason (12 on Windows, none on macOS). What was
+    Unix only: random numbers come from BCryptGenRandom on Windows; local sockets (a path)
+    say they are not there on Windows yet, since Rust's library has none, and
+    tcp:127.0.0.1:... works; execute() takes a Windows path; "x/." is a folder only, as on
+    Linux; the program's folder is C:\... and not \\?\C:\... . On macOS local sockets get
+    Linux's 208 KB instead of 8 KB, else a program that reads its own long line waits for
+    ever. Everywhere: text appears at each print() on a terminal, not at the end; a mark
+    (BOM) that Windows editors put before UTF-8 text is skipped by all three lexers; a
+    program saved as UTF-16 is told to be saved as UTF-8. Tamil prints in the console
+    whatever its code page (Rust writes UTF-16 to it). Installed as nunn, the same program
+    runs a file without the word run. .gitattributes keeps every file's bytes the same.
+
+291. Native .exe files: not done, and what they would take (24 Dec 2026). A Windows user has
+    no assembler, linker or C library to link with: Microsoft's are several GB, MinGW some
+    hundred MB. So nunnc build says it needs Linux. The way there: (a) the assembly can stay
+    as it is, with Linux's calling convention, if the runtime's functions (capi.rs, about
+    130) are declared extern "sysv64" on Windows, and so are the calls back into the program;
+    (b) runtime/nunn_rt.c (127 lines) moves to Rust, so no C compiler is needed; (c) nunnc
+    writes the .exe itself: an assembler for the instructions x86.rs uses and a PE writer
+    that puts the program into a copy of the runtime made beforehand. (c) is the work, some
+    weeks, and Linux would gain from it too (no gcc). A smaller step on the way: nunn.exe with
+    the program behind it in one file, which runs like nunnc run and no faster.
+
+292. Packages (24 Dec 2026). .github/workflows/platforms.yml builds them, runs all programs with
+    them, installs and removes them as a user does, and keeps them with SHA256SUMS as the
+    run's artifact nunn-packages for 90 days. It publishes nothing. Linux is built with GCC
+    and glibc 2.17 of manylinux2014 (2014), and the workflow fails when a newer glibc is
+    needed; it is tried on CentOS 7 to today's Fedora and Arch. A static program (musl) would
+    also run on Alpine, but its library would not link on the user's glibc system, which
+    nunnc build needs. Windows links Visual C++'s library in, so nothing is installed first,
+    and is tried on Server 2022 and 2025 and on Windows 11.
+
+293. Installers (24 Dec 2026). tools/install.sh and tools/install.ps1 install for the user alone,
+    without root or administrator, refuse a package whose SHA-256 is not the one in
+    SHA256SUMS, start the new nunnc before the old one is replaced, touch nothing that is
+    not theirs, and remove everything again (tests/check_install.py). The numbers come from
+    the same place as the package, so they find damage, not a taken-over account; that needs a
+    signature.
+
+294. Open, for the founder: publishing and signing (24 Dec 2026). Nothing is released.
+    docs/install.md says what signing takes. Until a release exists the one-line installs
+    say that they could not download.

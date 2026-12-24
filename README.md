@@ -26,6 +26,9 @@ quantum machines.
 
 ## Try it
 
+**[docs/install.md](docs/install.md)** installs Nunn (`nunn hello.nn`) on Windows, Linux and
+macOS in a few minutes, with nothing else to install first. From this repository:
+
 Needs Python 3.10+. Tensors also need numpy (`pip install numpy`); everything else
 has no dependencies.
 
@@ -41,6 +44,8 @@ python3 interpreter/nunn.py aios/aios-power.nn  # what the power mode would set 
 python3 tests/compare_planner.py                 # Nunn and Python planners agree on 400 machines
 python3 tests/run_tests.py                       # run the test suite
 cd compiler && cargo build --release && cd ..    # build the Rust compiler front end
+python3 tests/run_tests.py --nunnc               # the test suite with every program compiled (what CI does on Windows and macOS)
+python3 tools/make_package.py linux-x86-64 packages && python3 tests/check_install.py packages nunn-linux-x86-64.tar.gz   # the package a user installs: installed, used, removed
 compiler/target/release/nunnc check examples/physics.nn   # find mistakes before running
 python3 tests/compare_frontends.py               # Rust and Python must agree on every program
 python3 tests/compare_checker.py                 # the checker never raises a false alarm
