@@ -3104,3 +3104,76 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     do: two programs with the same uid are one app to the service (on a phone in Termux
     everything is); root sees everything; and an app can still notice that the service is
     busy, not with whose question or what.
+
+221. An app's picture goes to the AI service through the socket (24 Dec 2026; tracker row
+    40). A request is one line, `picture: <base64> question`; the service never opens a file
+    for an app. Options for the bytes: (a) raw bytes after a line that says how many: then
+    the service waits inside receive_bytes() for an app that stops half way, and everybody
+    with it; (b) a file the app leaves and the service reads: a name, a link, a file left
+    behind (decision 220); (c) one line of base64: waiting() already says when all of it has
+    come, a line is at most 1 MiB, and nothing new is needed in the language. (c), so a
+    picture may have 780 KB. aios-ask --picture photo.png (or base64 photo | aios-ask
+    --picture - for a picture on standard input) reads the picture with the app's own
+    rights and sends only its pixels, no side above 500, as a PPM: the model looks at
+    256 x 256. aios/ai/picture.nn turns the bytes into pixels in memory, in Nunn: PNG (its
+    own inflate) and PPM. The size a picture says it has is checked first (1,048,576 pixels
+    in the service); what it unpacks to is never held whole, only 32 KB to copy from and the
+    rows, a side above 1024 averaged on the way; it stops at the last row, so 300 MB packed
+    into 300 KB cost 1.3 s and 175 MiB in all; at most 4096 blocks (a file of 45,000 empty
+    blocks with codes of their own would have taken 12 s). Metadata is stepped over: place,
+    time, camera and preview reach neither the model nor the log. A picture of one app is
+    never used for another: decoder and llama.nn forget it when it is answered, whatever
+    way it ends (the test found a palette left after a broken PNG; fixed), and no prefix
+    cache is made or used. Pictures take seconds, so each round answers the questions in
+    words first and then one picture, the apps in turn. aios-ai --vision ENCODER
+    --vision-model FOLDER, or both folders in the folder of models (used when they need at
+    most half of the memory there is). An encoder in that folder stopped the service before
+    (models.size wanted its vocabulary); now it is no language model.
+    Measured (two cores, random weights of MiniMind-3V's sizes): a 1000 x 750 PNG 9.5 s in
+    all, 256 x 256 7.1 s, of which the most is a 160-token answer (random weights never
+    stop early); a 4000 x 3000 PNG through aios-ask 10.8 s in all; the service 1.04 GB, no more with
+    pictures than without. The decoder alone: 4 s for a million colour pixels of PNG (0.6 us
+    a byte; list items have no type for the compiler, so each sum is worked out by the
+    runtime). tests/attack/fuzz_picture.py: every PNG filter and way of packing against
+    Python's, 1500 broken pictures, 25 hostile ones, and two apps at a real service.
+    What it does not do: another app can notice that a picture is being worked on (its own
+    answer is late, up to about 10 s); PNG checksums are not checked; no interlaced or
+    16-bit PNG; what is written in a picture can mislead the model, as any text can.
+
+222. The agents' memory survives a restart under the owner's PIN (24 Dec 2026; tracker row
+    46). The key of the sealed notes was a plain file, readable by whoever reads the disk,
+    or lived in memory only. Now it may be a random key kept in /etc/aios/memory.locked,
+    sealed (ChaCha20-Poly1305) under a key Argon2id makes from the PIN: aios-key (Nunn).
+    aios-lock, once aios-pin says the PIN is the owner's, has aios-key write the open key to
+    /run/aios/memory.key; aios-key refuses a place that is not a tmpfs. The AI service keeps
+    the memory open while that file is there, so a restart of the service needs no PIN, a
+    restart of the machine does, and the duress PIN (which deletes both files: aios-lock
+    lists them in key-files) shuts it: the service forgets the key and the apps' prefix
+    caches as soon as the request it is working on is done. Changing the PIN seals the same
+    key again. Options left: the notes' keys straight from the PIN (a changed PIN would mean
+    sealing every note again); the PIN given to the service itself (then it lives there).
+    What someone with the disk can still do, plainly: try PINs with no limit, since nothing
+    in this hardware counts them. One try costs 1 MiB and two passes; Nunn needs 1.7 s for
+    it, fast code perhaps 1 ms (an estimate, not measured), so a PIN of 4 digits falls in
+    seconds and one of 6 in under an hour on one processor core, in less on many. The file
+    of PINs (/etc/aios/pins) allows the same guessing. So a PIN keeps out a finder, not a
+    laboratory; a passphrase of five or six random words does keep it out, and the lock
+    screen takes one (up to 256 characters). They can also delete notes, put back an older
+    locked file with an older PIN, and see how many notes there are and how long. Someone
+    who is root while it is open reads everything. RAM that is swapped to a disk that is
+    not encrypted could hold the open key: use no swap, or zram. Only the hardware key core
+    ends the guessing.
+    Found on the way, on main: a note sealed with another key stopped the AI service for
+    every app, and did so again after every restart: read(key:) of a file that does not open
+    ends the program, and with a key in memory only every restart leaves such notes. Now the
+    notes of each master key are in a folder named after it (a name that says nothing about
+    the key), notes of an earlier memory-only key are deleted, and each note has its SHA-512
+    beside it, so one the disk damaged is left out instead of opened. (Notes made with a
+    --memory-key file before today lie directly in the memory folder; move their uid-N
+    folders into the new one to keep them.) Also found: aios-pin set answered "duress" when
+    the duress PIN was typed as the current PIN, and wiped nothing; aios-lock --set now
+    checks it as the lock screen does, and the answer is "wrong".
+    tests/attack/fuzz_memory_key.py: 76 checks, 0 findings. Not yet: aios-lock in the image
+    (nothing there outlives a restart), a locked key on phones (Termux has no lock screen of
+    ours), the open key wiped from the service's memory byte by byte (Nunn frees it, it does
+    not overwrite it).

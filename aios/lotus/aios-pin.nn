@@ -126,6 +126,8 @@ fn main() -> text {
             if len(input) < 1 { return "wrong" }
             let r = duress.check(got[0], input[0], og.unix_now())
             save(state, r[0])
+            // (said as `check` says it; aios-lock --set checks first, which also wipes)
+            if r[1] == "duress" { return "wrong" }
             if r[1] != "owner" { return r[1] }
             rest = []
             var j = 1

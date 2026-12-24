@@ -1,0 +1,37 @@
+// Pictures from their bytes (picture.nn): the four ways a PNG packs its pixels, every row
+// filter, a palette, PPM, base64, and what is refused. (tests/attack/fuzz_picture.py
+// compares hundreds with Python's.)
+import picture
+
+fn show(name: text, got: list) {
+    if got[0] != "" {
+        print(name + ": no,", got[0])
+    } else {
+        let P = got[1]
+        var out = []
+        for v in reshape(P, [P.shape[0] * P.shape[1] * P.shape[2]]) { push(out, int(round(v * 255))) }
+        if len(out) > 40 { out = [len(out), sum(out)] }
+        print(name + ":", P.shape, out)
+    }
+}
+show("stored", picture.decode(picture.from_base64("iVBORw0KGgoAAAANSUhEUgAAAAIAAAAFCAIAAADg0arLAAAALklEQVR4AQEjANz/AAARIjNEVQEFFic4SVoCChssPU5fAw8gMUJTZAQUJTZHWGleVgYyaMwiFgAAAABJRU5ErkJggg=="), 1000))
+show("fixed codes", picture.decode(picture.from_base64("iVBORw0KGgoAAAANSUhEUgAAAAIAAAAFCAIAAADg0arLAAAACnRFWHRQbGFjZQBob21lW6ElIgAAACtJREFUeAFjYRBUMnYJZWYVU7fwjGLiktax9Ytn5FcwdApOYRBRNXOPyAQAXuIGMvHrEmEAAAAASUVORK5CYII="), 1000))
+show("own codes", picture.decode(picture.from_base64("iVBORw0KGgoAAAANSUhEUgAAACgAAAAMCAAAAAA1qKCRAAABCUlEQVR42h2RyQFEMQhCU4Il0Jq4lmPJw59TFhN46AuwuLs2yfUZ+G1dgu3uBh/LOUe+XWSn5ZYPjGFXvL6DTlmF1cY3781YNM6uuQYGpvd8vQ6AaoH0hBQHjd4y4HwOobvxbS2Y7WnXez3A8zQVgyg38pPKIqKLEYWwEste71t6TY+qMpOKp0/4xR5skHbYhPk8Q5uNX0V6kVUXgwqHkmJDpD7ZzPf/t7RRQG9MeWTLWh5GBTDlTp4/oShYib66m5W4FbTaOJyIprLzS61+d6mwJVgXDYeegg1uWMZRQyjUuxWAfWNQmF7lIhv7SUvbuj6/zH7fAGmwTuG1el/52ckj1elhgUc3/wGmrJ4stb/BXgAAAABJRU5ErkJggg=="), 1000))
+show("palette", picture.decode(picture.from_base64("iVBORw0KGgoAAAANSUhEUgAAAAYAAAABCAMAAADKFy/CAAAACVBMVEX/AAAA/wAAAP8tSs2KAAAAD0lEQVR4nGNgYGRiYmQAAAAcAAc/RiAvAAAAAElFTkSuQmCC"), 1000))
+fn bytes(t: text) -> list {
+    var out = []
+    for c in t { push(out, code(c)) }
+    return out
+}
+show("PPM", picture.decode(bytes("P6 2 1 255\nabcxyz"), 1000))
+show("PGM", picture.decode(bytes("P5\n3 2\n255\nabcdef"), 1000))
+show("too many pixels", picture.decode(bytes("P5 40 40 255\n"), 1000))
+show("too few bytes", picture.decode(bytes("P5 3 3 255\nabc"), 1000))
+show("not a picture", picture.decode(bytes("/etc/passwd"), 1000))
+show("nothing", picture.decode([], 1000))
+for t in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+    let b = picture.base64(bytes(t))
+    print("[" + b + "]", picture.from_base64(b) == bytes(t))
+}
+print(picture.from_base64("Zg="), picture.from_base64("Zm9v YmFy"), picture.from_base64("Zm=v"), picture.from_base64("Z"), picture.from_base64("Zm9é"))
+show("made smaller", picture.decode(picture.to_ppm(picture.decode(bytes("P5 5 4 255\nabcdefghijklmnopqrst"), 1000)[1], 2), 1000))

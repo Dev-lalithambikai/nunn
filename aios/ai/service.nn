@@ -9,7 +9,8 @@
 // A request is a question, answered from the notes (the closest note is found by
 // meaning and the model answers from it, rag.nn), or "complete: <text>", which the
 // model continues for one line, or "agent: <goal>", which runs the agent loop (agent.nn)
-// for the app, with the folders the owner's policy gives that app (use_agent_policy). Any
+// for the app, with the folders the owner's policy gives that app (use_agent_policy), or
+// "picture: <base64> <question>", about the picture in those bytes (see "pictures"). Any
 // program in any language can use the service. With a Llama-family model, the requests
 // waiting together are worked on at once (answer_all).
 //
@@ -23,6 +24,8 @@ import rag
 import agent
 import memory
 import router
+import picture
+import vision
 import lotus.bytes as by
 
 var KIND = ""        // "tiny" or "llama"
@@ -491,6 +494,80 @@ fn answer_routed(requests: list, owners: list) -> list {
     return out
 }
 
+// ---- pictures (picture.nn, vision.nn; decision 221)
+//
+// An app sends the picture itself (PNG or PPM, in base64), never the name of a file: the
+// service reads nothing for an app. A line holds 1 MiB, so a picture up to 780 KB; aios-ask
+// makes larger ones smaller first, which costs nothing: the model looks at 256 x 256.
+// Only the pixels are read, they are worked out in memory, and they are gone once
+// answered: no file, no cache (llama.set_images), nothing for the next request to find.
+
+// The most pixels of a picture (about 3 s to unpack), and the longest answer in tokens.
+let PICTURE_PIXELS = 1048576
+let PICTURE_TOKENS = 160
+var SEES = []        // [the picture model's number in llama.LOADED, or -1: the model in use]
+
+// Answers questions about pictures with the vision encoder in `encoder` and the model in
+// `model` (its projector with it), which is loaded beside the others unless it is the one
+// in use (`loaded`). Call it after the others are loaded. Gives a line saying what is used.
+fn use_vision(encoder: text, model: text, loaded: bool) -> text {
+    SEES = []
+    if len(llama.REMOTE) > 0 { return "pictures: not with a model pooled between devices" }
+    var at = -1
+    if not loaded {
+        if KIND == "llama" and len(llama.LOADED) == 0 { llama.keep_loaded() }
+        llama.use(model)
+        at = llama.keep_loaded()
+    }
+    vision.use(encoder, model)
+    let able = len(vision.PROJ) > 0
+    back_to_words()
+    if not able { return "pictures: not answered, the model has no projector for them" }
+    SEES = [at]
+    return "pictures: " + text(vision.squares()) + " squares of " + text(vision.E[0].size) + " x " + text(vision.E[0].size) + " pixels each"
+}
+
+// Makes the model for text the one in use again.
+fn back_to_words() {
+    if KIND == "llama" and len(llama.LOADED) > 0 {
+        if len(SIZES) >= 2 { llama.select(smallest()) } else { llama.select(0) }
+    }
+}
+
+fn is_picture(request: text) -> bool {
+    return find(request, "picture:") == 0
+}
+
+// The answer to "picture: <base64> <question>".
+fn see(request: text) -> text {
+    if len(SEES) == 0 { return "(not answered: no model here sees pictures)" }
+    // (a longer line would come cut)
+    if len(request) >= 1048576 { return "(picture too large: the most is 780 KB; make it smaller first)" }
+    let words = split(request, " ")
+    if len(words) < 2 { return "(no picture: send picture: <base64> <question>)" }
+    var rest = []
+    var i = 2
+    while i < len(words) and i <= MAX_REQUEST {
+        push(rest, words[i])
+        i = i + 1
+    }
+    var question = join(rest, " ")
+    if len(question) > MAX_REQUEST { return "(request too long: the most is " + text(MAX_REQUEST) + " characters)" }
+    question = trim(unpack(question))
+    if question == "" { question = "Describe this picture." }
+    if SEES[0] >= 0 { llama.select(SEES[0]) }
+    var out = ""
+    let takes = len(vision.asked(question)) + PICTURE_TOKENS
+    if ROOM[0] > 0 and takes > ROOM[0] {
+        out = "(request too long for this machine: it needs " + text(takes) + " tokens with its answer, the most is " + text(ROOM[0]) + ")"
+    } else {
+        let got = picture.decode(picture.from_base64(words[1]), PICTURE_PIXELS)
+        if got[0] != "" { out = "(" + got[0] + ")" } else { out = vision.describe(got[1], question, PICTURE_TOKENS) }
+    }
+    back_to_words()
+    return out
+}
+
 // ---- agents (agent.nn)
 
 // The owner's policy: app ("uid-<n>") -> [folders it may read, folders it may write in,
@@ -536,23 +613,75 @@ fn use_agent_policy(path: text) -> text {
     return "agent policy: " + text(rules) + " rules for " + text(len(POLICY)) + " apps"
 }
 
-// The agents' memory petal (memory.nn): one sealed folder of notes per app under
-// `root`. The master key is the owner's key file (64 hexadecimal digits) when there is
-// one; otherwise a new key held in memory only, so the notes do not outlive the service.
+// The agents' memory petal (memory.nn): sealed notes, a folder per app, in a folder of
+// `root` named after the master key. The master key is the owner's key file (64 hexadecimal
+// digits) when there is one; otherwise a new key held in memory only, so the notes do not
+// outlive the service (those of earlier such keys, which nothing opens, are deleted).
 // Gives a line saying which.
 fn use_memory(root: text, key_file: text) -> text {
-    var master = []
-    var how = "a new key in memory only: notes last until the service stops"
-    if key_file != "" and exists(key_file) {
-        let hex = trim(read(key_file))
-        if len(hex) == 64 {
-            master = by.from_hex(hex)
-            how = "the owner's key"
+    let given = key_from(key_file)
+    if len(given) == 32 {
+        open_notes(root, given, "")
+        return "agent memory: " + root + ", sealed with the owner's key"
+    }
+    if exists(root + "/.") {
+        for d in folders(root) {
+            if find(d, "once-") == 0 {
+                for app in folders(root + "/" + d) {
+                    for f in files(root + "/" + d + "/" + app) { delete(root + "/" + d + "/" + app + "/" + f) }
+                }
+            }
         }
     }
-    if len(master) != 32 { master = random_bytes(32) }
-    agent.use_memory(memory.open_memory(root, master))
-    return "agent memory: " + root + ", sealed with " + how
+    open_notes(root, random_bytes(32), "once-")
+    return "agent memory: " + root + ", sealed with a new key in memory only: notes last until the service stops"
+}
+
+fn open_notes(root: text, master: list, kind: text) {
+    agent.use_memory(memory.open_memory(root + "/" + kind + memory.key_name(master), master))
+}
+
+// The 32 bytes a key file holds, [] when it is not there or not a key.
+fn key_from(file: text) -> list {
+    if file == "" or not exists(file) { return [] }
+    let hex = trim(read(file))
+    if len(hex) != 64 { return [] }
+    let key = by.from_hex(hex)
+    if len(key) != 32 { return [] }
+    return key
+}
+
+// The owner's PIN (aios-key.nn, decision 222): while the file `locked` exists the master
+// key is in it, sealed with the PIN, and the memory is open just as long as `opened` (in
+// RAM, written when the PIN is typed) is there. The duress PIN deletes both, and the key and
+// the apps' prefix caches are forgotten at the next look, at most a request later.
+var PIN = ["", "", ""]          // [root, locked, opened]
+var PIN_STATE = [""]            // "": no PIN is used (yet), "shut" or "open"
+
+fn use_pin(root: text, locked: text, opened: text) -> text {
+    PIN = [root, locked, opened]
+    watch_pin()
+    if PIN_STATE[0] == "" { return "" }
+    return "agent memory: " + PIN_STATE[0] + ", opened with the owner's PIN"
+}
+
+fn watch_pin() {
+    if PIN[1] == "" or (PIN_STATE[0] == "" and not exists(PIN[1])) { return none }
+    let there = exists(PIN[2])
+    if there and PIN_STATE[0] != "open" {
+        let key = key_from(PIN[2])
+        if len(key) == 32 {
+            open_notes(PIN[0], key, "")
+            PIN_STATE = ["open"]
+            print("agent memory: opened")
+        }
+    }
+    if PIN_STATE[0] == "" or (PIN_STATE[0] == "open" and not there) {
+        agent.forget_memory()
+        prefix.forget_all()
+        PIN_STATE = ["shut"]
+        print("agent memory: shut until the owner's PIN is typed")
+    }
 }
 
 // Runs an agent for `app` with this goal; gives its answer, or why it stopped.
@@ -653,6 +782,7 @@ fn unpack(line: text) -> text {
 // a file number of the service's 1024, and up to 1 MB of a request not finished yet), so
 // none can hold up the others.
 var PENDING = []
+var PICTURES = []       // those whose picture has come and waits its turn: [connection, app, request]
 var PATIENCE = 500
 let APP_CONNECTIONS = 32
 let ALL_CONNECTIONS = 512
@@ -669,9 +799,13 @@ fn open_socket(folder: text) -> int {
 // Takes the new connections at the server into PENDING, as far as each app may have more.
 fn take_connections(server: int) {
     var held = {}
-    for p in PENDING {
-        if not has(held, p[2]) { held[p[2]] = 0 }
-        held[p[2]] = held[p[2]] + 1
+    var apps = []
+    for p in PENDING { push(apps, p[2]) }
+    for p in PICTURES { push(apps, p[1]) }
+    var all = len(apps)
+    for a in apps {
+        if not has(held, a) { held[a] = 0 }
+        held[a] = held[a] + 1
     }
     var most = ALL_CONNECTIONS     // (an app that never stops connecting is left for the next call)
     while most > 0 and waiting(server) {
@@ -680,11 +814,12 @@ fn take_connections(server: int) {
         let app = "uid-" + text(peer(c))
         if not has(held, app) { held[app] = 0 }
         let n = held[app]
-        if n >= APP_CONNECTIONS or len(PENDING) >= ALL_CONNECTIONS {
+        if n >= APP_CONNECTIONS or all >= ALL_CONNECTIONS {
             send(c, "(not answered: too many requests at once)")
             close(c)
         } else {
             held[app] = n + 1
+            all = all + 1
             push(PENDING, [c, 0, app])
         }
         most = most - 1
@@ -693,8 +828,10 @@ fn take_connections(server: int) {
 
 // Answers requests waiting: the connections at the server whose request has come, up to
 // BATCH of them as one batch, taking the apps in turn (turns()); the rest wait for the next
-// call. Gives how many it answered.
+// call. Then one picture (each takes seconds), the apps in turn here too. Gives how many it
+// answered.
 fn serve(server: int) -> int {
+    watch_pin()
     take_connections(server)
     var ready = []       // connections whose whole request is in: receive() will not wait
     var whose = []       // the app of each
@@ -716,18 +853,22 @@ fn serve(server: int) -> int {
     var k = 0
     for p in ready {
         if has(now, k) {
-            push(conns, p[0])
-            push(owners, whose[k])
             let got = receive(p[0])
-            // too long to be answered: not even unpacked (see plan)
-            if len(got) > 2 * MAX_REQUEST { push(requests, got) } else { push(requests, trim(unpack(got))) }
+            if is_picture(got) {
+                push(PICTURES, [p[0], p[2], got])
+            } else {
+                push(conns, p[0])
+                push(owners, whose[k])
+                // too long to be answered: not even unpacked (see plan)
+                if len(got) > 2 * MAX_REQUEST { push(requests, got) } else { push(requests, trim(unpack(got))) }
+            }
         } else {
             push(still, p)
         }
         k = k + 1
     }
     PENDING = still
-    if len(requests) == 0 { return 0 }
+    if len(requests) == 0 { return serve_picture() }
     var answers = []
     if len(SIZES) >= 2 { answers = answer_routed(requests, owners) } else { answers = answer_all_for(requests, owners) }
     var i = 0
@@ -736,7 +877,25 @@ fn serve(server: int) -> int {
         close(conns[i])
         i = i + 1
     }
-    return len(requests)
+    return len(requests) + serve_picture()
+}
+
+// Answers the picture waiting longest and puts its app's others behind those of the other
+// apps. Gives how many it answered (1 or 0).
+fn serve_picture() -> int {
+    if len(PICTURES) == 0 { return 0 }
+    let first = PICTURES[0]
+    PICTURES[0] = [0, "", ""]
+    var others = []
+    var same_app = []
+    for p in PICTURES {
+        if p[1] == first[1] { push(same_app, p) } else if p[1] != "" { push(others, p) }
+    }
+    for p in same_app { push(others, p) }
+    PICTURES = others
+    send(first[0], pack(see(first[2])))
+    close(first[0])
+    return 1
 }
 
 // What the service at `socket` answers to `request` (the app's side).

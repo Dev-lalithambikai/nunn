@@ -4,12 +4,17 @@
 # never as an argument.
 #
 #   aios-lock [STATE] [KEYS]      (default /etc/aios/pins and /etc/aios/key-files)
-#   aios-lock --set [STATE]       set or change the owner and duress PINs
+#   aios-lock --set [STATE] [KEYS]       set or change the owner and duress PINs
 #
 # A duress PIN deletes the key files listed in KEYS and is answered "Wrong PIN", like a
-# wrong one. Five wrong PINs in a row make every PIN wait 30 s, doubling to 1 h.
+# wrong one. The owner's PIN also opens the agents' memory key (aios/ai/aios-key.nn,
+# decision 222) from the disk into RAM, where the AI service looks for it; the first time
+# it makes that key, and lists both files in KEYS for the duress PIN. Five wrong PINs in a row make every PIN wait 30 s, doubling to 1 h.
 umask 077
 PIN=${AIOS_PIN:-aios-pin}
+KEY=${AIOS_KEY:-aios-key}
+LOCKED=${AIOS_LOCKED:-/etc/aios/memory.locked}
+OPENED=${AIOS_OPENED:-/run/aios/memory.key}
 ask() {   # ask PROMPT: one line from the console without echo
     printf '%s' "$1" >&2
     stty -echo 2>/dev/null
@@ -20,20 +25,42 @@ ask() {   # ask PROMPT: one line from the console without echo
 }
 if [ "${1:-}" = --set ]; then
     STATE=${2:-/etc/aios/pins}
-    {
-        [ -e "$STATE" ] && ask "Current PIN: "
-        ask "New PIN: "
-        ask "Duress PIN (empty for none): "
-    } | "$PIN" set "$STATE"
-    exit
+    KEYS=${3:-/etc/aios/key-files}
+    old=
+    if [ -e "$STATE" ]; then
+        # (a duress PIN typed here does what it does everywhere)
+        old=$(ask "Current PIN: ")
+        got=$(printf '%s\n' "$old" | "$PIN" check "$STATE" "$KEYS")
+        [ "$got" = owner ] || { echo "$got"; exit 1; }
+    fi
+    new=$(ask "New PIN: ")
+    duress=$(ask "Duress PIN (empty for none): ")
+    got=$({ [ -z "$old" ] || printf '%s\n' "$old"; printf '%s\n%s\n' "$new" "$duress"; } | "$PIN" set "$STATE")
+    echo "$got"
+    [ "$got" = set ] || exit 1
+    if [ -e "$LOCKED" ]; then
+        got=$(printf '%s\n%s\n' "$old" "$new" | "$KEY" change "$LOCKED")
+        [ "$got" = changed ] || { echo "The agents' memory still opens with the old PIN: $got"; exit 1; }
+    fi
+    exit 0
 fi
 STATE=${1:-/etc/aios/pins}
 KEYS=${2:-/etc/aios/key-files}
 trap '' INT TSTP QUIT
 while :; do
-    got=$(ask "PIN: " | "$PIN" check "$STATE" "$KEYS")
+    typed=$(ask "PIN: ")
+    got=$(printf '%s\n' "$typed" | "$PIN" check "$STATE" "$KEYS")
     case $got in
-        owner) echo "Unlocked."; exit 0 ;;
+        owner)
+            if command -v "$KEY" > /dev/null; then
+                (umask 022; mkdir -p "${OPENED%/*}")     # (apps go through /run/aios to the AI service)
+                for f in "$LOCKED" "$OPENED"; do
+                    grep -qxF "$f" "$KEYS" 2> /dev/null || printf '%s\n' "$f" >> "$KEYS"
+                done
+                got=$(printf '%s\n' "$typed" | "$KEY" open "$LOCKED" "$OPENED")
+                case $got in open | new) ;; *) echo "The agents' memory stays shut: $got" ;; esac
+            fi
+            echo "Unlocked."; exit 0 ;;
         wrong) echo "Wrong PIN." ;;
         wait:*) echo "Too many wrong PINs: ${got#wait: } before the next try."; sleep 5 ;;
         *) echo "$got"; sleep 5 ;;
