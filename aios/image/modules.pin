@@ -1,0 +1,3 @@
+# The drivers that belong to the kernel in kernel.pin (decision 211): machine, release,
+# SHA-256 of the package, the package's address. Read by tools/get_modules.sh. Move both
+# files together (tools/pin_kernel.sh writes both).

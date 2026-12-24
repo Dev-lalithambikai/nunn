@@ -1522,7 +1522,8 @@ impl<'a> Gen<'a> {
                 if t == IrTy::I64 {
                     self.emit(&format!("movq {}, %rax", slot(src)));
                 } else {
-                    self.emit(&format!("roundsd ${}, %xmm0, %xmm0", if name == "floor" { 9 } else { 10 }));
+                    // the C library's, not roundsd: processors before about 2008 lack SSE4.1 (decision 210)
+                    self.emit(&format!("call {}@PLT", name));
                     self.emit("cvttsd2siq %xmm0, %rax");
                 }
                 self.emit(&format!("movq %rax, {}", slot(d)));

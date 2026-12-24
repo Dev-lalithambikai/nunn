@@ -9,8 +9,7 @@
 #    run under qemu-riscv64, compared with the interpreter.
 #  - image: the bootable AIOS image (tools/make_image.sh) booted in qemu: the planner and
 #    the AI service (written in Nunn) must run and answer the test questions.
-#  - usb-image: the founder's test image (tools/make_usb_image.sh): BIOS and UEFI boots
-#    from an emulated USB stick in a 4 GB machine, with real signed models.
+#    (The founder's USB image has a workflow of its own: laptop.yml.)
 #  - termux: the founder's phone test, tools/termux-install.sh in Termux's Android
 #    userland (termux-docker) on an ARM64 machine.
 #  - image-arm64: the same image built on an ARM64 machine (ARM64 programs, the runner's
@@ -137,73 +136,17 @@ jobs:
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_opt.py --native
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_selfhost.py --native
   image:
-    runs-on: ubuntu-latest
+    # (24.04: ubuntu-latest's packages are for processors from 2013 on, decision 210)
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 kmod zstd
       - run: sudo chmod a+r /boot/vmlinuz-*
       - run: sh tools/make_image.sh
-      - run: timeout 900 qemu-system-x86_64 -cpu max -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
+      - run: timeout 900 qemu-system-x86_64 -cpu qemu64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
       - run: |
           grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log && grep -q "petal guards: seccomp 2" boot.log
-  usb-image:
-    # the founder's test image (tools/make_usb_image.sh, docs/test-image.md): a hybrid
-    # BIOS + UEFI USB image with two real signed models, booted as a USB stick in an
-    # emulated 4 GB x86-64 machine, once with a BIOS and once with UEFI (OVMF)
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 ovmf grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
-      - run: sudo chmod a+r /boot/vmlinuz-* && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
-      - run: |
-          # (small models only: a bundled initrd over ~900 MB breaks GRUB's load address)
-          for m in HuggingFaceTB/SmolLM2-135M-Instruct; do
-            d=models/$(basename $m)
-            mkdir -p $d
-            for f in config.json model.safetensors tokenizer.json; do
-              curl -sSfL --retry 6 --retry-delay 10 -o $d/$f https://huggingface.co/$m/resolve/main/$f
-            done
-          done
-          # PrismML's Ternary Bonsai 2 2B (Apache 2.0), the founder's choice, in its smallest
-          # packing (PTQ1_0, 0.43 GB) as a GGUF model folder (decision 145)
-          mkdir -p models/Ternary-Bonsai-2-2B
-          curl -sSfL --retry 6 --retry-delay 10 -o models/Ternary-Bonsai-2-2B/model.gguf \
-            https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-PTQ1_0.gguf
-          python3 tools/gguf_size.py models/Ternary-Bonsai-2-2B/model.gguf
-          ls -l models/*
-      - run: AIOS_MODELS=models AIOS_TEST=1 sh tools/make_usb_image.sh
-      - run: |
-          if [ -w /dev/kvm ]; then ACCEL="-accel kvm -cpu host"; else ACCEL="-accel tcg -cpu max"; fi
-          IMG=aios/image/usb/aios-usb.img
-          for fw in bios uefi; do
-            FW=""
-            if [ $fw = uefi ]; then cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd; FW="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=vars.fd"; fi
-            timeout 3000 qemu-system-x86_64 $ACCEL -m 4096 -smp 2 $FW -nographic -no-reboot \
-              -device qemu-xhci -drive if=none,id=stick,format=raw,readonly=on,file=$IMG -device usb-storage,drive=stick,bootindex=0 \
-              | tee boot-$fw.log || true
-            echo "== $fw: $(grep -E '^(chose|model answer|petal answer)' boot-$fw.log | tr '\n' ' ')"
-            for want in "AIOS: ready" "answer 1: At 100 degrees Celsius" "chose " "signatures checked" "model answer: [A-Za-z]"; do
-              grep -Eq "$want" boot-$fw.log || { echo "$fw boot: no '$want'"; exit 1; }
-            done
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: usb-image-boot-logs
-          path: boot-*.log
-      # the image for the founder's laptop: the same, without the self-test (it stops at
-      # the console); its signing key stays on the runner
-      - run: AIOS_MODELS=models sh tools/make_usb_image.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aios-usb-image
-          path: |
-            aios/image/usb/aios-usb.img
-            aios/image/usb/aios-usb.img.sha256
-          retention-days: 30
-          compression-level: 0
   termux:
     # the founder's phone test (tools/termux-install.sh, docs/phone-test.md): the install
     # script in Termux's own Android userland (bionic libc, ARM64; the termux-docker

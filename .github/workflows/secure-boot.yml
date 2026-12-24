@@ -16,22 +16,30 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - run: |
-          R=$(uname -r); sudo apt-get update -q > /dev/null
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q > /dev/null
+      - run: dpkg -s busybox-static | grep -iE "^(Version|Arch)"; apt-config dump | grep -i variant || true
+      - if: runner.arch == 'X64'
+        run: |
+          V=$(apt-cache policy linux-image-generic | sed -n 's/ *Candidate: //p')   # e.g. 7.0.0-42.42
+          sh tools/pin_kernel.sh "${V%.*}-generic" "$V"
+      - if: runner.arch == 'ARM64'
+        run: |
+          R=$(uname -r)
           V=$(dpkg-query -W -f '${Version}' "linux-image-$R"); A=$(dpkg --print-architecture)
           URL=https://launchpad.net/ubuntu/+archive/primary/+files/linux-image-${R}_${V}_$A.deb
           curl -sSfL -o k.deb "$URL" && dpkg-deb -x k.deb k
-          apt-get download "linux-image-$R" && sha256sum linux-image-*.deb k.deb || true
-          sudo sha256sum "/boot/vmlinuz-$R" "k/boot/vmlinuz-$R"
           echo "$(uname -m) $R $(sudo sha256sum k/boot/vmlinuz-$R | cut -d' ' -f1) $(sha256sum k.deb | cut -d' ' -f1) $URL"
   secure-boot:
-    runs-on: ubuntu-latest
+    # (24.04: ubuntu-latest's packages are for processors from 2013 on, decision 210)
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 ovmf systemd-ukify systemd-boot-efi sbsigntool efitools mtools fdisk python3-virt-firmware
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 ovmf systemd-ukify systemd-boot-efi sbsigntool efitools mtools fdisk python3-virt-firmware kmod zstd
       - run: apt-get download shim-signed && dpkg-deb -x shim-signed_*.deb shim && sudo mkdir -p /usr/lib/shim && sudo cp -n shim/usr/lib/shim/*.signed* /usr/lib/shim/ && ls /usr/lib/shim
       - run: sudo chmod a+r /boot/vmlinuz-* && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - run: sh tools/pin_kernel.sh 7.0.0-42-generic 7.0.0-42.42
       - run: sh tools/make_secure_keys.sh "$RUNNER_TEMP/keys"
       - run: python3 tests/attack/kernel_pin.py
       - run: AIOS_KEYS="$RUNNER_TEMP/keys" AIOS_TEST=1 sh tools/make_secure_image.sh
