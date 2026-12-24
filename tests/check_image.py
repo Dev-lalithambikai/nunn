@@ -258,10 +258,11 @@ def start_by_screen(name):
         # the second screen is open long before the model is loaded: read the first from there
         # (no key before GRUB has read the kernel and the initramfs: one would stop its countdown)
         begun, files = time.time(), sum((OUT / f).stat().st_size for f in ("vmlinuz", "aios.cpio.gz"))
-        down = int(name[-1]) - 1 if "-line" in name else 0
+        down, patience = int(name[-1]) - 1 if "-line" in name else 0, 300
         if down == 2:
-            files = (OUT / "aios-usb.img").stat().st_size * 85 // 100      # and the models
-        while m.reads()["stick"][1] < files and time.time() - begun < 300 and "ExceptionData" not in m.text():
+            # and the models: a BIOS reads USB 2 slowly (150 s, or 370 MB in 300 s, on two runners)
+            files, patience = (OUT / "aios-usb.img").stat().st_size * 85 // 100, 1500
+        while m.reads()["stick"][1] < files and time.time() - begun < patience and "ExceptionData" not in m.text():
             time.sleep(1)
             if "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
                 m.picture(f"screen-{name}-menu.png")
@@ -269,7 +270,8 @@ def start_by_screen(name):
                     m.key(k)
                 down = 0
         loaded = m.reads()["stick"][1] >= files
-        while loaded and "second-screen-2" not in m.text() and time.time() - begun < 480:
+        load_time = time.time() - begun
+        while loaded and "second-screen-2" not in m.text() and time.time() - begun < load_time + 456:
             time.sleep(5)
             m.key("alt", "f2")
             m.type("echo second-screen-$((1+1)) >/dev/ttyS0\n")
@@ -279,7 +281,7 @@ def start_by_screen(name):
             return None
         print(f"        {name}: the second screen answers after {time.time() - begun:.0f} s", flush=True)
         at_start = m.reads()["laptop"]
-        while "=== AIOS: ready" not in m.text() and time.time() - begun < 1800:
+        while "=== AIOS: ready" not in m.text() and time.time() - begun < load_time + 1800:
             time.sleep(10)
             m.type("cat /dev/vcs1 >/dev/ttyS0\n")
         check(f"{name}: AIOS is ready", "=== AIOS: ready" in m.text() and re.search("model answer: .*Paris", m.text()), m.text())

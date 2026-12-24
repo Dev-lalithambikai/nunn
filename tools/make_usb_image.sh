@@ -83,7 +83,7 @@ menuentry "AIOS, showing every message (if it stops or the screen stays black)" 
     initrd /boot/aios.cpio.gz
 }
 menuentry "AIOS, models copied into memory first (if it does not find its stick)" {
-    echo "Copying the models into memory: this can take some minutes..."
+    echo "Copying the models into memory: 5 to 15 minutes on an old computer. Please wait..."
     linux /boot/vmlinuz console=tty0 $COMMON
     initrd /boot/aios.cpio.gz$COPIED
 }
