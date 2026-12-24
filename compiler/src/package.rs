@@ -33,7 +33,8 @@ fn read_manifest(folder: &Path) -> Option<Manifest> {
     let mut files = Vec::new();
     for (f, h) in fs.borrow().iter() {
         let (Value::Text(f), Value::Text(h)) = (f, h) else { return None };
-        if f.starts_with('/') || f.split('/').any(|part| part == "..") {
+        // (on Windows \ is a separator too, and C: a place of its own)
+        if f.starts_with('/') || f.split('/').any(|part| part == "..") || (cfg!(windows) && f.contains(['\\', ':'])) {
             return None;
         }
         files.push((f.to_string(), h.to_string()));
@@ -60,7 +61,7 @@ pub fn read_module(path: &Path, root: &Path, line: usize, all: bool) -> Result<O
                     "it needs a name, a version, a licence and the SHA-512 of each file; tools/package.nn writes it");
     };
     let file = here.join(base);
-    let rel = file.strip_prefix(folder).unwrap_or(&file).to_string_lossy().into_owned();
+    let rel = file.strip_prefix(folder).unwrap_or(&file).to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
     let Some((_, want)) = m.files.iter().find(|(f, _)| *f == rel) else {
         return fail(format!("{} is not one of the files of package '{}'", rel, m.name), "its nunn.json does not list it");
     };

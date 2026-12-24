@@ -78,6 +78,7 @@ fn lex(source: text) -> list {
     var line = 1
     var nl = true
     let n = len(SRC)
+    if n > 0 and code(SRC[0]) == 65279 { i = 1 }   // the mark some Windows editors put before UTF-8 text
     while i < n {
         let c = SRC[i]
         if c == "\n" {

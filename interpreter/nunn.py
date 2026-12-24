@@ -117,6 +117,8 @@ class Tok:
 
 def lex(src):
     toks, i, line, nl = [], 0, 1, True
+    if src.startswith("\ufeff"):
+        i = 1   # the mark some Windows editors put before UTF-8 text
     while i < len(src):
         c = src[i]
         if c == "\n":

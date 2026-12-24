@@ -21,7 +21,10 @@ pub struct Vm<'a> {
     m: &'a Module,
     globals: Vec<Option<R>>,
     imported: Vec<bool>,
-    pub out: String,
+    /// what the program printed and show() has not shown yet
+    out: String,
+    /// show() after this many bytes: at every print() on a terminal, else in large pieces
+    show_at: usize,
     depth: usize,
 }
 
@@ -31,13 +34,22 @@ const MAX_DEPTH: usize = 900;
 impl<'a> Vm<'a> {
     pub fn new(m: &'a Module) -> Self {
         runtime::set_fn_names(m.funcs.iter().map(|f| (f.name.clone(), f.task)).collect());
-        Vm { m, globals: vec![None; m.globals.len()], imported: vec![false; m.funcs.len()], out: String::new(), depth: 0 }
+        Vm { m, globals: vec![None; m.globals.len()], imported: vec![false; m.funcs.len()], out: String::new(),
+             show_at: if std::io::IsTerminal::is_terminal(&std::io::stdout()) { 1 } else { 1 << 16 }, depth: 0 }
     }
 
     /// Runs the program. A run-time mistake is returned as the error the interpreter
     /// would print; None as the line means "a function called itself too many times".
     pub fn run(&mut self) -> RtResult<()> {
-        self.call(0, vec![], 0).map(|_| ())
+        let result = self.call(0, vec![], 0).map(|_| ());
+        self.show();
+        result
+    }
+
+    /// Prints what is waiting in `out`.
+    fn show(&mut self) {
+        print!("{}", self.out);
+        self.out.clear();
     }
 
     fn call(&mut self, f: usize, args: Vec<R>, line: usize) -> RtResult<R> {
@@ -284,6 +296,9 @@ impl<'a> Vm<'a> {
             CallBuiltin(d, name, args, line) => {
                 let a: Vec<Value> = args.iter().map(|x| Self::val(regs, *x)).collect();
                 regs[*d] = R::V(runtime::call_builtin(name, &a, *line, &mut self.out)?);
+                if self.out.len() >= self.show_at {
+                    self.show();
+                }
             }
             CallVal(d, f, args, line) => {
                 let a: Vec<Value> = args.iter().map(|x| Self::val(regs, *x)).collect();

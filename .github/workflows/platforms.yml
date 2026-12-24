@@ -1,0 +1,33 @@
+# Nunn on every computer (docs/install.md): nunnc on Windows and macOS, and the packages a
+# user installs. The packages are kept as an artifact of the run, nothing is published.
+name: platforms
+on:
+  push:
+    branches: [main, 'wip/agent-m-*']
+    paths: ['compiler/**', 'tests/**', 'examples/**', 'aios/**', 'quantum/**', 'selfhost/**', 'tools/install*', 'tools/make_package*', '.github/workflows/platforms.yml']
+  workflow_dispatch:
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static   # no Visual C++ runtime to install first
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo --version; python --version; [Environment]::OSVersion.VersionString
+      # (aios-confine, the other program of the crate, is Linux's Landlock and seccomp)
+      - run: cd compiler; cargo build --release --bin nunnc
+      - run: cd compiler; cargo test --release --bin nunnc
+      - run: python tests/run_tests.py --nunnc
+        if: always()
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd compiler && cargo build --release --bin nunnc && cargo test --release --bin nunnc
+      - run: python3 tests/run_tests.py --nunnc
+        if: always()
