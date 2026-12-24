@@ -3,7 +3,7 @@
 //     aios-ask [folder] question...
 //     aios-ask [folder] -                                the question from standard input
 //     aios-ask [folder] --picture photo.png question...  about a picture
-//     base64 photo.png | aios-ask [folder] --picture - question...
+//     base64 photo.jpg | aios-ask [folder] --picture - question...   (JPEG or PNG)
 //
 // The folder is the service's (default /run/aios/ai); the words after it are the
 // request, e.g.  aios-ask "When does water boil?"  or  aios-ask /tmp/ai complete: AIOS runs on

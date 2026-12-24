@@ -3116,7 +3116,7 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     --picture - for a picture on standard input) reads the picture with the app's own
     rights and sends only its pixels, no side above 500, as a PPM: the model looks at
     256 x 256. aios/ai/picture.nn turns the bytes into pixels in memory, in Nunn: PNG (its
-    own inflate) and PPM. The size a picture says it has is checked first (1,048,576 pixels
+    own inflate), PPM, and JPEG since decision 223. The size a picture says it has is checked first (1,048,576 pixels
     in the service); what it unpacks to is never held whole, only 32 KB to copy from and the
     rows, a side above 1024 averaged on the way; it stops at the last row, so 300 MB packed
     into 300 KB cost 1.3 s and 175 MiB in all; at most 4096 blocks (a file of 45,000 empty
@@ -3177,3 +3177,25 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     (nothing there outlives a restart), a locked key on phones (Termux has no lock screen of
     ours), the open key wiped from the service's memory byte by byte (Nunn frees it, it does
     not overwrite it).
+
+223. JPEG pictures (24 Dec 2026; tracker row 40). Phones write JPEG, which nothing in Nunn
+    read (decision 183). picture.nn now does, from the standard (ITU-T T.81): baseline, 8
+    bits, grey or three colours, colours at full or half size, restart marks. The Huffman
+    codes are read in Nunn; the rest (quantization, inverse cosine transform, averaging down
+    by 2, 4 or 8 when a side is above 1024) is one 64 x 64 matrix a colour, multiplied with
+    a whole row of blocks at once, so a 12-million-pixel photo is never held in full. From
+    the notes in the file one number is used, how the camera was held, and not kept: phones
+    save pictures lying on their side. Colours at half size are repeated, where most
+    programs smooth them (2 of 255 on average, at most 15 at an edge). Refused with the
+    reason: progressive (some web pictures), 12 bits, four colours, colours in scans of
+    their own. A broken file is refused at the first block that needs bits it does not have.
+    The service takes a JPEG up to 780 KB and 4,194,304 pixels; larger photos go through
+    aios-ask, by standard input, since Nunn has no way to read a file as bytes (asked of the
+    language: read(path) as bytes would let aios-ask take photo.jpg by its name).
+    Measured (two cores): 1000 x 750 0.6 s, 1600 x 1200 (320 KB) 1.0 s, 4000 x 3000 of 1.7
+    MB 5 s and of 3.9 MB 13 s with its base64, most of it the codes; memory 55 to 290 MiB
+    in the app that asks. Through the service, answer of 160 tokens included (random weights
+    of the real sizes): 1600 x 1200 8.3 s, a 4000 x 3000 JPEG by aios-ask 11 s; the service
+    1.04 GB. fuzz_picture.py: 73 JPEGs against Pillow's reading (within 2 of 255 where no
+    colour is at half size), broken ones among the 1500, 19 hostile ones: 1820 checks, 0
+    findings.

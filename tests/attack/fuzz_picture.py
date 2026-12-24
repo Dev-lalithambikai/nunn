@@ -5,6 +5,9 @@
 1. The decoder is right: random PNGs (every filter, every way zlib packs, grey, colour,
    palette, alpha, pixels in several pieces, notes about place and camera between them) and
    PPMs give exactly their pixels, and what aios-ask makes of a picture is its average.
+   JPEGs (when Pillow is installed to make them: qualities, colours at half size, restart
+   marks, every way a camera is held) are within 2 of 255 of Pillow's, 5 on average where it
+   smooths colours kept at half size.
 2. The decoder never stops and never takes much: pictures with bits flipped, cut, joined,
    with sizes that lie, that unpack to gigabytes or are made of thousands of tiny blocks;
    each is refused or read, in bounded time, and the whole run in bounded memory.
@@ -17,10 +20,14 @@
 
     [sudo] python3 tests/attack/fuzz_picture.py [how many broken pictures, default 1500]
 """
-import base64, os, pathlib, resource, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
+import base64, io, os, pathlib, re, resource, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
 import numpy as np
 
+try:
+    from PIL import Image, ImageOps
+except ImportError:
+    Image = None
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 import compare_vision as cv
@@ -144,6 +151,68 @@ def right(exe):
           and abs(np.frombuffer(got[len(head):], "uint8").reshape(12, 18, 3) - small).max() <= 1, got[:20])
 
 
+def smooth(h, w, c=3):
+    y, x = np.mgrid[0:h, 0:w]
+    a = np.stack([np.sin(x / (7 + 3 * i) + i) * 70 + np.cos(y / (9 + 2 * i)) * 50 + 128 for i in range(c)], 2)
+    return (a + rng.normal(0, 4, (h, w, 1))).clip(0, 255).astype("uint8")
+
+
+def jpeg(a, held=1, **how):
+    e = Image.Exif()
+    e[0x112], e[0x10F] = held, "A maker"
+    out = io.BytesIO()
+    Image.fromarray(a[:, :, 0] if a.shape[2] == 1 else a).save(out, "JPEG", exif=e.tobytes(), **how)
+    return out.getvalue()
+
+
+def right_jpeg(exe):
+    jobs, want = [], []
+    for i in range(72):
+        h, w = rng.integers(1, 90, 2)
+        how = {"quality": int(rng.choice([20, 50, 75, 90, 100])), "optimize": bool(rng.integers(2)), "subsampling": i % 3}
+        if i % 4 == 0:
+            how["restart_marker_blocks"] = int(rng.integers(1, 9))
+        p = jpeg(smooth(h, w, 1 if i % 6 == 0 else 3), int(rng.integers(1, 9)), **how)
+        jobs.append(("show", p))
+        want.append((i % 3, np.asarray(ImageOps.exif_transpose(Image.open(io.BytesIO(p)))).astype(float)))
+    big = smooth(1100, 40)      # longer than SIDE: every 2 x 2 averaged
+    jobs.append(("show", jpeg(big, quality=95, subsampling=2)))
+    want.append((1, big.reshape(550, 2, 20, 2, 3).mean((1, 3))))
+    for (_, p), (half, w), o in zip(jobs, want, run(exe, jobs)):
+        v = np.array([float(x) for x in o.split()[1:]]) if o.startswith("yes") else np.zeros(0)
+        ok = v.size == w.size and (abs(v - w.reshape(-1)).mean() < 5 if half else abs(v - w.reshape(-1)).max() < 2.5)
+        check(f"a JPEG of {w.shape} is read wrong", ok, o[:80] if v.size != w.size else abs(v - w.reshape(-1)).max())
+
+
+def segment(kind, data):
+    return bytes([255, kind]) + struct.pack(">H", len(data) + 2) + data
+
+
+def special_jpeg():
+    good = jpeg(smooth(40, 60), quality=80)
+    at = good.index(b"\xff\xc0")
+    frame = lambda w, h, rest=good[at + 9:at + 19]: good[:at + 5] + struct.pack(">HH", h, w) + rest + good[at + 19:]
+    scan = good.index(b"\xff\xda")
+    exif = lambda tail: b"\xff\xd8" + segment(0xE1, b"Exif\0\0" + tail) + good[2:]
+    slow = io.BytesIO()
+    Image.fromarray(smooth(40, 60)).save(slow, "JPEG", progressive=True)
+    four = io.BytesIO()
+    Image.new("CMYK", (30, 30)).save(four, "JPEG")
+    codes = segment(0xC4, b"\x10" + bytes([0] * 15 + [162]) + bytes(162))
+    return {
+        "a progressive JPEG": slow.getvalue(), "a JPEG of four colours": four.getvalue(), "a JPEG of 65535 x 65535": frame(65535, 65535),
+        "a JPEG with no size": frame(0, 0), "a JPEG that says it is 2048 x 2048": frame(2048, 2048), "a JPEG cut in its pixels": good[:scan + 200],
+        "a JPEG with no pixels": good[:scan + 14], "a JPEG with two frames": good[:at] + good[at:at + 19] + good[at:],
+        "a JPEG of thousands of tables": b"\xff\xd8" + codes * 4000 + good[2:], "a JPEG with a code too many": good[:2] + segment(0xC4, b"\0\3" + bytes(18)) + good[2:],
+        "a JPEG whose scan names no table": good[:scan + 6] + b"\x33" + good[scan + 7:], "a JPEG of colours of 4 x 4": frame(60, 40, b"\3\1\x44" + good[at + 12:at + 19]),
+        "a JPEG scan before its frame": b"\xff\xd8" + good[scan:], "a JPEG of 255s": b"\xff" * 700_000, "a JPEG with a restart it does not have": good[:scan] + segment(0xDD, b"\0\1") + good[scan:],
+        # (these are read: what the notes say does not matter)
+        "read: Exif that points outside": exif(b"MM\0*\xff\xff\xff\xff" + bytes(20)), "read: Exif that points at itself": exif(b"II*\0\0\0\0\0" + bytes(20)),
+        "read: Exif of thousands of notes": exif(b"MM\0*\0\0\0\x08\xff\xff" + bytes(60_000)), "read: Exif held in a ninth way": exif(b"MM\0*\0\0\0\x08\0\1\1\x12\0\3\0\0\0\1\0\x09\0\0" + bytes(9)),
+        "read: Exif cut": exif(b"MM"),
+    }
+
+
 class Bits:
     def __init__(self):
         self.v, self.n = 0, 0
@@ -172,6 +241,8 @@ def tiny_blocks(n):
 
 def hostile(exe, n):
     ok = [png(some_pixels(*rng.integers(5, 40, 2), int(rng.integers(1, 5)), i % 2)) for i in range(40)]
+    if Image:
+        ok += [jpeg(smooth(*rng.integers(5, 60, 2), 1 if i % 5 == 0 else 3), i % 8 + 1, quality=70, subsampling=i % 3, restart_marker_blocks=i % 4) for i in range(40)]
     ok += [b"P6 20 10 255\n" + bytes(600), b"P5 20 10 255\n" + bytes(200)]
     jobs = []
     for i in range(n):
@@ -215,10 +286,12 @@ def hostile(exe, n):
         "pixels missing": MAGIC + header(100, 100) + chunk(b"IDAT", z),
         "a copy from before the start": MAGIC + header(9, 9) + chunk(b"IDAT", b"\x78\x9c\x03\x02\x00\x00"),
     }
+    if Image:
+        special.update(special_jpeg())
     slowest = 0
     for (name, _), o in zip(special.items(), run(exe, [("time", p) for p in special.values()])):
         # (those of 300 MB have all their rows and more: what comes after those is not unpacked)
-        check(f"{name}: read as a picture", o.startswith("no ") or "300 MB" in name, o)
+        check(f"{name}: read as a picture, or not", o.startswith("yes" if name.startswith("read:") else "no ") or "300 MB" in name, o)
         ms = int(o.split()[1])
         slowest = max(slowest, ms)
         check(f"{name}: {ms} ms", ms < 8000)
@@ -228,6 +301,10 @@ def hostile(exe, n):
     print(f"info: a whole million pixels takes {whole} ms, the slowest attack {slowest} ms, the most memory {peak} MiB")
     # (a million pixels of noise are 3 MB of file, more than a request may hold)
     check("the decoder takes too much memory", peak < 500, f"{peak} MiB")
+
+
+def unpacked(line):
+    return re.sub(r"\\(.)", lambda m: "\n" if m[1] == "n" else m[1], line)
 
 
 def as_user(uid):
@@ -283,6 +360,8 @@ def service(tmp):
         ask = lambda data, uid=4001: answer(start(sock, data, uid))
         req = lambda p, q="What is it?": f"picture: {b64(p)} {q}\n".encode()
         photos = [png(some_pixels(50, 40 + i, 3, 1)) for i in range(6)]
+        if Image:
+            photos[5] = jpeg(smooth(50, 60), 6, quality=90)
         alone = [ask(req(p)) for p in photos]
         check("pictures are not answered", all(a and not a.startswith("(") for a in alone), alone)
         check("pictures get the same answer", len(set(alone)) >= 4, alone)
@@ -329,11 +408,11 @@ def service(tmp):
             (tmp / f"own{p}.png").write_bytes(photos[3])
             os.chmod(tmp / f"own{p}.png", 0o644)
         r = subprocess.run([str(tmp / "aios-ask"), str(folder), "--picture", str(tmp / "own4001.png"), "What", "is", "it?"],
-                           capture_output=True, text=True, cwd="/", **as_user(4001))
-        check("aios-ask --picture gives another answer", r.stdout.strip() == alone[3].replace("\\\\", "\\").replace("\\n", "\n").strip(), (r.stdout, alone[3]))
+                           capture_output=True, cwd="/", **as_user(4001))
+        check("aios-ask --picture gives another answer", r.stdout.decode().strip() == unpacked(alone[3]).strip(), (r.stdout, alone[3]))
         r = subprocess.run(["/bin/sh", "-c", 'base64 "$1" | "$2" "$3" --picture - What is it?', "sh", str(tmp / "own4001.png"), str(tmp / "aios-ask"),
-                            str(folder)], capture_output=True, text=True, cwd="/", **as_user(4001))
-        check("aios-ask --picture - gives another answer", r.stdout.strip() == alone[3].replace("\\\\", "\\").replace("\\n", "\n").strip(), (r.stdout, alone[3]))
+                            str(folder)], capture_output=True, cwd="/", **as_user(4001))
+        check("aios-ask --picture - gives another answer", r.stdout.decode().strip() == unpacked(alone[3]).strip(), (r.stdout, alone[3]))
         check("the service stopped", proc.poll() is None, log.read_text()[-400:])
         left = [str(p.relative_to(tmp)) for p in [*folder.rglob("*"), *(tmp / "mem").rglob("*")] if p != sock]
         check("files left behind", not left, left)
@@ -355,6 +434,10 @@ def main():
         (tmp / "reader.nn").write_text(READER)
         subprocess.run([str(NUNNC), "build", str(tmp / "reader.nn"), "-o", str(tmp / "reader")], check=True)
         right(tmp / "reader")
+        if Image:
+            right_jpeg(tmp / "reader")
+        else:
+            print("info: JPEG not checked (Pillow is not installed)")
         hostile(tmp / "reader", n)
         service(tmp)
     finally:

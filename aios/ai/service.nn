@@ -496,7 +496,7 @@ fn answer_routed(requests: list, owners: list) -> list {
 
 // ---- pictures (picture.nn, vision.nn; decision 221)
 //
-// An app sends the picture itself (PNG or PPM, in base64), never the name of a file: the
+// An app sends the picture itself (PNG, JPEG or PPM, in base64), never the name of a file: the
 // service reads nothing for an app. A line holds 1 MiB, so a picture up to 780 KB; aios-ask
 // makes larger ones smaller first, which costs nothing: the model looks at 256 x 256.
 // Only the pixels are read, they are worked out in memory, and they are gone once
