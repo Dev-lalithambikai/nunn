@@ -10,7 +10,9 @@
 #   EFI/BOOT      for 64-bit UEFI: Ubuntu's own signed loaders (shim, signed by Microsoft,
 #                 and GRUB, signed by Canonical like the kernel), so that a laptop with
 #                 Secure Boot on starts it with no setting changed; for the few computers
-#                 with 32-bit UEFI and a 64-bit processor, GRUB made here (not signed)
+#                 with 32-bit UEFI and a 64-bit processor, systemd's small loader (not
+#                 signed), which reads loader/: Ubuntu's 32-bit GRUB 2.12 cannot start a
+#                 64-bit kernel (Launchpad bug 2043941)
 #   boot          the kernel, the initramfs and GRUB's menu; for a BIOS, GRUB lies before
 #                 the partition, as grub-install would put it
 #   models        the models, signed with the image's own key, which /init mounts read-only
@@ -19,7 +21,7 @@
 # kernel's command line, and /init mounts only a USB disk that has it.
 # Needs, besides what make_image.sh needs: GRUB's PC modules, the signed loaders, mtools
 # and sfdisk (Ubuntu: grub-pc-bin grub-common grub-efi-amd64-signed shim-signed mtools
-# fdisk; grub-efi-ia32-bin for 32-bit UEFI, left out if it is not there).
+# fdisk; systemd-boot-efi for 32-bit UEFI, left out if it is not there).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 KERNEL=${1:-}          # empty: the pinned kernel (tools/get_kernel.sh)
@@ -40,7 +42,7 @@ OUT=$(cd "$OUT" && pwd)
 STICK=$OUT/stick
 ID=$(sha256sum < "$OUT/aios.cpio.gz" | cut -c1-8)
 echo "$ID" > "$OUT/stick-id.txt"
-rm -rf "$STICK/EFI" "$STICK/boot"
+rm -rf "$STICK/EFI" "$STICK/boot" "$STICK/loader"
 mkdir -p "$STICK/EFI/BOOT" "$STICK/boot/grub"
 cp "$OUT/vmlinuz" "$OUT/aios.cpio.gz" "$STICK/boot/"
 cp -L "$SHIM" "$STICK/EFI/BOOT/BOOTX64.EFI"
@@ -86,11 +88,14 @@ menuentry "AIOS, models copied into memory first (if it does not find its stick)
     initrd /boot/aios.cpio.gz$COPIED
 }
 EOF
-if [ -d /usr/lib/grub/i386-efi ]; then
-    grub-mkimage -O i386-efi -p /boot/grub -o "$STICK/EFI/BOOT/BOOTIA32.EFI" \
-        part_msdos fat normal linux echo test true sleep all_video
+IA32=/usr/lib/systemd/boot/efi/systemd-bootia32.efi
+if [ -r "$IA32" ]; then
+    cp "$IA32" "$STICK/EFI/BOOT/BOOTIA32.EFI"
+    mkdir -p "$STICK/loader/entries"
+    echo "timeout 5" > "$STICK/loader/loader.conf"
+    printf 'title AIOS\nlinux /boot/vmlinuz\ninitrd /boot/aios.cpio.gz\noptions console=tty0 quiet %s\n' "$COMMON" > "$STICK/loader/entries/aios.conf"
 else
-    echo "make_usb_image.sh: no grub-efi-ia32-bin here: the stick will not start on 32-bit UEFI"
+    echo "make_usb_image.sh: no $IA32 here: the stick will not start on 32-bit UEFI"
 fi
 # the disk: GRUB for a BIOS in front, 1 MiB, then the partition, a little larger than its files
 IMG="$OUT/aios-usb.img"

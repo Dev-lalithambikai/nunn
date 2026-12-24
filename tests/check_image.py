@@ -6,6 +6,7 @@ must start on (decisions 210 to 213). Needs qemu-system-x86_64; the image is onl
     python3 tests/check_image.py OUT memory MB...      this much memory
     python3 tests/check_image.py OUT screen NAME...    the whole start, by screen and keyboard
     python3 tests/check_image.py OUT disk              beside disks that hold data
+    python3 tests/check_image.py - pins                drivers only from the pinned package
 
 OUT is the folder make_usb_image.sh wrote (aios-usb.img, vmlinuz, aios.cpio.gz,
 stick-id.txt). `cpu`, `memory` and `disk` start the image's own kernel and initramfs with
@@ -194,7 +195,8 @@ def disks():
 def firmware(kind, tmp):
     if kind == "bios":
         return []
-    code, variables = {"uefi": ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"), "secure": ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.ms.fd"),
+    code, variables = {"uefi": ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"), "uefi-off": ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.fd"),
+                       "secure": ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.ms.fd"),
                        "uefi32": ("OVMF32_CODE_4M.secboot.fd", "OVMF32_VARS_4M.fd")}[kind]
     shutil.copy(OVMF / variables, tmp / "vars.fd")
     smm = [] if kind == "uefi" else ["-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1"]
@@ -203,13 +205,42 @@ def firmware(kind, tmp):
 
 # name: firmware, machine, the stick's USB controller, keyboard, the laptop's disk, what aios-report must say
 SCREENS = {
-    "bios-ps2": ("bios", "pc", "ehci", "ps2", "ide", [r"firmware +BIOS", r"screen +VGA text", r"keyboard +.*\(PS/2\)"]),
+    "bios-ps2": ("bios", "pc", "ehci", "ps2", "ide", [r"firmware +BIOS", r"screen +VGA text", r"secure +none \(started by a BIOS", r"keyboard +.*\(PS/2\)"]),
     "bios-usb": ("bios", "q35", "ehci", "usb", "ahci", [r"firmware +BIOS", r"keyboard +.*\(USB\)"]),
-    "uefi-ps2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI \(64-bit\)", r"screen +(?!VGA text)\w+", r"keyboard +.*\(PS/2\)", "secure +off"]),
-    "uefi-usb": ("uefi", "q35", "xhci", "usb", "ahci", [r"firmware +UEFI \(64-bit\)", r"keyboard +.*\(USB\)"]),
+    "uefi-ps2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI \(64-bit\)", r"screen +(?!VGA text)\w+", r"keyboard +.*\(PS/2\)", r"secure +none \(this computer's UEFI"]),
+    "uefi-usb": ("uefi-off", "q35", "xhci", "usb", "ahci", [r"firmware +UEFI \(64-bit\)", r"keyboard +.*\(USB\)", r"secure +off \(nobody"]),
     "secure-ps2": ("secure", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI", r"secure +on \(the firmware checked the boot loader"]),
     "uefi32-ps2": ("uefi32", "q35", "xhci", "ps2", "ahci", [r"firmware +UEFI \(32-bit\)"]),
+    # the menu's other lines, for a computer the first one does not work on
+    "bios-line3": ("bios", "pc", "ehci", "ps2", "ide", [r"stick: not used"]),
+    "uefi-line2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"screen +(?!VGA text)\w+"]),
+    "uefi-line3": ("uefi", "q35", "xhci", "ps2", "nvme", [r"stick: not used"]),
 }
+
+
+def writing(png):
+    """Whether a QEMU screen picture (8-bit PNG, any filter) is mostly dark with light text."""
+    import zlib
+    d, at, data = pathlib.Path(png).read_bytes(), 8, b""
+    width, height, depth, kind = int.from_bytes(d[16:20], "big"), int.from_bytes(d[20:24], "big"), d[24], d[25]
+    while at < len(d):
+        n = int.from_bytes(d[at:at + 4], "big")
+        if d[at + 4:at + 8] == b"IDAT":
+            data += d[at + 8:at + 8 + n]
+        at += 12 + n
+    raw, bpp = zlib.decompress(data), {2: 3, 6: 4, 0: 1, 3: 1}[kind] * depth // 8
+    stride, before, light = width * bpp, bytes(width * bpp), 0
+    for y in range(height):
+        f, row = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for x in range(stride if f else 0):
+            a, b, c = row[x - bpp] if x >= bpp else 0, before[x], before[x - bpp] if x >= bpp else 0
+            near = min((abs(b - c), 0, a), (abs(a - c), 1, b), (abs(a + b - 2 * c), 2, c))[2]
+            row[x] = (row[x] + (0, a, b, (a + b) // 2, near)[f]) & 255
+        light += sum(v > 120 for v in row[::bpp])
+        before = bytes(row)
+    share = light / (width * height)
+    print(f"        {png}: {width} x {height}, {100 * share:.1f}% light", flush=True)
+    return 0.005 < share < 0.4
 
 
 def start_by_screen(name):
@@ -218,17 +249,23 @@ def start_by_screen(name):
     fw, machine, usb, keyboard, inside, says = SCREENS[name]
     tmp = pathlib.Path(tempfile.mkdtemp())
     accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
-    options = {"secure": ",smm=on", "uefi32": ",smm=on"}.get(fw, "") + (",i8042=off" if keyboard == "usb" else "")
+    options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
     m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *stick(usb, "bootindex=0"),
                 *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
     try:
         # the second screen is open long before the model is loaded: read the first from there
         # (no key before GRUB has read the kernel and the initramfs: one would stop its countdown)
         begun, files = time.time(), sum((OUT / f).stat().st_size for f in ("vmlinuz", "aios.cpio.gz"))
+        down = int(name[-1]) - 1 if "-line" in name else 0
+        if down == 2:
+            files = (OUT / "aios-usb.img").stat().st_size * 85 // 100      # and the models
         while m.reads()["stick"][1] < files and time.time() - begun < 300:
             time.sleep(1)
-            if name.startswith("bios") and "computer's own disk is not touched" in m.vga_text():
+            if "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
                 m.picture(f"screen-{name}-menu.png")
+                for k in ["down"] * down + ["ret"] * (down > 0):
+                    m.key(k)
+                down = 0
         loaded = m.reads()["stick"][1] >= files
         while loaded and "second-screen-2" not in m.text() and time.time() - begun < 480:
             time.sleep(5)
@@ -236,6 +273,7 @@ def start_by_screen(name):
             m.type("echo second-screen-$((1+1)) >/dev/ttyS0\n")
         if "second-screen-2" not in m.text():
             m.picture(f"screen-{name}-stopped.png")
+            print(f"        {name}: read {m.reads()['stick'][1]} bytes of the stick; the firmware's last words: {m.text()[-600:]!r}", flush=True)
             return None
         print(f"        {name}: the second screen answers after {time.time() - begun:.0f} s", flush=True)
         at_start = m.reads()["laptop"]
@@ -249,9 +287,10 @@ def start_by_screen(name):
         m.type("clear; aios-report | tee /dev/ttyS0\n")
         time.sleep(8)
         m.picture(f"screen-{name}-report.png")
+        check(f"{name}: the picture of the screen shows writing", writing(f"screen-{name}-report.png"))
         report = m.text().split("======== AIOS report")[-1]
         print("        " + report.replace("\r", "").replace("\n", "\n        "), flush=True)
-        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: /dev/sda1", r"model +chose Ternary", r"speed +first answer: \d+ words"]:
+        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: " + ("not used" if name.endswith("line3") else "/dev/sda1"), r"model +chose Ternary", r"speed +first answer: \d+ words in \d+ s: .*Paris"]:
             check(f"{name}: aios-report says {w!r}", re.search(w, report), report)
         lines = report.replace("\r", "").split("==================================================================")[0].count("\n") + 1
         check(f"{name}: the report fits a screen of 25 lines ({lines})", lines <= 24, report)
@@ -301,6 +340,25 @@ def screens(names):
     check("the laptop's disk is byte for byte the same", sha(laptop_disk()) == before)
 
 
+def pins():
+    """tools/get_modules.sh gives no drivers from a package with another SHA-256."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        (t / "tools").mkdir()
+        (t / "aios/image").mkdir(parents=True)
+        shutil.copy(root / "tools/get_modules.sh", t / "tools")
+        (t / "evil.deb").write_bytes(b"another package")
+        for what, line, code in (("another package", f"{os.uname().machine} 9.9.9 {'0' * 64} file://{t}/evil.deb", 1),
+                                 ("a broken line", f"{os.uname().machine} 9.9.9 file://{t}/evil.deb", 1), ("no line for this machine", "m68k 9.9.9 x y", 0)):
+            (t / "aios/image/modules.pin").write_text(line + "\n")
+            r = subprocess.run(["sh", t / "tools/get_modules.sh", t / "out"], capture_output=True, text=True)
+            left = list((t / "out").iterdir()) if (t / "out").exists() else []
+            check(f"{what}: no drivers", r.returncode == code and r.stdout == "" and not left, f"{r} {left}")
+    kernel, modules = [[l.split() for l in (root / "aios/image" / f).read_text().splitlines() if l.startswith("x86_64 ")] for f in ("kernel.pin", "modules.pin")]
+    check("both pins name one kernel", len(kernel) == len(modules) == 1 and kernel[0][1] == modules[0][1] and len(modules[0][2]) == 64, f"{kernel} {modules}")
+
+
 def main():
     global OUT
     if len(sys.argv) < 3:
@@ -313,6 +371,8 @@ def main():
         memory(rest)
     elif what == "disk":
         disks()
+    elif what == "pins":
+        pins()
     elif what == "screen":
         screens(rest or SCREENS)
     else:

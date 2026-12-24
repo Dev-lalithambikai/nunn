@@ -51,7 +51,8 @@ case "$(tail -c 1 "$SB" 2>/dev/null | tr '\000\001' 'ny')" in
            echo "secure boot: on (the firmware checked this image's signature)"
        fi ;;
     n) echo "secure boot: off (nobody checked this image)" ;;
-    *) echo "secure boot: none (started without UEFI, or the firmware does not say)" ;;
+    *) if [ -d /sys/firmware/efi ]; then echo "secure boot: none (this computer's UEFI does not have it)"
+       else echo "secure boot: none (started by a BIOS)"; fi ;;
 esac | tee /run/aios/secure-boot.txt
 mount -t securityfs securityfs /sys/kernel/security 2>/dev/null
 echo "kernel lockdown: $(sed 's/.*\[\(.*\)\].*/\1/' /sys/kernel/security/lockdown 2>/dev/null)"
@@ -115,7 +116,7 @@ if [ "$MODEL" = /usr/share/aios/models ]; then
     T=$(now)
     ANS=$(aios-ask 'What is the capital of France?')
     echo "model answer: $ANS"
-    echo "$(($(now) - T)) $(echo "$ANS" | wc -w)" > /run/aios/first-answer.txt
+    echo "$(($(now) - T)) $(echo "$ANS" | wc -w) $ANS" > /run/aios/first-answer.txt
     # no answer: what the service said, and the kernel if it ran out of memory
     [ -n "$ANS" ] || { tail -n 8 /run/aios/ai.log | sed 's/^/ai.log: /'; dmesg | grep -i "out of memory" | tail -n 2; }
 else
@@ -142,13 +143,11 @@ echo "=== AIOS: ready ==="
 cat <<'EOF'
 
 The AI service is running. Things to try:
-  aios-report                                   all about this start on one screen, to photograph
-  aios-ask 'a question'                         ask the AI service
-  cat /run/aios/ai.log                          what the AI service did (the model it chose)
-  nunnc run /usr/share/aios/examples/hello.nn   run a Nunn program (others in that folder)
-  mkdir /tmp/me; chown 2000 /tmp/me; aios-petal me 2000 /tmp/me -- /bin/sh
-                                                a shell inside a sandbox (petal), as user 2000
-  poweroff -f                                   switch off (nothing was written to the disk)
+  aios-report             all about this start on one screen: please photograph it
+  aios-ask 'a question'   ask the AI service
+  cat /run/aios/ai.log    what the AI service did (the model it chose)
+  nunnc run /usr/share/aios/examples/hello.nn    run a Nunn program
+  poweroff                switch off (nothing was written to the disk)
 EOF
 # the first screen, or the serial line when the kernel was told to use that
 T=/dev/$(sed 's/.* //' /sys/class/tty/console/active)

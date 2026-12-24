@@ -40,7 +40,7 @@ done
 line disks "seen by AIOS:${DISKS:- none}; stick: $(get $RUN/stick.txt || echo not used)"
 line start "stick after $(at stick) s, AI service after $(at service) s, ready after $(at ready) s"
 line model "$(grep -E '^(chose|no installed model|refused)' $RUN/ai.log 2>/dev/null | tail -n 1)"
-read -r SECS WORDS 2>/dev/null < $RUN/first-answer.txt && line speed "first answer: $WORDS words in $SECS s"
+read -r SECS WORDS ANSWER 2>/dev/null < $RUN/first-answer.txt && line speed "first answer: $WORDS words in $SECS s: $ANSWER"
 echo "-------- last errors --------"
 # (kernel messages of level 3 and worse, without anything that names this one machine)
 { cat $RUN/modules.txt; grep -iE 'error|refused|cannot' $RUN/ai.log

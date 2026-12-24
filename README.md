@@ -112,6 +112,7 @@ python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: ap
 python3 tests/attack/fuzz_tls.py                 # attack lab: the TLS client against a server that lies: bad certificates, broken handshakes, endless answers
 python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: hostile paths, links and injected commands never reach outside
 python3 tests/attack/fuzz_toolcall.py            # attack lab: malformed <tool_call> JSON from the model never stops the agent loop
+python3 tests/check_image.py OUT screen          # the USB image on emulated old computers, by screen and keyboard (docs/test-image.md; CI too)
 sudo python3 tests/attack/fuzz_petal.py          # attack lab: app petals: a hostile app cannot write, read, reach the network or gain privilege outside its petal
 python3 tests/attack/fuzz_lock.py                # attack lab: the lock screen: duress answers as wrong and wipes keys; waits survive restarts; a damaged state unlocks nothing
 python3 tests/attack/fuzz_owner.py               # attack lab: Owner Gates: five TOTP codes open a privileged action once; replays, wrong codes, odd times and a damaged state open nothing

@@ -30,27 +30,48 @@ jobs:
           URL=https://launchpad.net/ubuntu/+archive/primary/+files/linux-image-${R}_${V}_$A.deb
           curl -sSfL -o k.deb "$URL" && dpkg-deb -x k.deb k
           echo "$(uname -m) $R $(sudo sha256sum k/boot/vmlinuz-$R | cut -d' ' -f1) $(sha256sum k.deb | cut -d' ' -f1) $URL"
-  secure-boot:
-    # (24.04: ubuntu-latest's packages are for processors from 2013 on, decision 210)
+  build:
+    # the image itself on 24.04: ubuntu-latest's packages are for processors from 2013 on
+    # (decision 210). Signed and tried in the next job.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 ovmf systemd-ukify systemd-boot-efi sbsigntool efitools mtools fdisk python3-virt-firmware kmod zstd
-      - run: apt-get download shim-signed && dpkg-deb -x shim-signed_*.deb shim && sudo mkdir -p /usr/lib/shim && sudo cp -n shim/usr/lib/shim/*.signed* /usr/lib/shim/ && ls /usr/lib/shim
-      - run: sudo chmod a+r /boot/vmlinuz-* && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
-      - run: sh tools/pin_kernel.sh 7.0.0-42-generic 7.0.0-42.42
-      - run: sh tools/make_secure_keys.sh "$RUNNER_TEMP/keys"
-      - run: python3 tests/attack/kernel_pin.py
-      - run: AIOS_KEYS="$RUNNER_TEMP/keys" AIOS_TEST=1 sh tools/make_secure_image.sh
-      - run: python3 tests/attack/secure_boot.py aios/image/out/secure "$RUNNER_TEMP/keys"
-      # the same with a real model inside (a signed program of several hundred MB)
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static kmod zstd
+      # and the same with a real model inside (a signed program of several hundred MB)
       - run: |
           d=models/SmolLM2-135M-Instruct; mkdir -p $d
           for f in config.json model.safetensors tokenizer.json; do
             curl -sSfL --retry 6 --retry-delay 10 -o $d/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
           done
-      - run: AIOS_MODELS=models AIOS_KEYS="$RUNNER_TEMP/keys" AIOS_TEST=1 sh tools/make_secure_image.sh "" "$RUNNER_TEMP/large"
+      - run: sh tools/make_image.sh "" parts/small && AIOS_MODELS=models sh tools/make_image.sh "" parts/large
+      - uses: actions/upload-artifact@v4
+        with:
+          name: secure-boot-parts
+          path: |
+            parts/*/vmlinuz
+            parts/*/aios.cpio.gz
+            parts/*/kernel.txt
+          retention-days: 1
+          compression-level: 0
+  secure-boot:
+    # ubuntu-latest for its newer QEMU: before QEMU 10, -kernel writes into the program it
+    # is given, so its signature breaks and "a command line from outside" cannot be tried
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf systemd-ukify systemd-boot-efi sbsigntool efitools mtools fdisk python3-virt-firmware
+      - run: apt-get download shim-signed && dpkg-deb -x shim-signed_*.deb shim && sudo mkdir -p /usr/lib/shim && sudo cp -n shim/usr/lib/shim/*.signed* /usr/lib/shim/ && ls /usr/lib/shim
+      - run: if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - uses: actions/download-artifact@v4
+        with: {name: secure-boot-parts, path: parts}
+      - run: sh tools/make_secure_keys.sh "$RUNNER_TEMP/keys"
+      - run: python3 tests/attack/kernel_pin.py
+      - run: AIOS_PARTS=parts/small AIOS_KEYS="$RUNNER_TEMP/keys" AIOS_TEST=1 sh tools/make_secure_image.sh
+      - run: python3 tests/attack/secure_boot.py aios/image/out/secure "$RUNNER_TEMP/keys"
+      - run: AIOS_PARTS=parts/large AIOS_KEYS="$RUNNER_TEMP/keys" AIOS_TEST=1 sh tools/make_secure_image.sh "" "$RUNNER_TEMP/large"
       - run: python3 tests/attack/secure_boot.py "$RUNNER_TEMP/large" "$RUNNER_TEMP/keys" --start-only && grep -a "model answer" secure-boot-signed-large.log
       - uses: actions/upload-artifact@v4
         if: always()

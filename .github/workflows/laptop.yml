@@ -7,7 +7,9 @@
 name: laptop
 on:
   push:
-    branches: [main, 'wip/**']
+    # (an hour of eight machines, so not for every branch: the job `image` of native.yml
+    # starts a smaller image on an old processor for those)
+    branches: [main, 'wip/agent-e-**', 'wip/laptop-**']
     paths: ['compiler/**', 'aios/**', 'examples/**', 'tools/**', 'tests/check_image.py', '.github/workflows/laptop.yml']
   workflow_dispatch:
 jobs:
@@ -16,7 +18,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static grub-pc-bin grub-common grub-efi-amd64-signed grub-efi-ia32-bin shim-signed sbsigntool mtools fdisk kmod zstd
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static grub-pc-bin grub-common grub-efi-amd64-signed systemd-boot-efi shim-signed sbsigntool mtools fdisk kmod zstd
       - run: |
           for m in HuggingFaceTB/SmolLM2-135M-Instruct; do
             d=models/$(basename $m)
@@ -31,16 +33,8 @@ jobs:
           curl -sSfL --retry 6 --retry-delay 10 -o models/Ternary-Bonsai-2-2B/model.gguf \
             https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-PTQ1_0.gguf
           python3 tools/gguf_size.py models/Ternary-Bonsai-2-2B/model.gguf
-      # (first run only: the pins are written from what this prints)
-      - run: sh tools/pin_kernel.sh 7.0.0-42-generic 7.0.0-42.42
+      - run: python3 tests/check_image.py - pins
       - run: AIOS_MODELS=models sh tools/make_usb_image.sh
-      - run: |
-          B=$(sh tools/get_modules.sh); R=$(ls $B/lib/modules)
-          echo "== built in:"; grep -E "ahci|nvme|ata_|pata|mmc|sdhci|i8042|atkbd|hci|usbhid|hid-generic|usb-storage|uas|fat|nls_|simpledrm|efifb|vesafb|sd_mod|virtio_blk" $B/lib/modules/$R/modules.builtin
-          echo "== modules:"; (cd $B/lib/modules/$R; find . -name "*.ko*" | grep -E "/(ahci|nvme|ata_piix|ata_generic|mmc_block|sdhci|simpledrm|efifb|i2c-hid-acpi|intel-lpss|xhci|isofs)[^/]*$")
-          curl -sSfL -o c.deb "$(echo $(grep ^x86_64 aios/image/modules.pin | cut -d' ' -f4))"; dpkg-deb --fsys-tarfile c.deb | tar -xO --wildcards '*boot/config-*' | grep -E "CONFIG_(FB_EFI|FB_VESA|SYSFB|DRM_SIMPLEDRM|VGA_CONSOLE|EFI_MIXED|ATA_PIIX|SATA_AHCI|BLK_DEV_NVME|MMC|MMC_BLOCK|KEYBOARD_ATKBD|SERIO_I8042|USB_XHCI_HCD|USB_EHCI_HCD|USB_STORAGE|USB_HID|X86_64_VERSION|SECURITY_LOCKDOWN_LSM|FAT_DEFAULT_IOCHARSET|IA32_EMULATION|FRAMEBUFFER_CONSOLE)[=_ ]" || true
-          curl -sSfL -o a.deb https://launchpad.net/ubuntu/+archive/primary/+files/linux-modules-7.0.0-1024-azure_7.0.0-1024.25_amd64.deb && echo "== azure:" && dpkg-deb --fsys-tarfile a.deb | tar -xO --wildcards '*boot/config-*' | grep -E "CONFIG_(FB_EFI|FB_VESA|DRM_SIMPLEDRM|VGA_CONSOLE|ATA_PIIX|SATA_AHCI|BLK_DEV_NVME|MMC|KEYBOARD_ATKBD|SERIO_I8042|USB_XHCI_HCD|USB_EHCI_HCD|USB_STORAGE|USB_HID|FRAMEBUFFER_CONSOLE)[=_ ]" || true
-          strings /usr/lib/grub/x86_64-efi-signed/gcdx64.efi.signed | grep -A12 "boot/grub" | head -40
       - run: |
           cd aios/image/usb; ls -l; sfdisk -l aios-usb.img; mdir -/ -i aios-usb.img@@1M ::/ | head -40; cat stick/boot/grub/grub.cfg
           # who signed the loader: an old laptop knows only Microsoft's 2011 certificate
@@ -69,10 +63,12 @@ jobs:
       matrix:
         include:
           - {name: old-intel, run: cpu core2duo Nehalem}
+          - {name: old-intel-2, run: cpu Penryn Westmere SandyBridge}
           - {name: old-amd, run: cpu phenom qemu64}
           - {name: memory, run: memory 4096 3072 2048}
           - {name: disk, run: disk}
           - {name: screen-bios, run: screen bios-ps2 bios-usb}
+          - {name: screen-menu, run: screen bios-line3 uefi-line2 uefi-line3}
           - {name: screen-uefi, run: screen uefi-ps2 uefi-usb secure-ps2 uefi32-ps2}
     name: start (${{ matrix.name }})
     runs-on: ubuntu-24.04
