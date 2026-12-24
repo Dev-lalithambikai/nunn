@@ -216,6 +216,7 @@ SCREENS = {
     # the menu's other lines, for a computer the first one does not work on
     "bios-line3": ("bios", "pc", "ehci", "ps2", "ide", [r"stick: not used"]),
     "uefi-line2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"screen +(?!VGA text)\w+"]),
+    "bios-line4": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
     "uefi-line3": ("uefi", "q35", "xhci", "ps2", "nvme", [r"stick: not used"]),
 }
 
@@ -294,10 +295,13 @@ def start_by_screen(name):
         check(f"{name}: the picture of the screen shows writing", writing(f"screen-{name}-report.png"))
         report = m.text().split("======== AIOS report")[-1]
         print("        " + report.replace("\r", "").replace("\n", "\n        "), flush=True)
-        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: " + ("not used" if name.endswith("line3") else "/dev/sda1"), r"model +chose Ternary", r"speed +first answer: \d+ words in \d+ s: .*Paris"]:
+        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: " + ("not used" if name.endswith("line3") else "/dev/sda1"), r"model +chose " + ("SmolLM2" if name.endswith("line4") else "Ternary"), r"speed +first answer: \d+ words in \d+ s: .*Paris"]:
             check(f"{name}: aios-report says {w!r}", re.search(w, report), report)
         lines = report.replace("\r", "").split("==================================================================")[0].count("\n") + 1
         check(f"{name}: the report fits a screen of 25 lines ({lines})", lines <= 24, report)
+        m.type("echo any-keyboard-$(cat /sys/module/hid/parameters/ignore_special_drivers) >/dev/ttyS0\n")
+        time.sleep(1)
+        check(f"{name}: the plain driver takes every USB keyboard", "any-keyboard-1" in m.text(), m.text())
         m.type("nunnc run /usr/share/aios/examples/hello.nn >/dev/ttyS0\nsleep 1000\n")
         time.sleep(4)
         m.key("ctrl", "c")

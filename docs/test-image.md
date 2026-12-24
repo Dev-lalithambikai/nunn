@@ -89,6 +89,8 @@ changes Windows, but changing firmware settings can make it ask for that key.
    - the screen stays black, or it stops: the second line, **showing every message**
    - "THE AIOS STICK WAS NOT FOUND": the third line, **models copied into memory first**
      (it can take 5 to 15 minutes on an old computer, and needs 3 GB of memory or more)
+   - every answer takes minutes: the fourth line, **the small AI model** (SmolLM2 instead of
+     Bonsai: much quicker, but it is wrong more often)
 
 **Leave the stick in** while AIOS runs: it reads the models from it.
 
@@ -109,11 +111,12 @@ After 10 to 60 seconds (longer from a slow stick or on an old BIOS):
     === AIOS: ready ===
 
 **The first answer takes the longest: one to two minutes on GitHub's fast machines, so expect
-several minutes on an old laptop.** It has not stopped. Meanwhile **Alt+F2** opens a second
-screen with a prompt, and **Alt+F1** goes back. Afterwards a prompt `aios:/#` waits for you.
+several minutes on an old laptop.** It has not stopped: a dot appears every ten seconds.
+Meanwhile **Alt+F2** opens a second screen with a prompt, and **Alt+F1** goes back (on some
+laptops hold **Fn** as well). Afterwards a prompt `aios:/#` waits for you.
 
 **Then type `aios-report`, press Enter, and photograph the whole screen.** It shows the
-laptop's model, processor, memory, BIOS or UEFI, Secure Boot, screen, keyboard, which disks
+laptop's model, processor and its speed now, memory, BIOS or UEFI, Secure Boot, screen, keyboard, which disks
 AIOS sees (only the stick), how long starting took, the model, its first answer and how long
 that took, and the last errors. It leaves out serial numbers and network addresses.
 

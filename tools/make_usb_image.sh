@@ -87,6 +87,11 @@ menuentry "AIOS, models copied into memory first (if it does not find its stick)
     linux /boot/vmlinuz console=tty0 $COMMON
     initrd /boot/aios.cpio.gz$COPIED
 }
+menuentry "AIOS with the small AI model (quicker, less clever: for a slow computer)" {
+    echo "Starting AIOS..."
+    linux /boot/vmlinuz console=tty0 quiet aios.small $COMMON
+    initrd /boot/aios.cpio.gz
+}
 EOF
 IA32=/usr/lib/systemd/boot/efi/systemd-bootia32.efi
 if [ -r "$IA32" ]; then

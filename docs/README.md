@@ -3080,6 +3080,19 @@ Key decisions so far:
     needs a passphrase or the key core of ring 1. A command, not a background save, so that
     pulling the stick out at any other time can lose nothing on it.
 
+215. What an emulator cannot show (25 Dec 2026; tracker row 38). (a) Linux's plain USB
+    keyboard driver leaves a list of keyboards (many Microsoft ones, Cherry CyMotion, some
+    Logitech receivers, Lenovo, Chicony, Apple) to drivers of their own, which the image
+    does not have, so they would have been dead at the prompt. /init now loads `hid` with
+    ignore_special_drivers=1: the plain driver takes them all (extra keys may do nothing).
+    QEMU has no such keyboard, so the test checks only that the option is on. (b) The kernel's
+    messages no longer write over what is typed (dmesg -n 1); aios-report and the menu's
+    second line still show them. (c) An answer from Bonsai takes 70 to 90 s on a server's two
+    cores, so minutes on an old laptop: a dot every ten seconds while waiting, and a fourth
+    menu line that offers only the smallest model (aios.small). (d) aios/image/modules names
+    the drivers for the processor's speed and cooling, so a kernel without them stops the
+    build; aios-report shows the speed. Not tried: any real keyboard.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
