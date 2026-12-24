@@ -279,6 +279,9 @@ def start_by_screen(name):
         if "second-screen-2" not in m.text():
             m.picture(f"screen-{name}-stopped.png")
             print(f"        {name}: read {m.reads()['stick'][1]} bytes of the stick; the firmware's last words: {m.text()[-600:]!r}", flush=True)
+            if fw == "bios":
+                shown = m.vga_text()   # rows of 80, the scrolled ones too
+                print("        on the screen:", *[r for r in (shown[i:i + 80].rstrip(" \0") for i in range(0, len(shown), 80)) if r], sep="\n        | ", flush=True)
             return None
         print(f"        {name}: the second screen answers after {time.time() - begun:.0f} s", flush=True)
         at_start = m.reads()["laptop"]
