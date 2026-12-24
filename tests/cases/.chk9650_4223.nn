@@ -1,0 +1,5 @@
+import mods.priv
+print(priv._secret)
+
+let zz_s = "a"
+print(zz_s - 1)

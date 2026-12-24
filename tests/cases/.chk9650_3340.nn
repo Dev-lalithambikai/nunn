@@ -1,0 +1,4 @@
+let word = "ab"
+print(char_kind(word))
+
+let word = 0

@@ -1,0 +1,5 @@
+var n: int = 1
+n = "hello"
+
+var zz_v: bool = true
+zz_v = none

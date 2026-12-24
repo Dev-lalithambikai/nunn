@@ -1,0 +1,3 @@
+let s = listen("out/no_such_folder/s.sock")
+
+if s { print(1) }

@@ -1,0 +1,3 @@
+print(read("../cases"))
+
+for zz_k in 5 { }

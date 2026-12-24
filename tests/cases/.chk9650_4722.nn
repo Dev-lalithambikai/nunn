@@ -1,0 +1,3 @@
+let s = listen("out/no_such_folder/s.sock")
+
+let zz_l: list<f64> = [1, 2.5, "x"]

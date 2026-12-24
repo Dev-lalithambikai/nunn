@@ -1,0 +1,6 @@
+let word = "ab"
+print(char_kind(word))
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

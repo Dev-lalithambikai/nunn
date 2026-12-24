@@ -1,0 +1,6 @@
+import mods.priv
+print(priv._secret)
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

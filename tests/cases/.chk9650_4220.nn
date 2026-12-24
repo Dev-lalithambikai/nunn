@@ -1,0 +1,4 @@
+import mods.priv
+print(priv._secret)
+
+record ZzR { a: int = zz_nope }

@@ -1,0 +1,7 @@
+var a = {"k": [1, 2]}
+var b = a
+push(b["k"], 3)
+print(a, b)
+
+if len([1]) + 1 { print(1) }
+while 0 { }

@@ -1,0 +1,2 @@
+write("out/sockerr3/kee.txt", "")
+let c = connect("out/sockerr3/nobody.sock")

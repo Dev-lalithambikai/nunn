@@ -1,0 +1,11 @@
+let xs = [1, 2, 3]
+for x in xs {
+    if x == 2 { break }
+    print(x)
+}
+fn stop() {
+    break
+}
+
+if len([1]) + 1 { print(1) }
+while 0 { }

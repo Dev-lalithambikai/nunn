@@ -1,0 +1,5 @@
+var k = random_bytes(32)
+k[5] = 256
+write("out/sealed/v.txt", "x", key: k)
+
+print(1 < 2 < 3)

@@ -1,0 +1,7 @@
+import checker as ck
+for path in lines(read("/tmp/tmp1xjuefjd/files.txt")) {
+    if path != "" {
+        print("#FILE " + path)
+        print(ck.check_file(path))
+    }
+}

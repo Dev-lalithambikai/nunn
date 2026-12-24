@@ -1,0 +1,4 @@
+sleep(2)
+
+var zz_v: bool = true
+zz_v = none

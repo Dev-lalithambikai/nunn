@@ -1,0 +1,6 @@
+let t = tensor([1.0, 2.0])
+print(t * 2)
+print(t / len)
+
+let zz_s = "a"
+print(zz_s - 1)

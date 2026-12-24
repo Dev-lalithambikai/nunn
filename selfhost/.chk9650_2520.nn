@@ -1,0 +1,1016 @@
+// selfhost/parser.nn - the Nunn parser, written in Nunn.
+//
+// The second piece of the self-hosting compiler. It follows compiler/src/parser.rs rule
+// for rule (which follows docs/grammar.md and the interpreter), builds the same syntax
+// tree and reports the same mistakes. tests/compare_selfhost.py checks it against
+// `nunnc sexpr` on every program in the repository and on broken variants.
+//
+// A tree node is a list: its kind, its line, then its parts, e.g.
+//     ["bin", 3, "+", ["int", 3, "1"], ["name", 3, "x"]]
+// Nunn has no exceptions yet, so the first mistake is kept in ERR / ERR_LINE / HINT and every
+// rule returns early once it is set.
+import lexer as lx
+import habits as hb
+import similar as sm
+
+let UNIT_NAMES = ["m", "km", "cm", "mm", "nm", "kg", "g", "mg", "s", "ms", "min", "h", "day", "A", "K", "mol", "cd",
+                  "L", "mL", "N", "J", "kJ", "Wh", "kWh", "W", "kW", "Pa", "kPa", "Hz", "kHz", "MHz", "GHz", "C", "V",
+                  "B", "KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB"]
+let SCALAR_TYPES = ["bool", "f32", "f64", "int", "list", "map", "text"]
+let TENSOR_TYPES = ["Tensor", "Matrix", "Vector"]
+let LOWER = "abcdefghijklmnopqrstuvwxyz"
+let NIL = ["nil", 0]
+
+var toks = []
+var pos = 0
+var loops = 0
+var fns = 0
+var nest = 0
+// how deeply code may be nested (compiler/src/parser.rs MAX_NEST)
+let MAX_NEST = 256
+var ERR = ""
+var ERR_LINE = 0
+var HINT = ""
+// names this program gives to things, and the first word that looks like another
+// language's (primary): the word, or "", and its line
+var NAMES = {}
+var FOREIGN = ""
+var FOREIGN_LINE = 0
+
+// ------------------------------------------------------------ token helpers
+
+fn peek() {
+    return toks[min(pos, len(toks) - 1)]
+}
+
+fn peek_at(k: int) {
+    return toks[min(pos + k, len(toks) - 1)]
+}
+
+fn next() {
+    let t = peek()
+    pos = pos + 1
+    return t
+}
+
+fn at(val: text) -> bool {
+    let t = peek()
+    return (t.kind == "Op" or t.kind == "Kw") and t.value == val
+}
+
+fn op_in(vals: list) -> bool {
+    let t = peek()
+    return t.kind == "Op" and has(vals, t.value)
+}
+
+fn is_id(t, val: text) -> bool {
+    return t.kind == "Id" and t.value == val
+}
+
+fn is_unit(t) -> bool {
+    return t.kind == "Id" and has(UNIT_NAMES, t.value)
+}
+
+// 007.50 -> 7.5, the way Python and the Rust lexer show the number
+fn float_text(digits: text) -> text {
+    let parts = split(digits, ".")
+    var whole = parts[0]
+    while len(whole) > 1 and whole[0] == "0" { whole = replace_first(whole) }
+    var frac = parts[1]
+    while len(frac) > 1 and frac[len(frac) - 1] == "0" { frac = drop_last(frac) }
+    return whole + "." + frac
+}
+
+fn replace_first(s: text) -> text {
+    var out = ""
+    var k = 1
+    while k < len(s) {
+        out = out + s[k]
+        k = k + 1
+    }
+    return out
+}
+
+fn drop_last(s: text) -> text {
+    var out = ""
+    var k = 0
+    while k < len(s) - 1 {
+        out = out + s[k]
+        k = k + 1
+    }
+    return out
+}
+
+fn tok_text(t) -> text {
+    if t.kind == "Float" { return float_text(t.value) }
+    if t.kind == "Eof" { return "None" }
+    return t.value
+}
+
+fn found(t) -> text {
+    if t.kind == "Eof" { return "the end of the program" }
+    return "'" + tok_text(t) + "'"
+}
+
+fn fail(msg: text, line: int, hint: text) {
+    if ERR == "" {
+        ERR = msg
+        ERR_LINE = line
+        HINT = hint
+    }
+}
+
+fn expect(val: text, hint: text) -> bool { return expect_in(val, hint, val, NIL) }
+
+// The next token must be val. `place` names the place in interpreter/habits.txt; `opened`
+// is the bracket this may be missing the end of and its line, or NIL.
+fn expect_in(val: text, hint: text, place: text, opened: list) -> bool {
+    if not at(val) {
+        let t = peek()
+        var h = ""
+        if t.kind == "Op" or t.kind == "Kw" { h = hb.habit(place + " " + t.value, "") }
+        if is_foreign(t) { h = hb.habit(t.value, "") }
+        if h == "" {
+            h = hint
+            if opened[0] != "nil" and t.nl {
+                h = ""
+                if val == "," { h = hint + ", or " }
+                h = h + "close the " + opened[0] + " from line " + text(opened[1])
+            }
+        }
+        fail("expected '" + val + "' but found " + found(t), t.line, h)
+        return false
+    }
+    next()
+    return true
+}
+
+// A word from another language that this program does not use as a name of its own.
+fn is_foreign(t) -> bool {
+    return t.kind == "Id" and has(hb.HABITS, t.value) and not has(NAMES, t.value)
+}
+
+// One level deeper: a bracket, a block, an operator in a chain, a call or field in a chain.
+// More than MAX_NEST levels is a mistake; false then.
+fn deeper(line: int) -> bool {
+    nest = nest + 1
+    if nest > MAX_NEST {
+        fail("this is nested too deeply (more than " + text(MAX_NEST) + " levels)", line,
+             "split it into smaller pieces, e.g. with let")
+        return false
+    }
+    return true
+}
+
+fn ident(what: text) -> text {
+    let t = peek()
+    if t.kind == "Id" {
+        pos = pos + 1
+        NAMES[t.value] = true
+        return t.value
+    }
+    fail("expected " + what + " but found " + found(t), t.line, "")
+    return ""
+}
+
+// ------------------------------------------------------------ statements
+
+fn parse_program(src: text) -> list {
+    toks = lx.lex(src)
+    pos = 0
+    loops = 0
+    fns = 0
+    nest = 0
+    ERR = ""
+    ERR_LINE = 0
+    HINT = ""
+    NAMES = {}
+    FOREIGN = ""
+    let last = toks[len(toks) - 1]
+    if last.kind == "Error" {
+        fail(last.value, last.line, lx.HINT)
+        return []
+    }
+    var body = []
+    while peek().kind != "Eof" {
+        let s = statement()
+        if ERR != "" {
+            if FOREIGN != "" {   // `def add(a, b):` is the mistake, not the : it ends with
+                ERR = "Nunn has no '" + FOREIGN + "'"
+                ERR_LINE = FOREIGN_LINE
+                HINT = hb.habit(FOREIGN, "")
+            }
+            return body
+        }
+        push(body, s)
+    }
+    return body
+}
+
+fn block() -> list {
+    var body = []
+    let line = peek().line
+    if not expect("{", "blocks of code go inside { }") { return body }
+    if not deeper(line) { return body }
+    while not at("}") {
+        if peek().kind == "Eof" {
+            fail("a block was opened with { but never closed", line, "add a closing }")
+            return body
+        }
+        let s = statement()
+        if ERR != "" { return body }
+        push(body, s)
+    }
+    next()
+    nest = nest - 1
+    return body
+}
+
+// Type names from other languages, and what Nunn calls them (compiler/src/parser.rs TYPE_ALIASES).
+let TYPE_ALIASES = {"array": "list", "boolean": "bool", "dict": "map", "double": "f64", "float": "f64",
+                    "float32": "f32", "float64": "f64", "hashmap": "map", "i32": "int", "i64": "int",
+                    "integer": "int", "number": "f64", "str": "text", "string": "text", "vec": "list"}
+
+fn type_hint(name: text) -> text {
+    var c = name
+    if not has(TYPE_ALIASES, name) {
+        var all = SCALAR_TYPES
+        for k in TYPE_ALIASES { push(all, k) }
+        c = sm.closest(name, all, 0.5)
+    }
+    if c == "" {
+        return "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name"
+    }
+    if has(TYPE_ALIASES, c) { c = TYPE_ALIASES[c] }
+    return "did you mean '" + c + "'?"
+}
+
+// int, f64, Length, Point, list<f64>, map<text, int>, Matrix<f64, n, n>
+fn parse_type() -> text {
+    let line = peek().line
+    let name = ident("a type")
+    if ERR != "" { return "" }
+    if has(LOWER, name[0]) and not has(SCALAR_TYPES, name) {
+        fail("unknown type '" + name + "'", line, type_hint(name))
+        return ""
+    }
+    if not at("<") { return name }
+    if name == "list" or name == "map" {
+        if not deeper(next().line) { return "" }
+        var args = [parse_type()]
+        if ERR != "" { return "" }
+        while at(",") {
+            next()
+            push(args, parse_type())
+            if ERR != "" { return "" }
+        }
+        var example = "map<text, int>"
+        if name == "list" { example = "list<f64>" }
+        if not expect(">", "close the type with >, e.g. " + example) { return "" }
+        nest = nest - 1
+        var want = 2
+        if name == "list" { want = 1 }
+        if len(args) != want {
+            var s = ""
+            if want > 1 { s = "s" }
+            fail(name + " takes " + text(want) + " type" + s + " inside < >, not " + text(len(args)), line,
+                 "e.g. list<f64> or map<text, int>")
+            return ""
+        }
+        return name + "<" + join(args, ",") + ">"
+    }
+    if not has(TENSOR_TYPES, name) {
+        fail("the type " + name + " does not take anything inside < >", line,
+             "only list, map, Vector, Matrix and Tensor do")
+        return ""
+    }
+    var depth = 0
+    var args = []
+    while true {
+        let t = next()
+        if t.kind == "Op" and t.value == "<" {
+            depth = depth + 1
+        } else if t.kind == "Op" and t.value == ">" {
+            depth = depth - 1
+            if depth == 0 { break }
+        } else if t.kind == "Eof" {
+            fail("type is missing its closing >", t.line, "")
+            return ""
+        } else if not (t.kind == "Op" and t.value == ",") {
+            push(args, tok_text(t))
+        }
+    }
+    if len(args) == 0 { return name }
+    return name + "<" + join(args, ",") + ">"
+}
+
+fn opt_type() -> text {
+    if at(":") {
+        next()
+        return parse_type()
+    }
+    return "_"
+}
+
+fn statement() -> list {
+    let line = peek().line
+    if at("record") { return record_decl() }
+    if at("import") {
+        next()
+        var parts = [ident("a module name")]
+        if ERR != "" { return NIL }
+        while at(".") and not peek().nl {
+            next()
+            push(parts, ident("a module name after '.'"))
+            if ERR != "" { return NIL }
+        }
+        var alias = parts[len(parts) - 1]
+        if is_id(peek(), "as") and not peek().nl {
+            next()
+            alias = ident("a short name for the module")
+            if ERR != "" { return NIL }
+        }
+        return ["import", line, join(parts, "."), alias]
+    }
+    if at("let") or at("var") {
+        var mutable = "let"
+        if next().value == "var" { mutable = "var" }
+        let name = ident("a variable name")
+        if ERR != "" { return NIL }
+        let ty = opt_type()
+        if ERR != "" { return NIL }
+        var hint = "give " + name + " a value, e.g. let " + name + " = 0"
+        if peek().kind == "Id" { hint = hb.habit(name, hint) }   // let mut x = 5
+        if not expect_in("=", hint, "let", NIL) { return NIL }
+        let value = expr()
+        return ["decl", line, mutable, name, ty, value]
+    }
+    if at("fn") or at("task") {
+        let is_task = next().value == "task"
+        var what = "a function name"
+        if is_task { what = "a task name" }
+        let name = ident(what)
+        if ERR != "" { return NIL }
+        if not expect("(", "") { return NIL }
+        var params = []
+        while not at(")") {
+            let pname = ident("a parameter name")
+            if ERR != "" { return NIL }
+            let ty = opt_type()
+            if ERR != "" { return NIL }
+            push(params, [pname, ty])
+            if not at(")") {
+                if not expect_in(",", "separate parameters with commas", "params", NIL) { return NIL }
+            }
+        }
+        next()
+        var ret = "_"
+        if at("->") {
+            next()
+            ret = parse_type()
+            if ERR != "" { return NIL }
+        }
+        var cs = []
+        if is_task {
+            cs = contracts()
+            if ERR != "" { return NIL }
+        }
+        // break inside a function never leaves the caller's loop
+        let outer = loops
+        loops = 0
+        fns = fns + 1
+        let body = block()
+        loops = outer
+        fns = fns - 1
+        if not is_task { return ["fn", line, name, params, ret, body] }
+        return ["task", line, name, params, ret, cs, body]
+    }
+    if at("return") {
+        if fns == 0 {
+            fail("'return' can only be used inside a function", line,
+                 "return gives back the result of a fn or task")
+            return NIL
+        }
+        next()
+        if at("}") { return ["return", line, NIL] }
+        return ["return", line, expr()]
+    }
+    if at("break") or at("continue") {
+        let word = next().value
+        if loops == 0 {
+            var hint = "a function cannot stop the loop that called it; return a value and test it there"
+            if fns == 0 { hint = "use it inside a while or for loop" }
+            fail("'" + word + "' can only be used inside a loop", line, hint)
+            return NIL
+        }
+        return [word, line]
+    }
+    if at("if") { return if_stmt() }
+    if at("while") {
+        next()
+        let cond = expr()
+        if ERR != "" { return NIL }
+        let body = loop_body()
+        return ["while", line, cond, body]
+    }
+    if at("for") {
+        next()
+        let v = ident("a loop variable")
+        if ERR != "" { return NIL }
+        if not expect("in", "write: for item in list { ... }") { return NIL }
+        let iter = expr()
+        if ERR != "" { return NIL }
+        let body = loop_body()
+        return ["for", line, v, iter, body]
+    }
+    let e = expr()
+    if ERR != "" { return NIL }
+    if at("=") {
+        next()
+        if not has(["name", "index", "field"], e[0]) {
+            fail("you can only assign to a variable or a list item", line, "")
+            return NIL
+        }
+        let value = expr()
+        return ["assign", line, e, value]
+    }
+    return ["expr", line, e]
+}
+
+fn loop_body() -> list {
+    loops = loops + 1
+    let body = block()
+    loops = loops - 1
+    return body
+}
+
+fn record_decl() -> list {
+    let line = next().line
+    let name = ident("a record name")
+    if ERR != "" { return NIL }
+    if not expect("{", "list the fields inside { }") { return NIL }
+    var fields = []
+    var names = []
+    while not at("}") {
+        if peek().kind == "Eof" {
+            fail("record " + name + " was opened with { but never closed", line, "add a closing }")
+            return NIL
+        }
+        let fline = peek().line
+        let fname = ident("a field name")
+        if ERR != "" { return NIL }
+        if has(names, fname) {
+            fail("field '" + fname + "' appears twice in record " + name, fline, "")
+            return NIL
+        }
+        push(names, fname)
+        if not expect(":", "give the field a type, e.g. " + fname + ": f64") { return NIL }
+        let ty = parse_type()
+        if ERR != "" { return NIL }
+        var default = NIL
+        if at("=") {
+            next()
+            default = expr()
+            if ERR != "" { return NIL }
+        }
+        push(fields, [fname, ty, default])
+        if at(",") { next() }
+    }
+    next()
+    return ["record", line, name, fields]
+}
+
+// memory <= 2 MB      latency < 200 ms      power eco
+fn contracts() -> list {
+    var out = []
+    var seen = []
+    while not at("{") {
+        let t = peek()
+        if not (t.kind == "Id" and has(["memory", "latency", "power"], t.value)) {
+            fail("expected a contract (memory, latency or power) or '{' but found " + found(t), t.line,
+                 "e.g. memory <= 1 MB, latency < 200 ms, power eco")
+            return out
+        }
+        let word = t.value
+        next()
+        if has(seen, word) {
+            fail("'" + word + "' is given twice for this task", t.line, "")
+            return out
+        }
+        push(seen, word)
+        if word == "power" {
+            let mode = iden("a power mode")
+            if ERR != "" { return out }
+            if not has(["eco", "balanced", "max"], mode) {
+                fail("unknown power mode '" + mode + "'", t.line, "use eco, balanced or max")
+                return out
+            }
+            push(out, ["power", t.line, mode])
+        } else {
+            if not (at("<=") or at("<")) {
+                var hint = "e.g. latency < 200 ms"
+                if word == "memory" { hint = "e.g. memory <= 1 MB" }
+                fail("write the limit as " + word + " <= amount", t.line, hint)
+                return out
+            }
+            next()
+            let limit = add()
+            if ERR != "" { return out }
+            push(out, [word, t.line, limit])
+        }
+    }
+    return out
+}
+
+fn if_stmt() -> list {
+    let line = next().line
+    let cond = expr()
+    if ERR != "" { return NIL }
+    let then = block()
+    if ERR != "" { return NIL }
+    var other = []
+    var has_else = false
+    if at("else") {
+        next()
+        has_else = true
+        if at("if") {
+            if not deeper(peek().line) { return NIL }
+            other = [if_stmt()]
+            nest = nest - 1
+        } else {
+            other = block()
+        }
+    }
+    return ["if", line, cond, then, other, has_else]
+}
+
+// ------------------------------------------------------------ expressions
+
+fn expr() -> list {
+    if not deeper(peek().line) { return NIL }
+    let e = or_expr()
+    nest = nest - 1
+    return e
+}
+
+fn or_expr() -> list {
+    var e = and_expr()
+    let base = nest
+    while at("or") and ERR == "" {
+        let line = next().line
+        if not deeper(line) { return NIL }
+        e = ["bin", line, "or", e, and_expr()]
+    }
+    nest = base
+    return e
+}
+
+fn and_expr() -> list {
+    var e = not_expr()
+    let base = nest
+    while at("and") and ERR == "" {
+        let line = next().line
+        if not deeper(line) { return NIL }
+        e = ["bin", line, "and", e, not_expr()]
+    }
+    nest = base
+    return e
+}
+
+fn not_expr() -> list {
+    if at("not") {
+        let line = next().line
+        if not deeper(line) { return NIL }
+        let e = ["un", line, "not", not_expr()]
+        nest = nest - 1
+        return e
+    }
+    return cmp_expr()
+}
+
+fn cmp_expr() -> list {
+    var e = range_expr()
+    let base = nest
+    while op_in(["==", "!=", "<", "<=", ">", ">="]) and ERR == "" {
+        let t = next()
+        if not deeper(t.line) { return NIL }
+        e = ["bin", t.line, t.value, e, range_expr()]
+    }
+    nest = base
+    return e
+}
+
+fn range_expr() -> list {
+    var e = add()
+    if ERR != "" { return NIL }
+    if at("..") {
+        let line = next().line
+        e = ["range", line, e, add()]
+        if ERR != "" { return NIL }
+    }
+    let t = peek()
+    if is_id(t, "to") and not t.nl {
+        next()
+        if not is_unit(peek()) {
+            fail(found(peek()) + " is not a unit I know", t.line,
+                 "e.g. distance to km, speed to km/h")
+            return NIL
+        }
+        e = ["convert", t.line, e, unit_atoms()]
+    }
+    return e
+}
+
+// 5 kg, 9.8 m/s², 3 km/h, 4 GB: a list of [divide, name, power]
+fn unit_atoms() -> list {
+    var atoms = []
+    var divide = false
+    while true {
+        let name = tok_text(next())
+        var power = 1
+        if at("²") or at("³") {
+            power = 3
+            if next().value == "²" { power = 2 }
+        } else if at("^") and (peek_at(1).kind == "Int" or peek_at(1).kind == "Float") {
+            next()
+            let p = next()
+            if p.kind == "Int" {
+                power = int(p.value)
+            } else {
+                power = int(split(p.value, ".")[0])
+            }
+        }
+        push(atoms, [divide, name, power])
+        let nxt = peek()
+        if nxt.kind == "Op" and has(["/", "*", "·"], nxt.value) and not nxt.nl and is_unit(peek_at(1)) {
+            divide = next().value == "/"
+        } else {
+            return atoms
+        }
+    }
+    return atoms
+}
+
+fn add() -> list {
+    var e = mul()
+    let base = nest
+    while op_in(["+", "-"]) and not peek().nl and ERR == "" {
+        let t = next()
+        if not deeper(t.line) { return NIL }
+        e = ["bin", t.line, t.value, e, mul()]
+    }
+    nest = base
+    return e
+}
+
+fn mul() -> list {
+    var e = unary()
+    let base = nest
+    while op_in(["*", "/", "%", "·"]) and ERR == "" {
+        let t = next()
+        if not deeper(t.line) { return NIL }
+        e = ["bin", t.line, t.value, e, unary()]
+    }
+    nest = base
+    return e
+}
+
+fn unary() -> list {
+    if at("-") {
+        let line = next().line
+        if not deeper(line) { return NIL }
+        let e = ["un", line, "-", unary()]
+        nest = nest - 1
+        return e
+    }
+    if at("√") {
+        let line = next().line
+        if not deeper(line) { return NIL }
+        let arg = unary()
+        nest = nest - 1
+        return ["call", line, ["name", line, "sqrt"], [arg], []]
+    }
+    return power()
+}
+
+fn power() -> list {
+    let e = postfix()
+    if ERR != "" { return NIL }
+    if at("^") {
+        let line = next().line
+        if not deeper(line) { return NIL }
+        let r = ["bin", line, "^", e, unary()]
+        nest = nest - 1
+        return r
+    }
+    return e
+}
+
+fn postfix() -> list {
+    var e = primary()
+    let base = nest
+    while ERR == "" {
+        let t = peek()
+        if (at("(") or at(".") or at("[")) and not t.nl or at("²") or at("³") {
+            if not deeper(t.line) { return NIL }
+        }
+        if at("(") and not t.nl {
+            next()
+            var args = []
+            var named = []
+            var keys = []
+            while not at(")") {
+                if peek().kind == "Id" and peek_at(1).kind == "Op" and peek_at(1).value == ":" {
+                    let aline = peek().line
+                    let key = next().value
+                    next()
+                    if has(keys, key) {
+                        fail("'" + key + "' is given twice", aline, "")
+                        return NIL
+                    }
+                    push(keys, key)
+                    let v = expr()
+                    if ERR != "" { return NIL }
+                    push(named, [key, v])
+                } else {
+                    if len(named) > 0 {
+                        fail("positional values must come before named ones", peek().line,
+                             "e.g. Point(1, y: 2)")
+                        return NIL
+                    }
+                    let v = expr()
+                    if ERR != "" { return NIL }
+                    push(args, v)
+                }
+                if not at(")") {
+                    if not expect_in(",", "separate arguments with commas", "call", ["(", t.line]) { return NIL }
+                }
+            }
+            next()
+            e = ["call", t.line, e, args, named]
+        } else if at(".") and not t.nl {
+            next()
+            let name = ident("a field name after '.'")
+            if ERR != "" { return NIL }
+            e = ["field", t.line, e, name]
+        } else if at("[") and not t.nl {
+            next()
+            let idx = expr()
+            if ERR != "" { return NIL }
+            if not expect_in("]", "", "[", ["[", t.line]) { return NIL }
+            e = ["index", t.line, e, idx]
+        } else if at("²") or at("³") {
+            next()
+            var p = "3"
+            if t.value == "²" { p = "2" }
+            e = ["bin", t.line, "^", e, ["int", t.line, p]]
+        } else {
+            nest = base
+            return e
+        }
+    }
+    return NIL
+}
+
+fn primary() -> list {
+    let t = next()
+    let line = t.line
+    if t.kind == "Int" or t.kind == "Float" {
+        var num = ["int", line, t.value]
+        if t.kind == "Float" { num = ["float", line, float_text(t.value)] }
+        if is_unit(peek()) and not peek().nl {
+            return ["qty", line, num, unit_atoms()]
+        }
+        return num
+    }
+    if t.kind == "Str" { return ["str", line, t.value] }
+    if t.kind == "Id" {
+        // `def add`, `elif x`, `loop {`: a word, then something on the same line
+        let nxt = peek()
+        var follows = nxt.kind != "Eof"
+        if nxt.kind == "Op" { follows = nxt.value == "{" or nxt.value == "(" and t.value == "elif" }
+        if FOREIGN == "" and follows and not nxt.nl and is_foreign(t) {
+            FOREIGN = t.value
+            FOREIGN_LINE = line
+        }
+        return ["name", line, t.value]
+    }
+    if t.kind == "Kw" and t.value == "true" { return ["bool", line, true] }
+    if t.kind == "Kw" and t.value == "false" { return ["bool", line, false] }
+    if t.kind == "Kw" and t.value == "none" { return ["none", line] }
+    if t.kind == "Op" and t.value == "(" {
+        let e = expr()
+        if ERR != "" { return NIL }
+        if not expect_in(")", "every ( needs a matching )", "(", ["(", line]) { return NIL }
+        return e
+    }
+    if t.kind == "Op" and t.value == "[" {
+        var items = []
+        while not at("]") {
+            let v = expr()
+            if ERR != "" { return NIL }
+            push(items, v)
+            if not at("]") {
+                if not expect_in(",", "separate list items with commas", "list", ["[", line]) { return NIL }
+            }
+        }
+        next()
+        return ["list", line, items]
+    }
+    if t.kind == "Op" and t.value == "{" {
+        var pairs = []
+        while not at("}") {
+            let k = expr()
+            if ERR != "" { return NIL }
+            if not expect(":", "write map entries as key: value, e.g. {\"a\": 1}") { return NIL }
+            let v = expr()
+            if ERR != "" { return NIL }
+            push(pairs, [k, v])
+            if not at("}") {
+                if not expect_in(",", "separate map entries with commas", "map", ["{", line]) { return NIL }
+            }
+        }
+        next()
+        return ["map", line, pairs]
+    }
+    if t.kind == "Op" and t.value == "∑" {
+        if not expect("(", "") { return NIL }
+        let v = ident("a name")
+        if ERR != "" { return NIL }
+        if not expect("in", "") { return NIL }
+        let iter = expr()
+        if ERR != "" { return NIL }
+        if not expect(")", "") { return NIL }
+        if not deeper(line) { return NIL }
+        let body = unary()
+        nest = nest - 1
+        return ["sum", line, v, iter, body]
+    }
+    var before = ""
+    if pos > 1 { before = tok_text(toks[min(pos - 2, len(toks) - 1)]) }
+    if t.value == "," and not has(["(", "[", "{", ","], before) { before = "return" }
+    if t.value == ":" and at(":") { before = ":" }
+    if t.value == "+" and t.nl { before = "line" }
+    fail("expected a value but found " + found(t), line, hb.habit(before + " " + tok_text(t), ""))
+    return NIL
+}
+
+// ------------------------------------------------------------ the tree as S-expressions
+// (the same form as `nunnc sexpr`)
+
+fn q(s: text) -> text {
+    var v = replace(s, "\\", "\\\\")
+    v = replace(v, "\"", "\\\"")
+    v = replace(v, "\n", "\\n")
+    v = replace(v, "\t", "\\t")
+    v = replace(v, "\r", "\\r")
+    return "\"" + v + "\""
+}
+
+fn sx_list(xs: list) -> text {
+    var parts = []
+    for x in xs { push(parts, sx(x)) }
+    return "(" + join(parts, " ") + ")"
+}
+
+fn sx_units(us: list) -> text {
+    var parts = []
+    for u in us {
+        var d = "*"
+        if u[0] { d = "/" }
+        push(parts, "(" + d + " " + u[1] + " " + text(u[2]) + ")")
+    }
+    return "(" + join(parts, " ") + ")"
+}
+
+fn sx_body(ss: list) -> text {
+    var parts = []
+    for s in ss { push(parts, sx(s)) }
+    return "(" + join(parts, " ") + ")"
+}
+
+fn sx_params(ps: list) -> text {
+    var parts = []
+    for p in ps { push(parts, "(" + p[0] + " " + p[1] + ")") }
+    return "(" + join(parts, " ") + ")"
+}
+
+fn sx_opt(n: list) -> text {
+    if n[0] == "nil" { return "_" }
+    return sx(n)
+}
+
+fn sx(n: list) -> text {
+    let k = n[0]
+    let l = text(n[1])
+    if k == "int" or k == "float" or k == "name" { return "(" + k + " " + l + " " + n[2] + ")" }
+    if k == "str" { return "(str " + l + " " + q(n[2]) + ")" }
+    if k == "bool" { return "(bool " + l + " " + text(n[2]) + ")" }
+    if k == "none" { return "(none " + l + ")" }
+    if k == "qty" or k == "convert" { return "(" + k + " " + l + " " + sx(n[2]) + " " + sx_units(n[3]) + ")" }
+    if k == "list" { return "(list " + l + " " + sx_list(n[2]) + ")" }
+    if k == "map" {
+        var parts = []
+        for p in n[2] { push(parts, "(" + sx(p[0]) + " " + sx(p[1]) + ")") }
+        return "(map " + l + " (" + join(parts, " ") + "))"
+    }
+    if k == "range" { return "(range " + l + " " + sx(n[2]) + " " + sx(n[3]) + ")" }
+    if k == "bin" { return "(bin " + l + " " + n[2] + " " + sx(n[3]) + " " + sx(n[4]) + ")" }
+    if k == "un" { return "(un " + l + " " + n[2] + " " + sx(n[3]) + ")" }
+    if k == "call" {
+        var parts = []
+        for p in n[4] { push(parts, "(" + p[0] + " " + sx(p[1]) + ")") }
+        return "(call " + l + " " + sx(n[2]) + " " + sx_list(n[3]) + " (" + join(parts, " ") + "))"
+    }
+    if k == "field" { return "(field " + l + " " + sx(n[2]) + " " + n[3] + ")" }
+    if k == "index" { return "(index " + l + " " + sx(n[2]) + " " + sx(n[3]) + ")" }
+    if k == "sum" { return "(sum " + l + " " + n[2] + " " + sx(n[3]) + " " + sx(n[4]) + ")" }
+    if k == "decl" { return "(decl " + l + " " + n[2] + " " + n[3] + " " + n[4] + " " + sx(n[5]) + ")" }
+    if k == "assign" { return "(assign " + l + " " + sx(n[2]) + " " + sx(n[3]) + ")" }
+    if k == "fn" { return "(fn " + l + " " + n[2] + " " + sx_params(n[3]) + " " + n[4] + " " + sx_body(n[5]) + ")" }
+    if k == "task" {
+        var cs = []
+        for c in n[5] {
+            if c[0] == "power" {
+                push(cs, "(power " + text(c[1]) + " " + c[2] + ")")
+            } else {
+                push(cs, "(" + c[0] + " " + text(c[1]) + " " + sx(c[2]) + ")")
+            }
+        }
+        return "(task " + l + " " + n[2] + " " + sx_params(n[3]) + " " + n[4] + " (" + join(cs, " ") + ") " + sx_body(n[6]) + ")"
+    }
+    if k == "record" {
+        var fs = []
+        for f in n[3] { push(fs, "(" + f[0] + " " + f[1] + " " + sx_opt(f[2]) + ")") }
+        return "(record " + l + " " + n[2] + " (" + join(fs, " ") + "))"
+    }
+    if k == "import" { return "(import " + l + " " + n[2] + " " + n[3] + ")" }
+    if k == "return" { return "(return " + l + " " + sx_opt(n[2]) + ")" }
+    if k == "break" or k == "continue" { return "(" + k + " " + l + ")" }
+    if k == "if" {
+        var other = "_"
+        if n[5] { other = sx_body(n[4]) }
+        return "(if " + l + " " + sx(n[2]) + " " + sx_body(n[3]) + " " + other + ")"
+    }
+    if k == "while" { return "(while " + l + " " + sx(n[2]) + " " + sx_body(n[3]) + ")" }
+    if k == "for" { return "(for " + l + " " + n[2] + " " + sx(n[3]) + " " + sx_body(n[4]) + ")" }
+    if k == "expr" { return "(expr " + l + " " + sx(n[2]) + ")" }
+    return "(? " + k + ")"
+}
+
+// The program's statements as S-expressions, one a line, or "Error on line N: ...".
+fn show_program(src: text) -> text {
+    let prog = parse_program(src)
+    if ERR != "" { return "Error on line " + text(ERR_LINE) + ": " + ERR }
+    var out = []
+    for s in prog { push(out, sx(s)) }
+    return join(out, "\n")
+}
+
+// ------------------------------------------------------------ finding modules
+// (used by checker.nn and lower.nn, as compiler/src/lower.rs find_module)
+
+// a path with "." and "folder/.." parts taken out
+fn norm_path(p: text) -> text {
+    var out = []
+    let absolute = len(p) > 0 and p[0] == "/"
+    for part in split(p, "/") {
+        if part == "" or part == "." {
+            // nothing
+        } else if part == ".." and len(out) > 0 and out[len(out) - 1] != ".." {
+            var kept = []
+            for i in 0..len(out) - 2 { push(kept, out[i]) }
+            out = kept
+        } else if not (part == ".." and absolute and len(out) == 0) {
+            push(out, part)
+        }
+    }
+    let joined = join(out, "/")
+    if absolute { return "/" + joined }
+    if joined == "" { return "." }
+    return joined
+}
+
+fn folder_of(path: text) -> text {
+    let parts = split(path, "/")
+    if len(parts) == 1 { return "." }
+    var kept = []
+    for i in 0..len(parts) - 2 { push(kept, parts[i]) }
+    let j = join(kept, "/")
+    if j == "" { return "/" }
+    return j
+}
+
+// Where `import a.b` finds a/b.nn (rel): next to the file that imports it (here), next
+// to the main program (root), or in the folder above it; the first that exists, else
+// the main program's (for the "cannot find module" message). Where there is no such file
+// but a package's folder (packages.nn) of that name, it is the package's main.nn.
+fn find_module(root: text, here: text, rel: text) -> text {
+    for folder in [here, root, root + "/.."] {
+        let full = norm_path(folder + "/" + rel)
+        if exists(full) { return full }
+        let pack = replace(full + "\n", ".nn\n", "")
+        if exists(pack + "/nunn.json") and exists(pack + "/main.nn") { return pack + "/main.nn" }
+    }
+    return norm_path(root + "/" + rel)
+}

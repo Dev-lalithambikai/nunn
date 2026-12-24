@@ -1,0 +1,8 @@
+task t() -> int
+    memory <= 5 s
+{
+    return 1
+}
+print(t())
+
+let zz_l: list<f64> = [1, 2.5, "x"]

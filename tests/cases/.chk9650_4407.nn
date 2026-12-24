@@ -1,0 +1,4 @@
+print("start")
+return 5
+
+for zz_i in 1..2 { zz_i = 3 }

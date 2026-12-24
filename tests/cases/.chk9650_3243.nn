@@ -1,0 +1,4 @@
+print(bit_xor(5, 3))
+print(bit_xor(5, "3"))
+
+for zz_i in 1..2 { zz_i = 3 }

@@ -1,0 +1,6 @@
+write("out/checked/note2.txt", "first")
+print(read("out/checked/note2.txt", sha512: "abc"))
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

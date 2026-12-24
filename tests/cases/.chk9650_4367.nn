@@ -1,0 +1,4 @@
+// quantize: is for model weights (.safetensors), not other files
+let notes = read("data/../quantize_rows.nn", quantize: 8)
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

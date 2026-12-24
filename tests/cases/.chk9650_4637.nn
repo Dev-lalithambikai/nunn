@@ -1,0 +1,3 @@
+sleep(2)
+
+record ZzR { a: int = zz_nope }

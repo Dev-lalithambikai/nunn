@@ -1,0 +1,4 @@
+import mods.priv
+print(priv._secret)
+
+for zz_i in 1..2 { zz_i = 3 }

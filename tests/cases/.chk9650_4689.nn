@@ -1,0 +1,4 @@
+write("out/sockerr3/keep.txt", "")
+let c = connect("out/sockerr3/nobody.sock")
+
+for zz_i in 1..2 { zz_i = 3 }

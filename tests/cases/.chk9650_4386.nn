@@ -1,0 +1,3 @@
+print(n)
+var n: int = 1
+n = "hello"

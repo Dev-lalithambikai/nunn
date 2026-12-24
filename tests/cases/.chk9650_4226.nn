@@ -1,0 +1,4 @@
+import mods.priv
+print(priv._secret)
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

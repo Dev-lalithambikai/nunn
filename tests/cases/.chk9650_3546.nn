@@ -1,0 +1,3 @@
+let
+
+record ZzR { a: int = zz_nope }

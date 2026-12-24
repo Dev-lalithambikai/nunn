@@ -1,0 +1,5 @@
+write("out/sealed/s.txt", "x", key: random_bytes(31))
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

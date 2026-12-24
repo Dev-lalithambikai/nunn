@@ -1,0 +1,4 @@
+let xs: list<f64> = [1.0, 2.0, "three"]
+
+let zz_n = 4
+print(zz_n % 0)

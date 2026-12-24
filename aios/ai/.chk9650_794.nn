@@ -1,0 +1,1150 @@
+// aios/ai/picture.nn - a picture from its bytes, for pictures that apps send (decision 221).
+//
+//     import picture
+//     let got = picture.decode(bytes, 1048576)   // bytes: whole numbers 0 to 255; the most pixels
+//     if got[0] != "" { print(got[0]) } else { show(got[1]) }     // [height, width, 1 or 3], 0 to 1
+//
+// read("x.png") reads a file by name. The AI service must not open for one app what that
+// app may not read itself, so an app sends the bytes, and they are read here, in memory:
+//   - whatever the bytes are, the answer is a picture or the reason why not, never a stop;
+//   - the size the picture says it has is checked before anything is made for it, and what
+//     it unpacks to is never held whole: rows are taken as they come and a side longer than
+//     SIDE is averaged down on the way, so memory stays under a few tens of MB;
+//   - only the pixels are read. What else a file holds (where and when a photo was taken,
+//     its camera, a preview, comments, a colour profile) is stepped over and not kept.
+//
+// PNG (8 bits: grey, colour, a palette, with or without alpha, which is left out; not
+// interlaced), JPEG (baseline, as phones and cameras write; not progressive) and PPM/PGM
+// (P6, P5: the bare pixels, what aios-ask sends).
+// shortcut: PNG's checksums are not checked: a damaged picture is a wrong picture, no more.
+import lotus.bytes as by
+
+// The longest side of a picture that is read, and of what is given (the model looks at
+// 256 x 256).
+let LONGEST = 16384
+let SIDE = 1024
+
+// Rows as they come, averaged down: the picture's width, height, channels, by how much each
+// side is divided, the rows so far, the row being added up and how many rows are in it.
+var MOST = 0           // the most pixels allowed
+var W = 0
+var H = 0
+var C = 0
+var DX = 1
+var DY = 1
+var ROWS = []
+var SUM = []
+var IN = 0
+var PALETTE = []       // a PNG's
+var BEFORE = []        // the PNG row before, unfiltered
+
+// Forgets the picture (rows that were not taken are nobody else's to find).
+fn forget() {
+    ROWS = []
+    SUM = []
+    IN = 0
+    PALETTE = []
+    BEFORE = []
+}
+
+// Starts a picture of this size; gives why not, or "".
+fn begin(w: int, h: int, c: int) -> text {
+    forget()
+    if w < 1 or h < 1 { return "the picture has no size" }
+    if w > LONGEST or h > LONGEST or w * h > MOST {
+        return "the picture is too large: " + text(w) + " x " + text(h) + ", the most is " + text(MOST) + " pixels"
+    }
+    W = w
+    H = h
+    C = c
+    DX = floor((w + SIDE - 1) / SIDE)
+    DY = floor((h + SIDE - 1) / SIDE)
+    return ""
+}
+
+// Adds the next row: W pixels of `step` numbers each, from position `at` in b, of which the
+// first C are kept.
+fn add_row(b: list, at: int, step: int) {
+    var line = []
+    var x = at
+    let end = at + W * step
+    if DX == 1 and step == C and at == 0 and len(b) == end {
+        line = b
+    } else if DX == 1 {
+        if C == 1 {
+            while x < end {
+                push(line, b[x])
+                x = x + step
+            }
+        } else {
+            while x < end {
+                push(line, b[x])
+                push(line, b[x + 1])
+                push(line, b[x + 2])
+                x = x + step
+            }
+        }
+    } else {
+        // the average of DX pixels (of those there are, at the right edge)
+        while x < end {
+            let stop = min(x + DX * step, end)
+            let n = floor((stop - x) / step)
+            var k = 0
+            while k < C {
+                var s = 0
+                var i = x + k
+                while i < stop {
+                    s = s + b[i]
+                    i = i + step
+                }
+                push(line, s / n)
+                k = k + 1
+            }
+            x = stop
+        }
+    }
+    if DY == 1 {
+        push(ROWS, tensor(line, "f32") / 255.0)
+        return none
+    }
+    if IN == 0 { SUM = [tensor(line, "f32") / 255.0] } else { SUM = [SUM[0] + tensor(line, "f32") / 255.0] }
+    IN = IN + 1
+    if IN == DY { end_sum() }
+}
+
+fn end_sum() {
+    push(ROWS, SUM[0] / IN)
+    SUM = []
+    IN = 0
+}
+
+// The picture, once all its rows are in.
+fn finished() -> list {
+    if IN > 0 { end_sum() }
+    let h = len(ROWS)
+    let w = floor((W + DX - 1) / DX)
+    var out = zeros(h, w * C, "f32")
+    var y = 0
+    while y < h {
+        out[y] = ROWS[y]
+        y = y + 1
+    }
+    forget()
+    return ["", reshape(out, [h, w, C])]
+}
+
+// A picture of at most `most` pixels from the bytes of a file: ["", its pixels] or [why not].
+// It takes about 3 s for a million colour pixels of PNG.
+fn decode(b: list, most: int) -> list {
+    MOST = most
+    var out = ["this is not a picture in a form that can be read (PNG, JPEG, PPM)"]
+    if starts(b, 0, [137, 80, 78, 71, 13, 10, 26, 10]) { out = png(b) }
+    if starts(b, 0, [80, 53]) or starts(b, 0, [80, 54]) { out = ppm(b) }
+    if starts(b, 0, [255, 216, 255]) { out = jpeg(b) }
+    forget()
+    return out
+}
+
+fn starts(b: list, at: int, want: list) -> bool {
+    if at + len(want) > len(b) { return false }
+    var i = 0
+    while i < len(want) {
+        if b[at + i] != want[i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// ------------------------------------------------------------------ base64
+
+// The value of each character code in base64 (RFC 4648), -1 for the others.
+fn b64_values() -> list {
+    var v = []
+    for i in 0..127 { push(v, -1) }
+    var n = 0
+    for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" {
+        v[code(c)] = n
+        n = n + 1
+    }
+    return v
+}
+let B64 = b64_values()
+
+// Base64 to bytes; [] when it is empty or holds anything else.
+fn from_base64(t: text) -> list {
+    var out = []
+    var acc = 0
+    var have = 0
+    var pads = 0
+    for ch in t {
+        let c = code(ch)
+        if c == 61 {
+            pads = pads + 1
+        } else {
+            if c > 127 or pads > 0 { return [] }
+            let v = B64[c]
+            if v < 0 { return [] }
+            acc = acc * 64 + v
+            have = have + 6
+            if have == 24 {
+                push(out, shift_right(acc, 16))
+                push(out, bit_and(shift_right(acc, 8), 255))
+                push(out, bit_and(acc, 255))
+                acc = 0
+                have = 0
+            }
+        }
+    }
+    if pads > 2 or have == 6 { return [] }
+    if have == 12 { push(out, shift_right(acc, 4)) }
+    if have == 18 {
+        push(out, shift_right(acc, 10))
+        push(out, bit_and(shift_right(acc, 2), 255))
+    }
+    return out
+}
+
+// Bytes to base64.
+fn base64(b: list) -> text {
+    var letters = []
+    for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" { push(letters, c) }
+    var out = []
+    var i = 0
+    let n = len(b)
+    while i < n {
+        var v = b[i] * 65536
+        if i + 1 < n { v = v + b[i + 1] * 256 }
+        if i + 2 < n { v = v + b[i + 2] }
+        push(out, letters[shift_right(v, 18)])
+        push(out, letters[bit_and(shift_right(v, 12), 63)])
+        if i + 1 < n { push(out, letters[bit_and(shift_right(v, 6), 63)]) } else { push(out, "=") }
+        if i + 2 < n { push(out, letters[bit_and(v, 63)]) } else { push(out, "=") }
+        i = i + 3
+    }
+    return join(out, "")
+}
+
+// ------------------------------------------------------------------ PPM
+
+// P6 (colour) or P5 (grey): "P6", width, height and 255 in digits, one space or line end,
+// then the pixels. (No comments: they are for people.)
+fn ppm(b: list) -> list {
+    let bad = "a damaged PPM picture"
+    var at = 2
+    var nums = []
+    while len(nums) < 3 {
+        let from = at
+        while at < len(b) and (b[at] == 32 or b[at] == 10 or b[at] == 13 or b[at] == 9) and at - from < 9 { at = at + 1 }
+        let digits = at
+        var n = 0
+        while at < len(b) and b[at] >= 48 and b[at] <= 57 and at - digits < 9 {
+            n = n * 10 + b[at] - 48
+            at = at + 1
+        }
+        if at == digits or digits == from { return [bad] }
+        push(nums, n)
+    }
+    if nums[2] != 255 or at >= len(b) or not (b[at] == 32 or b[at] == 10) { return [bad] }
+    at = at + 1
+    var c = 1
+    if b[1] == 54 { c = 3 }
+    let why = begin(nums[0], nums[1], c)
+    if why != "" { return [why] }
+    if len(b) - at < W * H * C { return [bad] }
+    var y = 0
+    while y < H {
+        add_row(b, at + y * W * C, C)
+        y = y + 1
+    }
+    return finished()
+}
+
+// The pixels of a picture from read() as a PPM no side of which is longer than `side`
+// (what aios-ask sends: a few hundred KB however large the picture was).
+fn to_ppm(P: Tensor, side: int) -> list {
+    let h = P.shape[0]
+    let w = P.shape[1]
+    let c = P.shape[2]
+    // (a very narrow picture is not made smaller than one pixel across)
+    let d = min(max(1, ceil(max(h, w) / side)), min(h, w))
+    let nh = floor(h / d)
+    let nw = floor(w / d)
+    var kind = "P5"
+    var kept = 1
+    if c >= 3 {
+        kind = "P6"
+        kept = 3
+    }
+    var out = by.utf8(kind + " " + text(nw) + " " + text(nh) + " 255\n")
+    // each new pixel is the average of d x d old ones
+    var firsts = []
+    for x in 0..nw - 1 { push(firsts, x * d) }
+    var y = 0
+    while y < nh {
+        var line = zeros(w, c, "f32")
+        for i in 0..d - 1 { line = line + P[y * d + i] }
+        var sum = zeros(nw, c, "f32")
+        for i in 0..d - 1 {
+            var at = []
+            for x in firsts { push(at, x + i) }
+            sum = sum + take(line, at, 0)
+        }
+        var k = 0
+        for v in reshape(sum * (255.0 / (d * d)), [nw * c]) {
+            if k % c < kept { push(out, int(min(max(round(v), 0), 255))) }
+            k = k + 1
+        }
+        y = y + 1
+    }
+    return out
+}
+
+// ------------------------------------------------------------------ PNG
+
+// The PNG's state: numbers a pixel in the file.
+var STEP = 0
+var DONE = 0           // rows added
+fn halves() -> list {
+    var h = []
+    for i in 0..510 { push(h, floor(i / 2)) }
+    return h
+}
+let HALF = halves()
+
+fn png(b: list) -> list {
+    let bad = "a damaged PNG picture"
+    // the header comes first, always 13 bytes
+    if len(b) < 33 or not starts(b, 8, [0, 0, 0, 13, 73, 72, 68, 82]) { return [bad] }
+    let colour = b[25]
+    if b[24] != 8 or not has([0, 2, 3, 4, 6], colour) or b[26] != 0 or b[27] != 0 or b[28] != 0 {
+        return ["this PNG is of a kind that is not read (8 bits a colour, not interlaced, is)"]
+    }
+    STEP = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
+    var c = 3
+    if colour == 0 or colour == 4 { c = 1 }
+    let why = begin(by.get_be32(b, 16), by.get_be32(b, 20), c)
+    if why != "" { return [why] }
+    for i in 1..W * STEP { push(BEFORE, 0) }
+    DONE = 0
+    // the compressed pixels, from all the IDAT pieces; every other piece is stepped over
+    var data = []
+    var at = 33
+    while at + 12 <= len(b) and not starts(b, at + 4, [73, 69, 78, 68]) {
+        let n = by.get_be32(b, at)
+        if n > len(b) - at - 12 { return [bad] }
+        if starts(b, at + 4, [73, 68, 65, 84]) {
+            var i = at + 8
+            while i < at + 8 + n {
+                push(data, b[i])
+                i = i + 1
+            }
+        } else if colour == 3 and starts(b, at + 4, [80, 76, 84, 69]) {
+            if n > 768 or n % 3 != 0 { return [bad] }
+            PALETTE = by.part(b, at + 8, n)
+        }
+        at = at + 12 + n
+    }
+    if colour == 3 and len(PALETTE) == 0 { return [bad] }
+    if inflate(data) or DONE < H { return [bad] }
+    return finished()
+}
+
+// Undoes the filter of the row at `at` in b (its filter's number, then its bytes) and adds
+// the row to the picture; false when there is no such filter or palette colour.
+// (Compiled, `%` takes 3 ns and bit_and, floor or abs 80: this runs once a byte.)
+fn png_row(b: list, at: int) -> bool {
+    let f = b[at]
+    let step = STEP
+    let end = at + 1 + W * step
+    let first = at + 1 + step       // (nothing is to the left of the first pixel)
+    let up = BEFORE
+    var row = []
+    var i = at + 1
+    if f == 0 {
+        row = by.part(b, i, W * step)
+    } else if f == 2 {
+        for u in up {
+            push(row, (b[i] + u) % 256)
+            i = i + 1
+        }
+    } else if f == 1 {
+        while i < first {
+            push(row, b[i])
+            i = i + 1
+        }
+        while i < end {
+            push(row, (b[i] + row[i - first]) % 256)
+            i = i + 1
+        }
+    } else if f == 3 {
+        while i < first {
+            push(row, (b[i] + HALF[up[i - at - 1]]) % 256)
+            i = i + 1
+        }
+        while i < end {
+            push(row, (b[i] + HALF[row[i - first] + up[i - at - 1]]) % 256)
+            i = i + 1
+        }
+    } else if f == 4 {
+        while i < first {
+            push(row, (b[i] + up[i - at - 1]) % 256)
+            i = i + 1
+        }
+        while i < end {
+            // Paeth's: whichever of the three is nearest to left + above - corner
+            let left = row[i - first]
+            let above = up[i - at - 1]
+            let corner = up[i - first]
+            var pa = above - corner
+            var pb = left - corner
+            var pc = pa + pb
+            if pa < 0 { pa = -pa }
+            if pb < 0 { pb = -pb }
+            if pc < 0 { pc = -pc }
+            var near = corner
+            if pa <= pb and pa <= pc { near = left } else if pb <= pc { near = above }
+            push(row, (b[i] + near) % 256)
+            i = i + 1
+        }
+    } else {
+        return false
+    }
+    BEFORE = row
+    DONE = DONE + 1
+    if len(PALETTE) == 0 {
+        add_row(row, 0, STEP)
+        return true
+    }
+    var colours = []
+    for x in row {
+        if 3 * x + 2 >= len(PALETTE) { return false }
+        push(colours, PALETTE[3 * x])
+        push(colours, PALETTE[3 * x + 1])
+        push(colours, PALETTE[3 * x + 2])
+    }
+    add_row(colours, 0, 3)
+    return true
+}
+
+// ------------------------------------------------------------------ deflate (RFC 1951)
+
+let LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+let LEN_MORE = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+let FAR_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+                8193, 12289, 16385, 24577]
+let FAR_MORE = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+fn powers() -> list {
+    var p = [1]
+    for i in 1..56 { push(p, p[i - 1] * 2) }
+    return p
+}
+let POWER = powers()
+let ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+// The Huffman code with these code lengths: [sizes, quick, counts, symbols], or [] when the
+// lengths are not a code. For codes of up to 9 bits sizes[the next 9 bits] is the length and
+// quick[...] the symbol; for the others the size is 0: longer ones are found a bit at a time from counts (codes of each length)
+// and symbols (in the order of their codes). (A full table of 32768 would let a file of
+// thousands of tiny blocks take minutes.)
+fn huffman(lengths: list) -> list {
+    var counts = []
+    for i in 0..15 { push(counts, 0) }
+    for l in lengths { counts[l] = counts[l] + 1 }
+    counts[0] = 0
+    var left = 1
+    var starts_at = [0]
+    var first = [0]
+    var c = 0
+    for l in 1..15 {
+        left = left * 2 - counts[l]
+        if left < 0 { return [] }
+        push(starts_at, starts_at[l - 1] + counts[l - 1])
+        c = (c + counts[l - 1]) * 2
+        push(first, c)
+    }
+    var symbols = []
+    for l in lengths { push(symbols, 0) }
+    var quick = []
+    for i in 0..511 { push(quick, 0) }
+    var sizes = quick
+    var s = 0
+    for l in lengths {
+        if l > 0 {
+            symbols[starts_at[l]] = s
+            starts_at[l] = starts_at[l] + 1
+            if l <= 9 {
+                // the code's bits come the other way round in the stream
+                var r = 0
+                var v = first[l]
+                var k = 0
+                while k < l {
+                    r = r * 2 + bit_and(v, 1)
+                    v = shift_right(v, 1)
+                    k = k + 1
+                }
+                let step = shift_left(1, l)
+                while r < 512 {
+                    quick[r] = s
+                    sizes[r] = l
+                    r = r + step
+                }
+            }
+            first[l] = first[l] + 1
+        }
+        s = s + 1
+    }
+    return [sizes, quick, counts, symbols]
+}
+
+// The symbol whose code (longer than 9 bits) starts the bits of `acc`, as length * 65536 +
+// symbol; 0 when there is none.
+fn long_code(h: list, acc: int) -> int {
+    var c = 0
+    var first = 0
+    var at = 0
+    for l in 1..15 {
+        c = c + bit_and(shift_right(acc, l - 1), 1)
+        let n = h[2][l]
+        if c - n < first { return l * 65536 + h[3][at + c - first] }
+        at = at + n
+        first = (first + n) * 2
+        c = c * 2
+    }
+    return 0
+}
+
+fn fixed_codes() -> list {
+    var l = []
+    for i in 0..287 {
+        if i < 144 { push(l, 8) } else if i < 256 { push(l, 9) } else if i < 280 { push(l, 7) } else { push(l, 8) }
+    }
+    var d = []
+    for i in 0..29 { push(d, 5) }
+    return [huffman(l), huffman(d)]
+}
+
+// The rows that are whole in `out` from `from` on, added to the picture: where the next
+// starts, or -1 when one is wrong.
+fn take_rows(out: list, from: int) -> int {
+    let row = 1 + W * STEP
+    var at = from
+    while DONE < H and at + row <= len(out) {
+        if not png_row(out, at) { return -1 }
+        at = at + row
+    }
+    return at
+}
+
+// Unpacks a zlib stream (RFC 1950) and hands its rows over as they come, keeping the 32 KB
+// that may be copied from again. Stops once the picture has all its rows. True when wrong.
+fn inflate(b: list) -> bool {
+    let n = len(b)
+    if n < 6 or bit_and(b[0], 15) != 8 or b[0] > 120 or (b[0] * 256 + b[1]) % 31 != 0 or bit_and(b[1], 32) != 0 { return true }
+    let room = 98304 + W * STEP
+    var out = []
+    var from = 0                 // the first byte of out not yet in a row
+    var at = 2
+    var acc = 0                  // bits read and not used yet, the next one lowest
+    var have = 0                 // how many
+    var lit = []
+    var far = []
+    var blocks = 0
+    while true {
+        // (a block of a real encoder holds many KB; making its codes takes 0.3 ms)
+        blocks = blocks + 1
+        if blocks > 4096 { return true }
+        // (at least 48 bits: no step below takes more; past the end of b come zeros)
+        while have < 48 {
+            if at < n { acc = acc + b[at] * POWER[have] }
+            at = at + 1
+            have = have + 8
+        }
+        if at > n + 8 { return true }
+        let last = bit_and(acc, 1)
+        let kind = bit_and(shift_right(acc, 1), 3)
+        acc = shift_right(acc, 3)
+        have = have - 3
+        if kind == 3 { return true }
+        if kind == 0 {
+            // stored: whole bytes, from the next byte on
+            at = at - floor(have / 8)
+            acc = 0
+            have = 0
+            if at + 4 > n { return true }
+            var size = b[at] + 256 * b[at + 1]
+            if size + b[at + 2] + 256 * b[at + 3] != 65535 { return true }
+            at = at + 4
+            if at + size > n { return true }
+            while size > 0 {
+                push(out, b[at])
+                at = at + 1
+                size = size - 1
+            }
+        } else {
+            if kind == 1 {
+                if len(FIXED) == 0 { FIXED = fixed_codes() }
+                lit = FIXED[0]
+                far = FIXED[1]
+            } else {
+                let nl = 257 + bit_and(acc, 31)
+                let nd = 1 + bit_and(shift_right(acc, 5), 31)
+                var k = 4 + bit_and(shift_right(acc, 10), 15)
+                acc = shift_right(acc, 14)
+                have = have - 14
+                if nl > 286 or nd > 30 { return true }
+                var cl = []
+                for i in 0..18 { push(cl, 0) }
+                var i = 0
+                while i < k {
+                    if have < 3 {
+                        while have < 48 {
+                            if at < n { acc = acc + b[at] * POWER[have] }
+                            at = at + 1
+                            have = have + 8
+                        }
+                    }
+                    cl[ORDER[i]] = bit_and(acc, 7)
+                    acc = shift_right(acc, 3)
+                    have = have - 3
+                    i = i + 1
+                }
+                let h = huffman(cl)
+                if len(h) == 0 { return true }
+                let hs = h[0]
+                let hq = h[1]
+                var lengths = []
+                while len(lengths) < nl + nd {
+                    while have < 48 {
+                        if at < n { acc = acc + b[at] * POWER[have] }
+                        at = at + 1
+                        have = have + 8
+                    }
+                    let e = hs[acc % 512]
+                    let s = hq[acc % 512]
+                    if e == 0 { return true }
+                    acc = shift_right(acc, e)
+                    have = have - e
+                    if s < 16 {
+                        push(lengths, s)
+                    } else {
+                        var x = 0
+                        var times = 0
+                        if s == 16 {
+                            if len(lengths) == 0 { return true }
+                            x = lengths[len(lengths) - 1]
+                            times = 3 + bit_and(acc, 3)
+                            acc = shift_right(acc, 2)
+                            have = have - 2
+                        } else if s == 17 {
+                            times = 3 + bit_and(acc, 7)
+                            acc = shift_right(acc, 3)
+                            have = have - 3
+                        } else {
+                            times = 11 + bit_and(acc, 127)
+                            acc = shift_right(acc, 7)
+                            have = have - 7
+                        }
+                        while times > 0 {
+                            push(lengths, x)
+                            times = times - 1
+                        }
+                    }
+                }
+                if len(lengths) != nl + nd or lengths[256] == 0 { return true }
+                lit = huffman(by.part(lengths, 0, nl))
+                far = huffman(by.part(lengths, nl, nd))
+                if len(lit) == 0 or len(far) == 0 { return true }
+            }
+            let ls = lit[0]
+            let lq = lit[1]
+            let fs = far[0]
+            let fq = far[1]
+            var going = true
+            while going {
+                while have < 48 {
+                    if at < n { acc = acc + b[at] * POWER[have] }
+                    at = at + 1
+                    have = have + 8
+                }
+                if at > n + 8 { return true }
+                var e = ls[acc % 512]
+                var s = lq[acc % 512]
+                if e == 0 {
+                    e = long_code(lit, acc)
+                    if e == 0 { return true }
+                    s = e % 65536
+                    e = shift_right(e, 16)
+                }
+                acc = shift_right(acc, e)
+                have = have - e
+                if s < 256 {
+                    push(out, s)
+                } else if s == 256 {
+                    going = false
+                } else {
+                    if s > 285 { return true }
+                    var size = LEN_BASE[s - 257]
+                    var more = LEN_MORE[s - 257]
+                    if more > 0 {
+                        size = size + acc % POWER[more]
+                        acc = shift_right(acc, more)
+                        have = have - more
+                    }
+                    var d = fs[acc % 512]
+                    var f = fq[acc % 512]
+                    if d == 0 {
+                        d = long_code(far, acc)
+                        if d == 0 { return true }
+                        f = d % 65536
+                        d = shift_right(d, 16)
+                    }
+                    acc = shift_right(acc, d)
+                    have = have - d
+                    if f > 29 { return true }
+                    more = FAR_MORE[f]
+                    var src = len(out) - FAR_BASE[f] - acc % POWER[more]
+                    acc = shift_right(acc, more)
+                    have = have - more
+                    if src < 0 { return true }
+                    while size > 0 {
+                        push(out, out[src])
+                        src = src + 1
+                        size = size - 1
+                    }
+                }
+                if len(out) >= room {
+                    from = take_rows(out, from)
+                    if from < 0 { return true }
+                    if DONE == H { return false }
+                    let keep = min(from, len(out) - 32768)
+                    out = by.part(out, keep, len(out) - keep)
+                    from = from - keep
+                }
+            }
+        }
+        if last == 1 or len(out) >= room {
+            from = take_rows(out, from)
+            if from < 0 { return true }
+            if DONE == H { return false }
+            if last == 1 { return true }
+            let keep = min(from, len(out) - 32768)
+            out = by.part(out, keep, len(out) - keep)
+            from = from - keep
+        }
+    }
+}
+var FIXED = []
+
+// ------------------------------------------------------------------ JPEG (ITU-T T.81)
+
+// Where the k-th number of a block belongs: 8 * row + column.
+let ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35,
+              42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+// One Huffman table (a DHT segment's 16 counts and its values): [sizes, values by the next 9
+// bits (size 0: a longer code), first code, count and first place by length, the values], or
+// [] when the counts are not a code.
+fn jpeg_codes(b: list, at: int, n: int) -> list {
+    var sizes = []
+    for i in 0..511 { push(sizes, 0) }
+    var quick = sizes
+    var first = [0]
+    var counts = [0]
+    var places = [0]
+    let values = by.part(b, at + 16, n)
+    var c = 0
+    var i = 0
+    for l in 1..16 {
+        c = c * 2
+        let many = b[at + l - 1]
+        push(first, c)
+        push(counts, many)
+        push(places, i)
+        if c + many > POWER[l] { return [] }
+        if l <= 9 {
+            for k in 1..many {
+                var r = c * POWER[9 - l]
+                for x in 1..POWER[9 - l] {
+                    sizes[r] = l
+                    quick[r] = values[i]
+                    r = r + 1
+                }
+                c = c + 1
+                i = i + 1
+            }
+        } else {
+            c = c + many
+            i = i + many
+        }
+    }
+    return [sizes, quick, first, counts, places, values]
+}
+
+// The code (longer than 9 bits) that the 16 bits `next` start with: [its length, its value],
+// or [0, 0] when there is none.
+fn jpeg_long(h: list, next: int) -> list {
+    for l in 10..16 {
+        let k = shift_right(next, 16 - l) - h[2][l]
+        if k >= 0 and k < h[3][l] { return [l, h[5][h[4][l] + k]] }
+    }
+    return [0, 0]
+}
+
+// The matrix that turns a block's 64 numbers, as they come, into its pixels: times the
+// quantization table, then the inverse cosine transform, then the average of every fy x fx
+// pixels: [64, 8 / fy * 8 / fx].
+fn jpeg_matrix(q: list, fy: int, fx: int) -> Tensor {
+    fn waves(f: int) -> list {
+        var out = []
+        for u in 0..7 {
+            var scale = 0.5
+            if u == 0 { scale = sqrt(0.125) }
+            for x in 0..floor(8 / f) - 1 {
+                var s = 0.0
+                for i in 0..f - 1 { s = s + cos((2 * (x * f + i) + 1) * u * π / 16) }
+                push(out, s / f * scale)
+            }
+        }
+        return out
+    }
+    let ny = floor(8 / fy)
+    let nx = floor(8 / fx)
+    let down = waves(fy)
+    let across = waves(fx)
+    var m = []
+    for k in 0..63 {
+        let u = ZIGZAG[k] % 8
+        let v = floor(ZIGZAG[k] / 8)
+        for y in 0..ny - 1 {
+            for x in 0..nx - 1 { push(m, q[k] * down[v * ny + y] * across[u * nx + x]) }
+        }
+    }
+    return reshape(tensor(m, "f32"), [64, ny * nx])
+}
+
+// How the camera was held (1 to 8), from the Exif segment at `at` (n bytes): the one thing
+// that is read there, and not kept. 1, upright, when it does not say.
+fn held(b: list, at: int, n: int) -> int {
+    if n < 14 or not starts(b, at, [69, 120, 105, 102, 0, 0]) { return 1 }
+    let t = at + 6
+    let end = at + n
+    let little = b[t] == 73
+    fn two(i: int) -> int {
+        if i < t or i + 2 > end { return 0 }
+        if little { return b[i] + 256 * b[i + 1] }
+        return 256 * b[i] + b[i + 1]
+    }
+    var start = two(t + 6) * 65536 + two(t + 4)
+    if not little { start = two(t + 4) * 65536 + two(t + 6) }
+    let many = min(two(t + start), 200)
+    for i in 0..many - 1 {
+        let e = t + start + 2 + 12 * i
+        if two(e) == 274 {
+            let how = two(e + 8)
+            if how >= 1 and how <= 8 { return how }
+        }
+    }
+    return 1
+}
+
+// The picture turned the way it was taken.
+fn upright(P: Tensor, how: int) -> Tensor {
+    fn back(n: int) -> list {
+        var out = []
+        for i in 1..n { push(out, n - i) }
+        return out
+    }
+    var out = P
+    if how == 2 or how == 3 or how == 7 or how == 8 { out = take(out, back(P.shape[1]), 1) }
+    if how == 3 or how == 4 or how == 6 or how == 7 { out = take(out, back(P.shape[0]), 0) }
+    if how >= 5 { out = permute(out, [1, 0, 2]) }
+    return out
+}
+
+fn jpeg(b: list) -> list {
+    let bad = "a damaged JPEG picture"
+    let n = len(b)
+    var tables = [[], [], [], []]                        // the quantization tables
+    var codes = [[], [], [], [], [], [], [], []]         // Huffman tables: 4 for the first numbers, 4 for the others
+    var parts = []                                       // of each colour: [id, across, down, its quantization table]
+    var again = 0                                        // blocks between two restart marks, 0: none
+    var turned = 1
+    var at = 2
+    var pieces = 0
+    while true {
+        // a piece: 255, its kind, its length (with the two bytes that hold it)
+        while at + 1 < n and b[at] == 255 and b[at + 1] == 255 { at = at + 1 }
+        if at + 4 > n or b[at] != 255 { return [bad] }
+        let kind = b[at + 1]
+        let size = b[at + 2] * 256 + b[at + 3] - 2
+        at = at + 4
+        pieces = pieces + 1
+        if size < 0 or at + size > n or pieces > 2000 { return [bad] }
+        let end = at + size
+        if kind == 219 {
+            while at < end {
+                if at + 65 > end or b[at] > 3 { return [bad] }
+                tables[b[at]] = by.part(b, at + 1, 64)
+                at = at + 65
+            }
+        } else if kind == 196 {
+            while at < end {
+                if at + 17 > end { return [bad] }
+                let which = b[at]
+                var many = 0
+                for i in 1..16 { many = many + b[at + i] }
+                if at + 17 + many > end or many > 256 or which % 16 > 3 or which > 31 { return [bad] }
+                let made = jpeg_codes(b, at + 1, many)
+                if len(made) == 0 { return [bad] }
+                var k = which
+                if which > 15 { k = which - 12 }
+                codes[k] = made
+                at = at + 17 + many
+            }
+        } else if kind == 192 or kind == 193 {
+            if size < 9 or len(parts) > 0 { return [bad] }
+            if b[at] != 8 { return ["this JPEG has more than 8 bits a colour, which is not read"] }
+            let many = b[at + 5]
+            if many != 1 and many != 3 { return ["this JPEG is neither grey nor of three colours, which is not read"] }
+            if size < 6 + 3 * many { return [bad] }
+            // (a JPEG costs less a pixel than a PNG)
+            MOST = MOST * 4
+            let why = begin(b[at + 3] * 256 + b[at + 4], b[at + 1] * 256 + b[at + 2], many)
+            if why != "" { return [why] }
+            for i in 0..many - 1 {
+                let e = at + 6 + 3 * i
+                let across = floor(b[e + 1] / 16)
+                let down = b[e + 1] % 16
+                if across < 1 or down < 1 or b[e + 2] > 3 { return [bad] }
+                if across > 2 or down > 2 { return ["this JPEG mixes its colours in a way that is not read"] }
+                push(parts, [b[e], across, down, b[e + 2]])
+            }
+            // (one colour alone comes block by block, whatever it says)
+            if many == 1 { parts[0] = [parts[0][0], 1, 1, parts[0][3]] }
+        } else if kind == 221 {
+            if size < 2 { return [bad] }
+            again = b[at] * 256 + b[at + 1]
+        } else if kind == 225 and turned == 1 {
+            turned = held(b, at, size)
+        } else if kind == 218 {
+            if len(parts) == 0 or size < 1 { return [bad] }
+            if b[at] != len(parts) { return ["this JPEG keeps its colours apart, which is not read"] }
+            if size < 4 + 2 * len(parts) { return [bad] }
+            var i = 0
+            for p in parts {
+                let c = b[at + 2 + 2 * i]
+                if b[at + 1 + 2 * i] != p[0] or c % 16 > 3 or c > 63 { return [bad] }
+                let first = codes[floor(c / 16)]
+                let others = codes[4 + c % 16]
+                if len(first) == 0 or len(others) == 0 or len(tables[p[3]]) == 0 { return [bad] }
+                parts[i] = [p[0], p[1], p[2], tables[p[3]], first, others]
+                i = i + 1
+            }
+            let got = jpeg_scan(b, end, parts, again)
+            if type(got) == "none" { return [bad] }
+            return ["", upright(got, turned)]
+        } else if kind == 194 or kind == 198 or kind == 202 or kind == 206 {
+            return ["this JPEG is progressive, which is not read: save it as a baseline JPEG or a PNG"]
+        } else if (kind > 192 and kind < 208 and kind != 200 and kind != 204) or kind == 217 or kind < 192 or (kind > 207 and kind < 216) {
+            return [bad]
+        }
+        at = end
+    }
+}
+
+// The pixels after the header, a row of units (all the blocks of 8 x 8 or 16 x 16 pixels) at a
+// time; none when they are damaged. Sides longer than SIDE come out averaged by 2, 4 or 8.
+fn jpeg_scan(b: list, from: int, parts: list, again: int) {
+    let n = len(b)
+    var hm = 1
+    var vm = 1
+    for p in parts {
+        hm = max(hm, p[1])
+        vm = max(vm, p[2])
+    }
+    let across = floor((W + 8 * hm - 1) / (8 * hm))
+    let down = floor((H + 8 * vm - 1) / (8 * vm))
+    var f = 1
+    while max(W, H) > SIDE * f and f < 8 { f = f * 2 }
+    // each colour's matrix, how often its pixels are repeated, and an empty row of blocks
+    var ms = []
+    for p in parts {
+        // (a colour with half as many pixels is averaged half as much, or its pixels repeated)
+        let fx = max(1, floor(f * p[1] / hm))
+        let fy = max(1, floor(f * p[2] / vm))
+        var empty = []
+        for i in 1..64 * across * p[1] * p[2] { push(empty, 0) }
+        push(ms, [jpeg_matrix(p[3], fy, fx), floor(8 / fy), floor(8 / fx), f < hm / p[1], f < vm / p[2], empty])
+    }
+    let wide = floor((W + f - 1) / f)
+    var strips = []
+    var left_rows = floor((H + f - 1) / f)
+    var before = [0, 0, 0]          // each colour's last first number
+    var at = from
+    var acc = 0                     // bits read and not used yet, the next one highest
+    var have = 0                    // how many
+    var made_up = 0                 // zero bytes added after the data's end
+    var until = again
+    for my in 0..down - 1 {
+        var rows = []
+        for m in ms { push(rows, m[5]) }
+        var ci = 0
+        // the numbers of this row's blocks, one colour's list at a time in hand
+        var row0 = rows[0]
+        var row1 = []
+        var row2 = []
+        if len(parts) == 3 {
+            row1 = rows[1]
+            row2 = rows[2]
+        }
+        rows = []
+        for mx in 0..across - 1 {
+            if again > 0 {
+                if until == 0 {
+                    // a restart mark: whole bytes again, and nothing known of the blocks before
+                    if have >= 8 + 8 * made_up or at + 1 >= n or b[at] != 255 or b[at + 1] < 208 or b[at + 1] > 215 { return none }
+                    at = at + 2
+                    acc = 0
+                    have = 0
+                    made_up = 0
+                    before = [0, 0, 0]
+                    until = again
+                }
+                until = until - 1
+            }
+            ci = 0
+            for p in parts {
+                let ds = p[4][0]
+                let dq = p[4][1]
+                let as = p[5][0]
+                let aq = p[5][1]
+                for v in 0..p[2] - 1 {
+                    for h in 0..p[1] - 1 {
+                        let base = 64 * ((v * across + mx) * p[1] + h)
+                        var k = 0
+                        while k < 64 {
+                            // (at least 32 bits: a code has 16 at most, the number after it 11)
+                            while have < 32 {
+                                var x = 0
+                                if at < n { x = b[at] }
+                                if at >= n or (x == 255 and (at + 1 >= n or b[at + 1] != 0)) {
+                                    x = 0
+                                    made_up = made_up + 1
+                                } else if x == 255 { at = at + 2 } else { at = at + 1 }
+                                acc = acc * 256 + x
+                                have = have + 8
+                            }
+                            let next = shift_right(acc, have - 9)
+                            var size = 0
+                            var s = 0
+                            if k == 0 {
+                                size = ds[next]
+                                s = dq[next]
+                            } else {
+                                size = as[next]
+                                s = aq[next]
+                            }
+                            if size == 0 {
+                                var table = p[5]
+                                if k == 0 { table = p[4] }
+                                let l = jpeg_long(table, shift_right(acc, have - 16))
+                                size = l[0]
+                                s = l[1]
+                                if size == 0 { return none }
+                            }
+                            have = have - size
+                            acc = acc % POWER[have]
+                            if k > 0 {
+                                if s == 0 { break }             // the rest of the block is 0
+                                let skip = SKIP[s]
+                                s = s % 16
+                                k = k + skip
+                                if s == 0 and skip != 15 { return none }
+                            }
+                            if s > 11 or k > 63 { return none }
+                            var x = 0
+                            if s > 0 {
+                                have = have - s
+                                x = shift_right(acc, have)
+                                acc = acc % POWER[have]
+                                if x < POWER[s - 1] { x = x - POWER[s] + 1 }
+                            }
+                            if k == 0 {
+                                x = x + before[ci]
+                                before[ci] = x
+                            }
+                            if x != 0 {
+                                if ci == 0 { row0[base + k] = x } else if ci == 1 { row1[base + k] = x } else { row2[base + k] = x }
+                            }
+                            k = k + 1
+                        }
+                    }
+                }
+                ci = ci + 1
+            }
+            // bits that were not in the file have been used
+            if 8 * made_up > have { return none }
+        }
+        // the numbers to pixels, all the blocks of a colour at once
+        var planes = []
+        ci = 0
+        for p in parts {
+            var row = row0
+            if ci == 1 { row = row1 }
+            if ci == 2 { row = row2 }
+            let m = ms[ci]
+            let wb = across * p[1]
+            let blocks = reshape(tensor(row, "f32"), [p[2] * wb, 64]) · m[0]
+            var P = reshape(permute(reshape(blocks, [p[2], wb, m[1], m[2]]), [0, 2, 1, 3]), [p[2] * m[1], wb * m[2]])
+            if m[3] { P = take(P, twice(wb * m[2]), 1) }
+            if m[4] { P = take(P, twice(p[2] * m[1]), 0) }
+            push(planes, P / 255.0)
+            ci = ci + 1
+        }
+        let high = min(planes[0].shape[0], left_rows)
+        let Y = planes[0] + 128.0 / 255.0
+        var colours = [Y]
+        if len(planes) == 3 {
+            colours = [Y + planes[2] * 1.402, Y - planes[1] * 0.344136 - planes[2] * 0.714136, Y + planes[1] * 1.772]
+        }
+        let all = Y.shape[0] * Y.shape[1]
+        var flat = zeros(C, all, "f32")
+        var k = 0
+        for X in colours {
+            // 0 to 1: what is below becomes 0, what is above 1
+            flat[k] = reshape(1.0 - relu(1.0 - relu(X)), [all])
+            k = k + 1
+        }
+        var strip = reshape(transpose(flat), [Y.shape[0], Y.shape[1], C])
+        if high < Y.shape[0] { strip = take(strip, upto(high), 0) }
+        if wide < Y.shape[1] { strip = take(strip, upto(wide), 1) }
+        push(strips, strip)
+        left_rows = left_rows - high
+    }
+    return concat(strips, 0)
+}
+
+fn upto(n: int) -> list {
+    var out = []
+    for i in 0..n - 1 { push(out, i) }
+    return out
+}
+
+fn twice(n: int) -> list {
+    var out = []
+    for i in 0..n - 1 {
+        push(out, i)
+        push(out, i)
+    }
+    return out
+}
+
+// The zeros before a number, from the byte its code stands for (its high four bits).
+fn skips() -> list {
+    var out = []
+    for i in 0..255 { push(out, floor(i / 16)) }
+    return out
+}
+let SKIP = skips()
+
+LONGEST[0] = 1

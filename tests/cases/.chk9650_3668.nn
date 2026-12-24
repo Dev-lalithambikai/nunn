@@ -1,0 +1,3 @@
+print(files("no/such/folder"))
+
+let zz_t: int = "seven"

@@ -1,0 +1,5 @@
+fn area(r: f64) -> f64 { return π * r² }
+print(area("five"))
+
+let zz_n = 4
+print(zz_n % 0)

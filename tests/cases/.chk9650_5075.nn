@@ -1,0 +1,5 @@
+let t = tensor([1.0, 2.0])
+print(t * 2)
+print(t / len)
+
+for zz_i in 1..2 { zz_i = 3 }

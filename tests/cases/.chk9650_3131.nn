@@ -1,0 +1,3 @@
+print(totl)
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

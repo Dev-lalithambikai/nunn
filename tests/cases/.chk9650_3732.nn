@@ -1,0 +1,3 @@
+import mods.bad
+
+record ZzR { a: int = zz_nope }

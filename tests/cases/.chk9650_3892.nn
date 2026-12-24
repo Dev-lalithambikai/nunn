@@ -1,0 +1,5 @@
+let xs = [1, 2, 3]
+push(xs, 4)
+
+let zz_s = "a"
+print(zz_s - 1)

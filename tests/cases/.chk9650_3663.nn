@@ -1,0 +1,2 @@
+record P { x: list<int> }
+let p = P("one")

@@ -1,0 +1,4 @@
+let i = image(zeros(4, 4))
+print(crop(i, 2, 2, 4, 4))
+
+print(lenn([1]))

@@ -1,0 +1,6 @@
+var s = store()
+add(s, "x")
+print(search(s, "x", top: 0))
+
+let zz_n = 4
+print(zz_n % 0)

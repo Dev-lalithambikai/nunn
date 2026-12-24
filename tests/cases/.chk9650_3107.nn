@@ -1,0 +1,5 @@
+let speed = 10 m
+speed = 20 m
+
+let zz_s = "a"
+print(zz_s - 1)

@@ -1,0 +1,10 @@
+task listen() -> int
+    memory <= 16 KB
+{
+    let a = tone(440 Hz, 1 s)
+    return a.frames
+}
+print(listen())
+
+let zz_s = "a"
+print(zz_s - 1)

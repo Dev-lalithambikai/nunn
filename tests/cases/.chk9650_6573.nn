@@ -1,0 +1,3 @@
+// text holding a NUL character (code 0) prints whole, natively too
+let t = "a" + char(0) + "b"
+print(t, len(t), code(t[1]))

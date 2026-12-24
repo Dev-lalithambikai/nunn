@@ -1,0 +1,3 @@
+let v = vectors("no_such_folder")
+
+v = v

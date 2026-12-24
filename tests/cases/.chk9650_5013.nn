@@ -1,0 +1,8 @@
+task t() -> int
+    speed fast
+{
+    return 1
+}
+
+var zz_v: bool = true
+zz_v = none

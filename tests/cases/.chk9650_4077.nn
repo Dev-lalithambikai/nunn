@@ -1,0 +1,4 @@
+record P { x: f64, y: f64 }
+let p = P(x: 1)
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

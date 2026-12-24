@@ -1,0 +1,4 @@
+write("out/checked/note2.txt", "first")
+print(read("out/checked/note2.txt", sha512: "abc"))
+
+let zz_l: list<f64> = [1, 2.5, "x"]

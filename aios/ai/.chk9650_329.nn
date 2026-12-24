@@ -1,0 +1,113 @@
+// aios/ai/aios-tune.nn - teach a Llama-family model the owner's own notes on the device,
+// with LoRA adapters (tune.nn; decision 122).
+//
+//     aios-tune model-folder notes.txt out-folder [--steps N] [--rank R] [--rate R]
+//               [--batch N] [--context N] [--targets q_proj,v_proj] [--answers] [--bits 8|4]
+//               [--adapter-only]
+//
+// model-folder is a Hugging Face folder llama.nn runs (Llama, SmolLM, TinyLlama, Qwen2,
+// Qwen3, MiniMind-3, and Qwen3-MoE such as MiniMind-3-MoE). notes.txt holds lines "fact|question|answer" or plain
+// lines. --answers trains on the notes' answers only, asked as the AI service asks the
+// model (its chat form with the note as background, or rag.nn's line); without it the
+// model reads the text (windows of --context tokens, default 128). Only rank-R adapters
+// (default 8) on the --targets projections of every layer learn (default q_proj,v_proj);
+// the published weights are never changed. out-folder gets the model with the adapters
+// added in (model.safetensors, config.json and the tokenizer files, so llama.nn and the
+// AI service load it as any model), and the adapters alone (lora.safetensors, which the
+// service can add to the published model itself: aios-ai --adapter; --adapter-only
+// writes only these). Nothing
+// leaves the machine. --bits 8 (or 4) keeps the frozen weights in that many bits per
+// row while the adapters learn (QLoRA's idea): a quarter of the memory; the model written
+// at the end is the published weights, read again in full, with the adapters added in. The service loads the new model only once the owner has signed it
+// (aios/lotus/aios-sign.nn).
+
+import tune
+import train
+import llama
+
+fn opt(a: list, name: text, default: text) -> text {
+    var i = 0
+    while i < len(a) - 1 {
+        if a[i] == name { return a[i + 1] }
+        i = i + 1
+    }
+    return default
+}
+
+fn has_flag(a: list, name: text) -> bool {
+    for x in a {
+        if x == name { return true }
+    }
+    return false
+}
+
+fn split_commas(s: text) -> list {
+    var out = []
+    var part = ""
+    var i = 0
+    while i < len(s) {
+        if s[i] == "," {
+            push(out, part)
+            part = ""
+        } else {
+            part = part + s[i]
+        }
+        i = i + 1
+    }
+    if part != "" { push(out, part) }
+    return out
+}
+
+let a = args()
+if len(a) < 3 {
+    print("usage: aios-tune model-folder notes.txt out-folder [--steps N] [--rank R] [--rate R] [--batch N]")
+    print("                 [--context N] [--targets q_proj,v_proj] [--answers] [--bits 8|4] [--adapter-only]")
+} else {
+    let folder = a[0]
+    let out = a[2]
+    let bits = int(opt(a, "--bits", "0"))
+    let m = tune.load_bits(folder, bits)
+    let tok = llama.tokenizer(folder)
+    let notes = lines(read(a[1]))
+    let steps = int(opt(a, "--steps", "100"))
+    let batch = int(opt(a, "--batch", "4"))
+    let rate = float(opt(a, "--rate", "0.001"))
+    let ctx = int(opt(a, "--context", "128"))
+    let rank = int(opt(a, "--rank", "8"))
+    let scale = 2.0
+    seed(11)
+    var lo = tune.adapters(m, split_commas(opt(a, "--targets", "q_proj,v_proj")), ran)
+    var qa = []
+    var ids = []
+    var starts = []
+    if has_flag(a, "--answers") {
+        qa = tune.qa_ids(tok, notes)
+        print("teaching " + folder + " the answers of " + text(len(qa)) + " notes")
+    } else {
+        var all = []
+        for b in train.blocks(notes) {
+            push(starts, len(all))
+            for id in llama.encode(tok, b) { push(all, id) }
+        }
+        while len(ids) < len(all) + ctx + 1 {
+            for id in all { push(ids, id) }
+        }
+        print("teaching " + folder + " " + text(len(all)) + " tokens of text")
+    }
+    let t0 = clock()
+    lo = tune.fit(m, lo, scale, qa, ids, starts, ctx, batch, steps, rate, 10)
+    var saved = lo
+    saved["lora.scale"] = tensor([scale], "f32")
+    write(out + "/lora.safetensors", saved)
+    if has_flag(a, "--adapter-only") {
+        print("adapters only: give them to the service with aios-ai --adapter " + out + "/lora.safetensors")
+    } else if bits == 0 {
+        write(out + "/model.safetensors", tune.merged(m, lo, scale))
+    } else {
+        write(out + "/model.safetensors", tune.merged(tune.load(folder), lo, scale))
+    }
+    for f in ["config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json"] {
+        if exists(folder + "/" + f) and not has_flag(a, "--adapter-only") { write(out + "/" + f, read(folder + "/" + f)) }
+    }
+    print("saved " + out + " (" + text(round(value(clock() - t0), 1)) + " s of training)")
+}

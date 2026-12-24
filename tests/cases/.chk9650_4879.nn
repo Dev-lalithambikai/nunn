@@ -1,0 +1,3 @@
+let v = vectors("no_such_folder")
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

@@ -1,0 +1,8 @@
+fn name() -> text {
+    return 42
+}
+print(name())
+
+fn zz_probe2() {
+    nothing_here = 1
+}

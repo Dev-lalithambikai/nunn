@@ -1,0 +1,5 @@
+let word = "ab"
+print(char_kind(word))
+
+let zz_s = "a"
+print(zz_s - 1)

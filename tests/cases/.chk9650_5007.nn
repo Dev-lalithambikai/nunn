@@ -1,0 +1,8 @@
+task t() -> int
+    speed fast
+{
+    return 1
+}
+
+let zz_n = 4
+print(zz_n % 0)

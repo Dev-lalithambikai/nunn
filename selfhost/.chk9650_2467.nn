@@ -1,0 +1,77 @@
+// selfhost/packages.nn - packages of Nunn code (decision 170). A package is a folder whose
+// nunn.json gives its name, version, licence and the SHA-512 of every file in it;
+// tools/package.nn writes it. Importing from such a folder checks the files first: a
+// changed one is refused. The same rules are in interpreter/packages.py and
+// compiler/src/package.rs.
+
+// package folders whose files were all checked
+var CHECKED = []
+
+fn above(folder: text) -> text {
+    let parts = split(folder, "/")
+    var kept = []
+    for i in 0..len(parts) - 2 { push(kept, parts[i]) }
+    return join(kept, "/")
+}
+
+fn is_text(m: map, k: text) -> bool {
+    return has(m, k) and type(m[k]) == "text" and m[k] != ""
+}
+
+fn is_manifest(m) -> bool {
+    if type(m) != "map" { return false }
+    if not (is_text(m, "name") and is_text(m, "version") and is_text(m, "licence")) { return false }
+    if not has(m, "files") or type(m["files"]) != "map" { return false }
+    let files = m["files"]
+    for f in files {
+        if type(files[f]) != "text" or find(f, "/") == 0 or has(split(f, "/"), "..") { return false }
+    }
+    return true
+}
+
+// What is wrong with importing the file at path: [message, hint], or [] when nothing is.
+// root is the main program's folder: a program inside a package is its author's, at work on
+// it, so that package's files are not checked.
+// shortcut: folders that are symbolic links are not followed to their own place, and a
+// nunn.json that is not JSON stops the compiler with from_json's own mistake.
+fn problem(path: text, root: text) -> list {
+    let parts = split(path, "/")
+    var folder = above(path)
+    var rel = parts[len(parts) - 1]
+    while not exists(folder + "/nunn.json") {
+        if folder == "" or find(folder, "/") < 0 { return [] }
+        let up = split(folder, "/")
+        rel = up[len(up) - 1] + "/" + rel
+        folder = above(folder)
+    }
+    if find(root + "/", folder + "/") == 0 { return [] }
+    let m = from_json(read(folder + "/nunn.json"))
+    if not is_manifest(m) {
+        let up = split(folder, "/")
+        return ["the nunn.json of the package in folder '" + up[len(up) - 1] + "' is damaged",
+                "it needs a name, a version, a licence and the SHA-512 of each file; tools/package.nn writes it"]
+    }
+    let pack = m["name"]
+    let files = m["files"]
+    if not has(files, rel) {
+        return [rel + " is not one of the files of package '" + pack + "'", "its nunn.json does not list it"]
+    }
+    if has(CHECKED, folder) { return [] }
+    // the imported file first, as the other two do
+    var names = [rel]
+    for f in files { push(names, f) }
+    for f in names {
+        let full = folder + "/" + f
+        if not exists(full) {
+            return ["package '" + pack + "' is not complete: " + f + " is missing", "get the package again"]
+        }
+        if file_sha512(full) != files[f] {
+            return ["package '" + pack + "' was changed: " + f + " is not the file that was packed",
+                    "get the package again; if you made the change yourself, pack it again with tools/package.nn"]
+        }
+    }
+    push(CHECKED, folder)
+    return []
+}
+
+for zz_i in 1..2 { zz_i = 3 }

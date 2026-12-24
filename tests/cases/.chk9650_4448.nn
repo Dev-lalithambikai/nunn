@@ -1,0 +1,4 @@
+print(read("model.gguf", key: random_bytes(32)))
+
+if len([1]) + 1 { print(1) }
+while 0 { }

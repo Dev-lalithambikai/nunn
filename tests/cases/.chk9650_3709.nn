@@ -1,0 +1,2 @@
+// Q3_K and Q2_K are read now (decision 142), and IQ4_NL and IQ4_XS; the 1-, 2- and none-bit IQ formats (here IQ2_XXS) are not yet
+let g = read("data/k_quant.gguf")

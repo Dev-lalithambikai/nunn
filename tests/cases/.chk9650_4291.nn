@@ -1,0 +1,2 @@
+print(r)
+let r = tensor([[1, 2], [3]])

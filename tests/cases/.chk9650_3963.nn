@@ -1,0 +1,5 @@
+var m: map<text, int> = {"a": 1}
+m[5] = 2
+
+let zz_s = "a"
+print(zz_s - 1)

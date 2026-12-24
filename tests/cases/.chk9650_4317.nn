@@ -1,0 +1,3 @@
+print(read("../cases"))
+
+record ZzR { a: int = zz_nope }

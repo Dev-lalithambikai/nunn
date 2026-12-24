@@ -1,0 +1,5 @@
+let S: Matrix<f64, n, n> = zeros(2, 3)
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

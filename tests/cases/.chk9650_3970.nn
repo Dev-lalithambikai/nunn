@@ -1,0 +1,5 @@
+var m: map<text, int> = {"a": 1}
+m[5] = 2
+
+var zz_v: bool = true
+zz_v = none

@@ -1,0 +1,6 @@
+fn name() -> text {
+    return 42
+}
+print(name())
+
+for zz_k in 5 { }

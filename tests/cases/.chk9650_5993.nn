@@ -1,0 +1,31 @@
+// quantize(t, bits, per_row: true): each row (each t[i]) gets its own scale, so a row of
+// small numbers keeps its detail next to a row of large ones (model weights need this).
+let w = tensor([[1.0, -2.0, 0.5], [100.0, 3.0, -50.0], [0.0, 0.0, 0.0]], "f32")
+let q = quantize(w, 8, per_row: true)
+print(q)
+print(q.dtype, q.shape, sizeof(q))
+print(dequantize(q))
+let x = tensor([1.0, 0.5, -1.0], "f32")
+print(q · x)
+print(dequantize(q) · x)
+print(q[1], q[-1])
+print(quantize(w, 4, per_row: true))
+// one scale for the whole tensor, as before: the first row loses its detail
+print(quantize(w, 8))
+print(quantize(w, 8, per_row: false) == quantize(w, 8))
+print(quantize(w, 8, true) == q)
+// three dimensions: one scale per t[i]
+let cube = tensor([[[1.0, 2.0], [3.0, 4.0]], [[0.1, 0.2], [0.3, -0.4]]])
+print(quantize(cube, 8, per_row: true))
+// f64 values and a product with f64 values
+let d = tensor([[0.25, -0.75], [8.0, 2.0]])
+print(quantize(d, 8, per_row: true) · tensor([2.0, 1.0]))
+// weights read quantized: every decimal matrix per row, the rest as they are
+let m = read("data/all_types.safetensors", quantize: 8)
+for k in keys(m) {
+    if type(m[k]) == "tensor" { print(k, m[k].dtype, m[k].shape) } else { print(k, m[k]) }
+}
+let m4 = read("data/all_types.safetensors", quantize: 4)
+for k in keys(m4) {
+    if type(m4[k]) == "tensor" { print(k, m4[k].dtype) }
+}

@@ -1,0 +1,4 @@
+let F: Force = 5 kg * 3 m
+
+var zz_v: bool = true
+zz_v = none

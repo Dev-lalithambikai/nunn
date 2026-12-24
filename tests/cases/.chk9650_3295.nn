@@ -1,0 +1,4 @@
+let a = tensor([1, 2, 3])
+print(a + tensor([1, 2]))
+
+push(a, 1)

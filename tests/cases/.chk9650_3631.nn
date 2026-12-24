@@ -1,0 +1,7 @@
+record Bag { items: list<text> }
+var bag = Bag(["pen"])
+push(bag.items, 3)
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

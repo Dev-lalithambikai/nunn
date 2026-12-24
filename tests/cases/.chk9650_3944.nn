@@ -1,0 +1,4 @@
+let m = {"ravi": 30}
+print(m["ravy"])
+
+let zz_l: list<f64> = [1, 2.5, "x"]

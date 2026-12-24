@@ -1,0 +1,2 @@
+fn area(r: f64) -> f64 { return π * r² }
+print(are("five"))

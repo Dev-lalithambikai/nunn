@@ -1,0 +1,4 @@
+let s = store()
+add(s, "text")
+
+if s { print(1) }

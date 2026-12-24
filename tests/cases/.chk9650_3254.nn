@@ -1,0 +1,5 @@
+print(bit_xor(5, 3))
+print(bit_xor(5, "3"))
+
+var zz_v: bool = true
+zz_v = none

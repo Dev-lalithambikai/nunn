@@ -1,0 +1,3 @@
+let m: map<text> = {}
+
+if m { print(1) }

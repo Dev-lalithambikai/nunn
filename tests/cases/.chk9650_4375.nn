@@ -1,0 +1,2 @@
+// quantize: is for model weights (.safetensors), not othe files
+let notes = read("data/../quantize_rows.nn", quantize: 8)

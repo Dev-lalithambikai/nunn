@@ -1,0 +1,5 @@
+record Bag { items: list<text> }
+var bag = Bag(["pen"])
+push(bag.items, 3)
+
+for zz_k in 5 { }

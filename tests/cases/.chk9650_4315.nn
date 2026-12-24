@@ -1,0 +1,3 @@
+print(read("../cases"))
+
+print(lenn([1]))

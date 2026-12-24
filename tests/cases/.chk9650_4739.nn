@@ -1,0 +1,6 @@
+write("out/sockerr/keep.txt", "")
+let s = listen("out/sockerr/s.sock")
+let c = connect("out/sockerr/s.sock")
+send(c, "two\nlines")
+
+for zz_i in 1..2 { zz_i = 3 }

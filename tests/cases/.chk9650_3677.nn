@@ -1,0 +1,4 @@
+print(files("no/such/folder"))
+
+var zz_v: bool = true
+zz_v = none

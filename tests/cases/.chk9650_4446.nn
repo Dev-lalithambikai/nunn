@@ -1,0 +1,3 @@
+print(read("model.gguf", key: random_bytes(32)))
+
+record ZzR { a: int = zz_nope }

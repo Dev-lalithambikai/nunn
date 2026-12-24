@@ -1,0 +1,1473 @@
+// quantum/qasm3.nn - OpenQASM 3 programs with classical code: read into statements, and
+// run them (decision 181). quantum.nn uses this; programs of circuits use quantum.nn.
+//
+// Read: qubit, bit, int, uint, float, angle and bool declarations (const or not, with a
+// width, set or not), = and += -= *= /= %= **= &= |= ^= <<= >>=, for (over a range
+// [a:b] or [a:step:b], both ends included, a set {1, 2, 5} or a bit register), while,
+// if / else, break, continue, end, gate definitions, gate calls, measure, reset and
+// barrier; indices worked out (q[i + 1], q[-1], q[0:2:6], q[{0, 3}]); expressions with
+// the operators of the specification in its order, casts, true, false, pi, tau, euler,
+// 0x, 0b and 0o numbers, bit strings and sin cos tan exp log sqrt floor ceiling mod pow
+// popcount. Not read (each says so): def, extern, arrays, let, input, output, durations
+// and pulses, switch, ctrl @ and the other gate modifiers.
+//
+// Whole numbers divide to whole numbers (1/2 is 0; 1/2.0 is 0.5), and int[n] and uint[n]
+// wrap round at their width as on a machine (32 bits when none is given). An angle is kept
+// as a decimal in [0, 2 pi) (shortcut: not rounded to its n bits).
+//
+// parse(text) gives the program's statements; run() walks them. What a statement does to
+// qubits goes through three functions the caller gives (hooks()): a gate, a measurement
+// (which gives the bit, or -1 when it is not known yet) and a reset. With unknown bits the
+// walk stops as soon as something depends on one: NEEDS then says what.
+
+// ------------------------------------------------------------ words
+
+var SRC = ""
+var TOKS = []       // [kind, text, start, end]; kind: id num str op end
+var AT = 0
+var PERR = ""       // the first mistake in reading
+
+let OPS3 = ["**=", "<<=", ">>="]
+let OPS2 = ["**", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "->", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++"]
+
+fn part(s: text, a: int, b: int) -> text {
+    var out = ""
+    var i = a
+    while i < b and i < len(s) {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+fn is_digit(c: text) -> bool {
+    return find("0123456789", c) >= 0
+}
+
+fn is_name(c: text) -> bool {
+    return c == "_" or char_kind(c) == "letter"
+}
+
+// The words of a program; comments and spaces are left out. A mistake goes to PERR.
+fn words_of(src: text) -> list {
+    var out = []
+    let n = len(src)
+    var i = 0
+    while i < n {
+        let c = src[i]
+        var next = ""
+        if i + 1 < n { next = src[i + 1] }
+        if c == " " or c == "\n" or c == "\t" or c == "\r" {
+            i = i + 1
+        } else if c == "/" and next == "/" {
+            while i < n and src[i] != "\n" { i = i + 1 }
+        } else if c == "/" and next == "*" {
+            i = i + 2
+            while i < n and not (src[i] == "*" and i + 1 < n and src[i + 1] == "/") { i = i + 1 }
+            i = i + 2
+        } else if is_name(c) {
+            let a = i
+            while i < n and (is_name(src[i]) or char_kind(src[i]) == "number") { i = i + 1 }
+            push(out, ["id", part(src, a, i), a, i])
+        } else if is_digit(c) or (c == "." and next != "" and is_digit(next)) {
+            let a = i
+            if c == "0" and next != "" and find("xXbBoO", next) >= 0 {
+                i = i + 2
+                while i < n and (is_name(src[i]) or is_digit(src[i])) { i = i + 1 }
+            } else {
+                while i < n and (is_digit(src[i]) or src[i] == "_") { i = i + 1 }
+                if i < n and src[i] == "." {
+                    i = i + 1
+                    while i < n and is_digit(src[i]) { i = i + 1 }
+                }
+                if i < n and (src[i] == "e" or src[i] == "E") {
+                    var j = i + 1
+                    if j < n and (src[j] == "+" or src[j] == "-") { j = j + 1 }
+                    if j < n and is_digit(src[j]) {
+                        i = j
+                        while i < n and is_digit(src[i]) { i = i + 1 }
+                    }
+                }
+                if i < n and is_name(src[i]) {
+                    if PERR == "" { PERR = "cannot read the number '" + part(src, a, i + 1) + "' (durations are not read yet)" }
+                }
+            }
+            push(out, ["num", part(src, a, i), a, i])
+        } else if c == "\"" {
+            let a = i
+            i = i + 1
+            while i < n and src[i] != "\"" { i = i + 1 }
+            i = i + 1
+            push(out, ["str", part(src, a + 1, i - 1), a, i])
+        } else {
+            let a = i
+            let three = part(src, i, i + 3)
+            let two = part(src, i, i + 2)
+            if has(OPS3, three) { i = i + 3 } else if has(OPS2, two) { i = i + 2 } else { i = i + 1 }
+            push(out, ["op", part(src, a, i), a, i])
+        }
+    }
+    // (more than one end: a step past the last word finds another, until it is noticed)
+    for i in 1..4 { push(out, ["end", "", n, n]) }
+    return out
+}
+
+fn peek() -> text {
+    if TOKS[AT][0] == "str" { return "\"" }
+    return TOKS[AT][1]
+}
+
+fn peek_next() -> text {
+    if AT + 1 < len(TOKS) and TOKS[AT + 1][0] != "str" { return TOKS[AT + 1][1] }
+    return ""
+}
+
+fn mistake(why: text) {
+    if PERR == "" { PERR = why }
+    AT = len(TOKS) - 4      // nothing more is read
+}
+
+// The text around the word in hand, for a mistake.
+fn near() -> text {
+    let a = TOKS[AT][2]
+    return "'" + replace(trim(part(SRC, a, a + 30)), "\n", " ") + "'"
+}
+
+fn take_word(w: text) {
+    if peek() == w and TOKS[AT][0] != "str" { AT = AT + 1 } else { mistake("expected '" + w + "' at " + near()) }
+}
+
+fn take_name() -> text {
+    if TOKS[AT][0] != "id" {
+        mistake("expected a name at " + near())
+        return ""
+    }
+    AT = AT + 1
+    return TOKS[AT - 1][1]
+}
+
+// ------------------------------------------------------------ expressions
+//
+// A value is [type, width, v]: type "int", "uint", "bit" (v a whole number), "float" or
+// "bool". A number written in the program is an int of width 0, which takes the width of
+// what it meets. An expression is ["n", value], ["v", name], ["i", name, spec],
+// ["u", op, a], ["b", op, a, b], ["f", function, args] or ["c", type, width or [], a].
+
+// the binary operators, the loosest first (** binds tighter than a sign, below)
+let LEVELS = [["||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", "<=", ">", ">="], ["<<", ">>"], ["+", "-"],
+              ["*", "/", "%"]]
+let TYPES = ["int", "uint", "float", "angle", "bool", "bit"]
+let CALLS = {"sin": 1, "cos": 1, "tan": 1, "exp": 1, "log": 1, "ln": 1, "sqrt": 1, "floor": 1, "ceiling": 1, "popcount": 1,
+             "mod": 2, "pow": 2}
+let CONSTANTS = {"pi": 3.141592653589793, "π": 3.141592653589793, "tau": 6.283185307179586, "τ": 6.283185307179586,
+                 "euler": 2.718281828459045, "ℇ": 2.718281828459045}
+let WHOLE = 32      // the width of int and uint when none is written
+
+fn parse_expr() -> list {
+    return parse_level(0)
+}
+
+fn parse_level(k: int) -> list {
+    if k == len(LEVELS) { return parse_unary() }
+    var a = parse_level(k + 1)
+    while PERR == "" and TOKS[AT][0] == "op" and has(LEVELS[k], peek()) {
+        let op = peek()
+        AT = AT + 1
+        let b = parse_level(k + 1)
+        a = ["b", op, a, b]
+    }
+    return a
+}
+
+fn parse_unary() -> list {
+    let op = peek()
+    if TOKS[AT][0] == "op" and has(["-", "+", "!", "~"], op) {
+        AT = AT + 1
+        let a = parse_unary()
+        if op == "+" { return a }
+        return ["u", op, a]
+    }
+    let base = parse_atom()
+    if peek() == "**" {
+        AT = AT + 1
+        return ["b", "**", base, parse_unary()]      // 2 ** 3 ** 2 is 2 ** 9; -2 ** 2 is -4
+    }
+    return base
+}
+
+fn parse_atom() -> list {
+    let t = TOKS[AT]
+    if t[0] == "num" {
+        AT = AT + 1
+        return ["n", number(t[1])]
+    }
+    if t[0] == "str" {
+        AT = AT + 1
+        var v = 0
+        var w = 0
+        var i = 0
+        while i < len(t[1]) {
+            let c = t[1][i]
+            if c == "0" or c == "1" {
+                if w < 62 { v = v * 2 + find("01", c) }
+                w = w + 1
+            } else if c != "_" {
+                mistake("a bit string holds 0 and 1 only: \"" + t[1] + "\"")
+            }
+            i = i + 1
+        }
+        if w == 0 or w > 62 { mistake("a bit string holds 1 to 62 bits: \"" + t[1] + "\"") }
+        return ["n", ["bit", w, v]]
+    }
+    if peek() == "(" {
+        AT = AT + 1
+        let a = parse_expr()
+        take_word(")")
+        return a
+    }
+    if t[0] != "id" {
+        mistake("expected a value at " + near())
+        return ["n", ["int", 0, 0]]
+    }
+    AT = AT + 1
+    let name = t[1]
+    if name == "true" or name == "false" { return ["n", ["bool", 1, name == "true"]] }
+    if has(CONSTANTS, name) { return ["n", ["float", 0, CONSTANTS[name]]] }
+    if has(TYPES, name) {
+        var width = []
+        if peek() == "[" {
+            AT = AT + 1
+            width = parse_expr()
+            take_word("]")
+        }
+        take_word("(")
+        let a = parse_expr()
+        take_word(")")
+        return ["c", name, width, a]
+    }
+    if peek() == "(" {
+        if not has(CALLS, name) {
+            mistake("the function '" + name + "' is not read yet")
+            return ["n", ["int", 0, 0]]
+        }
+        AT = AT + 1
+        var args = []
+        while PERR == "" and peek() != ")" {
+            push(args, parse_expr())
+            if peek() != ")" { take_word(",") }
+        }
+        take_word(")")
+        if len(args) != CALLS[name] { mistake(name + "() takes " + text(CALLS[name]) + " value(s)") }
+        return ["f", name, args]
+    }
+    if peek() == "[" { return ["i", name, parse_spec()] }
+    return ["v", name]
+}
+
+// [expression], [a:b], [a:step:b] or [{a, b}] after a name:
+// ["at", e], ["range", a, step or [], b], ["set", list]
+fn parse_spec() -> list {
+    take_word("[")
+    var spec = []
+    if peek() == "{" { spec = parse_set() } else { spec = parse_range() }
+    take_word("]")
+    return spec
+}
+
+fn parse_set() -> list {
+    take_word("{")
+    var out = []
+    while PERR == "" and peek() != "}" {
+        push(out, parse_expr())
+        if peek() != "}" { take_word(",") }
+    }
+    take_word("}")
+    return ["set", out]
+}
+
+fn parse_range() -> list {
+    let a = parse_expr()
+    if peek() != ":" { return ["at", a] }
+    AT = AT + 1
+    let b = parse_expr()
+    if peek() != ":" { return ["range", a, [], b] }
+    AT = AT + 1
+    let c = parse_expr()
+    return ["range", a, b, c]
+}
+
+// The value a number stands for: 12, 1_000, 0x1F, 0b101, 0o17, 1.5, 2e-3.
+fn number(t: text) -> list {
+    let s = replace(t, "_", "")
+    let marked = len(s) > 1 and find("xXbBoO", s[1]) >= 0
+    let e = find(lower(s), "e")
+    if marked or (find(s, ".") < 0 and e < 0) {
+        var base = 10
+        if marked { base = {"x": 16, "b": 2, "o": 8}[lower(s[1])] }
+        var v = 0
+        var i = 0
+        if marked { i = 2 }
+        var ok = i < len(s)
+        while i < len(s) and ok {
+            let d = find("0123456789abcdef", lower(s[i]))
+            // (up to 2^62 - 1, the widest whole number read)
+            ok = d >= 0 and d < base and v <= quotient(4611686018427387903 - max(d, 0), base)
+            if ok { v = v * base + d }
+            i = i + 1
+        }
+        if not ok { mistake("cannot read the number '" + t + "' (whole numbers go up to 2^62 - 1)") }
+        return ["int", 0, v]
+    }
+    if e < 0 and len(s) < 300 { return ["float", 0, float(s)] }
+    // (as quantum.nn reads OpenQASM 2's numbers: the same decimals from the same text)
+    var ten = replace(part(s, e + 1, len(s)), "+", "")
+    var sign = 1
+    if find(ten, "-") == 0 {
+        sign = -1
+        ten = part(ten, 1, len(ten))
+    }
+    if e < 0 or len(ten) > 3 or len(s) >= 300 or int(ten) > 300 {
+        mistake("the number '" + part(t, 0, 40) + "' is too large or too small")
+        return ["int", 0, 0]
+    }
+    return ["float", 0, float(part(s, 0, e)) * 10.0 ^ (sign * int(ten))]
+}
+
+// ------------------------------------------------------------ statements
+//
+// ["decl", type, width or [], name, value or [], const, text], ["reg", type, size or [],
+// name, value or []], ["set", name, spec or [], op, value, text], ["measure", qubits,
+// bits or [], text], ["gate", name, params, param texts, operands, text], ["reset",
+// operand, text], ["barrier", operands, text], ["def", name, params, qubits, body],
+// ["if", condition, then, else, text], ["for", type, width, name, what, body, text],
+// ["while", condition, body, text], ["break"], ["continue"], ["end"].
+// An operand is [name, spec or []]. `text` is for mistakes.
+
+let NOT_READ = ["def", "extern", "array", "let", "input", "output", "duration", "stretch", "delay", "box", "defcal",
+                "cal", "defcalgrammar", "switch", "opaque", "return", "pragma", "ctrl", "negctrl", "inv", "pow", "gphase",
+                "complex", "nop"]
+let SETS = ["=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "<<=", ">>="]
+
+// The statements of an OpenQASM 3 program; PERR says what could not be read.
+fn parse(src: text) -> list {
+    SRC = src
+    PERR = ""
+    TOKS = words_of(src)
+    AT = 0
+    if PERR != "" { return [] }
+    var out = []
+    var seen = false
+    while PERR == "" and TOKS[AT][0] != "end" {
+        if peek() == "OPENQASM" {
+            AT = AT + 1
+            let v = peek()
+            AT = AT + 1
+            if v != "3" and v != "3.0" and v != "3.1" { mistake("only OpenQASM 2.0 and 3 are read, not 'OPENQASM " + v + "'") }
+            take_word(";")
+            seen = true
+        } else if peek() == "include" {
+            AT = AT + 2
+            take_word(";")
+        } else {
+            for s in parse_statement(0) { push(out, s) }
+        }
+    }
+    if PERR == "" and not seen { PERR = "an OpenQASM program starts with: OPENQASM 2.0; (or OPENQASM 3.0;)" }
+    TOKS = []
+    return out
+}
+
+// One statement or { block }, as a list of statements.
+fn parse_body(depth: int) -> list {
+    if depth > 100 {
+        mistake("blocks are nested more than 100 deep")
+        return []
+    }
+    if peek() != "{" { return parse_statement(depth + 1) }
+    AT = AT + 1
+    var out = []
+    while PERR == "" and peek() != "}" {
+        for s in parse_statement(depth + 1) { push(out, s) }
+    }
+    take_word("}")
+    return out
+}
+
+fn parse_operand() -> list {
+    let name = take_name()
+    if peek() == "[" { return [name, parse_spec()] }
+    return [name, []]
+}
+
+fn parse_operands() -> list {
+    var out = [parse_operand()]
+    while PERR == "" and peek() == "," {
+        AT = AT + 1
+        push(out, parse_operand())
+    }
+    return out
+}
+
+fn since(a: int) -> text {
+    return "'" + replace(trim(part(SRC, a, TOKS[max(AT - 1, 0)][2])), "\n", " ") + "'"
+}
+
+fn parse_statement(depth: int) -> list {
+    let w = peek()
+    let a = TOKS[AT][2]
+    if TOKS[AT][0] == "end" {
+        mistake("the program ends inside a block")
+        return []
+    }
+    if w == ";" and TOKS[AT][0] == "op" {
+        AT = AT + 1
+        return []
+    }
+    if TOKS[AT][0] != "id" {
+        mistake("cannot read " + near())
+        return []
+    }
+    if has(NOT_READ, w) {
+        mistake("'" + w + "' statements are not read yet: " + near())
+        return []
+    }
+    if w == "break" or w == "continue" or w == "end" {
+        AT = AT + 1
+        take_word(";")
+        return [[w]]
+    }
+    if w == "if" {
+        AT = AT + 1
+        take_word("(")
+        let c = parse_expr()
+        take_word(")")
+        let head = since(a)
+        let yes = parse_body(depth)
+        var no = []
+        if peek() == "else" {
+            AT = AT + 1
+            no = parse_body(depth)
+        }
+        return [["if", c, yes, no, head]]
+    }
+    if w == "while" {
+        AT = AT + 1
+        take_word("(")
+        let c = parse_expr()
+        take_word(")")
+        let head = since(a)
+        return [["while", c, parse_body(depth), head]]
+    }
+    if w == "for" {
+        AT = AT + 1
+        var kind = "int"
+        var width = []
+        if has(TYPES, peek()) {
+            kind = take_name()
+            if peek() == "[" {
+                AT = AT + 1
+                width = parse_expr()
+                take_word("]")
+            }
+        }
+        let name = take_name()
+        take_word("in")
+        var what = []
+        if peek() == "[" {
+            what = parse_spec()
+            if PERR == "" and what[0] != "range" { mistake("a for loop runs over [first:last], {a, b, c} or a bit register") }
+        } else if peek() == "{" {
+            what = parse_set()
+        } else {
+            what = ["bits", parse_operand()]
+        }
+        let head = since(a)
+        return [["for", kind, width, name, what, parse_body(depth), head]]
+    }
+    if w == "gate" { return parse_gate_definition(depth) }
+    if w == "qreg" or w == "creg" {
+        AT = AT + 1
+        let name = take_name()
+        var size = []
+        if peek() == "[" {
+            AT = AT + 1
+            size = parse_expr()
+            take_word("]")
+        }
+        take_word(";")
+        if depth > 0 { mistake("registers are declared outside blocks: " + since(a)) }
+        if w == "qreg" { return [["reg", "qubit", size, name, []]] }
+        return [["reg", "bit", size, name, []]]
+    }
+    var fixed = false
+    if w == "const" {
+        fixed = true
+        AT = AT + 1
+    }
+    let kind = peek()
+    if kind == "qubit" or has(TYPES, kind) {
+        AT = AT + 1
+        var size = []
+        if peek() == "[" {
+            AT = AT + 1
+            size = parse_expr()
+            take_word("]")
+        }
+        let name = take_name()
+        var value = []
+        var measured = []
+        if peek() == "=" and kind != "qubit" {
+            AT = AT + 1
+            if peek() == "measure" and kind == "bit" {
+                AT = AT + 1
+                measured = [parse_operand()]
+            } else {
+                value = parse_expr()
+            }
+        }
+        take_word(";")
+        let said = since(a)
+        if kind == "qubit" or kind == "bit" {
+            if depth > 0 { mistake("registers are declared outside blocks: " + said) }
+            if len(measured) > 0 { return [["reg", kind, size, name, []], ["measure", measured[0], [name, []], said]] }
+            return [["reg", kind, size, name, value]]
+        }
+        if fixed and len(value) == 0 { mistake("a const needs its value: " + said) }
+        return [["decl", kind, size, name, value, fixed, said]]
+    }
+    if fixed {
+        mistake("cannot read " + near())
+        return []
+    }
+    if w == "measure" {
+        AT = AT + 1
+        let q = parse_operand()
+        var b = []
+        if peek() == "->" {
+            AT = AT + 1
+            b = parse_operand()
+        }
+        take_word(";")
+        return [["measure", q, b, since(a)]]
+    }
+    if w == "reset" {
+        AT = AT + 1
+        let q = parse_operand()
+        take_word(";")
+        return [["reset", q, since(a)]]
+    }
+    if w == "barrier" {
+        AT = AT + 1
+        var qs = []
+        if peek() != ";" { qs = parse_operands() }
+        take_word(";")
+        return [["barrier", qs, since(a)]]
+    }
+    // a name: "name =", "name[..] =" sets it; anything else is a gate
+    let start = AT
+    var spec = []
+    AT = AT + 1
+    if peek() == "[" { spec = parse_spec() }
+    if TOKS[AT][0] == "op" and has(SETS, peek()) {
+        let op = peek()
+        AT = AT + 1
+        if op == "=" and peek() == "measure" {
+            AT = AT + 1
+            let q = parse_operand()
+            take_word(";")
+            return [["measure", q, [w, spec], since(a)]]
+        }
+        let v = parse_expr()
+        take_word(";")
+        return [["set", w, spec, op, v, since(a)]]
+    }
+    if PERR != "" { return [] }
+    AT = start + 1
+    var params = []
+    var texts = []
+    if peek() == "(" {
+        AT = AT + 1
+        while PERR == "" and peek() != ")" {
+            let from = TOKS[AT][2]
+            push(params, parse_expr())
+            push(texts, trim(part(SRC, from, TOKS[AT][2])))
+            if peek() != ")" { take_word(",") }
+        }
+        take_word(")")
+    }
+    if TOKS[AT][0] != "id" {
+        mistake("cannot read " + "'" + replace(trim(part(SRC, a, a + 40)), "\n", " ") + "'")
+        return []
+    }
+    let qs = parse_operands()
+    take_word(";")
+    return [["gate", w, params, texts, qs, since(a)]]
+}
+
+fn parse_gate_definition(depth: int) -> list {
+    let a = TOKS[AT][2]
+    AT = AT + 1
+    let name = take_name()
+    var params = []
+    if peek() == "(" {
+        AT = AT + 1
+        while PERR == "" and peek() != ")" {
+            push(params, take_name())
+            if peek() != ")" { take_word(",") }
+        }
+        take_word(")")
+    }
+    var qs = [take_name()]
+    while PERR == "" and peek() == "," {
+        AT = AT + 1
+        push(qs, take_name())
+    }
+    if PERR == "" and peek() != "{" { mistake("a gate definition needs its body in { }: " + near()) }
+    if depth > 0 { mistake("gates are defined outside blocks: 'gate " + name + "'") }
+    let body = parse_body(depth)
+    for s in body {
+        if s[0] == "measure" or s[0] == "reset" { mistake("a gate definition cannot " + s[0] + " (in gate " + name + ")") }
+    }
+    return [["def", name, params, qs, body]]
+}
+
+// ------------------------------------------------------------ working values out
+
+var SCOPES = []     // the innermost block's names last: name -> [type, width, v, const]
+var BITS = []       // every classical bit: 0, 1 or -1 (not known until the program runs)
+var QREGS = {}      // name -> [first, size]
+var CREGS = {}
+var ERR = ""        // what went wrong in the walk
+var UNKNOWN = false // the last expression read a bit that is not known
+
+fn fail(why: text) -> list {
+    if ERR == "" { ERR = why }
+    return ["int", 0, 0]
+}
+
+// A decimal, which must be one: 1e400 or 0 * 1e400 is a mistake, not infinity.
+fn decimal(x: f64) -> list {
+    if x - x != 0 { return fail("a number too large for a decimal") }
+    return ["float", 0, x]
+}
+
+// The whole number at or under x, as a decimal (from 2^53 on every decimal is whole).
+fn down(x: f64) -> f64 {
+    if abs(x) >= 9007199254740992.0 { return x }
+    return float(floor(x))
+}
+
+fn whole(v: list) -> bool {
+    return v[0] == "int" or v[0] == "uint" or v[0] == "bit" or v[0] == "bool"
+}
+
+// A value as a whole number (true is 1; decimals lose their fraction, as a C cast).
+fn as_int(v: list) -> int {
+    if v[0] == "bool" {
+        if v[2] { return 1 }
+        return 0
+    }
+    if v[0] == "float" {
+        if abs(v[2]) >= 4611686018427387904.0 {
+            fail("the number is too large for a whole number")
+            return 0
+        }
+        if v[2] < 0 { return -floor(-v[2]) }
+        return floor(v[2])
+    }
+    return v[2]
+}
+
+fn as_float(v: list) -> f64 {
+    if v[0] == "float" { return v[2] }
+    return float(as_int(v))
+}
+
+fn as_bool(v: list) -> bool {
+    if v[0] == "bool" { return v[2] }
+    return v[2] != 0
+}
+
+// v kept in w bits, as an unsigned number or in two's complement (w 0: as it is).
+fn wrap(v: int, w: int, signed: bool) -> int {
+    if w == 0 or w >= 64 { return v }
+    let low = bit_and(v, shift_right(-1, 64 - w))
+    if signed and shift_right(low, w - 1) == 1 { return bit_or(low, shift_left(-1, w)) }
+    return low
+}
+
+// The value as another type (width 0 for the usual one): what a variable of it keeps.
+fn converted(v: list, kind: text, width: int) -> list {
+    if kind == "bool" { return ["bool", 1, as_bool(v)] }
+    if kind == "float" { return decimal(as_float(v)) }
+    if kind == "angle" {
+        let x = as_float(v)
+        let turn = CONSTANTS["tau"]
+        if x >= 0 and x < turn { return decimal(x) }
+        return decimal(x - turn * down(x / turn))
+    }
+    var w = width
+    if w == 0 and kind != "bit" { w = WHOLE }
+    if w == 0 { w = max(v[1], 1) }
+    return [kind, w, wrap(as_int(v), w, kind == "int")]
+}
+
+// The type two whole numbers meet in: a written number takes the other's; the wider of
+// two; unsigned when the unsigned one is at least as wide (as in C).
+fn meet(a: list, b: list) -> list {
+    if a[1] == 0 and a[0] == "int" and b[0] != "bool" { return [b[0], b[1]] }
+    if b[1] == 0 and b[0] == "int" and a[0] != "bool" { return [a[0], a[1]] }
+    let w = max(a[1], b[1])
+    if a[0] == "bit" and b[0] == "bit" { return ["bit", w] }
+    if (a[0] == "int" and a[1] > b[1]) or (b[0] == "int" and b[1] > a[1]) or (a[0] == "int" and b[0] == "int") { return ["int", w] }
+    return ["uint", w]
+}
+
+fn made(t: list, v: int) -> list {
+    var kind = t[0]
+    if kind == "bool" { kind = "uint" }     // -true and true << 1 are numbers of one bit
+    return [kind, t[1], wrap(v, t[1], kind == "int")]
+}
+
+// a / b towards zero, exactly (Nunn's / goes through a decimal, exact to 2^53: larger
+// numbers are divided bit by bit).
+fn quotient(a: int, b: int) -> int {
+    let x = abs(a)
+    let y = abs(b)
+    var q = 0
+    if x < 9007199254740992 {
+        q = floor((x - x % y) / y)
+    } else {
+        var rest = 0
+        var i = 62
+        while i >= 0 {
+            rest = rest * 2 + bit_and(shift_right(x, i), 1)
+            q = q * 2
+            if rest >= y {
+                rest = rest - y
+                q = q + 1
+            }
+            i = i - 1
+        }
+    }
+    if (a < 0) != (b < 0) { return -q }
+    return q
+}
+
+fn binary(op: text, a: list, b: list) -> list {
+    if op == "&&" { return ["bool", 1, as_bool(a) and as_bool(b)] }
+    if op == "||" { return ["bool", 1, as_bool(a) or as_bool(b)] }
+    let dec = a[0] == "float" or b[0] == "float"
+    if has(["==", "!=", "<", "<=", ">", ">="], op) {
+        var less = false
+        var same = false
+        if dec {
+            less = as_float(a) < as_float(b)
+            same = as_float(a) == as_float(b)
+        } else {
+            // both in the type they meet in (int[8] -1 against uint[8] 5: 255 and 5)
+            let t = meet(a, b)
+            let x = made(t, as_int(a))
+            let y = made(t, as_int(b))
+            less = x[2] < y[2]
+            same = x[2] == y[2]
+        }
+        if op == "==" { return ["bool", 1, same] }
+        if op == "!=" { return ["bool", 1, not same] }
+        if op == "<" { return ["bool", 1, less] }
+        if op == "<=" { return ["bool", 1, less or same] }
+        if op == ">" { return ["bool", 1, not less and not same] }
+        return ["bool", 1, not less]
+    }
+    if has(["&", "|", "^", "<<", ">>"], op) {
+        if dec { return fail("'" + op + "' works on whole numbers and bits") }
+        let x = as_int(a)
+        let y = as_int(b)
+        if op == "<<" or op == ">>" {
+            if y < 0 { return fail("a shift by " + text(y) + " places") }
+            var w = a[1]
+            if w == 0 { w = 63 }
+            if op == "<<" {
+                if y >= w { return made([a[0], a[1]], 0) }
+                return made([a[0], a[1]], shift_left(x, y))
+            }
+            if y >= w {
+                if x < 0 { return made([a[0], a[1]], -1) }
+                return made([a[0], a[1]], 0)
+            }
+            if x < 0 { return made([a[0], a[1]], -1 - shift_right(-1 - x, y)) }
+            return made([a[0], a[1]], shift_right(x, y))
+        }
+        let t = meet(a, b)
+        if op == "&" { return made(t, bit_and(x, y)) }
+        if op == "|" { return made(t, bit_or(x, y)) }
+        return made(t, bit_xor(x, y))
+    }
+    if op == "**" {
+        if dec or as_int(b) < 0 {
+            let x = as_float(a)
+            let y = as_float(b)
+            if (x < 0 and y != down(y)) or (x == 0 and y < 0) { return fail(text(x) + " ** " + text(y) + " is not a number") }
+            return decimal(x ^ y)
+        }
+        // by squaring, each product wrapped
+        let t = meet(a, b)
+        var out = 1
+        var base = as_int(a)
+        var n = as_int(b)
+        while n > 0 {
+            if n % 2 == 1 { out = made(t, wrap_mul(out, base))[2] }
+            base = made(t, wrap_mul(base, base))[2]
+            n = floor(n / 2)
+        }
+        return made(t, out)
+    }
+    if dec {
+        let x = as_float(a)
+        let y = as_float(b)
+        if op == "+" { return decimal(x + y) }
+        if op == "-" { return decimal(x - y) }
+        if op == "*" { return decimal(x * y) }
+        if y == 0 { return fail("division by zero") }
+        if op == "%" { return fail("'%' works on whole numbers (mod(a, b) on decimals)") }
+        return decimal(x / y)
+    }
+    let t = meet(a, b)
+    let x = made(t, as_int(a))[2]
+    let y = made(t, as_int(b))[2]
+    if op == "+" { return made(t, wrap_add(x, y)) }
+    if op == "-" { return made(t, wrap_add(x, wrap_mul(y, -1))) }
+    if op == "*" { return made(t, wrap_mul(x, y)) }
+    if y == 0 { return fail("division by zero") }
+    let q = quotient(x, y)
+    if op == "/" { return made(t, q) }
+    return made(t, x - q * y)
+}
+
+// The scope that has the name, or -1.
+fn scope_of(name: text) -> int {
+    var i = len(SCOPES) - 1
+    while i >= 0 {
+        if has(SCOPES[i], name) { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+fn value_of(e: list) -> list {
+    let k = e[0]
+    if k == "n" { return e[1] }
+    if k == "v" {
+        let i = scope_of(e[1])
+        if i >= 0 { return SCOPES[i][e[1]] }
+        if has(CREGS, e[1]) { return bits_value(numbers([e[1], []], CREGS)) }
+        return fail("unknown name '" + e[1] + "'")
+    }
+    if k == "i" {
+        if has(CREGS, e[1]) and scope_of(e[1]) < 0 { return bits_value(numbers([e[1], e[2]], CREGS)) }
+        let i = scope_of(e[1])
+        if i < 0 { return fail("unknown classical register '" + e[1] + "'") }
+        // bit k of a whole number
+        let v = SCOPES[i][e[1]]
+        if e[2][0] != "at" or not whole(v) { return fail("'" + e[1] + "' is not a register") }
+        let at = as_int(value_of(e[2][1]))
+        if at < 0 or at >= v[1] { return fail("bit " + text(at) + " is outside '" + e[1] + "'") }
+        return ["bit", 1, bit_and(shift_right(as_int(v), at), 1)]
+    }
+    if k == "u" {
+        let a = value_of(e[2])
+        if e[1] == "!" { return ["bool", 1, not as_bool(a)] }
+        if e[1] == "-" {
+            if a[0] == "float" { return decimal(0.0 - a[2]) }
+            return made([a[0], a[1]], wrap_mul(as_int(a), -1))
+        }
+        if a[0] == "float" { return fail("'~' works on whole numbers and bits") }
+        return made([a[0], a[1]], -1 - as_int(a))
+    }
+    if k == "b" { return binary(e[1], value_of(e[2]), value_of(e[3])) }
+    if k == "c" {
+        var w = 0
+        if len(e[2]) > 0 { w = width_of(e[2]) }
+        return converted(value_of(e[3]), e[1], w)
+    }
+    // a function
+    let a = value_of(e[2][0])
+    let x = as_float(a)
+    if e[1] == "mod" {
+        let b = value_of(e[2][1])
+        if as_float(b) == 0 { return fail("division by zero") }
+        if a[0] != "float" and b[0] != "float" {
+            // the remainder with the divisor's sign (mod(-7, 3) is 2; -7 % 3 is -1)
+            let y = as_int(b)
+            let rest = as_int(a) - y * quotient(as_int(a), y)
+            if rest != 0 and (rest < 0) != (y < 0) { return ["int", 0, rest + y] }
+            return ["int", 0, rest]
+        }
+        return decimal(x - as_float(b) * down(x / as_float(b)))
+    }
+    if e[1] == "pow" { return binary("**", a, value_of(e[2][1])) }
+    if e[1] == "popcount" {
+        var n = 0
+        var v = as_int(a)
+        while v != 0 {
+            n = n + bit_and(v, 1)
+            v = shift_right(v, 1)
+        }
+        return ["uint", WHOLE, n]
+    }
+    if e[1] == "floor" { return decimal(down(x)) }
+    if e[1] == "ceiling" { return decimal(0.0 - down(0.0 - x)) }
+    if e[1] == "sin" { return decimal(sin(x)) }
+    if e[1] == "cos" { return decimal(cos(x)) }
+    if e[1] == "tan" { return decimal(tan(x)) }
+    if e[1] == "exp" { return decimal(exp(x)) }
+    if (e[1] == "sqrt" and x < 0) or (e[1] != "sqrt" and x <= 0) { return fail(e[1] + "(" + text(x) + ") is not a number") }
+    if e[1] == "sqrt" { return decimal(sqrt(x)) }
+    return decimal(log(x))
+}
+
+// The value and whether it could be worked out: a bit not known yet gives UNKNOWN.
+fn evaluate(e: list) -> list {
+    UNKNOWN = false
+    return value_of(e)
+}
+
+fn width_of(e: list) -> int {
+    let w = as_int(value_of(e))
+    // (62: every sum, sign and quotient below then stays inside a 64-bit word)
+    if w < 1 or w > 62 {
+        fail("a width of " + text(w) + " bits: 1 to 62 are read")
+        return 1
+    }
+    return w
+}
+
+fn bits_value(at: list) -> list {
+    if len(at) == 0 { return fail("no such bits") }
+    if len(at) > 62 { return fail("a number from more than 62 bits") }
+    var v = 0
+    var i = len(at) - 1
+    while i >= 0 {
+        if BITS[at[i]] < 0 { UNKNOWN = true } else { v = v * 2 + BITS[at[i]] }
+        i = i - 1
+    }
+    return ["bit", len(at), v]
+}
+
+// The whole numbers first, first + step, ... up to and with last.
+fn range_of(spec: list) -> list {
+    let a = as_int(value_of(spec[1]))
+    let b = as_int(value_of(spec[3]))
+    var step = 1
+    if len(spec[2]) > 0 { step = as_int(value_of(spec[2])) }
+    if step == 0 {
+        fail("a range with step 0")
+        return []
+    }
+    if abs(a) > 1000000000000 or abs(b) > 1000000000000 or abs(step) > 1000000000000 or quotient(b - a, step) >= MOST[0] {
+        fail("a range of more than " + text(MOST[0]) + " numbers, or past 10^12")
+        return []
+    }
+    var out = []
+    var i = a
+    while (step > 0 and i <= b) or (step < 0 and i >= b) {
+        push(out, i)
+        i = i + step
+    }
+    return out
+}
+
+// The numbers of the qubits (or bits) an operand names; a mistake goes to ERR.
+fn numbers(o: list, regs: map) -> list {
+    if len(QMAP) > 0 and regs == QREGS {
+        if not has(QMAP[len(QMAP) - 1], o[0]) or len(o[1]) > 0 {
+            fail("unknown qubit '" + o[0] + "' in a gate definition")
+            return []
+        }
+        return [QMAP[len(QMAP) - 1][o[0]]]
+    }
+    if not has(regs, o[0]) {
+        fail("unknown register '" + o[0] + "'")
+        return []
+    }
+    let first = regs[o[0]][0]
+    let size = regs[o[0]][1]
+    var at = []
+    if len(o[1]) == 0 {
+        var i = 0
+        while i < size {
+            push(at, i)
+            i = i + 1
+        }
+    } else if o[1][0] == "at" {
+        at = [as_int(value_of(o[1][1]))]
+    } else if o[1][0] == "range" {
+        at = range_of(o[1])
+    } else {
+        for e in o[1][1] { push(at, as_int(value_of(e))) }
+    }
+    var out = []
+    for i in at {
+        if i >= size or i < -size {
+            fail("'" + o[0] + "[" + text(i) + "]' is outside the register's " + text(size))
+            return []
+        }
+        if i < 0 { push(out, first + size + i) } else { push(out, first + i) }
+    }
+    return out
+}
+
+// ------------------------------------------------------------ the walk
+
+var ON = []         // [gate(name, qubits, params, texts, condition), measure(qubit, bit, condition) -> bit, reset(qubit, condition)]
+var DEFS = {}       // gate name -> [params, qubits, body]
+var QMAP = []       // in a defined gate: its qubits' names -> numbers
+var KNOWN = false   // working out the circuit without running it: measured bits are unknown
+var NEEDS = ""      // why the circuit cannot be worked out without running it
+var COND = []       // the condition of the if-statement in hand: [first bit, bits, value, number]
+var IFS = 0
+var STEPS = 0
+var MOST = [1000000]    // the statements a program may run (a while loop may never end)
+let GATES1 = {"U": "u3", "CX": "cx", "phase": "p", "cphase": "cp"}
+
+fn hooks(g, m, r) {
+    ON = [g, m, r]
+}
+
+fn set_most(n: int) {
+    MOST = [n]
+}
+
+// Reads the declarations: the registers' sizes ([qubits, bits], in ERR what is wrong). They
+// may use constants declared before them.
+fn declare(prog: list) -> list {
+    ERR = ""
+    SCOPES = [{}]
+    QREGS = {}
+    CREGS = {}
+    DEFS = {}
+    QMAP = []
+    var nq = 0
+    var nc = 0
+    for s in prog {
+        if s[0] == "decl" and s[5] { declare_one(s) }
+        if s[0] == "def" {
+            if has(DEFS, s[1]) { fail("the gate '" + s[1] + "' is defined twice") }
+            DEFS[s[1]] = [s[2], s[3], s[4]]
+        }
+        if s[0] == "reg" {
+            var n = 1
+            if len(s[2]) > 0 { n = as_int(value_of(s[2])) }
+            if n < 1 or n > 100000 {
+                fail("a register of " + text(n) + " ('" + s[3] + "'): 1 to 100000 are read")
+                return [0, 0]
+            }
+            if has(QREGS, s[3]) or has(CREGS, s[3]) { fail("the register '" + s[3] + "' is declared twice") }
+            if s[1] == "qubit" {
+                QREGS[s[3]] = [nq, n]
+                nq = nq + n
+            } else {
+                CREGS[s[3]] = [nc, n]
+                nc = nc + n
+            }
+        }
+        if ERR != "" { return [0, 0] }
+    }
+    return [nq, nc]
+}
+
+// Runs the program from the start: known false: really (the measure hook gives bits);
+// true: to work out its circuit (measured bits stay unknown; NEEDS or ERR stop it).
+fn run(prog: list, bits: int, known: bool) {
+    ERR = ""
+    NEEDS = ""
+    KNOWN = known
+    COND = []
+    IFS = 0
+    STEPS = 0
+    SCOPES = [{}]
+    QMAP = []
+    BITS = []
+    var i = 0
+    while i < bits {
+        push(BITS, 0)
+        i = i + 1
+    }
+    let how = walk(prog)
+    if ERR == "" and (how == "break" or how == "continue") { fail("'" + how + "' outside a loop") }
+}
+
+fn declare_one(s: list) {
+    var w = 0
+    if len(s[2]) > 0 { w = width_of(s[2]) }
+    var v = ["int", 0, 0]
+    if len(s[4]) > 0 { v = evaluate(s[4]) } else { UNKNOWN = false }
+    let c = converted(v, s[1], w)
+    let top = len(SCOPES) - 1
+    if has(SCOPES[top], s[3]) and STEPS > 0 { fail("'" + s[3] + "' is declared twice: " + s[6]) }
+    SCOPES[top][s[3]] = [c[0], c[1], c[2], s[5], s[1]]
+}
+
+// Whether the walk must stop here: a mistake, or (working the circuit out) something that
+// depends on a bit not known yet.
+fn stuck(said: text) -> bool {
+    if ERR == "" and KNOWN and UNKNOWN {
+        if NEEDS == "" { NEEDS = said }
+        UNKNOWN = false
+    }
+    return ERR != "" or NEEDS != ""
+}
+
+fn needs(said: text) -> text {
+    if NEEDS == "" { NEEDS = said }
+    return "stop"
+}
+
+// A { block }: names declared in it end with it.
+fn walk_block(body: list) -> text {
+    push(SCOPES, {})
+    let how = walk(body)
+    SCOPES = drop_last(SCOPES)
+    return how
+}
+
+fn drop_last(xs: list) -> list {
+    var out = []
+    var i = 0
+    while i < len(xs) - 1 {
+        push(out, xs[i])
+        i = i + 1
+    }
+    return out
+}
+
+// Runs statements; gives "" or what ended them: "break", "continue", "end" or "stop".
+fn walk(body: list) -> text {
+    for s in body {
+        STEPS = STEPS + 1
+        if STEPS > MOST[0] {
+            fail("the program runs more than " + text(MOST[0]) + " statements")
+            return "stop"
+        }
+        let how = walk_one(s)
+        if ERR != "" or NEEDS != "" { return "stop" }
+        if how != "" { return how }
+    }
+    return ""
+}
+
+fn walk_one(s: list) -> text {
+    let k = s[0]
+    if k == "gate" { return walk_gate(s) }
+    if k == "measure" {
+        let qs = numbers(s[1], QREGS)
+        var bs = []
+        if len(s[2]) > 0 {
+            bs = numbers(s[2], CREGS)
+            if ERR == "" and len(bs) != len(qs) { fail("cannot read " + s[3] + ": " + text(len(qs)) + " qubit(s) into " + text(len(bs)) + " bit(s)") }
+        }
+        if stuck(s[3]) { return "stop" }
+        let f = ON[1]
+        var got = []
+        var i = 0
+        while i < len(qs) {
+            var b = -1
+            if len(bs) > 0 { b = bs[i] }
+            let r = f(qs[i], b, COND)
+            if b >= 0 { BITS[b] = r }
+            i = i + 1
+        }
+        return ""
+    }
+    if k == "reset" {
+        let qs = numbers(s[1], QREGS)
+        if stuck(s[2]) { return "stop" }
+        let f = ON[2]
+        for q in qs { f(q, COND) }
+        return ""
+    }
+    if k == "barrier" {
+        var all = []
+        if len(s[1]) == 0 {
+            for r in keys(QREGS) {
+                for q in numbers([r, []], QREGS) { push(all, q) }
+            }
+        }
+        for o in s[1] {
+            for q in numbers(o, QREGS) { push(all, q) }
+        }
+        if stuck(s[2]) { return "stop" }
+        let f = ON[0]
+        f("barrier", all, [], [], COND)
+        return ""
+    }
+    if k == "decl" {
+        declare_one(s)
+        if stuck(s[6]) { return "stop" }
+        return ""
+    }
+    if k == "reg" {
+        if len(s[4]) > 0 { return set_bits([s[3], []], evaluate(s[4]), "'" + s[3] + "'", true) }
+        return ""
+    }
+    if k == "set" { return walk_set(s) }
+    if k == "if" { return walk_if(s) }
+    if k == "for" or k == "while" {
+        if len(COND) > 0 { return needs(s[len(s) - 1]) }
+        if k == "for" { return walk_for(s) }
+        while true {
+            let c = as_bool(evaluate(s[1]))
+            if stuck(s[3]) { return "stop" }
+            if not c { return "" }
+            STEPS = STEPS + 1
+            let how = walk_block(s[2])
+            if how == "break" { return "" }
+            if how == "end" or how == "stop" { return how }
+            if STEPS > MOST[0] {
+                fail("the program runs more than " + text(MOST[0]) + " statements: " + s[3])
+                return "stop"
+            }
+        }
+    }
+    if k == "def" { return "" }
+    // break, continue, end
+    if len(COND) > 0 { return needs("'" + k + "' under a measured condition") }
+    return k
+}
+
+fn walk_set(s: list) -> text {
+    if len(COND) > 0 { return needs(s[5]) }
+    let i = scope_of(s[1])
+    var v = evaluate(s[4])
+    if i < 0 {
+        if not has(CREGS, s[1]) {
+            fail("unknown name '" + s[1] + "' in " + s[5])
+            return "stop"
+        }
+        if s[3] != "=" {
+            var old = ["i", s[1], s[2]]
+            if len(s[2]) == 0 { old = ["v", s[1]] }
+            v = binary(part(s[3], 0, len(s[3]) - 1), value_of(old), v)
+        }
+        return set_bits([s[1], s[2]], v, s[5], false)
+    }
+    let old = SCOPES[i][s[1]]
+    if old[3] { fail("'" + s[1] + "' does not change: " + s[5]) }
+    if len(s[2]) > 0 { fail("one bit of a number cannot be set yet: " + s[5]) }
+    if s[3] != "=" { v = binary(part(s[3], 0, len(s[3]) - 1), old, v) }
+    if stuck(s[5]) { return "stop" }
+    let c = converted(v, old[4], old[1])
+    SCOPES[i][s[1]] = [c[0], c[1], c[2], false, old[4]]
+    return ""
+}
+
+// Classical bits given a value by the program itself.
+fn set_bits(o: list, v: list, said: text, at_start: bool) -> text {
+    let bs = numbers(o, CREGS)
+    if stuck(said) { return "stop" }
+    if v[0] == "float" {
+        fail("bits hold a whole number: " + said)
+        return "stop"
+    }
+    if v[0] == "bit" and v[1] != len(bs) {
+        fail(text(v[1]) + " bit(s) into " + text(len(bs)) + ": " + said)
+        return "stop"
+    }
+    // (a circuit's list of gates has no way to say this; all 0 at the start is what it has)
+    if KNOWN and not (at_start and as_int(v) == 0) { return needs(said) }
+    var i = 0
+    while i < len(bs) {
+        if i > 62 { BITS[bs[i]] = 0 } else { BITS[bs[i]] = bit_and(shift_right(as_int(v), i), 1) }
+        i = i + 1
+    }
+    return ""
+}
+
+fn walk_for(s: list) -> text {
+    var w = 0
+    if len(s[2]) > 0 { w = width_of(s[2]) }
+    UNKNOWN = false
+    var over = []
+    if s[4][0] == "range" {
+        for i in range_of(s[4]) { push(over, ["int", 0, i]) }
+    } else if s[4][0] == "set" {
+        for e in s[4][1] { push(over, value_of(e)) }
+    } else {
+        for b in numbers(s[4][1], CREGS) { push(over, bits_value([b])) }
+    }
+    if stuck(s[6]) { return "stop" }
+    for v in over {
+        STEPS = STEPS + 1
+        // the variable is the body's own: a name of the block around it is hidden, and
+        // setting it does not change the next round
+        let c = converted(v, s[1], w)
+        push(SCOPES, {})
+        SCOPES[len(SCOPES) - 1][s[3]] = [c[0], c[1], c[2], false, s[1]]
+        let how = walk_block(s[5])
+        SCOPES = drop_last(SCOPES)
+        if how == "break" { return "" }
+        if how == "end" or how == "stop" { return how }
+    }
+    return ""
+}
+
+// c == 3, c[0] == 1, c[0] or !c[0] on classical bits: [first bit, bits, value], what a
+// circuit's list of gates can say; [] for any other condition.
+fn plain_condition(e: list) -> list {
+    if e[0] == "i" and has(CREGS, e[1]) and scope_of(e[1]) < 0 {
+        let at = numbers([e[1], e[2]], CREGS)
+        if len(at) == 1 { return [at[0], 1, 1] }
+        return []
+    }
+    if e[0] == "u" and e[1] == "!" {
+        let c = plain_condition(e[2])
+        if len(c) == 3 and c[1] == 1 and e[2][0] == "i" { return [c[0], 1, 0] }
+        return []
+    }
+    if e[0] == "b" and e[1] == "==" and e[3][0] == "n" and whole(e[3][1]) {
+        let v = as_int(e[3][1])
+        if e[2][0] == "v" and has(CREGS, e[2][1]) and scope_of(e[2][1]) < 0 { return [CREGS[e[2][1]][0], CREGS[e[2][1]][1], v] }
+        let c = plain_condition(e[2])
+        if e[2][0] == "i" and len(c) == 3 { return [c[0], 1, v] }
+    }
+    return []
+}
+
+fn walk_if(s: list) -> text {
+    if KNOWN {
+        let c = plain_condition(s[1])
+        var quantum = len(c) == 3 and len(s[3]) == 0 and len(COND) == 0
+        for x in s[2] {
+            if x[0] != "gate" and x[0] != "measure" and x[0] != "reset" { quantum = false }
+        }
+        if quantum and ERR == "" {
+            IFS = IFS + 1
+            COND = [c[0], c[1], c[2], IFS]
+            let how = walk_block(s[2])
+            COND = []
+            return how
+        }
+        if len(COND) > 0 { return needs(s[4]) }
+    }
+    let c = as_bool(evaluate(s[1]))
+    if stuck(s[4]) { return "stop" }
+    if c { return walk_block(s[2]) }
+    return walk_block(s[3])
+}
+
+fn walk_gate(s: list) -> text {
+    var name = s[1]
+    UNKNOWN = false
+    var params = []
+    var texts = []
+    var i = 0
+    while i < len(s[2]) {
+        let v = as_float(value_of(s[2][i]))
+        push(params, v)
+        // the program's own words where they say it all (pi/2), else the number
+        if constant(s[2][i]) and len(QMAP) == 0 { push(texts, s[3][i]) } else { push(texts, "") }
+        i = i + 1
+    }
+    if not has(DEFS, name) and has(GATES1, name) { name = GATES1[name] }
+    var groups = []
+    var width = 1
+    for o in s[4] {
+        let qs = numbers(o, QREGS)
+        if ERR != "" { break }
+        if len(qs) == 0 { return "" }
+        if len(qs) > 1 {
+            if width > 1 and len(qs) != width { fail("registers of different sizes in " + s[5]) }
+            width = len(qs)
+        }
+        push(groups, qs)
+    }
+    if stuck(s[5]) { return "stop" }
+    var k = 0
+    while k < width {
+        var qs = []
+        for g in groups {
+            if len(g) == 1 { push(qs, g[0]) } else { push(qs, g[k]) }
+        }
+        if has(DEFS, name) {
+            let how = walk_defined(name, params, qs)
+            if how != "" { return how }
+        } else {
+            let f = ON[0]
+            f(name, qs, params, texts, COND)
+            if ERR != "" { return "stop" }
+        }
+        k = k + 1
+    }
+    return ""
+}
+
+fn constant(e: list) -> bool {
+    if e[0] == "n" { return true }
+    if e[0] == "u" { return constant(e[2]) }
+    if e[0] == "b" { return constant(e[2]) and constant(e[3]) }
+    if e[0] == "f" {
+        for a in e[2] { if not constant(a) { return false } }
+        return true
+    }
+    return false
+}
+
+// A gate the program defines: its body with its parameters and qubits named; it sees
+// nothing else of the program but the constants.
+fn walk_defined(name: text, params: list, qs: list) -> text {
+    let g = DEFS[name]
+    if len(QMAP) > 30 {
+        fail("the gate '" + name + "' is defined in terms of itself")
+        return "stop"
+    }
+    if len(params) != len(g[0]) {
+        fail(name + " takes " + text(len(g[0])) + " parameter(s), not " + text(len(params)))
+        return "stop"
+    }
+    if len(qs) != len(g[1]) {
+        fail(name + " acts on " + text(len(g[1])) + " qubit(s), not " + text(len(qs)))
+        return "stop"
+    }
+    var names = {}
+    if len(SCOPES) > 0 {
+        for k in keys(SCOPES[0]) {
+            if SCOPES[0][k][3] { names[k] = SCOPES[0][k] }
+        }
+    }
+    var i = 0
+    while i < len(params) {
+        names[g[0][i]] = ["float", 0, params[i], true, "float"]
+        i = i + 1
+    }
+    var at = {}
+    i = 0
+    while i < len(qs) {
+        at[g[1][i]] = qs[i]
+        i = i + 1
+    }
+    let outer = SCOPES
+    SCOPES = [names]
+    push(QMAP, at)
+    let how = walk_block(g[2])
+    QMAP = drop_last(QMAP)
+    SCOPES = outer
+    return how
+}
+
+// The value of a constant expression such as "3*pi/4": [decimal], or [] when it is none.
+fn constant_value(s: text) -> list {
+    SRC = s
+    PERR = ""
+    TOKS = words_of(s)
+    AT = 0
+    if PERR != "" { return [] }
+    let e = parse_expr()
+    if PERR != "" or TOKS[AT][0] != "end" or not constant(e) { return [] }
+    ERR = ""
+    let v = as_float(value_of(e))
+    if ERR != "" { return [] }
+    return [v]
+}
+
+var zz_v: bool = true
+zz_v = none

@@ -1,0 +1,6 @@
+var m: map<text, int> = {"a": 1}
+m[5] = 2
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

@@ -1,0 +1,57 @@
+// aios/ai/aios-see.nn - ask a language model abou a picture (vision.nn, decision 183).
+//
+//     aios-see MODEL ENCODER picture.png [question...] [--keys folder]
+//
+// MODEL: a folder with a language model and its vision projector (MiniMind-3V: config.json,
+// tokenizer.json and pytorch_model.bin saved as model.pth). ENCODER: the folder of its
+// vision encoder (siglip2-base-p32-256-ve). As with aios-ai, when the keys folder
+// (/etc/aios/keys) holds the owner's public keys both must be signed (aios-sign), and are
+// read only as they were signed.
+//
+// The owner runs it on a file of his own; apps ask the service (aios-ask --picture).
+import llama
+import vision
+import lotus.signing as sg
+import checked
+
+var keys_folder = "/etc/aios/keys"
+var plain = []
+let given = args()
+var i = 0
+while i < len(given) {
+    if given[i] == "--keys" and i + 1 < len(given) {
+        keys_folder = given[i + 1]
+        i = i + 1
+    } else {
+        push(plain, given[i])
+    }
+    i = i + 1
+}
+if len(plain) < 3 {
+    print("usage: aios-see MODEL ENCODER picture.png [question...] [--keys folder]")
+} else {
+    var refused = ""
+    let trusted = sg.trusted_keys(keys_folder)
+    if len(trusted) > 0 {
+        for m in [plain[0], plain[1]] {
+            let why = sg.check_model(m, trusted)
+            if why != "" and refused == "" { refused = m + ": " + why }
+        }
+        checked.expect(sg.VERIFIED)
+    }
+    if refused != "" {
+        print("refused to load " + refused)
+    } else {
+        var words = []
+        i = 3
+        while i < len(plain) {
+            push(words, plain[i])
+            i = i + 1
+        }
+        var question = join(words, " ")
+        if question == "" { question = "Describe this picture." }
+        llama.use(plain[0])
+        vision.use(plain[1], plain[0])
+        print(vision.describe(read(plain[2]), question, 160))
+    }
+}

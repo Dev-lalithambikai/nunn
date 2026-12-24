@@ -1,0 +1,4 @@
+// A public address is refused: TCP sockets reach only this machine and the owner's own network.
+let c = connect("tcp:8.8.8.8:53")
+
+for zz_i in 1..2 { zz_i = 3 }

@@ -1,0 +1,82 @@
+// Lists, maps and records are copied on write in compiled code: every change
+// below must be seen through its own variable only, as in the interpreter.
+var a = [[1, 2], [3, 4]]
+var b = a
+a[0][1] = 99
+push(b[1], 5)
+print(a, b)
+
+var m = {"x": [1], "y": {"z": [2]}}
+var n = m
+push(m["x"], 7)
+n["y"]["z"][0] = 8
+remove(m["y"], "z")
+print(m, n)
+
+record P { name: text, items: list, tags: map }
+var p = P("a", [1], {"k": [0]})
+var q = p
+push(p.items, 2)
+q.items[0] = 5
+push(q.tags["k"], 3)
+print(p, q)
+
+var ps = [p, q]
+var ps2 = ps
+ps[0].items[1] = 42
+ps2[1].name = "changed"
+print(ps, ps2)
+
+fn grow(xs: list) -> list {
+    var ys = xs
+    push(ys[0], 100)
+    return ys
+}
+let r = grow(a)
+print(a, r)
+
+var grid = [[0, 0], [0, 0]]
+fn setit() {
+    grid[1][1] = 9
+    push(grid[0], 1)
+}
+setit()
+print(grid)
+
+fn counter() {
+    var seen = [[0]]
+    fn add() -> list {
+        push(seen[0], len(seen[0]))
+        return seen
+    }
+    return add
+}
+let c = counter()
+let first = c()
+c()
+print(first, c())
+
+var self = [1, 2]
+self[0] = self
+push(self, self)
+print(self)
+
+var rows = [[1], [2]]
+for row in rows {
+    var own = row
+    push(own, 0)
+    push(rows[0], 9)
+}
+print(rows)
+
+var t = [zeros(2), zeros(2)]
+var t2 = t
+t[0][1] = 5
+print(t, t2)
+
+var deep = [[[1]]]
+var deep2 = deep
+var deep3 = deep2
+deep2[0][0][0] = 2
+push(deep3[0], [3])
+print(deep, deep2, deep3)

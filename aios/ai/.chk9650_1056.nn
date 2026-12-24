@@ -1,0 +1,89 @@
+// aios/ai/router.nn - the model router, version 1 (spec, "a model router: small local
+// model for easy steps, larger model for hard ones"; tracker row 44; docs/README.md,
+// decision 104).
+//
+// Plain rules first: a request's difficulty is scored from what it holds (length, code,
+// mathematics, reasoning words, several questions), and an easy request goes to the
+// smallest model loaded, a hard one to the largest. Then the model's own word: after
+// the small model answers, an answer it was unsure of (the mean probability of the
+// tokens it chose, llama.CONF, below `sure`) is asked again of the next larger model.
+//
+// A cloud model is never chosen here on its own. cloud() only builds the Data Gate
+// request that would send the request out (lotus/gate.nn): the owner sees the app, the
+// place, the kinds of personal data found in it and the exact data, and decides; the
+// gate's audit log keeps it.
+import lotus.gate as gt
+
+// words that ask for reasoning: the first kind makes a request hard on its own
+let HARD_WORDS = ["prove", "proof", "derive", "step by step", "solve", "integral", "derivative", "theorem",
+    "algorithm", "debug", "optimise", "optimize"]
+let THINK_WORDS = ["why", "explain", "compare", "analyse", "analyze", "calculate"]
+
+// The difficulty of a request, 0 (easy) to 10.
+fn difficulty(request: text) -> int {
+    let r = lower(request)
+    var score = 0
+    let words = len(split(trim(r), " "))
+    if words > 40 { score = score + 1 }
+    if words > 150 { score = score + 2 }
+    if find(r, "```") >= 0 or find(r, "fn ") >= 0 or find(r, "def ") >= 0 or find(r, "{") >= 0 { score = score + 3 }
+    var maths = 0
+    for c in ["=", "+", "^", "√", "∫", "∑", "≤", "≥", "/"] {
+        if find(r, c) >= 0 { maths = maths + 1 }
+    }
+    score = score + min(maths, 3)
+    for w in HARD_WORDS {
+        if find(r, w) >= 0 { score = score + 4 }
+    }
+    for w in THINK_WORDS {
+        if find(r, w) >= 0 { score = score + 2 }
+    }
+    if len(split(r, "?")) > 2 { score = score + 1 }
+    return min(score, 10)
+}
+
+// Which of the models (sizes in bytes, any order) answers first: the smallest for a
+// request under `hard`, else the largest. Gives the index.
+fn first_model(request: text, sizes: list, hard: int) -> int {
+    var small = 0
+    var large = 0
+    var i = 0
+    while i < len(sizes) {
+        if sizes[i] < sizes[small] { small = i }
+        if sizes[i] > sizes[large] { large = i }
+        i = i + 1
+    }
+    if difficulty(request) >= hard { return large }
+    return small
+}
+
+// The next larger model after model k, or -1 when k is the largest.
+fn larger(sizes: list, k: int) -> int {
+    var best = -1
+    var i = 0
+    while i < len(sizes) {
+        if sizes[i] > sizes[k] and (best < 0 or sizes[i] < sizes[best]) { best = i }
+        i = i + 1
+    }
+    return best
+}
+
+// Whether an answer given with confidence `conf` should be asked again of a larger model.
+fn escalate(conf: f64, sure: f64) -> bool {
+    return conf < sure
+}
+
+// The Data Gate request line that would send `request` to a cloud model at `to` (its
+// domain, address and country): the gate finds the kinds of personal data in it, and
+// with kinds "none" declared, a request holding any is refused, never sent.
+fn cloud_line(request: text, to: text, ip: text, country: text) -> text {
+    let data = replace(replace(request, "\n", " "), "\r", " ")
+    return "send to=" + to + " ip=" + ip + " country=" + country + " kinds=none bytes=" + text(len(data)) +
+        " every=once data=" + data
+}
+
+// Asks the gate: [its decision ("allow", "deny" or "ask"), why or the request id, the
+// gate's new state].
+fn cloud(g, app: text, request: text, to: text, ip: text, country: text) -> list {
+    return gt.decide(g, app, cloud_line(request, to, ip, country))
+}

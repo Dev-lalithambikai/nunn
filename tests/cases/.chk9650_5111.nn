@@ -1,0 +1,6 @@
+let a = tone(440 Hz, 1 s)
+let b = tone(440, 1 s)
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

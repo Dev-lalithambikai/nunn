@@ -1,0 +1,4 @@
+let word = "ab"
+print(char_kind(word))
+
+for zz_k in 5 { }

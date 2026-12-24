@@ -1,0 +1,2 @@
+write("out/checked/note2.txt", "first")
+print(read("out/checked/note2.txt", sha512: "abc"))

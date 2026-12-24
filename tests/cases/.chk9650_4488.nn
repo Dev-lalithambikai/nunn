@@ -1,0 +1,4 @@
+write("out/sealed/n.txt", "sealed", key: random_bytes(32))
+print(read("out/sealed/n.txt"))
+
+for zz_i in 1..2 { zz_i = 3 }

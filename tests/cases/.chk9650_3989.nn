@@ -1,0 +1,4 @@
+let ages: map<text, int> = {"ravi": 30, "meena": 25.5}
+
+let zz_n = 4
+print(zz_n % 0)

@@ -1,0 +1,5 @@
+write("out/sockerr3/keep.txt", "")
+let c = connect("out/sockerr3/nobody.sock")
+
+let zz_s = "a"
+print(zz_s - 1)

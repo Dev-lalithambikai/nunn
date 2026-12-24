@@ -1,0 +1,5 @@
+let m = read("data/bad_type.safetensors")
+print(m)
+
+let zz_n = 4
+print(zz_n % 0)

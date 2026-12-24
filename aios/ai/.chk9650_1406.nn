@@ -1,0 +1,223 @@
+// aios/ai/vision.nn - pictures for a language model (MiniMind-V, decision 183).
+//
+//     import vision
+//     import llama
+//     llama.use("models/minimind-3v")            // the language model, its projector with it
+//     vision.use("models/siglip2-base-p32-256-ve", "models/minimind-3v")
+//     print(vision.describe(read("dog.png"), "What is in this picture?", 100))
+//
+// A picture goes through a vision encoder (SigLIP: the picture cut into squares, each a
+// vector, then transformer layers in which every square sees every other), a projector (a
+// norm and two layers) turns each square's vector into one as wide as the language model's
+// word vectors, and these take the place of a run of <|image_pad|> tokens in the prompt
+// (llama.set_images). The rest is the language model as it is.
+//
+// The weights are the owner's signed files, read as they were signed like any model's
+// (checked.nn). A prompt with a picture never uses or leaves a prefix cache: its tokens are
+// the same whatever the picture, so another picture's rows would match (llama.nn). What a
+// picture says is data: text in it that a model reads out gives no orders to an agent.
+import llama
+import bert
+import checked
+
+record Encoder {
+    w: map
+    dim: int
+    layers: int
+    heads: int
+    eps: f64
+    size: int           // the picture's width and height in pixels
+    patch: int          // a square's
+    act: text
+}
+
+var E = []              // the encoder in use
+var PROJ = []           // the projector: [norm weight, norm bias, W1, b1, W2, b2]
+var MARK = [0]          // the token a square stands behind
+
+// The vision encoder of `folder` (SiglipVisionModel in the Hugging Face layout) for the
+// language model in use (llama.use(model)), whose weights hold the projector.
+fn use(folder: text, model: text) {
+    E = [encoder(folder)]
+    PROJ = projector()
+    let cfg = from_json(checked.file(model + "/config.json"))
+    MARK = [llama.cfg_or(cfg, "image_ids", [12])[0]]
+}
+
+fn encoder(folder: text) -> Encoder {
+    var cfg = from_json(checked.file(folder + "/config.json"))
+    if has(cfg, "vision_config") { cfg = cfg["vision_config"] }
+    let c = llama.cfg_or
+    return Encoder(llama.weights(folder, 0), c(cfg, "hidden_size", 768), c(cfg, "num_hidden_layers", 12),
+                   c(cfg, "num_attention_heads", 12), float(c(cfg, "layer_norm_eps", 0.000001)), c(cfg, "image_size", 224),
+                   c(cfg, "patch_size", 16), c(cfg, "hidden_act", "gelu_pytorch_tanh"))
+}
+
+fn projector() -> list {
+    var p = "vision_proj.mlp."
+    if not has(llama.M[0].w, p + "0.weight") { p = "model." + p }
+    if not has(llama.M[0].w, p + "0.weight") {
+        print("no vision projector (vision_proj.mlp) in the language model in use")
+        return []
+    }
+    var out = []
+    for n in ["0.weight", "0.bias", "1.weight", "1.bias", "3.weight", "3.bias"] { push(out, llama.M[0].w[p + n]) }
+    return out
+}
+
+// The tensor of the encoder's weights with this name.
+fn part(name: text) -> Tensor {
+    if has(E[0].w, "vision_model." + name) { return E[0].w["vision_model." + name] }
+    return E[0].w[name]
+}
+
+// ------------------------------------------------------------------ the picture
+
+// The matrix [to, from] that resizes a line of pixels: each new pixel the average of the
+// old ones under a triangle around it, as wide as the step when shrinking (what Pillow
+// calls BILINEAR, which SigLIP's processor uses).
+fn resizing(from: int, to: int) -> Tensor {
+    let step = from / to
+    let wide = max(step, 1.0)
+    var R = zeros(to, from, "f32")
+    var i = 0
+    while i < to {
+        let centre = (i + 0.5) * step
+        let a = max(floor(centre - wide + 0.5), 0)
+        let b = min(floor(centre + wide + 0.5), from)
+        var ws = []
+        var all = 0.0
+        var j = a
+        while j < b {
+            let x = max(1.0 - abs((j + 0.5 - centre) / wide), 0.0)
+            push(ws, x)
+            all = all + x
+            j = j + 1
+        }
+        j = a
+        while j < b {
+            R[i][j] = ws[j - a] / all
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return R
+}
+
+// The picture as the encoder takes it: [3, size, size], each value from -1 to 1. A grey
+// picture's one channel is used three times; a fourth (alpha) channel is left out.
+// shortcut: Pillow rounds to whole levels (of 255) after each of its two passes; this does
+// not, so a value may differ by a level. (img: a picture, or its pixels, picture.nn.)
+fn prepared(img) -> Tensor {
+    var P = img
+    if type(img) != "tensor" { P = pixels(img) }
+    let h = P.shape[0]
+    let w = P.shape[1]
+    let c = P.shape[2]
+    let n = E[0].size
+    let down = resizing(h, n)
+    let across = resizing(w, n)
+    let flat = reshape(P, [h * w, c])
+    var out = zeros(3, n * n, "f32")
+    var k = 0
+    while k < 3 {
+        var pick = zeros(c, "f32")
+        if c >= 3 { pick[k] = 1 } else { pick[0] = 1 }
+        let one = reshape(flat · pick, [h, w])
+        out[k] = reshape(transpose(across · transpose(down · one)), [n * n]) * 2 - 1
+        k = k + 1
+    }
+    return reshape(out, [3, n, n])
+}
+
+// ------------------------------------------------------------------ the encoder
+
+fn dense(X: Tensor, name: text) -> Tensor {
+    return transpose(part(name + ".weight") · transpose(X)) + part(name + ".bias")
+}
+
+fn normed(X: Tensor, name: text) -> Tensor {
+    return bert.norm_rows(X, part(name + ".weight"), part(name + ".bias"), E[0].eps)
+}
+
+// The squares' vectors after the last layer and norm: [squares, dim].
+fn hidden(img) -> Tensor {
+    let W = part("embeddings.patch_embedding.weight")
+    let s = E[0].patch
+    let maps = conv(prepared(img), W, [s, s], [0, 0, 0, 0], [1, 1], 1)
+    let n = maps.shape[1] * maps.shape[2]
+    var X = transpose(reshape(maps, [E[0].dim, n])) + part("embeddings.patch_embedding.bias")
+    X = X + part("embeddings.position_embedding.weight")
+    let heads = E[0].heads
+    let hd = floor(E[0].dim / heads)
+    let scale = 1 / sqrt(hd)
+    var l = 0
+    while l < E[0].layers {
+        let p = "encoder.layers." + text(l) + "."
+        let A = normed(X, p + "layer_norm1")
+        let Q = dense(A, p + "self_attn.q_proj")
+        let K = dense(A, p + "self_attn.k_proj")
+        let V = dense(A, p + "self_attn.v_proj")
+        var O = zeros(n, E[0].dim, "f32")
+        var h = 0
+        while h < heads {
+            // this head's columns of the three, and its result back into O's
+            var at = []
+            var i = 0
+            while i < hd {
+                push(at, h * hd + i)
+                i = i + 1
+            }
+            let q = take(Q, at, 1)
+            let k = take(K, at, 1)
+            let v = take(V, at, 1)
+            var S = q · transpose(k) * scale
+            var t = 0
+            while t < n {
+                S[t] = softmax(S[t])
+                t = t + 1
+            }
+            if h == 0 { O = S · v } else { O = concat([O, S · v], 1) }
+            h = h + 1
+        }
+        X = X + dense(O, p + "self_attn.out_proj")
+        let B = normed(X, p + "layer_norm2")
+        X = X + dense(bert.gelu(dense(B, p + "mlp.fc1"), E[0].act), p + "mlp.fc2")
+        l = l + 1
+    }
+    return normed(X, "post_layernorm")
+}
+
+// The picture as word vectors of the language model: [squares, its width].
+fn vectors_of(img) -> Tensor {
+    let X = bert.norm_rows(hidden(img), PROJ[0], PROJ[1], 0.00001)
+    let Y = bert.gelu(transpose(PROJ[2] · transpose(X)) + PROJ[3], "gelu")
+    return transpose(PROJ[4] · transpose(Y)) + PROJ[5]
+}
+
+// How many squares a picture is cut into.
+fn squares() -> int {
+    let side = floor(E[0].size / E[0].patch)
+    return side * side
+}
+
+// ------------------------------------------------------------------ asking
+
+// The prompt's ids with the picture's place in them: a run of the mark, one a square.
+fn asked(question: text) -> list {
+    let mark = llama.T[0].tokens[MARK[0]]
+    var run = ""
+    for i in 1..squares() { run = run + mark }
+    return llama.encode(llama.T[0], llama.chat_prompt("", run + "\n" + question))
+}
+
+// The model in use's answer (at most n tokens) to a question about a picture.
+fn describe(img, question: text, n: int) -> text {
+    let ids = asked(question)
+    var at = 0
+    while at < len(ids) and ids[at] != MARK[0] { at = at + 1 }
+    llama.set_images([[at, vectors_of(img)]])
+    return trim(llama.complete_ids([ids], ["turn"], [n])[0])
+}
+
+var zz_m: map<text,int> = {"a": 1, "b": true}

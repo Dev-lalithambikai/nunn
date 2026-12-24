@@ -1,0 +1,1017 @@
+// selfhost/i386.nn - 32-bit x86 code generation (i686, Linux cdecl: old PCs and
+// netbooks), written in Nunn: a port of compiler/src/i386.rs.
+//
+// The same plan as x86.nn, made to fit a 32-bit machine: every IR register has an
+// 8-byte stack slot below %ebp; whole numbers are 64-bit (low word first), so `+` and
+// `-` use add/adc and sub/sbb with the overflow flag, and `*`, `%` and whole-number `/`
+// call small helpers in runtime/nunn_rt.c; decimals use SSE2, and C functions return
+// decimals on the x87 stack; all arguments go on the stack (cdecl), written into a fixed
+// area at the bottom of the frame; `val` registers hold a 4-byte pointer in the low word
+// of their slot. The analyses and the data section are x86.nn's, shared.
+// tests/compare_selfhost_asm.py --target i686 holds it to `nunnc asm --target i686`.
+import lower as lw
+import x86 as xg
+
+let BIG = "this whole number is too big for 64 bits"
+let BIG_HINT = "compiled programs use 64-bit whole numbers; use a decimal (1.0) for larger values"
+let TWO32 = 4294967296
+
+var FUSED = {}
+var F_REGS = []
+var LAZY = {}
+var F_NAME = ""
+var C_SAVED_LINE = 0
+var C_RETVAL = 0
+var C_SAVED_FILE = 0
+var C_TMP = 0
+var C_TMP2 = 0
+var C_TMP3 = 0
+var C_SCRATCH = 0
+var C_DIMS = 0
+
+fn emit(s: text) { xg.emit(s) }
+fn here(label: text) { xg.here(label) }
+fn unsupported(what: text) { xg.x_unsupported(what) }
+
+// the frame offset of IR register r's slot
+fn lo(r: int) -> int { return 0 - (r + 1) * 8 }
+
+fn m(off: int) -> text { return text(off) + "(%ebp)" }
+
+// the low and high 32-bit words of a 64-bit number, each as a signed number
+fn low_word(v: int) -> int {
+    let u = v % TWO32
+    if u >= 2147483648 { return u - TWO32 }
+    return u
+}
+
+fn high_word(v: int) -> int { return xg.idiv(v, TWO32) }
+
+// copies 8 bytes between frame offsets through %ecx
+fn copy64(from: int, to: int) {
+    for k in [0, 4] {
+        emit("movl " + m(from + k) + ", %ecx")
+        emit("movl %ecx, " + m(to + k))
+    }
+}
+
+fn set64(to: int, v: int) {
+    emit("movl $" + text(low_word(v)) + ", " + m(to))
+    emit("movl $" + text(high_word(v)) + ", " + m(to + 4))
+}
+
+// stores %edx:%eax into an 8-byte slot
+fn store_eax_edx(to: int) {
+    emit("movl %eax, " + m(to))
+    emit("movl %edx, " + m(to + 4))
+}
+
+fn arg64(off: int, k: int) {
+    for j in [0, 4] {
+        emit("movl " + m(off + j) + ", %ecx")
+        emit("movl %ecx, " + text(k + j) + "(%esp)")
+    }
+}
+
+// Writes the arguments into the outgoing area and calls `func`. An argument is
+// ["imm", v] (4 bytes), ["imm64", v], ["immf", x], ["str", text], ["lab", symbol],
+// ["p", val register], ["w", 8-byte register], ["fr32", offset], ["fr64", offset],
+// ["addr", offset] or ["eax"].
+fn call(func: text, args: list) {
+    var k = 0
+    for a in args {
+        let kind = a[0]
+        if kind == "imm" {
+            emit("movl $" + text(a[1]) + ", " + text(k) + "(%esp)")
+            k = k + 4
+        } else if kind == "imm64" or kind == "immf" {
+            var v = 0
+            if kind == "imm64" { v = int(a[1]) } else { v = bits(float(a[1])) }
+            emit("movl $" + text(low_word(v)) + ", " + text(k) + "(%esp)")
+            emit("movl $" + text(high_word(v)) + ", " + text(k + 4) + "(%esp)")
+            k = k + 8
+        } else if kind == "str" {
+            emit("movl $" + xg.string_label(text(a[1])) + ", " + text(k) + "(%esp)")
+            k = k + 4
+        } else if kind == "lab" {
+            emit("movl $" + text(a[1]) + ", " + text(k) + "(%esp)")
+            k = k + 4
+        } else if kind == "p" {
+            emit("movl " + m(lo(int(a[1]))) + ", %ecx")
+            emit("movl %ecx, " + text(k) + "(%esp)")
+            k = k + 4
+        } else if kind == "fr32" {
+            emit("movl " + m(int(a[1])) + ", %ecx")
+            emit("movl %ecx, " + text(k) + "(%esp)")
+            k = k + 4
+        } else if kind == "w" {
+            arg64(lo(int(a[1])), k)
+            k = k + 8
+        } else if kind == "fr64" {
+            arg64(int(a[1]), k)
+            k = k + 8
+        } else if kind == "addr" {
+            emit("leal " + m(int(a[1])) + ", %ecx")
+            emit("movl %ecx, " + text(k) + "(%esp)")
+            k = k + 4
+        } else {
+            emit("movl %eax, " + text(k) + "(%esp)")
+            k = k + 4
+        }
+    }
+    emit("call " + func)
+}
+
+fn fail(line: int, msg: text, hint: text) {
+    call("gn_fail", [["imm64", line], ["str", msg], ["str", hint]])
+}
+
+// jumps over a failure when `cond_ok` (a jcc mnemonic) holds
+fn guard(cond_ok: text, line: int, msg: text, hint: text) {
+    let ok = xg.next_label()
+    emit(cond_ok + " " + ok)
+    fail(line, msg, hint)
+    here(ok)
+}
+
+// ------------------------------------------------------------ the whole program
+
+fn generate(src: text, root: text) -> text {
+    xg.begin(root)
+    xg.raw("    .text\n")
+    var i = 0
+    for f in xg.M_FUNCS {
+        function(i, f)
+        if xg.X_ERR != "" { return "Error: " + xg.X_ERR + "\n  Hint: run the program with: nunnc run" }
+        i = i + 1
+    }
+    var refs = {}
+    for f in xg.M_FUNCS {
+        for blk in f[8] {
+            for inst in blk[0] {
+                if inst[0] == "fnref" or inst[0] == "closure" { refs[inst[2]] = true }
+            }
+        }
+    }
+    var referenced = []
+    i = 0
+    while i < len(xg.M_FUNCS) {
+        if has(refs, i) { push(referenced, i) }
+        i = i + 1
+    }
+    for k in referenced { boxed_entry(k, xg.M_FUNCS[k]) }
+    xg.data_section_for(referenced, src, ".long", false)
+    xg.raw("    .section .note.GNU-stack,\"\",@progbits\n")
+    return xg.written()
+}
+
+fn function(id: int, f: list) {
+    xg.use_function(f)
+    F_NAME = f[0]
+    F_REGS = f[7]
+    let params = f[2]
+    let blocks = f[8]
+    let live = xg.reachable(blocks)
+    LAZY = xg.lazy_regs(params, blocks, live)
+    var scratch = 1
+    var b = 0
+    for block in blocks {
+        if live[b] {
+            for inst in block[0] {
+                let k = inst[0]
+                var xs = []
+                if k == "mklist" { xs = inst[2] }
+                if k == "mkrec" or k == "callb" or k == "call" or k == "callv" or k == "closure" { xs = inst[3] }
+                if len(xs) > scratch { scratch = len(xs) }
+            }
+        }
+        b = b + 1
+    }
+    let n = len(F_REGS)
+    C_SAVED_LINE = 0 - (n + 1) * 8
+    C_RETVAL = 0 - (n + 2) * 8
+    C_SAVED_FILE = 0 - (n + 3) * 8
+    C_TMP = 0 - (n + 4) * 8
+    C_TMP2 = 0 - (n + 5) * 8
+    C_TMP3 = 0 - (n + 6) * 8
+    C_SCRATCH = 0 - (n + 6) * 8 - scratch * 8
+    C_DIMS = C_SCRATCH - 64
+    let locals = 0 - C_DIMS
+    let outgoing = max(32, 8 * scratch + 8)
+    // after `pushl %ebp` the stack is 8 bytes past a 16-byte boundary
+    let frame = xg.idiv(locals + outgoing + 8 + 15, 16) * 16 - 8
+    FUSED = xg.fusable(blocks, live)
+    let name = "gn_f" + text(id)
+    xg.raw("\n    .globl " + name + "\n" + name + ":  # " + f[0] + "\n")
+    emit("pushl %ebp")
+    emit("movl %esp, %ebp")
+    emit("subl $" + text(frame) + ", %esp")
+    var r = 0
+    while r < n {
+        if F_REGS[r] == "val" { emit("movl $0, " + m(lo(r))) }
+        r = r + 1
+    }
+    emit("movl gn_call_line, %eax")
+    emit("movl %eax, " + m(C_SAVED_LINE))
+    emit("movl gn_call_line+4, %eax")
+    emit("movl %eax, " + m(C_SAVED_LINE + 4))
+    emit("addl $1, gn_depth")
+    emit("adcl $0, gn_depth+4")
+    emit("cmpl $900, gn_depth")
+    guard("jle", 0, "a function called itself too many times", "check that the recursion has a stopping case")
+    // parameters, from the caller's argument area
+    var at = 8
+    for p in params {
+        if F_REGS[p] == "val" {
+            emit("movl " + text(at) + "(%ebp), %eax")
+            emit("movl %eax, " + m(lo(p)))
+            at = at + 4
+        } else {
+            copy64(at, lo(p))
+            at = at + 8
+        }
+    }
+    if id == 0 {
+        call("gn_v_set_root", [["str", xg.ROOT]])
+        call("gn_set_fn_names", [["imm64", len(xg.M_FUNCS)], ["lab", "gn_fn_names"], ["lab", "gn_fn_tasks"]])
+        var ri = 0
+        for rec in xg.M_RECORDS {
+            call("gn_v_record_type", [["str", rec[0]], ["imm64", len(rec[1])], ["lab", "gn_recnames" + text(ri)],
+                                      ["lab", "gn_rectypes" + text(ri)]])
+            ri = ri + 1
+        }
+    }
+    var fused_cc = {}
+    b = 0
+    for block in blocks {
+        if live[b] {
+            xg.raw(".L" + text(id) + "_" + text(b) + ":\n")
+            for inst in block[0] {
+                let cc = gen_inst(inst)
+                if xg.X_ERR != "" { return }
+                if cc != "" {
+                    let w = xg.writes(inst)
+                    if len(w) > 0 { fused_cc[w[0]] = cc }
+                }
+            }
+            let t = block[1]
+            if t[0] == "jmp" {
+                emit("jmp .L" + text(id) + "_" + text(t[1]))
+            } else if t[0] == "br" {
+                let c = t[1]
+                var last = []
+                if len(block[0]) > 0 { last = block[0][len(block[0]) - 1] }
+                if has(fused_cc, c) and len(last) > 0 and last[0] == "cmpi" and last[1] == c {
+                    emit(fused_cc[c] + " .L" + text(id) + "_" + text(t[2]))
+                } else {
+                    emit("cmpl $0, " + m(lo(c)))
+                    emit("jne .L" + text(id) + "_" + text(t[2]))
+                }
+                emit("jmp .L" + text(id) + "_" + text(t[3]))
+            } else {
+                let rv = t[1]
+                if rv >= 0 and id != 0 {
+                    copy64(lo(rv), C_RETVAL)
+                    if F_REGS[rv] == "val" { emit("movl $0, " + m(lo(rv))) }
+                } else if f[6] == "val" and id != 0 {
+                    call("gn_v_none", [])
+                    emit("movl %eax, " + m(C_RETVAL))
+                    emit("movl $0, " + m(C_RETVAL + 4))
+                } else {
+                    set64(C_RETVAL, 0)
+                }
+                emit("jmp .Lret" + text(id))
+            }
+        }
+        b = b + 1
+    }
+    here(".Lret" + text(id))
+    r = 0
+    while r < n {
+        if F_REGS[r] == "val" and not has(LAZY, r) { call("gn_v_drop", [["p", r]]) }
+        r = r + 1
+    }
+    emit("subl $1, gn_depth")
+    emit("sbbl $0, gn_depth+4")
+    if f[6] == "f64" and id != 0 {
+        emit("fldl " + m(C_RETVAL))
+    } else {
+        emit("movl " + m(C_RETVAL) + ", %eax")
+        emit("movl " + m(C_RETVAL + 4) + ", %edx")
+    }
+    FUSED = {}
+    emit("leave")
+    emit("ret")
+}
+
+// a new value (in %eax) into a val register, dropping the old one
+fn set_val(d: int) {
+    emit("movl " + m(lo(d)) + ", %ecx")
+    emit("movl %eax, " + m(lo(d)))
+    emit("movl %ecx, 0(%esp)")
+    emit("call gn_v_drop")
+}
+
+fn call_set(d: int, func: text, args: list) {
+    call(func, args)
+    set_val(d)
+}
+
+// the given val registers into the scratch array
+fn scratch_array(rs: list) {
+    var i = 0
+    for r in rs {
+        if F_REGS[r] != "val" or has(LAZY, r) {
+            unsupported("this call in " + F_NAME + "()")
+            return
+        }
+        emit("movl " + m(lo(r)) + ", %eax")
+        emit("movl %eax, " + m(C_SCRATCH + 4 * i))
+        i = i + 1
+    }
+}
+
+// a container's declared type as an argument (calls first if it needs the runtime)
+fn container_type(c) -> list {
+    if c != none and c[0] != "_" { return ["str", c[0]] }
+    if c != none and len(c[1]) > 0 {
+        call("gn_v_field_type", [["p", c[1][0]], ["str", c[1][1]]])
+        emit("movl %eax, " + m(C_TMP))
+        return ["fr32", C_TMP]
+    }
+    return ["imm", 0]
+}
+
+fn place_of(c) -> text {
+    if c == none { return "" }
+    return c[2]
+}
+
+fn check(s: int, c: list, line: int) {
+    var who = ["imm", 0]
+    if c[2] != none { who = ["str", c[2]] }
+    call("gn_v_check", [["p", s], ["str", c[0]], ["str", c[1]], who, ["imm64", line]])
+}
+
+// compares two 8-byte whole numbers; gives the jcc that is taken when `op` holds
+fn compare64(op: text, a: int, b: int) -> text {
+    if op == "==" or op == "!=" {
+        emit("movl " + m(lo(a)) + ", %eax")
+        emit("xorl " + m(lo(b)) + ", %eax")
+        emit("movl " + m(lo(a) + 4) + ", %edx")
+        emit("xorl " + m(lo(b) + 4) + ", %edx")
+        emit("orl %edx, %eax")
+        if op == "==" { return "je" }
+        return "jne"
+    }
+    // x - y sets the sign and overflow flags of the whole 64-bit subtraction
+    var x = a
+    var y = b
+    var cc = "jl"
+    if op == ">=" { cc = "jge" }
+    if op == "<=" {
+        x = b
+        y = a
+        cc = "jge"
+    }
+    if op == ">" {
+        x = b
+        y = a
+    }
+    emit("movl " + m(lo(x)) + ", %eax")
+    emit("movl " + m(lo(x) + 4) + ", %edx")
+    emit("subl " + m(lo(y)) + ", %eax")
+    emit("sbbl " + m(lo(y) + 4) + ", %edx")
+    return cc
+}
+
+// one instruction; gives the jcc of a comparison whose flags the next branch uses, or ""
+fn gen_inst(i: list) -> text {
+    let k = i[0]
+    let w = xg.writes(i)
+    if len(w) > 0 and has(LAZY, w[0]) {
+        if k == "callb" { math(i[1], i[2], i[3], i[4]) }
+        return ""
+    }
+    if k == "consti" {
+        set64(lo(i[1]), i[2])
+    } else if k == "constf" {
+        set64(lo(i[1]), bits(i[2]))
+    } else if k == "constb" {
+        var v = 0
+        if i[2] { v = 1 }
+        set64(lo(i[1]), v)
+    } else if k == "constv" {
+        let v = i[2]
+        if v[0] == "text" {
+            call_set(i[1], "gn_v_text", [["str", v[1]]])
+        } else if v[0] == "none" {
+            call_set(i[1], "gn_v_none", [])
+        } else if v[0] == "int" {
+            call_set(i[1], "gn_v_int", [["imm64", v[1]]])
+        } else if v[0] == "builtin" {
+            call_set(i[1], "gn_v_builtin", [["str", v[1]]])
+        } else if v[0] == "qty" {
+            var j = 0
+            for p in v[2] {
+                set64(C_DIMS + 8 * j, p)
+                j = j + 1
+            }
+            call_set(i[1], "gn_v_qty", [["immf", v[1]], ["addr", C_DIMS], ["str", v[3]], ["immf", v[4]]])
+        } else {
+            unsupported("the constant " + lw.value_text(v))
+        }
+    } else if k == "copy" {
+        if F_REGS[i[2]] == "val" {
+            call_set(i[1], "gn_v_clone", [["p", i[2]]])
+        } else {
+            copy64(lo(i[2]), lo(i[1]))
+        }
+    } else if k == "own" {
+        call_set(i[1], "gn_v_own", [["p", i[2]]])
+    } else if k == "box" {
+        let t = F_REGS[i[2]]
+        if t == "i64" {
+            call_set(i[1], "gn_v_int", [["w", i[2]]])
+        } else if t == "bool" {
+            call_set(i[1], "gn_v_bool", [["w", i[2]]])
+        } else if t == "f64" {
+            call_set(i[1], "gn_v_float", [["w", i[2]]])
+        } else {
+            call_set(i[1], "gn_v_clone", [["p", i[2]]])
+        }
+    } else if k == "unbox" {
+        let d = i[1]
+        let s = i[2]
+        if has(LAZY, s) {
+            unbox_lazy(d, s, LAZY[s], i[3], i[4])
+            return ""
+        }
+        if len(i[3]) > 0 { check(s, i[3], i[4]) }
+        if F_REGS[d] == "f64" {
+            call("gn_v_to_f64", [["p", s]])
+            emit("fstpl " + m(lo(d)))
+        } else {
+            call("gn_v_to_i64", [["p", s]])
+            store_eax_edx(lo(d))
+        }
+    } else if k == "itof" {
+        emit("fildll " + m(lo(i[2])))
+        emit("fstpl " + m(lo(i[1])))
+    } else if k == "bini" {
+        let op = i[2]
+        let a = i[3]
+        let b = i[4]
+        if op == "+" or op == "-" {
+            var x = "subl"
+            var y = "sbbl"
+            if op == "+" {
+                x = "addl"
+                y = "adcl"
+            }
+            emit("movl " + m(lo(a)) + ", %eax")
+            emit("movl " + m(lo(a) + 4) + ", %edx")
+            emit(x + " " + m(lo(b)) + ", %eax")
+            emit(y + " " + m(lo(b) + 4) + ", %edx")
+            guard("jno", i[5], BIG, BIG_HINT)
+            store_eax_edx(lo(i[1]))
+        } else if op == "*" or op == "%" {
+            var func = "gn_mod64"
+            if op == "*" { func = "gn_mul64" }
+            call(func, [["w", a], ["w", b], ["imm64", i[5]]])
+            store_eax_edx(lo(i[1]))
+        } else {
+            unsupported("the whole-number operator " + op)
+        }
+    } else if k == "binf" {
+        let op = i[2]
+        let d = i[1]
+        let a = i[3]
+        let b = i[4]
+        if op == "+" or op == "-" or op == "*" or op == "/" {
+            if op == "/" { zero_check(lo(b), i[5]) }
+            var ins = "divsd"
+            if op == "+" { ins = "addsd" }
+            if op == "-" { ins = "subsd" }
+            if op == "*" { ins = "mulsd" }
+            emit("movsd " + m(lo(a)) + ", %xmm0")
+            emit(ins + " " + m(lo(b)) + ", %xmm0")
+            emit("movsd %xmm0, " + m(lo(d)))
+        } else if op == "%" or op == "^" {
+            if op == "%" { zero_check(lo(b), i[5]) }
+            var func = "pow"
+            if op == "%" { func = "gn_fmod" }
+            call(func, [["w", a], ["w", b]])
+            emit("fstpl " + m(lo(d)))
+        } else {
+            unsupported("the decimal operator " + op)
+        }
+    } else if k == "cmpi" or k == "cmpb" {
+        let d = i[1]
+        let cc = compare64(i[2], i[3], i[4])
+        if has(FUSED, d) { return cc }      // the branch after it jumps on the flags
+        emit("set" + cut_first(cc) + " %al")
+        emit("movzbl %al, %eax")
+        emit("movl %eax, " + m(lo(d)))
+        emit("movl $0, " + m(lo(d) + 4))
+    } else if k == "cmpf" {
+        let op = i[2]
+        let d = i[1]
+        var x = i[3]
+        var y = i[4]
+        var set = ""
+        if op == "<" {
+            x = i[4]
+            y = i[3]
+            set = "seta"
+        } else if op == "<=" {
+            x = i[4]
+            y = i[3]
+            set = "setae"
+        } else if op == ">" {
+            set = "seta"
+        } else if op == ">=" {
+            set = "setae"
+        }
+        emit("movsd " + m(lo(x)) + ", %xmm0")
+        emit("ucomisd " + m(lo(y)) + ", %xmm0")
+        if op == "==" {
+            emit("sete %al")
+            emit("setnp %cl")
+            emit("andb %cl, %al")
+        } else if op == "!=" {
+            emit("setne %al")
+            emit("setp %cl")
+            emit("orb %cl, %al")
+        } else {
+            emit(set + " %al")
+        }
+        emit("movzbl %al, %eax")
+        emit("movl %eax, " + m(lo(d)))
+        emit("movl $0, " + m(lo(d) + 4))
+    } else if k == "not" {
+        emit("movl " + m(lo(i[2])) + ", %eax")
+        emit("xorl $1, %eax")
+        emit("movl %eax, " + m(lo(i[1])))
+        emit("movl $0, " + m(lo(i[1]) + 4))
+    } else if k == "negi" {
+        emit("xorl %eax, %eax")
+        emit("xorl %edx, %edx")
+        emit("subl " + m(lo(i[2])) + ", %eax")
+        emit("sbbl " + m(lo(i[2]) + 4) + ", %edx")
+        guard("jno", i[3], BIG, BIG_HINT)
+        store_eax_edx(lo(i[1]))
+    } else if k == "negf" {
+        emit("movl " + m(lo(i[2])) + ", %eax")
+        emit("movl " + m(lo(i[2]) + 4) + ", %edx")
+        emit("xorl $0x80000000, %edx")
+        store_eax_edx(lo(i[1]))
+    } else if k == "binv" {
+        call_set(i[1], "gn_v_binop", [["str", i[2]], ["p", i[3]], ["p", i[4]], ["imm64", i[5]]])
+    } else if k == "negv" {
+        call_set(i[1], "gn_v_neg", [["p", i[2]], ["imm64", i[3]]])
+    } else if k == "truthy" {
+        call("gn_v_truthy", [["p", i[2]], ["imm64", i[3]]])
+        store_eax_edx(lo(i[1]))
+    } else if k == "mklist" {
+        scratch_array(i[2])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_list", [["imm64", len(i[2])], ["addr", C_SCRATCH]])
+    } else if k == "range" {
+        call_set(i[1], "gn_v_range", [["p", i[2]], ["p", i[3]], ["imm64", i[4]]])
+    } else if k == "items" {
+        call_set(i[1], "gn_v_items", [["p", i[2]], ["imm64", i[3]]])
+    } else if k == "len" {
+        call("gn_v_len", [["p", i[2]]])
+        store_eax_edx(lo(i[1]))
+    } else if k == "index" {
+        call_set(i[1], "gn_v_index", [["p", i[2]], ["p", i[3]], ["imm64", i[4]]])
+    } else if k == "setindex" {
+        let t = container_type(i[4])
+        call("gn_v_setindex", [["p", i[1]], ["p", i[2]], ["p", i[3]], t, ["str", place_of(i[4])], ["imm64", i[5]]])
+    } else if k == "push" {
+        let t = container_type(i[3])
+        call("gn_v_push", [["p", i[1]], ["p", i[2]], t, ["str", place_of(i[3])], ["imm64", i[4]]])
+    } else if k == "checktype" {
+        check(i[1], i[2], i[3])
+    } else if k == "checkconv" {
+        check(i[2], i[3], i[4])
+        call_set(i[1], "gn_v_conv", [["p", i[2]], ["str", i[3][0]]])
+    } else if k == "newmap" {
+        call_set(i[1], "gn_v_map", [])
+    } else if k == "checkkey" {
+        call("gn_v_checkkey", [["p", i[1]], ["imm64", i[2]]])
+    } else if k == "remove" {
+        call("gn_v_remove", [["p", i[1]], ["p", i[2]], ["imm64", i[3]]])
+    } else if k == "mkrec" {
+        scratch_array(i[3])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_record", [["imm64", i[2]], ["addr", C_SCRATCH]])
+    } else if k == "getfield" {
+        call_set(i[1], "gn_v_field", [["p", i[2]], ["str", i[3]], ["imm64", i[4]]])
+    } else if k == "setfield" {
+        call("gn_v_setfield", [["p", i[1]], ["str", i[2]], ["p", i[3]], ["imm64", i[4]]])
+    } else if k == "convert" {
+        var j = 0
+        for p in i[3] {
+            set64(C_DIMS + 8 * j, p)
+            j = j + 1
+        }
+        call_set(i[1], "gn_v_convert", [["p", i[2]], ["addr", C_DIMS], ["str", i[4]], ["immf", i[5]], ["imm64", i[6]]])
+    } else if k == "callb" {
+        if i[2] == "print" {
+            print_args(i[3])
+            return ""
+        }
+        scratch_array(i[3])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_builtin_call", [["str", i[2]], ["imm64", len(i[3])], ["addr", C_SCRATCH], ["imm64", i[4]]])
+    } else if k == "call" {
+        gen_call(i)
+    } else if k == "gget" {
+        let g = i[2]
+        let gl = xg.M_GLOBALS[g]
+        emit("cmpl $0, gn_ginit" + text(g))
+        guard("jne", i[3], "'" + gl[0] + "' has not been declared", "declare it first: let " + gl[0] + " = ...")
+        if gl[1] == "val" {
+            emit("movl gn_g" + text(g) + ", %eax")
+            call_set(i[1], "gn_v_clone", [["eax"]])
+        } else {
+            for kk in [0, 4] {
+                emit("movl gn_g" + text(g) + "+" + text(kk) + ", %eax")
+                emit("movl %eax, " + m(lo(i[1]) + kk))
+            }
+        }
+    } else if k == "gset" {
+        let g = i[1]
+        if xg.M_GLOBALS[g][1] == "val" {
+            call("gn_v_clone", [["p", i[2]]])
+            emit("movl gn_g" + text(g) + ", %ecx")
+            emit("movl %eax, gn_g" + text(g))
+            emit("movl %ecx, 0(%esp)")
+            emit("call gn_v_drop")
+        } else {
+            for kk in [0, 4] {
+                emit("movl " + m(lo(i[2]) + kk) + ", %eax")
+                emit("movl %eax, gn_g" + text(g) + "+" + text(kk))
+            }
+        }
+        emit("movl $1, gn_ginit" + text(g))
+    } else if k == "import" {
+        let done = xg.next_label()
+        let init = text(i[1])
+        emit("cmpl $0, gn_imported" + init)
+        emit("jne " + done)
+        emit("movl $1, gn_imported" + init)
+        emit("movl gn_cur_file, %eax")
+        emit("movl %eax, " + m(C_SAVED_FILE))
+        emit("movl $gn_file" + init + ", gn_cur_file")
+        emit("call gn_f" + init)
+        emit("movl " + m(C_SAVED_FILE) + ", %eax")
+        emit("movl %eax, gn_cur_file")
+        here(done)
+    } else if k == "loopguard" {
+        let g = i[1]
+        emit("addl $1, " + m(lo(g)))
+        emit("adcl $0, " + m(lo(g) + 4))
+        let stop = xg.next_label()
+        let ok = xg.next_label()
+        emit("cmpl $0, " + m(lo(g) + 4))
+        emit("jne " + stop)
+        emit("cmpl $10000000, " + m(lo(g)))
+        emit("jbe " + ok)
+        here(stop)
+        fail(i[2], "this loop ran 10 million times and was stopped", "check that the loop condition eventually becomes false")
+        here(ok)
+    } else if k == "newcell" {
+        call_set(i[1], "gn_v_cell", [["p", i[2]]])
+    } else if k == "cellget" {
+        call_set(i[1], "gn_v_cell_get", [["p", i[2]]])
+    } else if k == "cellset" {
+        call("gn_v_cell_set", [["p", i[1]], ["p", i[2]]])
+    } else if k == "closure" {
+        scratch_array(i[3])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_closure", [["imm64", i[2]], ["imm64", len(i[3])], ["addr", C_SCRATCH]])
+    } else if k == "fnref" {
+        call_set(i[1], "gn_v_fn", [["imm64", i[2]]])
+    } else if k == "callv" {
+        if has(LAZY, i[2]) {
+            unsupported("this call in " + F_NAME + "()")
+            return ""
+        }
+        scratch_array(i[3])
+        if xg.X_ERR != "" { return "" }
+        call_set(i[1], "gn_v_callval", [["p", i[2]], ["imm64", len(i[3])], ["addr", C_SCRATCH], ["imm64", i[4]]])
+    } else if k == "charge" {
+        gen_charge(i)
+    } else if k == "newkey" {
+        call("gn_v_newkey", [["p", i[2]], ["p", i[3]]])
+        store_eax_edx(lo(i[1]))
+    } else if k == "taskenter" {
+        var b = ["imm", 0]
+        var bl = ["imm64", 0]
+        if len(i[2]) > 0 {
+            b = ["p", i[2][0]]
+            bl = ["imm64", i[2][1]]
+        }
+        var l = ["imm", 0]
+        var ll = ["imm64", 0]
+        if len(i[3]) > 0 {
+            l = ["p", i[3][0]]
+            ll = ["imm64", i[3][1]]
+        }
+        var p = ["imm", 0]
+        if i[4] != "" { p = ["str", i[4]] }
+        call("gn_task_enter", [["str", i[1]], b, bl, l, ll, p])
+    } else if k == "taskleave" {
+        call("gn_task_leave", [["fr64", C_SAVED_LINE]])
+    } else if k == "noresult" {
+        call("gn_fail", [["fr64", C_SAVED_LINE], ["str", i[1] + "() should give back " + i[2] + " but ended without a result"],
+                         ["str", "end every path through " + i[1] + "() with return ..."]])
+    }
+    return ""
+}
+
+// "jge" -> "ge"
+fn cut_first(s: text) -> text {
+    var out = ""
+    var i = 1
+    while i < len(s) {
+        out = out + s[i]
+        i = i + 1
+    }
+    return out
+}
+
+fn gen_call(i: list) {
+    let args = i[3]
+    // val arguments are handed over as copies the callee owns
+    var j = 0
+    for a in args {
+        if F_REGS[a] == "val" {
+            call("gn_v_clone", [["p", a]])
+            emit("movl %eax, " + m(C_SCRATCH + 4 * j))
+        }
+        j = j + 1
+    }
+    emit("movl $" + text(i[4]) + ", gn_call_line")
+    emit("movl $0, gn_call_line+4")
+    var list = []
+    j = 0
+    for a in args {
+        if F_REGS[a] == "val" { push(list, ["fr32", C_SCRATCH + 4 * j]) } else { push(list, ["w", a]) }
+        j = j + 1
+    }
+    call("gn_f" + text(i[2]), list)
+    let ret = xg.M_FUNCS[i[2]][6]
+    if ret == "f64" {
+        emit("fstpl " + m(lo(i[1])))
+    } else if ret == "val" {
+        set_val(i[1])
+    } else {
+        store_eax_edx(lo(i[1]))
+    }
+}
+
+fn gen_charge(i: list) {
+    let c = i[1]
+    let skip = xg.next_label()
+    if i[2] >= 0 {
+        emit("cmpl $0, " + m(lo(i[2])))
+        emit("je " + skip)
+    }
+    if c[0] == "span" {
+        call("gn_charge_span", [["w", c[1]], ["w", c[2]], ["imm64", i[3]]])
+    } else {
+        var kind = 0
+        var n = 0
+        if c[0] == "fixed" { n = c[1] }
+        if c[0] == "owned" { kind = 1 }
+        if c[0] == "list" { kind = 2 }
+        if c[0] == "result" { kind = 3 }
+        if c[0] == "made" { kind = 4 }
+        var v = ["imm", 0]
+        if c[0] != "fixed" { v = ["p", c[1]] }
+        call("gn_charge", [["imm64", kind], v, ["imm64", n], ["imm64", i[3]]])
+    }
+    here(skip)
+}
+
+// gn_b<id>(args, line): calls function `id` with boxed arguments and gives back a boxed
+// result (functions used as values)
+fn boxed_entry(id: int, f: list) {
+    let regs = f[7]
+    let params = f[2]
+    let n = len(params)
+    let locals = 16 + 8 * n
+    let outgoing = max(16, 8 * n + 8)
+    // after the return address, %ebp and %ebx, %esp is 4 bytes past a 16-byte
+    // boundary, so the frame is 4 more than a multiple of 16
+    let frame = xg.idiv(locals + outgoing + 12 + 15, 16) * 16 - 12
+    xg.raw("\ngn_b" + text(id) + ":  # " + f[0] + " as a value\n")
+    emit("pushl %ebp")
+    emit("movl %esp, %ebp")
+    emit("pushl %ebx")
+    emit("subl $" + text(frame) + ", %esp")
+    emit("movl 8(%ebp), %ebx")
+    var i = 0
+    for p in params {
+        let local = 0 - (16 + 8 * i)
+        emit("movl " + text(i * 4) + "(%ebx), %eax")
+        emit("movl %eax, 0(%esp)")
+        if regs[p] == "val" {
+            emit("call gn_v_clone")
+            emit("movl %eax, " + m(local))
+        } else if regs[p] == "f64" {
+            emit("call gn_v_to_f64")
+            emit("fstpl " + m(local))
+        } else {
+            emit("call gn_v_to_i64")
+            store_eax_edx(local)
+        }
+        i = i + 1
+    }
+    for k in [0, 4] {
+        emit("movl " + text(12 + k) + "(%ebp), %eax")
+        emit("movl %eax, gn_call_line+" + text(k))
+    }
+    var list = []
+    i = 0
+    for p in params {
+        let local = 0 - (16 + 8 * i)
+        if regs[p] == "val" { push(list, ["fr32", local]) } else { push(list, ["fr64", local]) }
+        i = i + 1
+    }
+    call("gn_f" + text(id), list)
+    let ret = f[6]
+    if ret == "i64" or ret == "bool" {
+        emit("movl %eax, 0(%esp)")
+        emit("movl %edx, 4(%esp)")
+        if ret == "i64" { emit("call gn_v_int") } else { emit("call gn_v_bool") }
+    } else if ret == "f64" {
+        emit("fstpl 0(%esp)")
+        emit("call gn_v_float")
+    }
+    emit("movl -4(%ebp), %ebx")
+    emit("leave")
+    emit("ret")
+}
+
+fn unbox_lazy(d: int, s: int, o: list, c: list, line: int) {
+    if o[0] == "native" and len(c) == 0 {
+        copy64(lo(s), lo(d))
+    } else if o[0] == "boxed" and len(c) == 0 {
+        copy64(lo(o[1]), lo(d))
+    } else if o[0] == "intdiv" and len(c) > 0 {
+        int_divide(o[1], o[2], o[3])
+        if lw.split_type(c[0])[0] == "int" {
+            var who = "'" + c[1] + "'"
+            if c[2] != none { who = c[2] }
+            emit("movl " + m(C_TMP) + ", %ecx")
+            emit("orl " + m(C_TMP + 4) + ", %ecx")
+            guard("je", line, who + " should be int but got f64", "")
+            store_eax_edx(lo(d))
+        } else {
+            quotient_f64(o[1], o[2])
+            emit("movsd %xmm0, " + m(lo(d)))
+        }
+    } else {
+        unsupported(F_NAME + "() (a value only known while running)")
+    }
+}
+
+// %xmm0 = a / b, each whole number first rounded to a decimal (as cvtsi2sd does)
+fn quotient_f64(a: int, b: int) {
+    emit("fildll " + m(lo(a)))
+    emit("fstpl " + m(C_TMP2))
+    emit("fildll " + m(lo(b)))
+    emit("fstpl " + m(C_TMP3))
+    emit("movsd " + m(C_TMP2) + ", %xmm0")
+    emit("divsd " + m(C_TMP3) + ", %xmm0")
+}
+
+fn print_args(args: list) {
+    var i = 0
+    for a in args {
+        if i > 0 { call("gn_print_space", []) }
+        if has(LAZY, a) {
+            let o = LAZY[a]
+            if o[0] == "text" {
+                call("gn_print_text", [["str", o[1]]])
+            } else if o[0] == "none" {
+                call("gn_print_none", [])
+            } else if o[0] == "boxed" and o[2] == "i64" {
+                call("gn_print_i64", [["w", o[1]]])
+            } else if o[0] == "boxed" and o[2] == "bool" {
+                call("gn_print_bool", [["w", o[1]]])
+            } else if o[0] == "boxed" and o[2] == "f64" {
+                call("gn_print_f64", [["w", o[1]]])
+            } else if o[0] == "intdiv" {
+                let exact = xg.next_label()
+                let done = xg.next_label()
+                int_divide(o[1], o[2], o[3])
+                emit("movl " + m(C_TMP) + ", %ecx")
+                emit("orl " + m(C_TMP + 4) + ", %ecx")
+                emit("je " + exact)
+                quotient_f64(o[1], o[2])
+                emit("movsd %xmm0, 0(%esp)")
+                emit("call gn_print_f64")
+                emit("jmp " + done)
+                here(exact)
+                emit("movl %eax, 0(%esp)")
+                emit("movl %edx, 4(%esp)")
+                emit("call gn_print_i64")
+                here(done)
+            } else {
+                unsupported("printing this value in " + F_NAME + "()")
+                return
+            }
+        } else {
+            call("gn_v_print", [["p", a]])
+        }
+        i = i + 1
+    }
+    call("gn_print_end", [])
+}
+
+// a one-number maths built-in on a machine number, kept in the lazy register's slot
+fn math(d: int, name: text, args: list, line: int) {
+    let o = LAZY[args[0]]
+    if o[0] != "boxed" {
+        unsupported(name + "() with this value")
+        return
+    }
+    let src = o[1]
+    let t = o[2]
+    if (name == "floor" or name == "ceil") and t == "i64" {
+        copy64(lo(src), lo(d))
+        return
+    }
+    if t == "i64" {
+        emit("fildll " + m(lo(src)))
+        emit("fstpl " + m(C_TMP2))
+        emit("movsd " + m(C_TMP2) + ", %xmm0")
+    } else {
+        emit("movsd " + m(lo(src)) + ", %xmm0")
+    }
+    if name == "sqrt" {
+        emit("xorpd %xmm1, %xmm1")
+        emit("ucomisd %xmm1, %xmm0")
+        guard("jae", line, "sqrt() could not use those values (math domain error)", "")
+        emit("sqrtsd %xmm0, %xmm0")
+        emit("movsd %xmm0, " + m(lo(d)))
+    } else if has(["log", "sin", "cos", "tan", "exp"], name) {
+        if name == "log" {
+            emit("xorpd %xmm1, %xmm1")
+            emit("ucomisd %xmm1, %xmm0")
+            guard("ja", line, "log() could not use those values (math domain error)", "")
+        }
+        emit("movsd %xmm0, 0(%esp)")
+        emit("call " + name)
+        emit("fstpl " + m(lo(d)))
+    } else if name == "floor" or name == "ceil" {
+        // the result is a whole decimal, so the x87 store is exact
+        emit("movsd %xmm0, 0(%esp)")
+        emit("call " + name)
+        emit("fistpll " + m(lo(d)))
+    } else {
+        unsupported("the built-in " + name + "()")
+    }
+}
+
+// %edx:%eax = a / b, the remainder in the tmp slot (gn_div64 in nunn_rt.c)
+fn int_divide(a: int, b: int, line: int) {
+    call("gn_div64", [["w", a], ["w", b], ["imm64", line], ["addr", C_TMP]])
+}
+
+fn zero_check(divisor: int, line: int) {
+    emit("xorpd %xmm1, %xmm1")
+    emit("ucomisd " + m(divisor) + ", %xmm1")
+    let ok = xg.next_label()
+    emit("jne " + ok)
+    emit("jp " + ok)
+    fail(line, "division by zero", "check the divisor is not 0 before dividing")
+    here(ok)
+}
+
+// ------------------------------------------------------------ entry points
+
+fn asm_path(path: text) -> text {
+    let parts = split(path, "/")
+    let root = join(lw.first_n(parts, len(parts) - 1), "/")
+    let src = read(path)
+    let result = lw.lower_source(src, root)
+    if result != "ok" { return result }
+    return generate(src, root)
+}
+
+fn asm_path_opt(path: text) -> text {
+    let parts = split(path, "/")
+    let root = join(lw.first_n(parts, len(parts) - 1), "/")
+    let src = read(path)
+    let result = lw.lower_source(src, root)
+    if result != "ok" { return result }
+    lw.optimise_module()
+    return generate(src, root)
+}

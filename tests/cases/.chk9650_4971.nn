@@ -1,0 +1,12 @@
+// A map that grows key by key inside a task runs out of its budget.
+task index(words: list) -> map
+    memory <= 200 B
+{
+    var counts = {"": 0}
+    for w in words {
+        counts[w] = 1
+    }
+    return counts
+}
+print(index(["a", "b", "c"]))
+print(index(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]))

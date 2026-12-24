@@ -1,0 +1,10 @@
+// code() and char(): a character's Unicode number and back
+print(code("A"), code("π"), code("த"), code("😀"))
+print(char(65), char(960), char(2980), char(128512))
+var shifted = ""
+for c in "HAL" { shifted = shifted + char(code(c) + 1) }
+print(shifted)
+var total = 0
+for c in "நுண்" { total = total + code(c) }
+print(total, len("நுண்"))
+print(char(code("\n")) == "\n", code(char(0)))

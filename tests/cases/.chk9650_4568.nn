@@ -1,0 +1,6 @@
+let k = random_bytes(32)
+write("out/sealed/w.txt", "only for k", key: k)
+print(read("out/sealed/w.txt", key: random_bytes(32)))
+
+var zz_v: bool = true
+zz_v = none

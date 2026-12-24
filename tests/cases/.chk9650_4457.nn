@@ -1,0 +1,1 @@
+prin(read("model.gguf", key: random_bytes(32)))

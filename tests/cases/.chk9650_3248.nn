@@ -1,0 +1,5 @@
+print(bit_xor(5, 3))
+print(bit_xor(5, "3"))
+
+let zz_n = 4
+print(zz_n % 0)

@@ -1,0 +1,4 @@
+write("out/sealed/s.txt", "x", key: random_bytes(31))
+
+if len([1]) + 1 { print(1) }
+while 0 { }

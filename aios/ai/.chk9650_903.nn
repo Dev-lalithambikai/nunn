@@ -1,0 +1,569 @@
+// aios/ai/pool.nn - device pooling: a model's layers split between the owner's own
+// devices (tracker row 51, decision 132; idea: prima.cpp's pipeline over a home network).
+//
+// A worker device holds only some layers' weights (split_layers()) and their caches; the
+// head runs the rest, sends each step's hidden rows to the worker and gets them back
+// after the worker's layers. The answers are the same numbers as on one machine (the
+// rows travel exactly). Only the owner's devices take part: every connection starts with
+// a key exchange (ML-KEM-1024 + X25519, the Lotus's hybrid KEM, a new key pair for each
+// connection) bound to the pool key the owner copied to both devices (32 bytes, made
+// with new_key()); every message is then sealed with ChaCha20-Poly1305 under a key for
+// each direction and a counter as its nonce, so a message changed, replayed, reordered
+// or sent by someone without the pool key is refused and ends the connection. Addresses
+// are this machine or a private network only (listen/connect "tcp:HOST:PORT").
+//
+//     // on the worker:  pool.serve("tcp:192.168.1.20:7300", key, 12, 24)  (after llama.use(folder))
+//     // on the head:    llama.use(folder); pool.join("tcp:192.168.1.20:7300", key, 12, 24)
+//
+// Messages travel in sealed pieces of at most 64 KiB; the key exchange must finish in 30
+// s and a forward step's answer come in 10 minutes. A worker checks every message
+// against the run it serves (prompts, positions, sizes) and ends the connection on
+// anything else; the head withholds every answer once a device fails (decision 134).
+//
+// Not yet: the KV caches' pages on a worker, speculation and prefix reuse while pooled.
+
+import llama
+import lotus.chacha as cc
+import lotus.kem as kem
+import lotus.sha2 as sha2
+import lotus.bytes as by
+
+record Channel {
+    conn: int
+    out_key: list       // seals what this side sends
+    in_key: list        // opens what the other side sends
+    sent: int           // pieces sent (the next nonce)
+    got: int            // pieces received
+    error: text         // "" while the channel is good
+}
+
+// A message is sent in sealed pieces of at most PIECE bytes (a line on the wire stays
+// well under receive()'s 1 MiB), the first byte of each piece's plaintext saying whether
+// more follow; a message may be at most MAX_MESSAGE bytes.
+let PIECE = 65536
+let MAX_MESSAGE = 268435456
+// How long the key exchange may take, and an answer to a forward step, in seconds.
+let HANDSHAKE_SECONDS = 30.0
+let STEP_SECONDS = 600.0
+
+// A new pool key: 32 random bytes as 64 hexadecimal digits, for the owner to put on each
+// device (a file only the AI service can read).
+fn new_key() -> text {
+    return by.hex(random_bytes(32))
+}
+
+// The pool key from its 64 hexadecimal digits (spaces and a line end around them are
+// allowed); [] for anything else.
+fn key_bytes(hex: text) -> list {
+    let t = trim(hex)
+    if len(t) != 64 { return [] }
+    let k = hex_or_none(lower(t))
+    if type(k) == "none" { return [] }
+    return k
+}
+
+// The keys of a connection from the KEM's shared secret, the pool key and what was sent
+// in the open (the public key and the ciphertext): HKDF-SHA-512, two 32-byte keys.
+fn derive(ss: list, psk: list, pk: list, ct: list) -> list {
+    let salt = sha2.sha512(by.concat(pk, ct))
+    let k = sha2.hkdf("sha512", by.concat(ss, psk), salt, by.utf8("aios-pool-v1"), 64)
+    return [by.part(k, 0, 32), by.part(k, 32, 32)]
+}
+
+fn nonce(n: int) -> list {
+    return by.concat(by.zeros_bytes(4), by.be64(n))
+}
+
+// The next line of a connection, waiting at most `seconds` (0: for ever); none when the
+// time runs out.
+fn line_within(conn: int, seconds: f64) {
+    if seconds > 0.0 {
+        let t0 = value(clock())
+        while not waiting(conn) {
+            if value(clock()) - t0 > seconds { return none }
+            sleep(5 ms)
+        }
+    }
+    return receive(conn)
+}
+
+// Sends bytes sealed, in pieces.
+fn put(ch: Channel, m: list) -> Channel {
+    var c = ch
+    if c.error != "" { return c }
+    if len(m) > MAX_MESSAGE {
+        c.error = "a message too long to send"
+        return c
+    }
+    var at = 0
+    var first = true
+    while first or at < len(m) {
+        first = false
+        let n = min(PIECE, len(m) - at)
+        var piece = []
+        if at + n < len(m) { push(piece, 1) } else { push(piece, 0) }
+        var i = 0
+        while i < n {
+            push(piece, m[at + i])
+            i = i + 1
+        }
+        if not send(c.conn, by.hex(cc.seal(c.out_key, nonce(c.sent), [], piece))) {
+            c.error = "the other device has gone"
+            return c
+        }
+        c.sent = c.sent + 1
+        at = at + n
+    }
+    return c
+}
+
+// [the channel, the next message's bytes], waiting at most `seconds` for each piece (0:
+// for ever); on anything wrong the channel's error says what and the bytes are [].
+fn take(ch: Channel, seconds: f64) -> list {
+    var c = ch
+    if c.error != "" { return [c, []] }
+    var out = []
+    var more = true
+    while more {
+        let line = line_within(c.conn, seconds)
+        if type(line) == "none" {
+            c.error = "the other device did not answer in time"
+            return [c, []]
+        }
+        if line == "" {
+            c.error = "the other device has gone"
+            return [c, []]
+        }
+        if len(line) > 2 * (PIECE + 1 + 16) {
+            c.error = "a piece of a message that is too long"
+            return [c, []]
+        }
+        let sealed = hex_or_none(line)
+        if type(sealed) == "none" {
+            c.error = "a message that is not sealed"
+            return [c, []]
+        }
+        let m = cc.open(c.in_key, nonce(c.got), [], sealed)
+        if type(m) == "none" or len(m) == 0 or m[0] > 1 {
+            c.error = "a message that does not open with the pool's key (changed, replayed or not from the owner's device)"
+            return [c, []]
+        }
+        c.got = c.got + 1
+        more = m[0] == 1
+        var i = 1
+        while i < len(m) {
+            push(out, m[i])
+            i = i + 1
+        }
+        if len(out) > MAX_MESSAGE {
+            c.error = "a message too long to take"
+            return [c, []]
+        }
+    }
+    return [c, out]
+}
+
+// The bytes of lower-case hexadecimal digits; none for anything else.
+fn hex_or_none(t: text) {
+    let n = len(t)
+    if n % 2 != 0 { return none }
+    let digits = "0123456789abcdef"
+    var out = []
+    var i = 0
+    while i < n {
+        let a = find(digits, t[i])
+        let b = find(digits, t[i + 1])
+        if a < 0 or b < 0 { return none }
+        push(out, a * 16 + b)
+        i = i + 2
+    }
+    return out
+}
+
+// The listening side of a new connection: a key pair of its own, the public key sent,
+// the ciphertext back (within HANDSHAKE_SECONDS), keys derived; the other side's first
+// message must be `hello` exactly (it names the layers and the model, so a connection
+// meant for another range or model is refused), and the same comes back.
+fn accept_channel(conn: int, psk: list, hello: text) -> Channel {
+    let kp = kem.keygen(random_bytes(96))
+    send(conn, "aios-pool-1 " + by.hex(kp[0]))
+    var ch = Channel(conn, [], [], 0, 0, "")
+    let line = line_within(conn, HANDSHAKE_SECONDS)
+    // (the length first: a long line is refused before it is read as hexadecimal)
+    if type(line) == "none" or len(line) != 3 + 2 * 1600 or find(line, "ct ") != 0 {
+        ch.error = "the other side did not answer the key exchange"
+        return ch
+    }
+    let ct = hex_or_none(replace(line, "ct ", ""))
+    if type(ct) == "none" {
+        ch.error = "the other side did not answer the key exchange"
+        return ch
+    }
+    let ss = kem.decaps(kp[1], ct)
+    if type(ss) == "none" {
+        ch.error = "a key exchange answer of the wrong size"
+        return ch
+    }
+    let keys = derive(ss, psk, kp[0], ct)
+    ch.in_key = keys[0]
+    ch.out_key = keys[1]
+    let r = take(ch, HANDSHAKE_SECONDS)
+    ch = r[0]
+    if ch.error == "" and chars_of(r[1]) != hello {
+        ch.error = "the other side asked for other layers or another model (" + chars_of(r[1]) + ")"
+    }
+    if ch.error == "" { ch = put(ch, by.utf8(hello)) }
+    return ch
+}
+
+// The connecting side: the public key read, a ciphertext sent, keys derived, `hello`
+// sent, and the same must come back.
+fn dial_channel(conn: int, psk: list, hello: text) -> Channel {
+    var ch = Channel(conn, [], [], 0, 0, "")
+    let line = line_within(conn, HANDSHAKE_SECONDS)
+    if type(line) == "none" or len(line) != 12 + 2 * 1600 or find(line, "aios-pool-1 ") != 0 {
+        ch.error = "the other side is not an AIOS pool device"
+        return ch
+    }
+    let pk = hex_or_none(replace(line, "aios-pool-1 ", ""))
+    if type(pk) == "none" {
+        ch.error = "the other side is not an AIOS pool device"
+        return ch
+    }
+    let e = kem.encaps(pk, random_bytes(64))
+    send(conn, "ct " + by.hex(e[1]))
+    let keys = derive(e[0], psk, pk, e[1])
+    ch.out_key = keys[0]
+    ch.in_key = keys[1]
+    ch = put(ch, by.utf8(hello))
+    let r = take(ch, HANDSHAKE_SECONDS)
+    ch = r[0]
+    if ch.error == "" and chars_of(r[1]) != hello { ch.error = "the other side did not answer hello" }
+    return ch
+}
+
+// What both sides of a range must agree on: the layers and the model's shape.
+fn hello_for(from: int, to: int) -> text {
+    let m = llama.M[0]
+    return "hello layers " + text(from) + "-" + text(to) + " of " + text(m.layers) + ", " + text(m.dim) + " wide, " +
+           text(m.heads) + "/" + text(m.kv_heads) + " heads of " + text(m.head_dim)
+}
+
+// Bytes that hold only ASCII as text (anything else shown as ?), at most 200 of them
+// (a longer message is never a hello, and is not shown whole).
+fn chars_of(b: list) -> text {
+    var out = ""
+    var i = 0
+    while i < len(b) and i < 200 {
+        if b[i] >= 32 and b[i] < 127 { out = out + char(b[i]) } else { out = out + "?" }
+        i = i + 1
+    }
+    if len(b) > 200 { out = out + "..." }
+    return out
+}
+
+// ---- what travels: numbers and hidden rows, as bytes
+
+fn int_bytes(xs: list) -> list {
+    var out = by.be64(len(xs))
+    for x in xs {
+        for b in by.be64(x) { push(out, b) }
+    }
+    return out
+}
+
+// [the numbers, the position after them] from bytes b at position at; none when b does
+// not hold them whole (a count that does not fit what is left).
+fn ints_at(b: list, at: int) {
+    if at < 0 or at + 8 > len(b) { return none }
+    let n = by.get_be64(b, at)
+    if n < 0 or n > floor((len(b) - at - 8) / 8) { return none }
+    var out = []
+    var i = 0
+    while i < n {
+        push(out, by.get_be64(b, at + 8 + 8 * i))
+        i = i + 1
+    }
+    return [out, at + 8 + 8 * n]
+}
+
+// A matrix's rows as bytes: rows, columns, then each value's 64 bits (exact: f32 values
+// are f64 values too).
+fn matrix_bytes(X: Tensor) -> list {
+    var out = by.concat(by.be64(len(X)), by.be64(len(X[true])))
+    var i = 0
+    while i < len(X) {
+        for v in X[i] {
+            for b in by.be64(bits(float(v))) { push(out, b) }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// [the matrix, the position after it] from bytes b at position at, which must hold
+// exactly `rows` rows of `cols` values up to its end; none otherwise.
+fn matrix_at(b: list, at: int, rows: int, cols: int, dtype: text) {
+    if at < 0 or at + 16 > len(b) { return none }
+    let n = by.get_be64(b, at)
+    let d = by.get_be64(b, at + 8)
+    if n != rows or d != cols or n < 1 or d < 1 or len(b) - at - 16 != 8 * n * d { return none }
+    var X = zeros(n, d, dtype)
+    var i = 0
+    var k = at + 16
+    while i < n {
+        var row = []
+        var j = 0
+        while j < d {
+            push(row, from_bits(by.get_be64(b, k)))
+            k = k + 8
+            j = j + 1
+        }
+        X[i] = tensor(row, dtype)
+        i = i + 1
+    }
+    return [X, k]
+}
+
+// ---- the head: ranges of layers on other devices
+
+var LINKS = []      // a Channel for each device joined
+
+// Layers from .. to - 1 of the model in use (llama.use() first) run on the device at
+// `address` (pool.serve there, with the same pool key and range). Several devices can be
+// joined, each for a range of its own: the head sends the rows to each in turn. Gives ""
+// or what went wrong (nothing listening there stops the program: the head has not got
+// those layers, so it cannot answer without them). Once any device fails, every answer
+// is withheld (llama.remote_error()) until the pool is joined again.
+fn join(address: text, key_hex: text, from: int, to: int) -> text {
+    let psk = key_bytes(key_hex)
+    if len(psk) != 32 { return "the pool key must be 64 hexadecimal digits" }
+    if from < 0 or to <= from or to > llama.M[0].layers { return "no such layers in the model in use" }
+    for rg in llama.REMOTE {
+        if from < rg[1] and rg[0] < to { return "those layers already run on another device" }
+    }
+    let ch = dial_channel(connect(address), psk, hello_for(from, to))
+    if ch.error != "" {
+        close(ch.conn)
+        return ch.error
+    }
+    let i = len(LINKS)
+    push(LINKS, ch)
+    llama.set_remote_error("")
+    fn failed(why: text) {
+        llama.set_remote_error("the pooled device at " + address + " failed: " + why)
+    }
+    fn forward(rows: list, X: Tensor) -> Tensor {
+        if LINKS[i].error != "" { return X }
+        var flat = []
+        for r in rows {
+            push(flat, r[0])
+            push(flat, r[1])
+            push(flat, r[2])
+        }
+        var c = put(LINKS[i], by.concat(by.utf8("F"), by.concat(int_bytes(flat), matrix_bytes(X))))
+        let got = take(c, STEP_SECONDS)
+        c = got[0]
+        let m = got[1]
+        if c.error == "" and (len(m) == 0 or m[0] != 88) { c.error = "an answer that is not rows" }
+        var Y = none
+        if c.error == "" {
+            Y = matrix_at(m, 1, len(rows), len(X[0]), X.dtype)
+            if type(Y) == "none" { c.error = "an answer of the wrong size" }
+        }
+        LINKS[i] = c
+        if c.error != "" {
+            failed(c.error)
+            return X
+        }
+        return Y[0]
+    }
+    fn begin(prompts: list, ns: list) {
+        var m = by.utf8("S")
+        m = by.concat(m, int_bytes(ns))
+        for p in prompts { m = by.concat(m, int_bytes(p)) }
+        LINKS[i] = put(LINKS[i], m)
+        if LINKS[i].error != "" { failed(LINKS[i].error) }
+    }
+    fn finish(prompts: list) {
+        LINKS[i] = put(LINKS[i], by.utf8("E"))
+        if LINKS[i].error != "" { failed(LINKS[i].error) }
+    }
+    var rs = llama.REMOTE
+    push(rs, [from, to, forward, begin, finish])
+    llama.set_remote(rs)
+    return ""
+}
+
+fn leave() {
+    for ch in LINKS {
+        let c = put(ch, by.utf8("Q"))
+        close(c.conn)
+    }
+    LINKS = []
+    llama.set_remote([])
+    llama.set_remote_error("")
+}
+
+// What went wrong on the first device whose channel failed ("" while all are good).
+fn pool_error() -> text {
+    for ch in LINKS {
+        if ch.error != "" { return ch.error }
+    }
+    return ""
+}
+
+// ---- the worker
+
+// The most prompts one run may hold, and tokens a prompt with its continuation.
+let MAX_PROMPTS = 64
+let MAX_TOKENS = 32768
+
+// Serves layers from .. to - 1 of the model in use (llama.use() first; its weights may
+// hold only those layers, split_layers()) to heads that connect at `address` with the
+// pool key and ask for exactly that range of that model, one at a time, for `heads`
+// heads that got through the key exchange (0: for ever). A connection that does not
+// finish the key exchange within HANDSHAKE_SECONDS is dropped and not counted. Anything
+// wrong in a message ends its connection. Gives how many heads it served and what ended
+// the last connection.
+fn serve(address: text, key_hex: text, from: int, to: int, heads: int) -> list {
+    let psk = key_bytes(key_hex)
+    if len(psk) != 32 { return [0, "the pool key must be 64 hexadecimal digits"] }
+    if from < 0 or to <= from or to > llama.M[0].layers { return [0, "no such layers in the model in use"] }
+    llama.set_own([from, to])
+    let hello = hello_for(from, to)
+    let server = listen(address)
+    var served = 0
+    var why = ""
+    while heads == 0 or served < heads {
+        var ch = accept_channel(accept(server), psk, hello)
+        if ch.error != "" {
+            why = ch.error
+            close(ch.conn)
+            print("pool: refused a connection: " + why)
+        } else {
+            served = served + 1
+            why = serve_one(ch, from, to)
+            print("pool: a head's connection ended: " + why)
+        }
+    }
+    close(server)
+    return [served, why]
+}
+
+// One head's requests until it leaves or anything is wrong: what ended it.
+fn serve_one(channel: Channel, from: int, to: int) -> text {
+    var ch = channel
+    var prompts = []
+    var ns = []
+    var started = false
+    while ch.error == "" {
+        let got = take(ch, 0.0)
+        ch = got[0]
+        let m = got[1]
+        if ch.error != "" { break }
+        if len(m) == 0 {
+            ch.error = "an empty message"
+            break
+        }
+        let kind = char(m[0])
+        if kind == "S" {
+            let s = start_of(m)
+            if type(s) == "none" {
+                ch.error = "a start that does not hold prompts the worker can take"
+            } else {
+                if started { llama.end_run(prompts) }
+                ns = s[0]
+                prompts = s[1]
+                // (the rows start() gives are the head's to send)
+                let rows = llama.start(prompts, ns)
+                started = true
+            }
+        } else if kind == "F" {
+            let a = ints_at(m, 1)
+            var rows = []
+            var ok = started and type(a) != "none"
+            if ok { ok = len(a[0]) > 0 and len(a[0]) % 3 == 0 }
+            if ok {
+                var i = 0
+                while i < len(a[0]) and ok {
+                    let b = a[0][i]
+                    let t = a[0][i + 1]
+                    if b < 0 or b >= len(prompts) or t < 0 or t >= len(prompts[b]) + ns[b] {
+                        ok = false
+                    } else {
+                        push(rows, [b, t, a[0][i + 2]])
+                    }
+                    i = i + 3
+                }
+            }
+            var X = none
+            if ok {
+                X = matrix_at(m, a[1], len(rows), llama.M[0].dim, "f32")
+                ok = type(X) != "none"
+            }
+            if not ok {
+                ch.error = "a forward step that does not fit the run (rows, positions or sizes)"
+            } else {
+                let Y = llama.forward_layers(rows, X[0], from, to)
+                ch = put(ch, by.concat(by.utf8("X"), matrix_bytes(Y)))
+            }
+        } else if kind == "E" and len(m) == 1 {
+            if started { llama.end_run(prompts) }
+            started = false
+        } else if kind == "Q" and len(m) == 1 {
+            ch.error = "the head left"
+        } else {
+            ch.error = "a message the worker does not know"
+        }
+    }
+    if started { llama.end_run(prompts) }
+    close(ch.conn)
+    return ch.error
+}
+
+// [ns, prompts] of a start message, or none when it does not hold 1 to MAX_PROMPTS
+// prompts, each with its continuation at most MAX_TOKENS tokens, and nothing more.
+fn start_of(m: list) {
+    let a = ints_at(m, 1)
+    if type(a) == "none" { return none }
+    let ns = a[0]
+    var at = a[1]
+    var prompts = []
+    while at < len(m) and len(prompts) <= MAX_PROMPTS {
+        let p = ints_at(m, at)
+        if type(p) == "none" { return none }
+        push(prompts, p[0])
+        at = p[1]
+    }
+    if len(prompts) < 1 or len(prompts) > MAX_PROMPTS or len(prompts) != len(ns) or at != len(m) { return none }
+    var b = 0
+    while b < len(prompts) {
+        if len(prompts[b]) < 1 or ns[b] < 0 or len(prompts[b]) + ns[b] > MAX_TOKENS { return none }
+        b = b + 1
+    }
+    return [ns, prompts]
+}
+
+// Copies the model in folder `src` (Hugging Face layout, one model.safetensors or
+// shards) to `dst` with only layers from .. to - 1, and, with ends, the embeddings, the
+// last norm and the output matrix: what one device of a pool needs. config.json and the
+// tokenizer's files go along. Sign dst afterwards. Gives how many tensors were kept.
+fn split_layers(src: text, dst: text, from: int, to: int, ends: bool) -> int {
+    let w = llama.weights(src, 0)
+    var keep = {}
+    for k in keys(w) {
+        if find(k, "model.layers.") == 0 {
+            let rest = llama.substring(k, 13, len(k))
+            let l = int(llama.substring(rest, 0, find(rest, ".")))
+            if l >= from and l < to { keep[k] = w[k] }
+        } else if ends {
+            keep[k] = w[k]
+        }
+    }
+    write(dst + "/model.safetensors", keep)
+    for f in ["config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json"] {
+        if exists(src + "/" + f) { write(dst + "/" + f, read(src + "/" + f)) }
+    }
+    return len(keys(keep))
+}

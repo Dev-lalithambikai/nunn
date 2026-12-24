@@ -1,0 +1,3 @@
+sleep(2)
+
+print(lenn([1]))

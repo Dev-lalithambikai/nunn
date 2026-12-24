@@ -1,0 +1,6 @@
+let m = read("data/bad_type.safetensors")
+print(m)
+
+fn zz_r(a: int) -> text {
+    return a * 2
+}

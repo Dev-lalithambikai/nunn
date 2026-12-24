@@ -1,0 +1,4 @@
+print("this line never runs")
+fn never(x: flaot) { return x }
+
+print(1 < 2 < 3)
