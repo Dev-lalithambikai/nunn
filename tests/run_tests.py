@@ -3,20 +3,28 @@
 quantum/ and selfhost/*_test.nn and compares the output with tests/expected/. Run with --update
 to record new expected output. With --nunnc every program runs compiled (`nunnc run`, no
 interpreter): what .github/workflows/platforms.yml does on Windows and macOS."""
-import difflib, pathlib, subprocess, sys
+import difflib, os, pathlib, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNN = ROOT / "interpreter" / "nunn.py"
 EXPECTED = ROOT / "tests" / "expected"
 
-NUNNC = ROOT / "compiler" / "target" / "release" / ("nunnc.exe" if sys.platform == "win32" else "nunnc")
+NUNNC = pathlib.Path(os.environ.get("NUNNC") or   # (another nunnc: a package's)
+                     ROOT / "compiler" / "target" / "release" / ("nunnc.exe" if sys.platform == "win32" else "nunnc"))
 # Public-key cryptography takes minutes in the interpreter: these run compiled (`nunnc
 # run`, the same output) when nunnc is built; --interpret-all runs them interpreted too.
 COMPILED = {"mlkem_test", "x25519_test", "mldsa_test", "signing_test", "duress_test", "recipe_test",
             "agent_test"}   # agent_test: its sealed memory (AES-GCM) is slow interpreted
 # what cannot pass on a system yet, and why (docs/install.md tells the user); nothing is
 # ever left out on Linux
-SKIP = {}.get(sys.platform, {})
+LOCAL = "uses local sockets (a path), which Nunn for Windows does not have yet"
+SKIP = {"win32": {
+    **dict.fromkeys(["error_socket_closed", "error_socket_connect", "error_socket_listen", "error_socket_newline",
+                     "error_socket_server", "peer_clock", "robust_io", "sockets", "service_test"], LOCAL),
+    "execute": "runs /bin/sh (tests/check_install.py runs cmd.exe instead)",
+    "agent_test": "runs Linux commands for the agent, in a petal",
+    "owner_test": "reads the time from Linux's /proc",
+}}.get(sys.platform, {})
 
 def run(prog):
     if "--nunnc" in sys.argv or prog.stem in COMPILED and NUNNC.exists() and "--interpret-all" not in sys.argv:

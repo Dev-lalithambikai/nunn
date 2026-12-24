@@ -1438,6 +1438,7 @@ impl std::io::Write for Stream {
 }
 
 enum Listener {
+    #[cfg_attr(windows, allow(dead_code))]
     U(UnixListener),
     T(std::net::TcpListener),
 }
@@ -1769,7 +1770,9 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
         }
         let path = file_path(name, &args[0], line)?;
         #[cfg(windows)]
-        return Err(fail(format!("local sockets such as {} are not in Nunn for Windows yet", path.display()),
+        let _ = path;
+        #[cfg(windows)]
+        return Err(fail(format!("local sockets such as {} are not in Nunn for Windows yet", p),
                         Some("use an address on this machine, e.g. tcp:127.0.0.1:5000")));
         #[cfg(unix)]
         return if name == "listen" {
@@ -2089,7 +2092,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::Map(m) => Value::list(m.borrow().iter().map(|(_, v)| v.clone()).collect()),
             _ => return Err(bad()),
         },
-        "exists" => Value::Bool(file_path(name, one()?, line)?.exists()),
+        "exists" => {
+            let path = file_path(name, one()?, line)?;
+            // "x/" and "x/." are there only when x is a folder, which Windows does not check
+            let folder = cfg!(windows) && ["/", "/.", "\\", "\\."].iter().any(|end| show(&args[0]).ends_with(end));
+            Value::Bool(if folder { path.is_dir() } else { path.exists() })
+        }
         "files" | "folders" => {
             let p = one()?;
             let path = file_path(name, p, line)?;
