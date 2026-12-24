@@ -3214,3 +3214,9 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 294. Open, for the founder: publishing and signing (24 Dec 2026). Nothing is released.
     docs/install.md says what signing takes. Until a release exists the one-line installs
     say that they could not download.
+    To publish: (a) on GitHub, Actions, platforms, the newest green run on main, Artifacts:
+    download nunn-packages and unpack it (five files: four packages and SHA256SUMS); (b)
+    Releases, Draft a new release, tag v0.1.0 on main, attach the five files under the names
+    they have; (c) leave "Set as a pre-release" off, since the installers ask for the latest
+    release and GitHub does not count pre-releases, and press Publish release. Then the
+    status note at the top of docs/install.md can go. All five files must be from the same run.
