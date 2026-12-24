@@ -211,6 +211,7 @@ SCREENS = {
     "uefi-ps2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI \(64-bit\)", r"screen +(?!VGA text)\w+", r"keyboard +.*\(PS/2\)", r"secure +none \(this computer's UEFI"]),
     "uefi-usb": ("uefi-off", "q35", "xhci", "usb", "ahci", [r"firmware +UEFI \(64-bit\)", r"keyboard +.*\(USB\)", r"secure +off \(nobody"]),
     "secure-ps2": ("secure", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI", r"secure +on \(the firmware checked the boot loader"]),
+    # (needs newer firmware than Ubuntu 24.04's ovmf-ia32, which crashes before it reads the stick)
     "uefi32-ps2": ("uefi32", "q35", "xhci", "ps2", "ahci", [r"firmware +UEFI \(32-bit\)"]),
     # the menu's other lines, for a computer the first one does not work on
     "bios-line3": ("bios", "pc", "ehci", "ps2", "ide", [r"stick: not used"]),
@@ -244,22 +245,14 @@ def writing(png):
     return 0.005 < share < 0.4
 
 
-def start_by_screen(name, attempt=0):
+def start_by_screen(name):
     """Starts the stick and works at the keyboard; what went wrong, or None if the firmware
     did not find the stick (this emulated UEFI misses the same stick in some starts)."""
     fw, machine, usb, keyboard, inside, says = SCREENS[name]
     tmp = pathlib.Path(tempfile.mkdtemp())
     accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
-    cores = 2
-    if fw == "uefi32":
-        # this emulated 32-bit firmware crashes on some processors before it reads the stick
-        # (CI, 24 Dec 2026, on the runner's own): plainer ones in turn, then without KVM
-        plain = [("kvm", 2), ("kvm", 1), ("tcg", 2), ("tcg", 1)]
-        kind, cores = plain[attempt % 4] if KVM else plain[2 + attempt % 2]
-        accel = ["-accel", kind, "-cpu", "qemu64"]
-        print(f"        {name}: attempt {attempt}: {kind}, qemu64, {cores} processors", flush=True)
     options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
-    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", cores, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *stick(usb, "bootindex=0"),
+    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *stick(usb, "bootindex=0"),
                 *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
     try:
         # the second screen is open long before the model is loaded: read the first from there
@@ -328,8 +321,8 @@ def start_by_screen(name, attempt=0):
 def screens(names):
     before = sha(laptop_disk())
     for name in names:
-        for attempt in range(6 if not name.startswith("bios") else 1):
-            if start_by_screen(name, attempt):
+        for _ in range(6 if not name.startswith("bios") else 1):
+            if start_by_screen(name):
                 break
             print(f"        {name}: not started, once more", flush=True)
         else:

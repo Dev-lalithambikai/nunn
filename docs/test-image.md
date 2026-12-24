@@ -108,7 +108,7 @@ After 10 to 60 seconds (longer from a slow stick or on an old BIOS):
     petal guards: seccomp 2        (the petal's seccomp filter is on; decision 140)
     === AIOS: ready ===
 
-**The first answer takes the longest: 70 to 90 seconds on GitHub's fast machines, so expect
+**The first answer takes the longest: one to two minutes on GitHub's fast machines, so expect
 several minutes on an old laptop.** It has not stopped. Meanwhile **Alt+F2** opens a second
 screen with a prompt, and **Alt+F1** goes back. Afterwards a prompt `aios:/#` waits for you.
 
@@ -179,4 +179,5 @@ whatever way is easiest for you; the next session will pick it up.
 - Keyboards other than PS/2 and USB ones (a few tablets and thin laptops from 2015 on have
   one on I2C or SPI) do not work: use a USB keyboard.
 - Computers with 32-bit UEFI and a 64-bit processor (some cheap ones from 2013 to 2015) must
-  turn Secure Boot off.
+  turn Secure Boot off, and starting on them is **untested**: the emulator's own 32-bit
+  firmware crashed before it read the stick.
