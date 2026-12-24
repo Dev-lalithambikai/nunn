@@ -126,8 +126,8 @@ fn ends_with(s: text, ending: text) -> bool {
 
 // A program's paths start from its own folder; the words after its name start where it was run.
 fn from_here(path: text) -> text {
-    if path == "" or path == "." { return "/proc/self/cwd" }
-    if path[0] == "/" { return path }
+    if path == "." { return "/proc/self/cwd" }
+    if path[0] == "/" or not exists("/proc/self/cwd") { return path }  // no /proc: a full path is needed
     return "/proc/self/cwd/" + path
 }
 

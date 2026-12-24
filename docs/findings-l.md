@@ -33,3 +33,12 @@ For agent G. Each was seen with the interpreter and nunnc of commit 1ff2200.
    the hint should say to write a function in that module.
 6. `let xs: list<int>=[1]` is a mistake, because `>=` is read as one sign. The message says
    so; a space is needed.
+7. The folder a program was started in, and how it was started. Both are read from /proc
+   now, so tools given a relative path (tools/package.nn too) work on Linux only.
+
+## For agent M (installing Nunn)
+
+The package should also hold devtools/, editor/vscode/, docs/tools.md and, for the tools,
+lexer.nn, parser.nn, checker.nn, habits.nn, similar.nn and packages.nn of selfhost/. Then
+`nunn devtools/test.nn my_folder` works and the extension finds nunnc and the tools beside itself.
+

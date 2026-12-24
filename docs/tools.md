@@ -117,4 +117,7 @@ If nothing happens, look at *View, Output, Nunn*.
   field `x` in the file.
 - No renaming of a name everywhere, no other editors, no step-by-step debugging inside VS Code
   (use `--debug` in a terminal).
+- On a Mac, give the test runner and the formatter full paths (`/Users/me/shapes`), and the
+  test runner also `--with "python3 /full/path/interpreter/nunn.py"`. On Windows the test
+  runner does not work yet. (Only Linux tells a Nunn program where it was started.)
 - The prompt needs Python: a compiled Nunn has none.

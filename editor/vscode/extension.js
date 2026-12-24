@@ -34,8 +34,9 @@ function command(folder, tool, compiled) {
 function runner(folder) {
   const set = vscode.workspace.getConfiguration("nunn").get("command");
   if (set && set.length) return set;
-  const nunnc = path.join(folder, "compiler", "target", "release", process.platform === "win32" ? "nunnc.exe" : "nunnc");
-  if (fs.existsSync(nunnc)) return [nunnc, "run"];
+  const name = process.platform === "win32" ? "nunnc.exe" : "nunnc";
+  const nunnc = [path.join(folder, "compiler", "target", "release", name), path.join(folder, name)].find(f => fs.existsSync(f));
+  if (nunnc) return [nunnc, "run"];
   return [process.platform === "win32" ? "python" : "python3", path.join(folder, "interpreter", "nunn.py")];
 }
 
