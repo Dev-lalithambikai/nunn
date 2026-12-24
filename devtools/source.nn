@@ -1,0 +1,135 @@
+// devtools/source.nn - a Nunn file as its tools see it: every word and symbol with the place
+// it stands and exactly as it was typed, comments included. (selfhost/lexer.nn, whose rules
+// for names and symbols are used here, keeps neither.) Damaged text is read as far as it
+// makes sense, since an editor asks about programs that are being typed.
+import selfhost.lexer as lx
+
+record Piece {
+    kind: text           // Num, Str, Id, Kw, Op, Comment, or Bad (a character Nunn does not know)
+    raw: text            // as typed
+    line: int            // from 1
+    col: int             // characters before it on its line
+    nl: bool             // the first piece on its line, comments not counted
+}
+
+var CS = []              // the characters being read (a list: text outside ASCII is slow to index)
+
+fn slice(from: int, to: int) -> text {
+    var out = ""
+    var k = from
+    while k < to {
+        out = out + CS[k]
+        k = k + 1
+    }
+    return out
+}
+
+// where the word, number, text or comment that starts at i ends
+fn piece_end(i: int, kind: text) -> int {
+    let n = len(CS)
+    var j = i + 1
+    if kind == "Comment" {
+        while j < n and CS[j] != "\n" { j = j + 1 }
+        while CS[j - 1] == " " or CS[j - 1] == "\t" or CS[j - 1] == "\r" { j = j - 1 }
+    } else if kind == "Num" {
+        while j < n and (has(lx.DIGITS, CS[j]) or CS[j] == "_") { j = j + 1 }
+        if j + 1 < n and CS[j] == "." and has(lx.DIGITS, CS[j + 1]) {
+            j = j + 1
+            while j < n and has(lx.DIGITS, CS[j]) { j = j + 1 }
+        }
+    } else if kind == "Str" {
+        while j < n and CS[j] != "\"" and CS[j] != "\n" {
+            if CS[j] == "\\" and j + 1 < n and CS[j + 1] != "\n" { j = j + 1 }
+            j = j + 1
+        }
+        if j < n and CS[j] == "\"" { j = j + 1 }
+    } else {
+        while j < n and lx.name_char(CS[j]) { j = j + 1 }
+    }
+    return j
+}
+
+fn symbol_at(i: int) -> text {
+    for s in lx.SYMBOLS {
+        if s[0] == CS[i] and (len(s) == 1 or i + 1 < len(CS) and CS[i + 1] == s[1]) { return s }
+    }
+    return ""
+}
+
+fn pieces(source: text) -> list {
+    CS = []
+    for ch in source { push(CS, ch) }
+    let n = len(CS)
+    var out = []
+    var i = 0
+    var line = 1
+    var start = 0
+    var nl = true
+    while i < n {
+        let c = CS[i]
+        if c == "\n" {
+            i = i + 1
+            line = line + 1
+            start = i
+            nl = true
+            continue
+        }
+        if c == " " or c == "\t" or c == "\r" or i == 0 and code(c) == 65279 {
+            i = i + 1
+            continue
+        }
+        var kind = "Op"
+        if c == "/" and i + 1 < n and CS[i + 1] == "/" {
+            kind = "Comment"
+        } else if has(lx.DIGITS, c) {
+            kind = "Num"
+        } else if c == "\"" {
+            kind = "Str"
+        } else if lx.name_start(c) {
+            kind = "Id"
+        }
+        var raw = ""
+        if kind == "Op" {
+            raw = symbol_at(i)
+            if raw == "" {
+                raw = c
+                kind = "Bad"
+            }
+        } else {
+            raw = slice(i, piece_end(i, kind))
+            if kind == "Id" and has(lx.KEYWORDS, raw) { kind = "Kw" }
+        }
+        push(out, Piece(kind, raw, line, i - start, nl))
+        i = i + len(raw)
+        if kind != "Comment" { nl = false }
+    }
+    return out
+}
+
+// every file under folder whose name ends so, hidden files and folders left out
+fn find_files(folder: text, ending: text) -> list {
+    var out = []
+    for f in files(folder) {
+        if f[0] != "." and ends_with(f, ending) { push(out, folder + "/" + f) }
+    }
+    for d in folders(folder) {
+        if d[0] != "." and not has(["target", "node_modules", "__pycache__"], d) {
+            for f in find_files(folder + "/" + d, ending) { push(out, f) }
+        }
+    }
+    return out
+}
+
+fn ends_with(s: text, ending: text) -> bool {
+    return find(s + "\n", ending + "\n") >= 0
+}
+
+// A program's paths start from its own folder; the words after its name start where it was run.
+fn from_here(path: text) -> text {
+    if path == "" or path == "." { return "/proc/self/cwd" }
+    if path[0] == "/" { return path }
+    return "/proc/self/cwd/" + path
+}
+
+// the same path as the programmer would write it
+fn shown(path: text) -> text { return replace(path, "/proc/self/cwd/", "") }
