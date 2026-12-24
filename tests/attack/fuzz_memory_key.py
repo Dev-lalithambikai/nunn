@@ -15,7 +15,7 @@ service.watch_pin; decision 222), attacked by someone with the disk and by bad l
 
     python3 tests/attack/fuzz_memory_key.py
 """
-import os, pathlib, random, shutil, socket, subprocess, sys, tempfile, time
+import hashlib, hmac, os, pathlib, random, shutil, signal, socket, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 NUNNC, AI = ROOT / "compiler" / "target" / "release" / "nunnc", ROOT / "aios" / "ai"
@@ -41,6 +41,12 @@ def check(what, ok, got=""):
     if not ok:
         failures.append(what)
         print(f"FINDING: {what}: {str(got)[:300]}")
+
+
+def app_key(master, app):
+    """memory.key_of() with Python's own HMAC: HKDF-SHA-512, 32 bytes."""
+    prk = hmac.new(b"aios-memory", bytes.fromhex(master.strip()), "sha512").digest()
+    return hmac.new(prk, b"aios-memory-v1|" + app.encode() + b"\1", "sha512").digest()[:32]
 
 
 def main():
@@ -83,7 +89,7 @@ def main():
         broken = [good[:n] for n in (0, 1, 18, 60, len(good) // 2, len(good) - 2)] + [good + "x\n", good.replace("\n", " "), "\0" * 200]
         for at in rng.sample(range(len(good)), 24):
             broken.append(good[:at] + ("0" if good[at] != "0" else "1") + good[at + 1:])
-        broken += [good.replace("t 2", "t 999999"), good.replace("m 1024", "m 9999999"), good.replace("m 1024", "m 0"), good.replace("t 2", "t -1")]
+        broken += [good.replace("t 2", "t 999999"), good.replace("m 1024", "m 9999999"), good.replace("m 1024", "m 0"), good.replace("m 1024", "m 16384").replace("t 2", "t 16"), good.replace("t 2", "t -1")]
         for b in broken:
             locked.write_text(b)
             t = time.time()
@@ -111,10 +117,12 @@ def main():
             r = subprocess.run(["sh", str(ROOT / "aios" / "lotus" / "aios-lock"), *args, str(state), str(keys)], input=typed, capture_output=True,
                                text=True, env=env, timeout=120)
             return r.stdout.strip()
+        keys.write_text(str(tmp / "disk.key"))       # (no end of line)
+        (tmp / "disk.key").write_text("a key of the owner's")
         check("PINs are set", screen(f"{OWNER}\n{DURESS}\n", "--set") == "set")
         check("the lock screen opens the memory", screen(f"0000\n{OWNER}\n") == "Wrong PIN.\nUnlocked." and opened.exists() and locked.exists())
         master = opened.read_text().strip()
-        check("the duress PIN knows both files", {str(locked), str(opened)} <= set(keys.read_text().split("\n")))
+        check("the duress PIN knows both files", {str(locked), str(opened), str(tmp / "disk.key")} <= set(keys.read_text().split("\n")))
         check("changing the PIN", screen(f"{OWNER}\nsecond phrase\n{DURESS}\n", "--set") == "set")
         opened.unlink()
         screen("second phrase\n")
@@ -149,16 +157,19 @@ def main():
             return (r.stdout + r.stderr).splitlines()
         where = pathlib.Path(notes("I like tea")[0])
         kept = opened.read_text()
+
+        def reopen():
+            check("the PIN opens the memory again", key(["open", locked, opened], "second phrase\n") == "open" and opened.read_text() == kept)
         opened.unlink()
         proc = start()
         check("without the PIN the memory is shut", "agent memory: shut" in log.read_text() and ask() and proc.poll() is None, log.read_text())
-        opened.write_text(kept)
+        reopen()
         check("with it, it opens, and the notes do not stop it", ask() and ask() and "agent memory: opened" in log.read_text() and proc.poll() is None, log.read_text())
         opened.unlink()
         time.sleep(1)
         check("the open key gone: shut", log.read_text().rstrip().endswith("is typed"), log.read_text())
         proc.kill(), proc.wait()
-        opened.write_text(kept)
+        reopen()
         proc = start()
         check("after a restart the notes are there", ask() and proc.poll() is None and "I like tea" in notes()[1], notes())
         # a damaged note
@@ -168,10 +179,29 @@ def main():
             note.write_bytes(cut)
             check("a damaged note stops the service", ask() and proc.poll() is None, log.read_text()[-300:])
         check("a damaged note is left out and said", "a damaged note of" in log.read_text() and "tea" not in notes()[-1])
-        # one half written: the note is new, its sum is not there yet
+        # a note somebody put there, who has the disk and not the key
+        sum_file = where / app / "work.md.sum"
+        good_sum = sum_file.read_text()
+        note.write_bytes(b"forged" * 50)
+        for forged in (hashlib.sha512(b"forged" * 50).hexdigest(), "", None):
+            sum_file.unlink(missing_ok=True) if forged is None else sum_file.write_text(forged)
+            check("a forged note stops the service", ask() and proc.poll() is None, log.read_text()[-300:])
+        # one half written: the note is new, its sum still says that it is being written
         note.write_bytes(whole)
-        (where / app / "work.md.sum").unlink()
-        check("a note without its sum is lost", "I like tea" in notes()[1])
+        sum_file.write_text(hmac.new(app_key(kept, app), b"aios-memory-sum-v1|work.md|being written", "sha512").hexdigest())
+        check("a note being written when the power failed is lost", "I like tea" in notes()[1], notes())
+        sum_file.write_text(good_sum)
+        # the duress PIN and then the owner's while the service is busy: it must not go on with the lost key
+        os.kill(proc.pid, signal.SIGSTOP)
+        old_locked = locked.read_text()
+        said = screen(f"{DURESS}\nsecond phrase\n")
+        os.kill(proc.pid, signal.SIGCONT)
+        time.sleep(1)
+        check("the lost key stays in use", said == "Wrong PIN.\nUnlocked." and ask() and proc.poll() is None
+              and log.read_text().count("agent memory: shut") == 1 and log.read_text().count("agent memory: opened") == 2, (said, log.read_text()[-400:]))
+        check("a key listed before is left by the duress PIN", not (tmp / "disk.key").exists())
+        locked.write_text(old_locked)
+        reopen()
         proc.kill(), proc.wait()
         # the duress PIN: as a wrong one, both files gone, the notes never opened again
         got = screen(f"{DURESS}\nx\nx\n", "--set")

@@ -54,6 +54,8 @@ while :; do
         owner)
             if command -v "$KEY" > /dev/null; then
                 (umask 022; mkdir -p "${OPENED%/*}")     # (apps go through /run/aios to the AI service)
+                # (a list whose last line has no end would run into the next name)
+                [ -s "$KEYS" ] && [ -n "$(tail -c 1 "$KEYS")" ] && echo >> "$KEYS"
                 for f in "$LOCKED" "$OPENED"; do
                     grep -qxF "$f" "$KEYS" 2> /dev/null || printf '%s\n' "$f" >> "$KEYS"
                 done

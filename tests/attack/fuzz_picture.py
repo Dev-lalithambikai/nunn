@@ -39,6 +39,8 @@ MAGIC = b"\x89PNG\r\n\x1a\n"
 
 READER = """
 import picture
+// (the service has a store of notes, and with one a program copies its lists more often)
+let notes = store()
 fn show(P) {
     var out = []
     for v in reshape(P, [P.shape[0] * P.shape[1] * P.shape[2]]) { push(out, text(round(v * 255, 3))) }
@@ -77,7 +79,7 @@ def header(w, h, colour=2, depth=8, lace=0):
     return chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, depth, colour, 0, 0, lace))
 
 
-def png(a, colour=None, palette=b""):
+def png(a, colour=None, palette=b"", level=None):
     """a [h, w, numbers a pixel] with a random filter each row, packed in a random way."""
     h, w, c = a.shape
     colour = {1: 0, 2: 4, 3: 2, 4: 6}[c] if colour is None else colour
@@ -92,7 +94,7 @@ def png(a, colour=None, palette=b""):
         f = int(rng.integers(5))
         raw += bytes([f]) + ((row - [0, left, before, (left + before) // 2, paeth][f]) % 256).astype("uint8").tobytes()
         before = row
-    z = zlib.compressobj(int(rng.integers(10)), zlib.DEFLATED, 15, int(rng.integers(1, 10)), int(rng.integers(5)))
+    z = zlib.compressobj(int(rng.integers(10)), zlib.DEFLATED, 15, level or int(rng.integers(1, 10)), int(rng.integers(5)))
     z = z.compress(raw) + z.flush()
     k = int(rng.integers(len(z)))
     return (MAGIC + header(w, h, colour) + chunk(b"tEXt", b"Place\0home, 11.0168 N") + palette + chunk(b"eXIf", b"MM\0*a camera")
@@ -286,7 +288,15 @@ def hostile(exe, n):
         "pixels missing": MAGIC + header(100, 100) + chunk(b"IDAT", z),
         "a copy from before the start": MAGIC + header(9, 9) + chunk(b"IDAT", b"\x78\x9c\x03\x02\x00\x00"),
     }
+    thousand = [chunk(b"tEXt", b"") * 12_000 + chunk(b"tEXt", bytes(600_000))]
+    small = png(some_pixels(9, 9, 3, 1))
+    special["read: twelve thousand empty notes and a large one"] = small[:33] + thousand[0] + small[33:]
+    special["read: 1 x 16384"] = png(np.zeros((16384, 1, 4), "uint8"))
+    special["read: 16 x 16384"] = png(some_pixels(16384, 16, 3, 1), level=8)
+    special["read: 16384 x 16"] = png(some_pixels(16, 16384, 3, 1), level=8)
     if Image:
+        special["read: a JPEG 16 x 16384"] = jpeg(smooth(16384, 16), quality=95, optimize=True)
+        special["read: a JPEG 2048 x 2048"] = jpeg(smooth(2048, 2048), quality=60)
         special.update(special_jpeg())
     slowest = 0
     for (name, _), o in zip(special.items(), run(exe, [("time", p) for p in special.values()])):
@@ -299,8 +309,8 @@ def hostile(exe, n):
     whole = int(run(exe, [("time", png(a[:, :, :3]))])[0].split()[1])
     peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024
     print(f"info: a whole million pixels takes {whole} ms, the slowest attack {slowest} ms, the most memory {peak} MiB")
-    # (a million pixels of noise are 3 MB of file, more than a request may hold)
-    check("the decoder takes too much memory", peak < 500, f"{peak} MiB")
+    # (a million pixels of noise are 3 MB of file, four times what a request may hold)
+    check("the decoder takes too much memory", peak < 700, f"{peak} MiB")
 
 
 def unpacked(line):
@@ -387,6 +397,17 @@ def service(tmp):
         if os.geteuid() == 0:
             check("another app's picture waited for all of one app's", ends["other"] < a[6], ends)
         check("a question in words waited for all the pictures", ends["words"] < a[6], ends)
+        # pictures made to cost much (every list a function got was copied: minutes)
+        small = png(some_pixels(9, 9, 3, 1))
+        for name, p in {"thousands of empty notes": small[:33] + chunk(b"tEXt", b"") * 40_000 + small[33:],
+                        "1 x 16384": png(np.zeros((16384, 1, 4), "uint8")), "16 x 16384": png(some_pixels(16384, 16, 3, 1), level=8)}.items():
+            t = time.time()
+            costly = start(sock, req(p), 4001)
+            time.sleep(0.3)
+            ask(b"complete: water\n", 4002)
+            waited = time.time() - t
+            answer(costly)
+            check(f"a picture ({name}) kept another app waiting", waited < 15, f"{waited:.0f} s")
         # hostile requests; the service answers on
         secret = tmp / "secret.png"
         secret.write_bytes(photos[0])

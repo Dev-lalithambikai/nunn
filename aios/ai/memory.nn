@@ -109,31 +109,38 @@ fn folder(m: Memory, app: text) -> text {
     return m.root + "/" + app
 }
 
+fn sum_of(key: list, name: text, what: text) -> text {
+    return by.hex(sha2.hmac("sha512", key, by.utf8("aios-memory-sum-v1|" + name + "|" + what)))
+}
+
 // The text of an app's note ("" when it has none of that name, or when the file is not as it
-// was written: the disk damaged it, and opening it would stop the program). The sum is for
-// that alone; that nobody changed the note is what its seal says.
+// was written: the disk damaged it, or somebody put it there, and opening it would stop the
+// program). The sum beside it is made with the app's key, so that nobody else can make one.
 fn note(m: Memory, app: text, name: text) -> text {
     if not good_app(app) or not good_note(name) { return "" }
     let p = folder(m, app) + "/" + name
     if not exists(p) { return "" }
-    if exists(p + ".sum") {
-        if trim(read(p + ".sum")) != file_sha512(p) {
-            print("memory: a damaged note of", app, "was left out")
-            return ""
-        }
+    let key = key_of(m, app)
+    var sum = ""
+    if exists(p + ".sum") { sum = trim(read(p + ".sum")) }
+    if sum != sum_of(key, name, file_sha512(p)) and sum != sum_of(key, name, "being written") {
+        print("memory: a damaged note of", app, "was left out")
+        return ""
     }
-    return read(p, key: key_of(m, app))
+    return read(p, key: key)
 }
 
 // Writes an app's whole note, sealed, and indexes it.
 fn put(m: Memory, app: text, name: text, body: text) -> Memory {
     var s = m
     if not good_app(app) or not good_note(name) { return s }
-    // (the power may fail between any two of these: without its sum a whole note is read)
+    // (the power may fail between any two of these: a note that was being written is either
+    // the old or the new one, whole, as write() leaves it)
     let p = folder(s, app) + "/" + name
-    if exists(p + ".sum") { delete(p + ".sum") }
-    write(p, body, key: key_of(s, app))
-    write(p + ".sum", file_sha512(p))
+    let key = key_of(s, app)
+    write(p + ".sum", sum_of(key, name, "being written"))
+    write(p, body, key: key)
+    write(p + ".sum", sum_of(key, name, file_sha512(p)))
     s = index_note(s, app, name, body)
     return s
 }

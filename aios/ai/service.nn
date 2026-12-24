@@ -653,10 +653,10 @@ fn key_from(file: text) -> list {
 
 // The owner's PIN (aios-key.nn, decision 222): while the file `locked` exists the master
 // key is in it, sealed with the PIN, and the memory is open just as long as `opened` (in
-// RAM, written when the PIN is typed) is there. The duress PIN deletes both, and the key and
+// RAM, written when the PIN is typed, with a file named after the key beside it) is there. The duress PIN deletes both, and the key and
 // the apps' prefix caches are forgotten at the next look, at most a request later.
 var PIN = ["", "", ""]          // [root, locked, opened]
-var PIN_STATE = [""]            // "": no PIN is used (yet), "shut" or "open"
+var PIN_STATE = ["", ""]        // ["": no PIN is used (yet), "shut" or "open", the open key's name]
 
 fn use_pin(root: text, locked: text, opened: text) -> text {
     PIN = [root, locked, opened]
@@ -667,19 +667,19 @@ fn use_pin(root: text, locked: text, opened: text) -> text {
 
 fn watch_pin() {
     if PIN[1] == "" or (PIN_STATE[0] == "" and not exists(PIN[1])) { return none }
-    let there = exists(PIN[2])
+    let there = exists(PIN[2]) and (PIN_STATE[0] != "open" or exists(PIN[2] + "." + PIN_STATE[1]))
     if there and PIN_STATE[0] != "open" {
         let key = key_from(PIN[2])
         if len(key) == 32 {
             open_notes(PIN[0], key, "")
-            PIN_STATE = ["open"]
+            PIN_STATE = ["open", memory.key_name(key)]
             print("agent memory: opened")
         }
     }
     if PIN_STATE[0] == "" or (PIN_STATE[0] == "open" and not there) {
         agent.forget_memory()
         prefix.forget_all()
-        PIN_STATE = ["shut"]
+        PIN_STATE = ["shut", ""]
         print("agent memory: shut until the owner's PIN is typed")
     }
 }

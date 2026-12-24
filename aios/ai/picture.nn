@@ -16,6 +16,10 @@
 // PNG (8 bits: grey, colour, a palette, with or without alpha, which is left out; not
 // interlaced), JPEG (baseline, as phones and cameras write; not progressive) and PPM/PGM
 // (P6, P5: the bare pixels, what aios-ask sends).
+// Compiled, a program that has made a vector store (the service's notes are one) copies every
+// list it gives to a function, whole. So the file and what is unpacked from it lie in FILE
+// and OUT, and functions are told where in them to look: with lists handed over, a picture of
+// a thousand empty pieces kept the service for 23 s instead of 0.3 (found by a review).
 // shortcut: PNG's checksums are not checked: a damaged picture is a wrong picture, no more.
 import lotus.bytes as by
 
@@ -37,6 +41,10 @@ var SUM = []
 var IN = 0
 var PALETTE = []       // a PNG's
 var BEFORE = []        // the PNG row before, unfiltered
+var FILE = []          // the picture's file
+var OUT = []           // a PNG's bytes as they are unpacked
+var LIT = []           // the Huffman codes in use (huffman())
+var FAR = []
 
 // Forgets the picture (rows that were not taken are nobody else's to find).
 fn forget() {
@@ -45,11 +53,14 @@ fn forget() {
     IN = 0
     PALETTE = []
     BEFORE = []
+    FILE = []
+    OUT = []
+    LIT = []
+    FAR = []
 }
 
 // Starts a picture of this size; gives why not, or "".
 fn begin(w: int, h: int, c: int) -> text {
-    forget()
     if w < 1 or h < 1 { return "the picture has no size" }
     if w > LONGEST or h > LONGEST or w * h > MOST {
         return "the picture is too large: " + text(w) + " x " + text(h) + ", the most is " + text(MOST) + " pixels"
@@ -62,13 +73,12 @@ fn begin(w: int, h: int, c: int) -> text {
     return ""
 }
 
-// Adds the next row: W pixels of `step` numbers each, from position `at` in b, of which the
-// first C are kept.
-fn add_row(b: list, at: int, step: int) {
+// Adds the next row: W pixels of `step` numbers each, of which the first C are kept.
+fn add_row(b: list, step: int) {
     var line = []
-    var x = at
-    let end = at + W * step
-    if DX == 1 and step == C and at == 0 and len(b) == end {
+    var x = 0
+    let end = W * step
+    if DX == 1 and step == C {
         line = b
     } else if DX == 1 {
         if C == 1 {
@@ -129,7 +139,6 @@ fn finished() -> list {
         out[y] = ROWS[y]
         y = y + 1
     }
-    forget()
     return ["", reshape(out, [h, w, C])]
 }
 
@@ -137,22 +146,41 @@ fn finished() -> list {
 // It takes about 3 s for a million colour pixels of PNG.
 fn decode(b: list, most: int) -> list {
     MOST = most
+    forget()
+    FILE = b
     var out = ["this is not a picture in a form that can be read (PNG, JPEG, PPM)"]
-    if starts(b, 0, [137, 80, 78, 71, 13, 10, 26, 10]) { out = png(b) }
-    if starts(b, 0, [80, 53]) or starts(b, 0, [80, 54]) { out = ppm(b) }
-    if starts(b, 0, [255, 216, 255]) { out = jpeg(b) }
+    if starts(0, [137, 80, 78, 71, 13, 10, 26, 10]) { out = png() }
+    if starts(0, [80, 53]) or starts(0, [80, 54]) { out = ppm() }
+    if starts(0, [255, 216, 255]) { out = jpeg() }
     forget()
     return out
 }
 
-fn starts(b: list, at: int, want: list) -> bool {
-    if at + len(want) > len(b) { return false }
+// Whether the file goes on with these bytes at `at`.
+fn starts(at: int, want: list) -> bool {
+    if at + len(want) > len(FILE) { return false }
     var i = 0
     while i < len(want) {
-        if b[at + i] != want[i] { return false }
+        if FILE[at + i] != want[i] { return false }
         i = i + 1
     }
     return true
+}
+
+// n of the file's bytes from `at` on.
+fn part(at: int, n: int) -> list {
+    var out = []
+    var i = at
+    while i < at + n {
+        push(out, FILE[i])
+        i = i + 1
+    }
+    return out
+}
+
+// The number in the four bytes at `at`, the highest first.
+fn four(at: int) -> int {
+    return ((FILE[at] * 256 + FILE[at + 1]) * 256 + FILE[at + 2]) * 256 + FILE[at + 3]
 }
 
 // ------------------------------------------------------------------ base64
@@ -228,32 +256,32 @@ fn base64(b: list) -> text {
 
 // P6 (colour) or P5 (grey): "P6", width, height and 255 in digits, one space or line end,
 // then the pixels. (No comments: they are for people.)
-fn ppm(b: list) -> list {
+fn ppm() -> list {
     let bad = "a damaged PPM picture"
     var at = 2
     var nums = []
     while len(nums) < 3 {
         let from = at
-        while at < len(b) and (b[at] == 32 or b[at] == 10 or b[at] == 13 or b[at] == 9) and at - from < 9 { at = at + 1 }
+        while at < len(FILE) and (FILE[at] == 32 or FILE[at] == 10 or FILE[at] == 13 or FILE[at] == 9) and at - from < 9 { at = at + 1 }
         let digits = at
         var n = 0
-        while at < len(b) and b[at] >= 48 and b[at] <= 57 and at - digits < 9 {
-            n = n * 10 + b[at] - 48
+        while at < len(FILE) and FILE[at] >= 48 and FILE[at] <= 57 and at - digits < 9 {
+            n = n * 10 + FILE[at] - 48
             at = at + 1
         }
         if at == digits or digits == from { return [bad] }
         push(nums, n)
     }
-    if nums[2] != 255 or at >= len(b) or not (b[at] == 32 or b[at] == 10) { return [bad] }
+    if nums[2] != 255 or at >= len(FILE) or not (FILE[at] == 32 or FILE[at] == 10) { return [bad] }
     at = at + 1
     var c = 1
-    if b[1] == 54 { c = 3 }
+    if FILE[1] == 54 { c = 3 }
     let why = begin(nums[0], nums[1], c)
     if why != "" { return [why] }
-    if len(b) - at < W * H * C { return [bad] }
+    if len(FILE) - at < W * H * C { return [bad] }
     var y = 0
     while y < H {
-        add_row(b, at + y * W * C, C)
+        add_row(part(at + y * W * C, W * C), C)
         y = y + 1
     }
     return finished()
@@ -311,49 +339,51 @@ fn halves() -> list {
 }
 let HALF = halves()
 
-fn png(b: list) -> list {
+fn png() -> list {
     let bad = "a damaged PNG picture"
     // the header comes first, always 13 bytes
-    if len(b) < 33 or not starts(b, 8, [0, 0, 0, 13, 73, 72, 68, 82]) { return [bad] }
-    let colour = b[25]
-    if b[24] != 8 or not has([0, 2, 3, 4, 6], colour) or b[26] != 0 or b[27] != 0 or b[28] != 0 {
+    if len(FILE) < 33 or not starts(8, [0, 0, 0, 13, 73, 72, 68, 82]) { return [bad] }
+    let colour = FILE[25]
+    if FILE[24] != 8 or not has([0, 2, 3, 4, 6], colour) or FILE[26] != 0 or FILE[27] != 0 or FILE[28] != 0 {
         return ["this PNG is of a kind that is not read (8 bits a colour, not interlaced, is)"]
     }
     STEP = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
     var c = 3
     if colour == 0 or colour == 4 { c = 1 }
-    let why = begin(by.get_be32(b, 16), by.get_be32(b, 20), c)
+    let why = begin(four(16), four(20), c)
     if why != "" { return [why] }
     for i in 1..W * STEP { push(BEFORE, 0) }
     DONE = 0
     // the compressed pixels, from all the IDAT pieces; every other piece is stepped over
     var data = []
     var at = 33
-    while at + 12 <= len(b) and not starts(b, at + 4, [73, 69, 78, 68]) {
-        let n = by.get_be32(b, at)
-        if n > len(b) - at - 12 { return [bad] }
-        if starts(b, at + 4, [73, 68, 65, 84]) {
+    while at + 12 <= len(FILE) and not starts(at + 4, [73, 69, 78, 68]) {
+        let n = four(at)
+        if n > len(FILE) - at - 12 { return [bad] }
+        if starts(at + 4, [73, 68, 65, 84]) {
             var i = at + 8
             while i < at + 8 + n {
-                push(data, b[i])
+                push(data, FILE[i])
                 i = i + 1
             }
-        } else if colour == 3 and starts(b, at + 4, [80, 76, 84, 69]) {
+        } else if colour == 3 and starts(at + 4, [80, 76, 84, 69]) {
             if n > 768 or n % 3 != 0 { return [bad] }
-            PALETTE = by.part(b, at + 8, n)
+            PALETTE = part(at + 8, n)
         }
         at = at + 12 + n
     }
     if colour == 3 and len(PALETTE) == 0 { return [bad] }
-    if inflate(data) or DONE < H { return [bad] }
+    FILE = data
+    data = []
+    if inflate() or DONE < H { return [bad] }
     return finished()
 }
 
-// Undoes the filter of the row at `at` in b (its filter's number, then its bytes) and adds
+// Undoes the filter of the row at `at` in OUT (its filter's number, then its bytes) and adds
 // the row to the picture; false when there is no such filter or palette colour.
 // (Compiled, `%` takes 3 ns and bit_and, floor or abs 80: this runs once a byte.)
-fn png_row(b: list, at: int) -> bool {
-    let f = b[at]
+fn png_row(at: int) -> bool {
+    let f = OUT[at]
     let step = STEP
     let end = at + 1 + W * step
     let first = at + 1 + step       // (nothing is to the left of the first pixel)
@@ -361,33 +391,36 @@ fn png_row(b: list, at: int) -> bool {
     var row = []
     var i = at + 1
     if f == 0 {
-        row = by.part(b, i, W * step)
+        while i < end {
+            push(row, OUT[i])
+            i = i + 1
+        }
     } else if f == 2 {
         for u in up {
-            push(row, (b[i] + u) % 256)
+            push(row, (OUT[i] + u) % 256)
             i = i + 1
         }
     } else if f == 1 {
         while i < first {
-            push(row, b[i])
+            push(row, OUT[i])
             i = i + 1
         }
         while i < end {
-            push(row, (b[i] + row[i - first]) % 256)
+            push(row, (OUT[i] + row[i - first]) % 256)
             i = i + 1
         }
     } else if f == 3 {
         while i < first {
-            push(row, (b[i] + HALF[up[i - at - 1]]) % 256)
+            push(row, (OUT[i] + HALF[up[i - at - 1]]) % 256)
             i = i + 1
         }
         while i < end {
-            push(row, (b[i] + HALF[row[i - first] + up[i - at - 1]]) % 256)
+            push(row, (OUT[i] + HALF[row[i - first] + up[i - at - 1]]) % 256)
             i = i + 1
         }
     } else if f == 4 {
         while i < first {
-            push(row, (b[i] + up[i - at - 1]) % 256)
+            push(row, (OUT[i] + up[i - at - 1]) % 256)
             i = i + 1
         }
         while i < end {
@@ -403,7 +436,7 @@ fn png_row(b: list, at: int) -> bool {
             if pc < 0 { pc = -pc }
             var near = corner
             if pa <= pb and pa <= pc { near = left } else if pb <= pc { near = above }
-            push(row, (b[i] + near) % 256)
+            push(row, (OUT[i] + near) % 256)
             i = i + 1
         }
     } else {
@@ -412,7 +445,7 @@ fn png_row(b: list, at: int) -> bool {
     BEFORE = row
     DONE = DONE + 1
     if len(PALETTE) == 0 {
-        add_row(row, 0, STEP)
+        add_row(row, STEP)
         return true
     }
     var colours = []
@@ -422,7 +455,7 @@ fn png_row(b: list, at: int) -> bool {
         push(colours, PALETTE[3 * x + 1])
         push(colours, PALETTE[3 * x + 2])
     }
-    add_row(colours, 0, 3)
+    add_row(colours, 3)
     return true
 }
 
@@ -496,16 +529,20 @@ fn huffman(lengths: list) -> list {
     return [sizes, quick, counts, symbols]
 }
 
-// The symbol whose code (longer than 9 bits) starts the bits of `acc`, as length * 65536 +
-// symbol; 0 when there is none.
-fn long_code(h: list, acc: int) -> int {
+// The symbol whose code (longer than 9 bits) in LIT, or in FAR, starts the bits of `acc`, as
+// length * 65536 + symbol; 0 when there is none.
+fn long_code(in_far: bool, acc: int) -> int {
     var c = 0
     var first = 0
     var at = 0
     for l in 1..15 {
         c = c + bit_and(shift_right(acc, l - 1), 1)
-        let n = h[2][l]
-        if c - n < first { return l * 65536 + h[3][at + c - first] }
+        var n = 0
+        if in_far { n = FAR[2][l] } else { n = LIT[2][l] }
+        if c - n < first {
+            if in_far { return l * 65536 + FAR[3][at + c - first] }
+            return l * 65536 + LIT[3][at + c - first]
+        }
         at = at + n
         first = (first + n) * 2
         c = c * 2
@@ -523,39 +560,47 @@ fn fixed_codes() -> list {
     return [huffman(l), huffman(d)]
 }
 
-// The rows that are whole in `out` from `from` on, added to the picture: where the next
+// The rows that are whole in OUT from `from` on, added to the picture: where the next
 // starts, or -1 when one is wrong.
-fn take_rows(out: list, from: int) -> int {
+fn take_rows(from: int) -> int {
     let row = 1 + W * STEP
     var at = from
-    while DONE < H and at + row <= len(out) {
-        if not png_row(out, at) { return -1 }
+    while DONE < H and at + row <= len(OUT) {
+        if not png_row(at) { return -1 }
         at = at + row
     }
     return at
 }
 
-// Unpacks a zlib stream (RFC 1950) and hands its rows over as they come, keeping the 32 KB
+// Forgets what OUT holds before `keep`.
+fn keep_from(keep: int) {
+    var rest = []
+    var i = keep
+    while i < len(OUT) {
+        push(rest, OUT[i])
+        i = i + 1
+    }
+    OUT = rest
+}
+
+// Unpacks the zlib stream (RFC 1950) in FILE and hands its rows over as they come, keeping the 32 KB
 // that may be copied from again. Stops once the picture has all its rows. True when wrong.
-fn inflate(b: list) -> bool {
-    let n = len(b)
-    if n < 6 or bit_and(b[0], 15) != 8 or b[0] > 120 or (b[0] * 256 + b[1]) % 31 != 0 or bit_and(b[1], 32) != 0 { return true }
+fn inflate() -> bool {
+    let n = len(FILE)
+    if n < 6 or bit_and(FILE[0], 15) != 8 or FILE[0] > 120 or (FILE[0] * 256 + FILE[1]) % 31 != 0 or bit_and(FILE[1], 32) != 0 { return true }
     let room = 98304 + W * STEP
-    var out = []
-    var from = 0                 // the first byte of out not yet in a row
+    var from = 0                 // the first byte of OUT not yet in a row
     var at = 2
     var acc = 0                  // bits read and not used yet, the next one lowest
     var have = 0                 // how many
-    var lit = []
-    var far = []
     var blocks = 0
+    var own_codes = 0
     while true {
-        // (a block of a real encoder holds many KB; making its codes takes 0.3 ms)
         blocks = blocks + 1
-        if blocks > 4096 { return true }
+        if blocks > 65536 { return true }
         // (at least 48 bits: no step below takes more; past the end of b come zeros)
         while have < 48 {
-            if at < n { acc = acc + b[at] * POWER[have] }
+            if at < n { acc = acc + FILE[at] * POWER[have] }
             at = at + 1
             have = have + 8
         }
@@ -571,21 +616,24 @@ fn inflate(b: list) -> bool {
             acc = 0
             have = 0
             if at + 4 > n { return true }
-            var size = b[at] + 256 * b[at + 1]
-            if size + b[at + 2] + 256 * b[at + 3] != 65535 { return true }
+            var size = FILE[at] + 256 * FILE[at + 1]
+            if size + FILE[at + 2] + 256 * FILE[at + 3] != 65535 { return true }
             at = at + 4
             if at + size > n { return true }
             while size > 0 {
-                push(out, b[at])
+                push(OUT, FILE[at])
                 at = at + 1
                 size = size - 1
             }
         } else {
             if kind == 1 {
                 if len(FIXED) == 0 { FIXED = fixed_codes() }
-                lit = FIXED[0]
-                far = FIXED[1]
+                LIT = FIXED[0]
+                FAR = FIXED[1]
             } else {
+                // (a block with codes of its own holds many KB; making them takes 0.3 ms)
+                own_codes = own_codes + 1
+                if own_codes > 8192 { return true }
                 let nl = 257 + bit_and(acc, 31)
                 let nd = 1 + bit_and(shift_right(acc, 5), 31)
                 var k = 4 + bit_and(shift_right(acc, 10), 15)
@@ -598,7 +646,7 @@ fn inflate(b: list) -> bool {
                 while i < k {
                     if have < 3 {
                         while have < 48 {
-                            if at < n { acc = acc + b[at] * POWER[have] }
+                            if at < n { acc = acc + FILE[at] * POWER[have] }
                             at = at + 1
                             have = have + 8
                         }
@@ -615,7 +663,7 @@ fn inflate(b: list) -> bool {
                 var lengths = []
                 while len(lengths) < nl + nd {
                     while have < 48 {
-                        if at < n { acc = acc + b[at] * POWER[have] }
+                        if at < n { acc = acc + FILE[at] * POWER[have] }
                         at = at + 1
                         have = have + 8
                     }
@@ -651,18 +699,18 @@ fn inflate(b: list) -> bool {
                     }
                 }
                 if len(lengths) != nl + nd or lengths[256] == 0 { return true }
-                lit = huffman(by.part(lengths, 0, nl))
-                far = huffman(by.part(lengths, nl, nd))
-                if len(lit) == 0 or len(far) == 0 { return true }
+                LIT = huffman(by.part(lengths, 0, nl))
+                FAR = huffman(by.part(lengths, nl, nd))
+                if len(LIT) == 0 or len(FAR) == 0 { return true }
             }
-            let ls = lit[0]
-            let lq = lit[1]
-            let fs = far[0]
-            let fq = far[1]
+            let ls = LIT[0]
+            let lq = LIT[1]
+            let fs = FAR[0]
+            let fq = FAR[1]
             var going = true
             while going {
                 while have < 48 {
-                    if at < n { acc = acc + b[at] * POWER[have] }
+                    if at < n { acc = acc + FILE[at] * POWER[have] }
                     at = at + 1
                     have = have + 8
                 }
@@ -670,7 +718,7 @@ fn inflate(b: list) -> bool {
                 var e = ls[acc % 512]
                 var s = lq[acc % 512]
                 if e == 0 {
-                    e = long_code(lit, acc)
+                    e = long_code(false, acc)
                     if e == 0 { return true }
                     s = e % 65536
                     e = shift_right(e, 16)
@@ -678,7 +726,7 @@ fn inflate(b: list) -> bool {
                 acc = shift_right(acc, e)
                 have = have - e
                 if s < 256 {
-                    push(out, s)
+                    push(OUT, s)
                 } else if s == 256 {
                     going = false
                 } else {
@@ -693,7 +741,7 @@ fn inflate(b: list) -> bool {
                     var d = fs[acc % 512]
                     var f = fq[acc % 512]
                     if d == 0 {
-                        d = long_code(far, acc)
+                        d = long_code(true, acc)
                         if d == 0 { return true }
                         f = d % 65536
                         d = shift_right(d, 16)
@@ -702,33 +750,33 @@ fn inflate(b: list) -> bool {
                     have = have - d
                     if f > 29 { return true }
                     more = FAR_MORE[f]
-                    var src = len(out) - FAR_BASE[f] - acc % POWER[more]
+                    var src = len(OUT) - FAR_BASE[f] - acc % POWER[more]
                     acc = shift_right(acc, more)
                     have = have - more
                     if src < 0 { return true }
                     while size > 0 {
-                        push(out, out[src])
+                        push(OUT, OUT[src])
                         src = src + 1
                         size = size - 1
                     }
                 }
-                if len(out) >= room {
-                    from = take_rows(out, from)
+                if len(OUT) >= room {
+                    from = take_rows(from)
                     if from < 0 { return true }
                     if DONE == H { return false }
-                    let keep = min(from, len(out) - 32768)
-                    out = by.part(out, keep, len(out) - keep)
+                    let keep = min(from, len(OUT) - 32768)
+                    keep_from(keep)
                     from = from - keep
                 }
             }
         }
-        if last == 1 or len(out) >= room {
-            from = take_rows(out, from)
+        if last == 1 or len(OUT) >= room {
+            from = take_rows(from)
             if from < 0 { return true }
             if DONE == H { return false }
             if last == 1 { return true }
-            let keep = min(from, len(out) - 32768)
-            out = by.part(out, keep, len(out) - keep)
+            let keep = min(from, len(OUT) - 32768)
+            keep_from(keep)
             from = from - keep
         }
     }
@@ -741,53 +789,75 @@ var FIXED = []
 let ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35,
               42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
 
-// One Huffman table (a DHT segment's 16 counts and its values): [sizes, values by the next 9
-// bits (size 0: a longer code), first code, count and first place by length, the values], or
-// [] when the counts are not a code.
-fn jpeg_codes(b: list, at: int, n: int) -> list {
-    var sizes = []
-    for i in 0..511 { push(sizes, 0) }
-    var quick = sizes
-    var first = [0]
-    var counts = [0]
-    var places = [0]
-    let values = by.part(b, at + 16, n)
+// The Huffman tables, 0 to 3 for the blocks' first numbers and 4 to 7 for the others, one
+// after the other: for the next 9 bits the length of their code (0: a longer one) and the byte
+// it stands for (512 a table); by length the first code, how many there are and where their
+// bytes start (17 a table); the bytes (256 a table).
+var CODE_SIZE = []
+var CODE_BYTE = []
+var CODE_FIRST = []
+var CODE_MANY = []
+var CODE_PLACE = []
+var CODE_ALL = []
+var CODES_READ = [false, false, false, false, false, false, false, false]
+
+fn no_codes() {
+    CODE_SIZE = []
+    for i in 1..4096 { push(CODE_SIZE, 0) }
+    CODE_BYTE = CODE_SIZE
+    CODE_ALL = CODE_SIZE
+    CODE_FIRST = []
+    for i in 1..136 { push(CODE_FIRST, 0) }
+    CODE_MANY = CODE_FIRST
+    CODE_PLACE = CODE_FIRST
+    CODES_READ = [false, false, false, false, false, false, false, false]
+}
+
+// Reads table k from the 16 counts and n bytes at `at` of the file; false when the counts are
+// not a code.
+fn jpeg_codes(k: int, at: int, n: int) -> bool {
+    for i in 0..n - 1 { CODE_ALL[256 * k + i] = FILE[at + 16 + i] }
     var c = 0
     var i = 0
+    var r = 512 * k
     for l in 1..16 {
         c = c * 2
-        let many = b[at + l - 1]
-        push(first, c)
-        push(counts, many)
-        push(places, i)
-        if c + many > POWER[l] { return [] }
+        let many = FILE[at + l - 1]
+        CODE_FIRST[17 * k + l] = c
+        CODE_MANY[17 * k + l] = many
+        CODE_PLACE[17 * k + l] = 256 * k + i
+        if c + many > POWER[l] { return false }
         if l <= 9 {
-            for k in 1..many {
-                var r = c * POWER[9 - l]
+            // (the codes come in order, so their places among the 512 do too)
+            for m in 1..many {
                 for x in 1..POWER[9 - l] {
-                    sizes[r] = l
-                    quick[r] = values[i]
+                    CODE_SIZE[r] = l
+                    CODE_BYTE[r] = CODE_ALL[256 * k + i]
                     r = r + 1
                 }
-                c = c + 1
                 i = i + 1
             }
         } else {
-            c = c + many
             i = i + many
         }
+        c = c + many
     }
-    return [sizes, quick, first, counts, places, values]
+    while r < 512 * k + 512 {
+        CODE_SIZE[r] = 0
+        r = r + 1
+    }
+    CODES_READ[k] = true
+    return true
 }
 
-// The code (longer than 9 bits) that the 16 bits `next` start with: [its length, its value],
-// or [0, 0] when there is none.
-fn jpeg_long(h: list, next: int) -> list {
+// The code (longer than 9 bits) of table k that the 16 bits `next` start with: its length *
+// 256 + its byte, or 0 when there is none.
+fn jpeg_long(k: int, next: int) -> int {
     for l in 10..16 {
-        let k = shift_right(next, 16 - l) - h[2][l]
-        if k >= 0 and k < h[3][l] { return [l, h[5][h[4][l] + k]] }
+        let c = shift_right(next, 16 - l) - CODE_FIRST[17 * k + l]
+        if c >= 0 and c < CODE_MANY[17 * k + l] { return l * 256 + CODE_ALL[CODE_PLACE[17 * k + l] + c] }
     }
-    return [0, 0]
+    return 0
 }
 
 // The matrix that turns a block's 64 numbers, as they come, into its pixels: times the
@@ -824,15 +894,15 @@ fn jpeg_matrix(q: list, fy: int, fx: int) -> Tensor {
 
 // How the camera was held (1 to 8), from the Exif segment at `at` (n bytes): the one thing
 // that is read there, and not kept. 1, upright, when it does not say.
-fn held(b: list, at: int, n: int) -> int {
-    if n < 14 or not starts(b, at, [69, 120, 105, 102, 0, 0]) { return 1 }
+fn held(at: int, n: int) -> int {
+    if n < 14 or not starts(at, [69, 120, 105, 102, 0, 0]) { return 1 }
     let t = at + 6
     let end = at + n
-    let little = b[t] == 73
+    let little = FILE[t] == 73
     fn two(i: int) -> int {
         if i < t or i + 2 > end { return 0 }
-        if little { return b[i] + 256 * b[i + 1] }
-        return 256 * b[i] + b[i + 1]
+        if little { return FILE[i] + 256 * FILE[i + 1] }
+        return 256 * FILE[i] + FILE[i + 1]
     }
     var start = two(t + 6) * 65536 + two(t + 4)
     if not little { start = two(t + 4) * 65536 + two(t + 6) }
@@ -861,11 +931,12 @@ fn upright(P: Tensor, how: int) -> Tensor {
     return out
 }
 
-fn jpeg(b: list) -> list {
+fn jpeg() -> list {
     let bad = "a damaged JPEG picture"
-    let n = len(b)
+    let n = len(FILE)
     var tables = [[], [], [], []]                        // the quantization tables
-    var codes = [[], [], [], [], [], [], [], []]         // Huffman tables: 4 for the first numbers, 4 for the others
+    no_codes()
+    var made = 0                                         // Huffman tables read
     var parts = []                                       // of each colour: [id, across, down, its quantization table]
     var again = 0                                        // blocks between two restart marks, 0: none
     var turned = 1
@@ -873,74 +944,74 @@ fn jpeg(b: list) -> list {
     var pieces = 0
     while true {
         // a piece: 255, its kind, its length (with the two bytes that hold it)
-        while at + 1 < n and b[at] == 255 and b[at + 1] == 255 { at = at + 1 }
-        if at + 4 > n or b[at] != 255 { return [bad] }
-        let kind = b[at + 1]
-        let size = b[at + 2] * 256 + b[at + 3] - 2
+        while at + 1 < n and FILE[at] == 255 and FILE[at + 1] == 255 { at = at + 1 }
+        if at + 4 > n or FILE[at] != 255 { return [bad] }
+        let kind = FILE[at + 1]
+        let size = FILE[at + 2] * 256 + FILE[at + 3] - 2
         at = at + 4
         pieces = pieces + 1
         if size < 0 or at + size > n or pieces > 2000 { return [bad] }
         let end = at + size
         if kind == 219 {
             while at < end {
-                if at + 65 > end or b[at] > 3 { return [bad] }
-                tables[b[at]] = by.part(b, at + 1, 64)
+                if at + 65 > end or FILE[at] > 3 { return [bad] }
+                tables[FILE[at]] = part(at + 1, 64)
                 at = at + 65
             }
         } else if kind == 196 {
             while at < end {
                 if at + 17 > end { return [bad] }
-                let which = b[at]
+                let which = FILE[at]
                 var many = 0
-                for i in 1..16 { many = many + b[at + i] }
+                for i in 1..16 { many = many + FILE[at + i] }
                 if at + 17 + many > end or many > 256 or which % 16 > 3 or which > 31 { return [bad] }
-                let made = jpeg_codes(b, at + 1, many)
-                if len(made) == 0 { return [bad] }
                 var k = which
                 if which > 15 { k = which - 12 }
-                codes[k] = made
+                // (a picture has 4 at most; reading one takes 0.1 ms)
+                made = made + 1
+                if made > 200 or not jpeg_codes(k, at + 1, many) { return [bad] }
                 at = at + 17 + many
             }
         } else if kind == 192 or kind == 193 {
             if size < 9 or len(parts) > 0 { return [bad] }
-            if b[at] != 8 { return ["this JPEG has more than 8 bits a colour, which is not read"] }
-            let many = b[at + 5]
+            if FILE[at] != 8 { return ["this JPEG has more than 8 bits a colour, which is not read"] }
+            let many = FILE[at + 5]
             if many != 1 and many != 3 { return ["this JPEG is neither grey nor of three colours, which is not read"] }
             if size < 6 + 3 * many { return [bad] }
             // (a JPEG costs less a pixel than a PNG)
             MOST = MOST * 4
-            let why = begin(b[at + 3] * 256 + b[at + 4], b[at + 1] * 256 + b[at + 2], many)
+            let why = begin(FILE[at + 3] * 256 + FILE[at + 4], FILE[at + 1] * 256 + FILE[at + 2], many)
             if why != "" { return [why] }
             for i in 0..many - 1 {
                 let e = at + 6 + 3 * i
-                let across = floor(b[e + 1] / 16)
-                let down = b[e + 1] % 16
-                if across < 1 or down < 1 or b[e + 2] > 3 { return [bad] }
+                let across = floor(FILE[e + 1] / 16)
+                let down = FILE[e + 1] % 16
+                if across < 1 or down < 1 or FILE[e + 2] > 3 { return [bad] }
                 if across > 2 or down > 2 { return ["this JPEG mixes its colours in a way that is not read"] }
-                push(parts, [b[e], across, down, b[e + 2]])
+                push(parts, [FILE[e], across, down, FILE[e + 2]])
             }
             // (one colour alone comes block by block, whatever it says)
             if many == 1 { parts[0] = [parts[0][0], 1, 1, parts[0][3]] }
         } else if kind == 221 {
             if size < 2 { return [bad] }
-            again = b[at] * 256 + b[at + 1]
+            again = FILE[at] * 256 + FILE[at + 1]
         } else if kind == 225 and turned == 1 {
-            turned = held(b, at, size)
+            turned = held(at, size)
         } else if kind == 218 {
             if len(parts) == 0 or size < 1 { return [bad] }
-            if b[at] != len(parts) { return ["this JPEG keeps its colours apart, which is not read"] }
+            if FILE[at] != len(parts) { return ["this JPEG keeps its colours apart, which is not read"] }
             if size < 4 + 2 * len(parts) { return [bad] }
             var i = 0
             for p in parts {
-                let c = b[at + 2 + 2 * i]
-                if b[at + 1 + 2 * i] != p[0] or c % 16 > 3 or c > 63 { return [bad] }
-                let first = codes[floor(c / 16)]
-                let others = codes[4 + c % 16]
-                if len(first) == 0 or len(others) == 0 or len(tables[p[3]]) == 0 { return [bad] }
+                let c = FILE[at + 2 + 2 * i]
+                if FILE[at + 1 + 2 * i] != p[0] or c % 16 > 3 or c > 63 { return [bad] }
+                let first = floor(c / 16)
+                let others = 4 + c % 16
+                if not CODES_READ[first] or not CODES_READ[others] or len(tables[p[3]]) == 0 { return [bad] }
                 parts[i] = [p[0], p[1], p[2], tables[p[3]], first, others]
                 i = i + 1
             }
-            let got = jpeg_scan(b, end, parts, again)
+            let got = jpeg_scan(end, parts, again)
             if type(got) == "none" { return [bad] }
             return ["", upright(got, turned)]
         } else if kind == 194 or kind == 198 or kind == 202 or kind == 206 {
@@ -954,8 +1025,8 @@ fn jpeg(b: list) -> list {
 
 // The pixels after the header, a row of units (all the blocks of 8 x 8 or 16 x 16 pixels) at a
 // time; none when they are damaged. Sides longer than SIDE come out averaged by 2, 4 or 8.
-fn jpeg_scan(b: list, from: int, parts: list, again: int) {
-    let n = len(b)
+fn jpeg_scan(from: int, parts: list, again: int) {
+    let n = len(FILE)
     var hm = 1
     var vm = 1
     for p in parts {
@@ -985,6 +1056,18 @@ fn jpeg_scan(b: list, from: int, parts: list, again: int) {
     var have = 0                    // how many
     var made_up = 0                 // zero bytes added after the data's end
     var until = again
+    // of each colour as plain numbers: blocks across and down in a unit, its Huffman tables
+    // (no list is taken out of another in the loops below: that would copy it)
+    var ha = []
+    var va = []
+    var ta = []
+    var tb = []
+    for p in parts {
+        push(ha, p[1])
+        push(va, p[2])
+        push(ta, p[4])
+        push(tb, p[5])
+    }
     for my in 0..down - 1 {
         var rows = []
         for m in ms { push(rows, m[5]) }
@@ -1002,7 +1085,7 @@ fn jpeg_scan(b: list, from: int, parts: list, again: int) {
             if again > 0 {
                 if until == 0 {
                     // a restart mark: whole bytes again, and nothing known of the blocks before
-                    if have >= 8 + 8 * made_up or at + 1 >= n or b[at] != 255 or b[at + 1] < 208 or b[at + 1] > 215 { return none }
+                    if have >= 8 + 8 * made_up or at + 1 >= n or FILE[at] != 255 or FILE[at + 1] < 208 or FILE[at + 1] > 215 { return none }
                     at = at + 2
                     acc = 0
                     have = 0
@@ -1013,44 +1096,32 @@ fn jpeg_scan(b: list, from: int, parts: list, again: int) {
                 until = until - 1
             }
             ci = 0
-            for p in parts {
-                let ds = p[4][0]
-                let dq = p[4][1]
-                let as = p[5][0]
-                let aq = p[5][1]
-                for v in 0..p[2] - 1 {
-                    for h in 0..p[1] - 1 {
-                        let base = 64 * ((v * across + mx) * p[1] + h)
+            while ci < len(ha) {
+                for v in 0..va[ci] - 1 {
+                    for h in 0..ha[ci] - 1 {
+                        let base = 64 * ((v * across + mx) * ha[ci] + h)
+                        var table = ta[ci]
                         var k = 0
                         while k < 64 {
                             // (at least 32 bits: a code has 16 at most, the number after it 11)
                             while have < 32 {
                                 var x = 0
-                                if at < n { x = b[at] }
-                                if at >= n or (x == 255 and (at + 1 >= n or b[at + 1] != 0)) {
+                                if at < n { x = FILE[at] }
+                                if at >= n or (x == 255 and (at + 1 >= n or FILE[at + 1] != 0)) {
                                     x = 0
                                     made_up = made_up + 1
                                 } else if x == 255 { at = at + 2 } else { at = at + 1 }
                                 acc = acc * 256 + x
                                 have = have + 8
                             }
-                            let next = shift_right(acc, have - 9)
-                            var size = 0
-                            var s = 0
-                            if k == 0 {
-                                size = ds[next]
-                                s = dq[next]
-                            } else {
-                                size = as[next]
-                                s = aq[next]
-                            }
+                            let next = 512 * table + shift_right(acc, have - 9)
+                            var size = CODE_SIZE[next]
+                            var s = CODE_BYTE[next]
                             if size == 0 {
-                                var table = p[5]
-                                if k == 0 { table = p[4] }
-                                let l = jpeg_long(table, shift_right(acc, have - 16))
-                                size = l[0]
-                                s = l[1]
-                                if size == 0 { return none }
+                                s = jpeg_long(table, shift_right(acc, have - 16))
+                                if s == 0 { return none }
+                                size = shift_right(s, 8)
+                                s = s % 256
                             }
                             have = have - size
                             acc = acc % POWER[have]
@@ -1072,6 +1143,7 @@ fn jpeg_scan(b: list, from: int, parts: list, again: int) {
                             if k == 0 {
                                 x = x + before[ci]
                                 before[ci] = x
+                                table = tb[ci]
                             }
                             if x != 0 {
                                 if ci == 0 { row0[base + k] = x } else if ci == 1 { row1[base + k] = x } else { row2[base + k] = x }

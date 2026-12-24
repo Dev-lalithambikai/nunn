@@ -3184,8 +3184,8 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     own inflate), PPM, and JPEG since decision 223. The size a picture says it has is checked first (1,048,576 pixels
     in the service); what it unpacks to is never held whole, only 32 KB to copy from and the
     rows, a side above 1024 averaged on the way; it stops at the last row, so 300 MB packed
-    into 300 KB cost 1.3 s and 175 MiB in all; at most 4096 blocks (a file of 45,000 empty
-    blocks with codes of their own would have taken 12 s). Metadata is stepped over: place,
+    into 300 KB cost 1.3 s and 175 MiB in all; at most 8192 blocks with codes of
+    their own (45,000 empty ones would have taken 12 s). Metadata is stepped over: place,
     time, camera and preview reach neither the model nor the log. A picture of one app is
     never used for another: decoder and llama.nn forget it when it is answered, whatever
     way it ends (the test found a palette left after a broken PNG; fixed), and no prefix
@@ -3194,13 +3194,22 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     --vision-model FOLDER, or both folders in the folder of models (used when they need at
     most half of the memory there is). An encoder in that folder stopped the service before
     (models.size wanted its vocabulary); now it is no language model.
-    Measured (two cores, random weights of MiniMind-3V's sizes): a 1000 x 750 PNG 9.5 s in
-    all, 256 x 256 7.1 s, of which the most is a 160-token answer (random weights never
-    stop early); a 4000 x 3000 PNG through aios-ask 10.8 s in all; the service 1.04 GB, no more with
-    pictures than without. The decoder alone: 4 s for a million colour pixels of PNG (0.6 us
-    a byte; list items have no type for the compiler, so each sum is worked out by the
-    runtime). tests/attack/fuzz_picture.py: every PNG filter and way of packing against
-    Python's, 1500 broken pictures, 25 hostile ones, and two apps at a real service.
+    Measured (two cores, random weights of MiniMind-3V's sizes): a 1000 x 750 PNG 8.1 s in
+    all, 256 x 256 6.5 s, of which the most is a 160-token answer (random weights never
+    stop early); a 4000 x 3000 PNG through aios-ask 8.5 s in all; the service 1.05 GB, 5 MB more
+    than before its first picture. The decoder alone: 4 to 5 s for a million colour pixels of
+    PNG (list items have no type for the compiler, so each sum is worked out by the runtime).
+    Found by a review before this reached main: a program that has made a vector store, as
+    the service has for its notes, copies every list it hands to a function, whole
+    (runtime.rs, Value::owned: deep_copy once STORES_MADE). The decoder handed the file to
+    small functions, and one picture of 744 KB, thousands of empty pieces, kept every other
+    app waiting for over 200 s. It now hands over places in the file, not the file; the
+    same picture takes under 2 s. The test's reader makes a store too, and three such
+    pictures are sent to the real service while another app asks (under 15 s, or it fails;
+    with the decoder as it was the test did not end in 8 minutes). For whoever owns the
+    runtime: copying only values that hold a store would make every program with one faster.
+    tests/attack/fuzz_picture.py: every PNG filter and way of packing against Python's,
+    1500 broken pictures, 30 hostile ones, and two apps at a real service.
     What it does not do: another app can notice that a picture is being worked on (its own
     answer is late, up to about 10 s); PNG checksums are not checked; no interlaced or
     16-bit PNG; what is written in a picture can mislead the model, as any text can.
@@ -3232,13 +3241,19 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     every app, and did so again after every restart: read(key:) of a file that does not open
     ends the program, and with a key in memory only every restart leaves such notes. Now the
     notes of each master key are in a folder named after it (a name that says nothing about
-    the key), notes of an earlier memory-only key are deleted, and each note has its SHA-512
-    beside it, so one the disk damaged is left out instead of opened. (Notes made with a
-    --memory-key file before today lie directly in the memory folder; move their uid-N
-    folders into the new one to keep them.) Also found: aios-pin set answered "duress" when
+    the key), notes of an earlier memory-only key are deleted, and each note has a sum beside
+    it made with the app's key (HMAC-SHA-512), so one the disk damaged or somebody put there is
+    left out instead of opened. (Notes made with a --memory-key file before today lie
+    directly in the memory folder, stay there, and are not read; no installation of ours
+    used one.) Also found: aios-pin set answered "duress" when
     the duress PIN was typed as the current PIN, and wiped nothing; aios-lock --set now
     checks it as the lock screen does, and the answer is "wrong".
-    tests/attack/fuzz_memory_key.py: 76 checks, 0 findings. Not yet: aios-lock in the image
+    The review also found, and the test now holds: the duress PIN and then the owner's PIN
+    while the service was busy left it working with the lost key (now a file named after the
+    key lies beside the open one); a key-files list without an end of line ran into the next
+    name, so the duress PIN missed two keys; a changed locked file could ask for hours of
+    Argon2id (now at most four times ours, 7 s).
+    tests/attack/fuzz_memory_key.py: 85 checks, 0 findings. Not yet: aios-lock in the image
     (nothing there outlives a restart), a locked key on phones (Termux has no lock screen of
     ours), the open key wiped from the service's memory byte by byte (Nunn frees it, it does
     not overwrite it).
@@ -3258,11 +3273,11 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     aios-ask, by standard input, since Nunn has no way to read a file as bytes (asked of the
     language: read(path) as bytes would let aios-ask take photo.jpg by its name).
     Measured (two cores): 1000 x 750 0.6 s, 1600 x 1200 (320 KB) 1.0 s, 4000 x 3000 of 1.7
-    MB 5 s and of 3.9 MB 13 s with its base64, most of it the codes; memory 55 to 290 MiB
+    MB 6 s and of 3.9 MB 10 s with its base64, most of it the codes; memory 55 to 290 MiB
     in the app that asks. Through the service, answer of 160 tokens included (random weights
-    of the real sizes): 1600 x 1200 8.3 s, a 4000 x 3000 JPEG by aios-ask 11 s; the service
-    1.04 GB. fuzz_picture.py: 73 JPEGs against Pillow's reading (within 2 of 255 where no
-    colour is at half size), broken ones among the 1500, 19 hostile ones: 1820 checks, 0
+    of the real sizes): 1600 x 1200 7.0 s, a 4000 x 3000 JPEG by aios-ask 9.7 s; the service
+    1.05 GB. fuzz_picture.py: 73 JPEGs against Pillow's reading (within 2 of 255 where no
+    colour is at half size), broken ones among the 1500, 21 hostile ones: 1835 checks, 0
     findings.
     Found by the mutated copies of picture_test.nn, for whoever owns the language (old
     differences, nothing here depends on them): abs() of a list says why in the interpreter

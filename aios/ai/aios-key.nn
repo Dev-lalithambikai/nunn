@@ -6,8 +6,9 @@
 //
 // LOCKED holds the memory's master key (32 random bytes) sealed with ChaCha20-Poly1305
 // under a key that Argon2id (RFC 9106) makes from the PIN and a salt. `open` writes the
-// master key to OPENED, which must be in RAM (tmpfs): the AI service keeps the memory open
-// while that file is there (service.watch_pin). When LOCKED is missing a new key is made;
+// master key to OPENED, which must be in RAM (tmpfs), with an empty file OPENED.<the key's
+// name> beside it: the AI service keeps the memory open while both are there
+// (service.watch_pin). When LOCKED is missing a new key is made;
 // one that does not open is never written over. Prints "open", "new", "changed", or why not.
 // aios-lock runs it once aios-pin has said the PIN is the owner's (which is where wrong
 // PINs are counted), with umask 077, so that both files are root's alone.
@@ -16,6 +17,7 @@
 // is hard to guess. There is no hardware here that counts tries, so whoever has LOCKED can
 // try PINs as fast as his own machines allow: a PIN of 4 to 6 digits falls in seconds to
 // minutes. A long passphrase does not. While OPENED is there, root can read it.
+import memory
 import lotus.argon2 as argon2
 import lotus.chacha as chacha
 import lotus.bytes as by
@@ -67,7 +69,9 @@ fn unlock(path: text, pin: text) -> list {
     let t = whole(field(ls[2], "t"), 16)
     let m = whole(field(ls[3], "m"), 1048576)
     let box = bytes_of(field(ls[4], "box"), 60)
-    if len(salt) == 0 or len(box) == 0 or t < 1 or m < 8 { return damaged }
+    // (four times what lock() uses, about 7 s, is the most: a changed file must not keep the
+    // owner waiting for hours)
+    if len(salt) == 0 or len(box) == 0 or t < 1 or m < 8 or t * m > 4 * PASSES * KIB { return damaged }
     let key = chacha.open(kek(pin, salt, t, m), by.part(box, 0, 12), by.utf8(ABOUT), by.part(box, 12, 48))
     if type(key) == "none" { return [[], "wrong PIN, or the locked key was changed"] }
     return [key, ""]
@@ -90,6 +94,14 @@ fn in_ram(path: text) -> bool {
         }
     }
     return kind == "tmpfs" or kind == "ramfs"
+}
+
+// The folder a path lies in.
+fn parent(path: text) -> text {
+    let w = split(path, "/")
+    var out = []
+    for i in 0..len(w) - 2 { push(out, w[i]) }
+    return join(out, "/")
 }
 
 fn main() -> text {
@@ -124,7 +136,15 @@ fn main() -> text {
     }
     let got = unlock(a[1], pins[0])
     if got[1] != "" { return got[1] }
+    // beside it an empty file named after the key, so that the service notices another key
+    // even when it never saw this one gone
+    let folder = parent(a[2])
+    let base = replace(a[2], folder + "/", "") + "."
+    for f in files(folder) {
+        if find(f, base) == 0 { delete(folder + "/" + f) }
+    }
     write(a[2], by.hex(got[0]))
+    write(a[2] + "." + memory.key_name(got[0]), "")
     return said
 }
 
