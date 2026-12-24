@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """The test runner (devtools/test.nn): what it says about tests that pass, fail, crash and
-should crash, to the letter, run by the interpreter and by nunnc; and the tools' own tests.
+should crash, to the letter, run by the interpreter and by nunnc; the tools' own tests; and
+that the copy it runs is the programmer's program with only the checks wrapped, on every .nn
+file in the repository and on random programs.
 
-    python3 tests/check_test_runner.py"""
-import pathlib, subprocess, sys, tempfile
+    python3 tests/check_test_runner.py [--programs 300] [--seed 1]"""
+import argparse, pathlib, random, re, subprocess, sys, tempfile
+from check_format import Maker
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUNNER = str(ROOT / "devtools" / "test.nn")
@@ -91,7 +94,71 @@ def run(command, cwd):
     r = subprocess.run(command, capture_output=True, text=True, cwd=cwd, timeout=600)
     return r.returncode, r.stdout
 
+REWRITE = """import devtools.checks as ch
+for f in args() { write(f + ".out", ch.rewrite(read(f), [], {}, 0, "K")) }
+"""
+
+def tree(path):
+    """The program as nested lists, without line numbers."""
+    r = subprocess.run([NUNNC[0], "sexpr", str(path)], capture_output=True, text=True)
+    if r.returncode: return None
+    stack = [[]]
+    for m in re.finditer(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+', r.stdout):
+        if m[0] == "(": stack.append([])
+        elif m[0] == ")":
+            done = stack.pop()
+            if len(done) > 1 and isinstance(done[1], str) and done[1].isdigit(): del done[1]
+            stack[-1].append(done)
+        else: stack[-1].append(m[0])
+    return stack[0]
+
+def unwrapped(t, seen):
+    """The tree without _nunn_check(LINE, _nunn_side(a) OP _nunn_side(b)) and _nunn_value(LINE, a)."""
+    if not isinstance(t, list): return t
+    if t[:1] == ["call"] and isinstance(t[1], list) and t[1][0] == "name" and t[1][1].startswith("_nunn_"):
+        seen.append(t[1][1])
+        return unwrapped(t[2][-1], seen)
+    return [unwrapped(x, seen) for x in t]
+
+def statements(t):
+    """How many lines of the program are only a value."""
+    return (t[:1] == ["expr"]) + sum(statements(x) for x in t if isinstance(x, list)) if isinstance(t, list) else 0
+
+def rewriting(check, programs, seed):
+    rnd = random.Random(seed)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        files = [p for p in ROOT.rglob("*.nn") if not any(x.startswith(".") or x == "target" for x in p.relative_to(ROOT).parts)]
+        texts = [p.read_text(encoding="utf-8") for p in files] + [Maker(rnd).body(3) for _ in range(programs * 3)]
+        paths = {}
+        for n, text in enumerate(texts):
+            p = tmp / f"{n}.nn"
+            p.write_text(text, encoding="utf-8")
+            t = tree(p)
+            if t is not None and len(paths) < len(files) + programs: paths[p] = t
+        script = ROOT / "devtools" / ".rewrite.nn"
+        script.write_text(REWRITE)
+        try: subprocess.run(NUNNC + [str(script)] + [str(p) for p in paths], check=True)
+        finally: script.unlink()
+        wrong, checks = [], 0
+        for p, t in paths.items():
+            out = pathlib.Path(str(p) + ".out")
+            out.rename(p.with_suffix(".new.nn"))
+            seen = []
+            new = tree(p.with_suffix(".new.nn"))
+            got = new and unwrapped(new[HELPERS:], seen)
+            tops = [s for s in seen if s != "_nunn_side"]
+            checks += len(tops)
+            if got != t or len(tops) != statements(t): wrong.append(p.read_text(encoding="utf-8")[:1500])
+        check(f"{len(paths)} programs with {checks} checks wrapped", wrong[:2], [])
+
+HELPERS = 6      # the statements checks.nn puts before the program
+
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--programs", type=int, default=300)
+    ap.add_argument("--seed", type=int, default=1)
+    o = ap.parse_args()
     bad = 0
     def check(what, got, want):
         nonlocal bad
@@ -124,6 +191,7 @@ def main():
         test.write_text("fn test_a() { 1 == }\n")
         _, out = run(INTERPRETER + [RUNNER, "tests"], tmp)
         check("a file that cannot be read", out, "tests/area_test.nn\n  FAIL  Error on line 1: expected a value but found '}'\n\n0 passed, 1 failed\n")
+    rewriting(check, o.programs, o.seed)
     status, out = run(NUNNC + [RUNNER, "devtools"], ROOT)
     print(out); check("the tools' own tests", status, 0)
     print(f"{bad} wrong" if bad else "all right")
