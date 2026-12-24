@@ -64,7 +64,7 @@ fn real_main() -> ExitCode {
         println!("Nunn {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if nunn && args.len() == 1 {
+    if nunn && (args.len() == 1 || matches!(args[1].as_str(), "--help" | "-h")) {
         println!("Nunn {}: write a program in a file, for example hello.nn, and run it with:  nunn hello.nn\n\
                   (nunnc has the other tools: nunnc check hello.nn finds mistakes without running)", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
@@ -116,6 +116,10 @@ fn real_main() -> ExitCode {
             eprintln!("Error: cannot read {} ({})", args[2], e);
             if e.kind() == std::io::ErrorKind::InvalidData {
                 eprintln!("  hint: a program is saved as UTF-8 text (in Notepad: Save as, Encoding: UTF-8)");
+            }
+            if nunn && e.kind() == std::io::ErrorKind::NotFound {
+                eprintln!("  hint: nunn hello.nn runs the file hello.nn in this folder; {} shows the files here",
+                          if cfg!(windows) { "dir" } else { "ls" });
             }
             return ExitCode::from(2);
         }
