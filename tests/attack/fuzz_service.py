@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Attack lab: the AIOS AI service (aios/ai/aios-ai.nn), attacked the way a hostile app
-on the same machine could: through its socket and its ask/answers folders.
+on the same machine could: through its socket, and through the ask/answers folders
+earlier versions had (decision 220: whatever is put there must have no effect).
 
 Each attack is followed by an honest question; the service must still answer it (a
 service that one app can stop is a denial of service for every app). Attacks:
@@ -85,6 +86,16 @@ def main():
         except OSError:
             pass
         alive(name)
+    many = tmp / "hold"      # one app holding more connections than a process may have files
+    many.write_text("import resource, socket, sys, time\nresource.setrlimit(resource.RLIMIT_NOFILE, (4096, 4096))\nheld = []\n"
+                    "end = time.time() + 6\nwhile time.time() < end:\n    s = socket.socket(socket.AF_UNIX); s.setblocking(False)\n"
+                    "    try: s.connect(sys.argv[1]); held.append(s)\n    except OSError: s.close(); time.sleep(0.005)\n"
+                    "    if len(held) > 3000: held = held[1500:]\n")
+    subprocess.run([sys.executable, str(many), str(sock)])
+    alive("thousands of connections held open")
+    # the folders earlier versions had, planted by an app where the service would look
+    for sub in ("ask", "answers"):
+        (folder / sub).mkdir(exist_ok=True)
     # files that are not UTF-8
     (folder / "ask" / "bad.txt").write_bytes(b"\xff\xfe broken \xc3")
     time.sleep(1.0)
@@ -109,11 +120,13 @@ def main():
         findings.append("the service read a symbolic link in ask/ that points outside its folder "
                         "(an app can make it read any file it may read)")
     alive("a link planted in ask/")
+    if any((folder / "answers" / n).exists() and not (folder / "answers" / n).is_symlink() for n in ("bad.txt", "q.txt", "s.txt")):
+        findings.append("the service answered a file (nobody knows which app left it)")
     proc.terminate()
     proc.wait()
     for f in findings:
         print("FINDING:", f)
-    print(f"{len(attacks) + 3} attacks on the AI service, {len(findings)} findings")
+    print(f"{len(attacks) + 4} attacks on the AI service, {len(findings)} findings")
     sys.exit(1 if findings else 0)
 
 if __name__ == "__main__":

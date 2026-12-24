@@ -1,9 +1,12 @@
 // aios/ai/aios-ask.nn - ask the AIOS AI service a question through its socket.
 //
 //     aios-ask [folder] question...
+//     aios-ask [folder] -            the question from standard input
 //
 // The folder is the service's (default /run/aios/ai); the words after it are the
 // request, e.g.  aios-ask "When does water boil?"  or  aios-ask /tmp/ai complete: AIOS runs on
+// Other programs of this machine can see a command line (inside a petal none can): a
+// question with a secret in it is better given on standard input.
 import service
 
 let given = args()
@@ -21,5 +24,7 @@ if len(given) > 1 and exists(given[0] + "/socket") {
 if len(words) == 0 {
     print("usage: aios-ask [folder] question...")
 } else {
-    print(service.ask(folder + "/socket", join(words, " ")))
+    var question = join(words, " ")
+    if question == "-" { question = trim(read("/dev/stdin")) }
+    print(service.ask(folder + "/socket", question))
 }

@@ -1,41 +1,24 @@
-// The AI service answers requests left in its folder, and removes them.
+// The AI service answers the requests that come through its socket.
 import service
 let folder = "out/ai"
 service.prepare(folder)
-// start from empty folders (the marker file makes sure the cleaning runs)
-for sub in ["/ask/", "/answers/"] {
-    write(folder + sub + "start.txt", "")
-    for f in files(folder + sub) { delete(folder + sub + f) }
-}
 print(service.use_model("tiny.safetensors"))
 service.use_notes("notes.txt")
-write(folder + "/ask/1-freeze.txt", "When does water freeze?")
-write(folder + "/ask/2-sun.txt", "What is the Sun?")
-write(folder + "/ask/3-complete.txt", "complete: Nunn programs end in")
-write(folder + "/ask/4-empty.txt", "")
-print("waiting:", files(folder + "/ask"))
-print("answered", service.serve_once(folder))
-print("waiting:", files(folder + "/ask"))
-for name in files(folder + "/answers") {
-    print(name, "->", trim(read(folder + "/answers/" + name)))
-    delete(folder + "/answers/" + name)
-}
-
-// Through the socket: two apps connect and send their requests; the service answers
-// them (and a file request) as one batch. pack/unpack carry newlines in one line.
 let server = service.open_socket(folder)
-let app1 = connect(folder + "/socket")
-let app2 = connect(folder + "/socket")
-send(app1, service.pack("When does water freeze?"))
-send(app2, service.pack("complete: The AI service"))
-write(folder + "/ask/5-file.txt", "What is the Sun?")
-print("answered", service.serve(folder, server))
-print("app 1 ->", service.unpack(receive(app1)))
-print("app 2 ->", service.unpack(receive(app2)))
-print("[" + receive(app1) + "]", "(the service closed it)")
-print("5-file.txt ->", trim(read(folder + "/answers/5-file.txt")))
-delete(folder + "/answers/5-file.txt")
-print("answered", service.serve(folder, server))
+
+// Four apps connect and send their requests; the service answers them as one batch.
+// pack/unpack carry newlines in one line.
+var apps = []
+for q in ["When does water freeze?", "What is the Sun?", "complete: Nunn programs end in", ""] {
+    let c = connect(folder + "/socket")
+    send(c, service.pack(q))
+    push(apps, c)
+}
+print("answered", service.serve(server))
+for c in apps { print("->", service.unpack(receive(c))) }
+print("[" + receive(apps[0]) + "]", "(the service closed it)")
+for c in apps { close(c) }
+print("answered", service.serve(server))
 let odd = "two\nlines and a \\ backslash \\n"
 print(service.pack(odd))
 print(service.unpack(service.pack(odd)) == odd)
@@ -43,22 +26,20 @@ print(service.unpack(service.pack(odd)) == odd)
 let slow = connect(folder + "/socket")
 let quick = connect(folder + "/socket")
 send(quick, "What is the Sun?")
-print("answered", service.serve(folder, server), "(the quick app)")
+print("answered", service.serve(server), "(the quick app)")
 print("quick ->", receive(quick))
 send(slow, "When does water freeze?")
-print("answered", service.serve(folder, server), "(the slow app, once its request came)")
+print("answered", service.serve(server), "(the slow app, once its request came)")
 print("slow ->", receive(slow))
 // one that never sends is let go after PATIENCE checks
 service.set_patience(3)
 let silent = connect(folder + "/socket")
 var checks = 0
 while checks < 4 {
-    print("check", checks, "answered", service.serve(folder, server), "pending", len(service.PENDING))
+    print("check", checks, "answered", service.serve(server), "pending", len(service.PENDING))
     checks = checks + 1
 }
 print("[" + receive(silent) + "]", "(let go)")
-close(app1)
-close(app2)
 close(slow)
 close(quick)
 close(silent)

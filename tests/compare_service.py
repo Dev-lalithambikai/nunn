@@ -10,7 +10,8 @@ the same:
     only as far as they fit, and every answer is what it is with no limit;
   - a request that needs more than there is room for is refused with the numbers, and the
     others are still answered;
-  - fewer-bit key/value caches make the room larger.
+  - fewer-bit key/value caches make the room larger;
+  - one app holds 32 connections and no more.
 
     python3 tests/compare_service.py [--native]
 """
@@ -65,12 +66,29 @@ service.use_kv_bits(0, 0)
 
 // ---- eight at a time
 service.prepare("FOLDER")
-for i in 10..29 { write("FOLDER/ask/" + text(i) + ".txt", asks[i % 3]) }
+let server = service.open_socket("FOLDER")
+var apps = []
+for i in 0..19 {
+    push(apps, connect("FOLDER/socket"))
+    send(apps[i], service.pack(asks[i % 3]))
+}
 var got = []
-for i in 1..4 { push(got, service.serve("FOLDER", 0)) }
+for i in 1..4 { push(got, service.serve(server)) }
 var right = 0
-for i in 10..29 { if trim(read("FOLDER/answers/" + text(i) + ".txt")) == trim(free[i % 3]) { right = right + 1 } }
-print("answered", got, "right", right, "waiting", len(files("FOLDER/ask")))
+for i in 0..19 {
+    if trim(service.unpack(receive(apps[i]))) == trim(free[i % 3]) { right = right + 1 }
+    close(apps[i])
+}
+print("answered", got, "right", right, "waiting", len(service.PENDING))
+
+// ---- one app holds so many connections and no more; the next is told so
+var held = []
+for i in 1..34 { push(held, connect("FOLDER/socket")) }
+print("asked", service.serve(server), "held", len(service.PENDING), receive(held[32]))
+for c in held { close(c) }
+service.serve(server)
+print("held after they hung up", len(service.PENDING))
+close(server)
 """
 
 WANT = """turns: [0, 1, 4, 5] [0, 1, 2] [] [0, 1]
@@ -81,6 +99,8 @@ the long one: (request too long for this machine: it needs N tokens with its ans
 the others: the same 5 of 5
 room in tokens for the memory of 1000 in f32: 1000 in f32, 2000 in 8 bits
 answered [8, 8, 4, 0] right 20 waiting 0
+asked 0 held 32 (not answered: too many requests at once)
+held after they hung up 24
 """
 
 

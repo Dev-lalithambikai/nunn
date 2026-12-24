@@ -14,7 +14,7 @@ mkdir -p /proc /sys /dev /run /tmp /root
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
-mkdir -p /run/aios/ai/ask /run/aios/ai/answers /run/aios/stick
+mkdir -p /run/aios/ai /run/aios/stick
 # how long after the kernel started: aios-report shows these
 now() { cut -d. -f1 /proc/uptime; }
 mark() { echo "$1 $(now)" >> /run/aios/start.txt; }
@@ -101,11 +101,8 @@ done
 aios-plan > /run/aios/plan.txt
 cat /run/aios/plan.txt
 echo "=== AIOS: AI service ==="
-echo "When does water boil?" > /run/aios/ai/ask/1.txt
-echo "Who wrote the Thirukkural?" > /run/aios/ai/ask/2.txt
-echo "complete: AIOS runs on" > /run/aios/ai/ask/3.txt
-aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt --once
-for f in 1 2 3; do echo "answer $f: $(cat /run/aios/ai/answers/$f.txt)"; done
+aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt \
+    --ask "When does water boil?" --ask "Who wrote the Thirukkural?" --ask "complete: AIOS runs on"
 # the service runs the tiny model, or, when there are real models, the largest one
 # that fits this machine's memory (the planner's rule, aios/ai/models.nn)
 MODEL=/usr/share/aios/ai/tiny.safetensors
@@ -114,7 +111,8 @@ if [ -d /usr/share/aios/models ]; then
     echo "checking and loading the model: this can take some minutes on an old computer"
     test_run || echo "(Alt+F2 opens a second screen to work in meanwhile, Alt+F1 comes back here)"
 fi
-aios-ai /run/aios/ai "$MODEL" /usr/share/aios/ai/notes.txt > /run/aios/ai.log 2>&1 &
+# (umask: what the service writes, the agents' sealed notes, is its alone; decision 220)
+(umask 077; exec aios-ai /run/aios/ai "$MODEL" /usr/share/aios/ai/notes.txt) > /run/aios/ai.log 2>&1 &
 AI=$!
 # until it listens, or stops; an hour at most
 while [ ! -S /run/aios/ai/socket ] && kill -0 $AI 2>/dev/null && [ "$(now)" -lt 3600 ]; do usleep 200000; done
