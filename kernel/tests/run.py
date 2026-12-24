@@ -4,7 +4,7 @@
     sh kernel/build.sh && python3 kernel/tests/run.py
 
 One start goes through every milestone (a line, memory, traps and clock, two tasks taking
-turns, programs in petals, 18 hostile programs); the others each make the kernel itself do
+turns, programs in petals, 20 hostile programs); the others each make the kernel itself do
 something wrong, which it must report instead of starting again in silence."""
 import re
 import subprocess
@@ -64,7 +64,7 @@ def expect(name, lines, wanted, forbidden=("BROKEN", "FAILED")):
 
 # how each hostile program (programs/attack.nn) must end: the fault that stopped it
 FAULTS = {1: "14", 2: "14", 3: "14", 4: "13", 5: "13", 6: "13", 7: "14", 8: "14", 9: "13", 10: "1[23]",
-          11: "6", 12: "14", 13: "14", 18: "14"}
+          11: "6", 12: "14", 13: "14", 18: "14", 19: "6", 20: "1"}
 
 
 def whole_run(name, guards, **how):
@@ -76,13 +76,16 @@ def whole_run(name, guards, **how):
     good &= expect(name + ": the clock ticks", lines, [r"^clock: 10 ticks came: true$"])
     good &= expect(name + ": two tasks take turns", lines, [r"^tasks: 1 and 2 took turns: 5 and [45]$|"
                                                            r"^tasks: 1 and 2 took turns: [45] and 5$"])
-    good &= expect(name + ": two programs take turns", lines, [
-        r"^\[1\] hello, my number is 7$", r"^\[2\] hello, my number is 8$",
-        r"^\[1\] turn 1 sum of squares to 100 is 338350$", r"^\[2\] turn 1 ",
-        r"^\[1\] turn 2 ", r"^\[2\] turn 2 ", r"^\[1\] turn 3 .* is 9045050$", r"^\[2\] turn 3 ",
-        r"^programs: ended with 0 and 0$"])
+    # each petal's lines in its order, the two mixed: neither waited for the other's end
+    own = [r"hello, my number is %d$", r"turn 1 sum of squares to 100 is 338350$", r"turn 2 .* is 2686700$",
+           r"turn 3 .* is 9045050$", r"goodbye, my number is still %d$"]
+    for petal in 1, 2:
+        good &= expect(name + ": program %d" % petal, lines,
+                       [r"^\[%d\] " % petal + (x % (petal + 6) if "%d" in x else x) for x in own]
+                       + [r"^programs: ended with 0 and 0$"])
+    good &= expect(name + ": two programs take turns", lines, [r"^\[1\] hello", r"^\[2\] hello", r"^\[1\] goodbye"])
     wanted = []
-    for n in range(1, 19):
+    for n in range(1, 21):
         if n in FAULTS:
             wanted += [r"^kernel: stopped petal 1 - it did", r"is where it was, fault %s error" % FAULTS[n]]
         if n == 14:

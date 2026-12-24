@@ -133,4 +133,14 @@ fn sse
 fn fake_timer
     int $32
     ret
+fn fast_call                                    # the other way into a kernel, not set up here
+    syscall
+    ret
+fn single_step                                  # a trap after each instruction, also the gate's
+    pushfq
+    orl $0x100, (%rsp)
+    movl $1, %eax
+    popfq
+    int $0x80
+    ret
     .section .note.GNU-stack,"",@progbits

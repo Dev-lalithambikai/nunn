@@ -94,6 +94,8 @@ fn task_end(frame: int, code: int) -> int {
 }
 
 // The clock has ticked: a task that has used up its time is stopped, others wait a turn.
+// shortcut: whoever is at work when the clock ticks pays for the whole tick, so a program
+// that always gives way just before it is never charged; measure the time to be fair.
 fn task_tick(frame: int) -> int {
     if task_now == 0 { return next_turn(frame) }
     let ticks = task_get(task_now, T_TICKS) + 1

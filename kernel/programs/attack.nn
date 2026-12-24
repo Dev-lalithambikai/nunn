@@ -42,3 +42,5 @@ if what == 16 {
 }
 if what == 17 { var n = 9223372036854775807  n = n + what  print("BROKEN: overflow", n) }
 if what == 18 { hw_poke64(MY_STACK + 65536, 0)  print("BROKEN: wrote past its stack") }
+if what == 19 { hw_fast_call()  print("BROKEN: a second way into the kernel") }
+if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }

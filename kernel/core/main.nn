@@ -4,11 +4,11 @@ serial_start()
 print("AIOS kernel 0.1 (x86-64), for the emulator only")
 traps_start()
 
+let test = test_number()
 if not memory_start() {
     print("kernel: the loader gave no memory map, stopping")
     hw_halt()
 }
-let test = test_number()
 kernel_space = kernel_tables()
 task_table = page_take()
 if kernel_space == 0 or task_table == 0 {
@@ -118,7 +118,7 @@ wait_for_tasks()
 print("programs: ended with", task_get(one, T_CODE), "and", task_get(two, T_CODE))
 forget_tasks()
 
-let ATTACKS = 18
+let ATTACKS = 20
 for n in 1..ATTACKS {
     var rights = everything
     if n == 16 { rights = RIGHT_NUMBER }

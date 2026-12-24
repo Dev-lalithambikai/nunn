@@ -4,6 +4,7 @@ let PRESENT = 1
 let WRITE = 2
 let USER = 4
 let LARGE = 128
+let LARGE_PAGE = 2097152
 let NO_RUN = hw_shl(1, 63)
 let ADDRESS = 4503599627366400              // bits 12 to 51
 let TABLE_ENTRY = 7                         // a table: the last level alone decides

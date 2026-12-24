@@ -3077,3 +3077,37 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     most and missing: part of a list (xs[0..2] could take a range, which has no meaning as
     a position today), sorting a list, default values for parameters (records have them),
     and reading a line the user types.
+
+200. A kernel of our own, the first foundation (24 Dec 2026; tracker sheet AIOS, "Own kernel
+    components"). kernel/ is a small x86-64 kernel that runs in the QEMU emulator only; it
+    is in no AIOS image and Linux is replaced nowhere. docs/kernel.md has the design, how
+    AIOS could move to it step by step, and why that is a work of years. It starts from a
+    Multiboot loader, hands out and takes back memory pages, reports faults, has a clock of
+    100 ticks a second, lets tasks take turns whether they give way or not, and runs
+    programs in petals: address spaces of their own with one gate out and a right for each
+    call. Chosen: Multiboot, because QEMU starts such a file by itself (starting from UEFI
+    comes with the first real use); the whole kernel at the physical addresses of memory,
+    programs from 512 GiB on, because the kernel then never needs a program's address; and
+    traps as the only way to change tasks, so there is one piece of code for it.
+
+201. The kernel is Nunn and assembly, with nunnc unchanged (24 Dec 2026). nunnc's code for
+    int and bool needs about 15 runtime functions; kernel/x86-64/runtime.s has them with
+    nothing under them, and kernel/bare.py adapts the assembly nunnc prints (functions
+    named hw_... become processor instructions, copies to decimal registers go). Lists,
+    maps, kept text and decimals do not link, so they cannot slip in. No Rust, no C, no
+    outside crate. A compiler target of its own was the alternative; it would have to be
+    kept in the Nunn-written compiler too, for no gain yet. Worth doing in nunnc one day,
+    for all of Nunn: bit_and and its kind on whole numbers as one instruction, and
+    hexadecimal numbers.
+
+202. How the kernel is tested (24 Dec 2026). What gives the processor no orders (pages,
+    address spaces, the program loader, the loader's memory map) runs as an ordinary
+    program against simple models with random work, damaged program files and too little
+    memory (kernel/tests/core.sh); planted mistakes were caught. The rest runs in QEMU in
+    the workflow kernel (kernel/tests/run.py): with and without the processor's guards
+    (SMEP, SMAP, UMIP), with 8 MiB, 128 MiB and 4 GiB of memory, 20 hostile programs, and
+    five mistakes of the kernel itself that must be reported. The first start in QEMU
+    showed one fault in the kernel: the table of pages went over the loader's command line,
+    which lies right behind the kernel; it could have gone over the loader's memory map
+    too. Not covered: attacks through caches and guessing (Spectre and its kind), several
+    cores, real machines.

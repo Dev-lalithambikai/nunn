@@ -10,3 +10,5 @@ for turn in 1..3 {
     print("turn", turn, "sum of squares to", turn * 100, "is", sum_of_squares(turn * 100))
     hw_call(1, 0, 0)                        // let the others go on
 }
+// other petals keep their number at this same address: nobody has touched mine
+print("goodbye, my number is still", me)

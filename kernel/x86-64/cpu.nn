@@ -28,3 +28,5 @@ fn hw_jump(at: int) { }
 fn hw_bad_stack() { }
 fn hw_sse() { }
 fn hw_fake_timer() { }
+fn hw_fast_call() { }
+fn hw_single_step() { }
