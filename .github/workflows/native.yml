@@ -418,7 +418,7 @@ jobs:
       - run: python3 tests/compare_gemma3.py --native
       - run: python3 tests/compare_vision.py --native
       - run: python3 tests/compare_service.py --native
-      - run: sudo python3 tests/attack/service_privacy.py && python3 tests/attack/fuzz_service.py && sudo python3 tests/attack/fuzz_prefix.py
+      - run: sudo python3 tests/attack/service_privacy.py && python3 tests/attack/fuzz_service.py && sudo env PYTHONPATH="$(python3 -m site --user-site)" python3 tests/attack/fuzz_prefix.py
   real-vision:
     # MiniMind-3V (Apache 2.0): the published vision encoder, projector and language model
     # on the project's own evaluation pictures, against numpy, and what it says of them
