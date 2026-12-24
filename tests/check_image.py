@@ -211,7 +211,7 @@ SCREENS = {
     "uefi-ps2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI \(64-bit\)", r"screen +(?!VGA text)\w+", r"keyboard +.*\(PS/2\)", r"secure +none \(this computer's UEFI"]),
     "uefi-usb": ("uefi-off", "q35", "xhci", "usb", "ahci", [r"firmware +UEFI \(64-bit\)", r"keyboard +.*\(USB\)", r"secure +off \(nobody"]),
     "secure-ps2": ("secure", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI", r"secure +on \(the firmware checked the boot loader"]),
-    # (needs newer firmware than Ubuntu 24.04's ovmf-ia32, which crashes before it reads the stick)
+    # (by hand only: Ubuntu 24.04's ovmf-ia32 crashes before it reads the stick, newer Ubuntus have none)
     "uefi32-ps2": ("uefi32", "q35", "xhci", "ps2", "ahci", [r"firmware +UEFI \(32-bit\)"]),
     # the menu's other lines, for a computer the first one does not work on
     "bios-line3": ("bios", "pc", "ehci", "ps2", "ide", [r"stick: not used"]),
@@ -430,7 +430,7 @@ def main():
     elif what == "pins":
         pins()
     elif what == "screen":
-        screens(rest or SCREENS)
+        screens(rest or [n for n in SCREENS if n != "uefi32-ps2"])
     else:
         sys.exit(__doc__)
     print(f"{len(FAILURES)} findings")

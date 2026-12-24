@@ -3042,8 +3042,8 @@ Key decisions so far:
     2011 certificate, which old laptops know) and signed GRUB, so Secure Boot can stay on; and
     systemd's 32-bit loader for 32-bit UEFI, as Ubuntu's 32-bit GRUB 2.12 is reported
     not to start a 64-bit kernel (Launchpad 2043941); this last way is untested, since Ubuntu
-    24.04's emulated 32-bit firmware crashes before it reads the stick (an informative job
-    tries a newer one). These loaders are the distribution's packages, copied
+    24.04's emulated 32-bit firmware crashes before it reads the stick and newer Ubuntus
+    have none (check_image.py screen uefi32-ps2 is there for a firmware that works). These loaders are the distribution's packages, copied
     at build time (shim BSD-2-Clause, GRUB GPL-3, systemd LGPL-2.1); none is in the
     repository. (d) tests/check_image.py works the stick by its screen and its PS/2 or USB
     keyboard, reads the characters and checks a picture of the screen. secure_boot.py needs
