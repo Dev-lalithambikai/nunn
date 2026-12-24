@@ -88,7 +88,7 @@ changes Windows, but changing firmware settings can make it ask for that key.
 4. A menu appears for 5 seconds. The first line starts AIOS. The others are for trouble:
    - the screen stays black, or it stops: the second line, **showing every message**
    - "THE AIOS STICK WAS NOT FOUND": the third line, **models copied into memory first**
-     (it can take several minutes, and needs 3 GB of memory or more)
+     (it can take 5 to 15 minutes on an old computer, and needs 3 GB of memory or more)
 
 **Leave the stick in** while AIOS runs: it reads the models from it.
 
