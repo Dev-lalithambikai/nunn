@@ -1768,29 +1768,29 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             }
         }
         let path = file_path(name, &args[0], line)?;
-        if cfg!(windows) {
-            return Err(fail("local sockets are not in Nunn for Windows yet".into(),
-                            Some("use an address on this machine, e.g. tcp:127.0.0.1:5000")));
-        }
-        ignore_sigpipe();
-        if name == "listen" {
-            #[cfg(unix)]
+        #[cfg(windows)]
+        return Err(fail(format!("local sockets such as {} are not in Nunn for Windows yet", path.display()),
+                        Some("use an address on this machine, e.g. tcp:127.0.0.1:5000")));
+        #[cfg(unix)]
+        return if name == "listen" {
             use std::os::unix::fs::FileTypeExt;
-            #[cfg(unix)]
+            ignore_sigpipe();
             if let Ok(m) = std::fs::symlink_metadata(&path) {
                 if m.file_type().is_socket() {
                     let _ = std::fs::remove_file(&path); // left over from an earlier run
                 }
             }
-            return match UnixListener::bind(&path) {
+            match UnixListener::bind(&path) {
                 Ok(l) => Ok(Some(add(&mut st, Sock::Server(Listener::U(l), Vec::new(), Some(path.clone()))))),
                 Err(_) => Err(fail(format!("could not listen at {}", p),
                                    Some("the folder must exist and the path be shorter than 108 bytes"))),
-            };
-        }
-        return match UnixStream::connect(&path) {
-            Ok(c) => Ok(Some(add(&mut st, Sock::Conn(Stream::U(c), Vec::new())))),
-            Err(_) => Err(fail(format!("nothing is listening at {}", p), Some("start the server with listen() first"))),
+            }
+        } else {
+            ignore_sigpipe();
+            match UnixStream::connect(&path) {
+                Ok(c) => Ok(Some(add(&mut st, Sock::Conn(Stream::U(c), Vec::new())))),
+                Err(_) => Err(fail(format!("nothing is listening at {}", p), Some("start the server with listen() first"))),
+            }
         };
     }
     let n = match &args[0] {
