@@ -4,7 +4,7 @@
     sh kernel/build.sh && python3 kernel/tests/run.py
 
 One start goes through every milestone (a line, memory, traps and clock, two tasks taking
-turns, programs in petals, 20 hostile programs); the others each make the kernel itself do
+turns, programs in petals, 22 hostile programs); the others each make the kernel itself do
 something wrong, which it must report instead of starting again in silence."""
 import re
 import subprocess
@@ -64,7 +64,7 @@ def expect(name, lines, wanted, forbidden=("BROKEN", "FAILED")):
 
 # how each hostile program (programs/attack.nn) must end: the fault that stopped it
 FAULTS = {1: "14", 2: "14", 3: "14", 4: "13", 5: "13", 6: "13", 7: "14", 8: "14", 9: "13", 10: "1[23]",
-          11: "6", 12: "14", 13: "14", 18: "14", 19: "6", 20: "1"}
+          11: "6", 12: "14", 13: "14", 18: "14", 19: "6", 20: "1", 21: "13"}
 
 
 def whole_run(name, guards, **how):
@@ -85,7 +85,7 @@ def whole_run(name, guards, **how):
                        + [r"^programs: ended with 0 and 0$"])
     good &= expect(name + ": two programs take turns", lines, [r"^\[1\] hello", r"^\[2\] hello", r"^\[1\] goodbye"])
     wanted = []
-    for n in range(1, 21):
+    for n in range(1, 22):
         if n in FAULTS:
             wanted += [r"^kernel: stopped petal 1 - it did", r"is where it was, fault %s error" % FAULTS[n]]
         if n == 14:
@@ -97,6 +97,9 @@ def whole_run(name, guards, **how):
         wanted.append(r"^attack %d ended with %s - the kernel goes on$" % (n, {15: "0", 16: "-1", 17: "1"}.get(n, "-1000")))
     wanted += [r"^\[1\] hello, my number is 9$", r"^a good program still runs after them$"]
     good &= expect(name + ": hostile programs are stopped, the kernel goes on", lines, wanted)
+    good &= expect(name + ": giving way early saves no time", lines, [
+        r"^kernel: stopped petal 1 - it used up its time$", r"^kernel: stopped petal 1 - it used up its time$",
+        r"^kernel: stopped petal 2 - it used up its time$", r"^time: ended with -1000 and -1000$"])
     good &= expect(name + ": nothing is lost", lines, [r"^memory: all of it came back: true$", r"^kernel: done$"])
     return good
 

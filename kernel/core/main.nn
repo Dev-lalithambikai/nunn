@@ -61,8 +61,12 @@ if test == 5 { print("too big:", all_pages + 9223372036854775807) }
 if test > 0 and test < 9 { print("BROKEN: the kernel did not notice") }
 
 clock_start()
-for i in 1..10 { hw_wait() }
-print("clock: 10 ticks came:", clock_ticks == 10)
+hw_wait()                                   // measured from one tick to another
+let first_tick = hw_time()
+for i in 1..8 { hw_wait() }
+tick_time = hw_shr(hw_time() - first_tick, 3)
+hw_wait()
+print("clock: 10 ticks came:", clock_ticks == 10 and tick_time > 0)
 
 // Two tasks of the kernel that never give way: only the clock can make them take turns.
 var turn_of = 0
@@ -118,7 +122,7 @@ wait_for_tasks()
 print("programs: ended with", task_get(one, T_CODE), "and", task_get(two, T_CODE))
 forget_tasks()
 
-let ATTACKS = 20
+let ATTACKS = 21
 for n in 1..ATTACKS {
     var rights = everything
     if n == 16 { rights = RIGHT_NUMBER }
@@ -132,6 +136,15 @@ let good = start_program(hw_hello(), hw_hello_end(), everything, 500, 9)
 wait_for_tasks()
 check(good != 0 and task_get(good, T_CODE) == 0, 11)
 print("a good program still runs after them")
+
+// A program that always gives way just before the clock ticks, beside one that never does:
+// it must pay for its own time, so it is stopped first.
+let thief = start_program(hw_attack(), hw_attack_end(), everything, 2, 22)
+let honest = start_program(hw_attack(), hw_attack_end(), everything, 50, 14)
+check(thief != 0 and honest != 0, 12)
+wait_for_tasks()
+print("time: ended with", task_get(thief, T_CODE), "and", task_get(honest, T_CODE))
+forget_tasks()
 
 print("memory: all of it came back:", pages_free == all_pages)
 print("kernel: done")

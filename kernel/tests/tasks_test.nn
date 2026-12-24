@@ -1,0 +1,88 @@
+// Turns, time and ends of tasks (core/tasks.nn) against a simple model: the processor's part
+// is a few functions here, and the clock is a number the test moves on. Prints "tasks: ok".
+fn check(good: bool, what: text) {
+    if not good { mistake(what) }
+}
+var time = 1000
+var tables = 0                              // which page tables are in use
+var given = 0                               // spaces given back
+var halted = 0
+fn hw_time() -> int { return time }
+fn hw_stacks() -> int { return 1048576 }
+fn hw_use_tables(top: int) { tables = top }
+fn hw_halt() { halted = halted + 1 }
+fn trap_stack(top: int) { }
+fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
+fn space_give(space: int) -> bool {
+    check(tables == kernel_space, "a space given back while in use")
+    given = given + 1
+    return true
+}
+fn begin() {
+    hw_fill(task_table, 0, 4096)
+    task_now = 0
+    turn_began = time
+    tables = kernel_space
+    task_set(0, T_STATE, 1)
+    task_set(0, T_SPACE, kernel_space)
+}
+// `beats` go by, then the task whose turn it is gives way or the clock ticks
+fn turn(beats: int) {
+    time = time + beats
+    let frame = 5000000 + task_now * 8
+    let now = task_now
+    let going = next_turn(frame)
+    check(going == task_get(task_now, T_FRAME) and tables == task_get(task_now, T_SPACE), "frame and tables")
+    if now != task_now and task_get(now, T_STATE) == 1 { check(task_get(now, T_FRAME) == frame, "frame kept") }
+}
+task_table = 4096
+kernel_space = 8192
+tick_time = 100
+
+// round robin, and the kernel (0) only when nobody else can
+begin()
+for id in 1..3 { check(task_new(1, 100000 * id, 0, 0, 0) == id, "numbers in order") }
+for id in [1, 2, 3, 1, 2, 3, 1] {
+    turn(7)
+    check(task_now == id, "everyone in turn")
+}
+time = time + 1
+task_end(0, 5)
+check(task_now == 2 and task_get(1, T_CODE) == 5 and task_get(1, T_STATE) == 2 and given == 1, "an end")
+check(task_get(1, T_TIME) == 7 * 2 + 1 and task_get(2, T_TIME) == 14, "time paid by who had it")
+task_end(0, 0)
+task_end(0, 0)
+check(task_now == 0 and tasks_ready() == 0 and given == 3, "back to the kernel")
+turn(1000)
+check(task_now == 0, "nobody but the kernel")
+
+// the limit, for a task alone
+begin()
+given = 0
+task_new(1, 100000, 0, 3, 0)
+turn(500)                                   // the kernel's own time is not the task's
+turn(299)
+check(task_now == 1 and task_get(1, T_TIME) == 299, "not yet")
+turn(1)
+check(task_now == 0 and task_get(1, T_CODE) == KILLED and given == 1, "stopped at its limit")
+
+// one that always gives way just before the tick, beside one that never does
+begin()
+task_new(1, 100000, 0, 2, 0)
+task_new(1, 200000, 0, 50, 0)
+turn(0)
+for i in 1..3 { turn(60)  turn(40) }        // 60 for the first, the 40 to the tick for the other
+turn(60)
+check(task_get(1, T_CODE) == KILLED and task_get(2, T_STATE) == 1, "giving way early saves no time")
+check(task_get(2, T_TIME) == 120, "and costs the other nothing")
+
+// all places taken, and a stack that ran over
+begin()
+for id in 1..15 { check(task_new(1, kernel_space, 0, 0, 0) == id, "15 tasks") }
+check(task_new(1, kernel_space, 0, 0, 0) == 0, "no 16th")
+turn(1)
+check(halted == 0, "all well")
+hw_poke64(hw_stacks() + STACK_SIZE, 0)
+next_turn(5000000)
+check(halted == 1, "a stack that ran over is noticed")
+print("tasks: ok")

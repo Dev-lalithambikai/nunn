@@ -3105,9 +3105,19 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     program against simple models with random work, damaged program files and too little
     memory (kernel/tests/core.sh); planted mistakes were caught. The rest runs in QEMU in
     the workflow kernel (kernel/tests/run.py): with and without the processor's guards
-    (SMEP, SMAP, UMIP), with 8 MiB, 128 MiB and 4 GiB of memory, 20 hostile programs, and
+    (SMEP, SMAP, UMIP), with 8 MiB, 128 MiB and 4 GiB of memory, 22 hostile programs, and
     five mistakes of the kernel itself that must be reported. The first start in QEMU
     showed one fault in the kernel: the table of pages went over the loader's command line,
     which lies right behind the kernel; it could have gone over the loader's memory map
     too. Not covered: attacks through caches and guessing (Spectre and its kind), several
     cores, real machines.
+
+203. Time in the kernel (24 Dec 2026). A second look at the kernel found two holes, both
+    closed. (a) A program could read the processor's time counter (rdtsc) without the right
+    to the clock; it is now closed to programs (CR4.TSD), so trying is a fault. (b) Whoever
+    ran when the clock ticked paid for the whole tick, so a program that always gave way
+    just before was never charged and never stopped. Each turn is now charged when it ends,
+    however it ends, with the time it really had by that same counter, the kernel's work for
+    it included; a budget is given in ticks and measured against the clock at the start.
+    kernel/tests/tasks_test.nn tests turns, charges and limits with a clock it moves itself;
+    in QEMU a thief of time beside an honest endless program must be stopped first.

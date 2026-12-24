@@ -67,6 +67,11 @@ fn wait                                         # until an interrupt has been ha
     hlt
     cli
     ret
+fn time                                         # beats of the processor since it started
+    rdtsc
+    shlq $32, %rdx
+    orq %rdx, %rax
+    ret
 fn halt
     cli
 1:  hlt

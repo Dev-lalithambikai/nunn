@@ -69,7 +69,7 @@ fn trap(frame: int) -> int {
     if vector == 32 {
         clock_ticks = clock_ticks + 1
         hw_out8(32, 32)                     // tell the controller it was handled
-        return task_tick(frame)
+        return next_turn(frame)
     }
     if vector == 128 {
         return gate(frame, hw_peek64(frame + F_RAX), hw_peek64(frame + F_RDI), hw_peek64(frame + F_RSI))

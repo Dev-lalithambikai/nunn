@@ -50,7 +50,8 @@ start:
 
     movl $boot_pml4, %eax
     movl %eax, %cr3
-    movl $(1 << 5), %eax                        # CR4: PAE only, so SSE stays off
+    movl $(1 << 5 | 1 << 2), %eax               # CR4: PAE; TSD: programs may not read the
+                                                # time stamp counter; SSE stays off
     movl %eax, %cr4
     movl $0xC0000080, %ecx                      # EFER: long mode, no-execute
     rdmsr

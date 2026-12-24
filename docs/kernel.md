@@ -32,7 +32,7 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 | Memory | `core/pages.nn` | 4 KiB pages, one byte of bookkeeping each; every page is cleared before it is given out |
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs |
 | Programs | `core/program.nn` | loads ELF files, trusting no number in them; no page can be both changed and run |
-| Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks |
+| Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each |
 | Asking | `core/gate.nn` | one gate, five calls, a right for each |
 | Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped |
 
@@ -80,18 +80,19 @@ as the wall:
   stack. The kernel's memory is in the same tables, marked as closed to programs. Other
   petals are not there at all, so there is nothing to attack them with.
 - **One gate.** The only way out is one trap instruction with a number and two values.
-  Programs have no access to device ports, other processor tables or the clock.
+  Programs have no access to device ports, other processor tables or the
+  processor's time counter (a fine clock helps attacks through the caches).
 - **Rights are given at the start.** Each task has one bit for each call it may make. A
   petal without the right to print is refused, whatever it runs.
 - **The kernel never follows a program's address.** It looks each one up in the program's
   own tables and reads the page at the kernel's address for it. On processors with SMEP
   and SMAP, following one by mistake is a fault too.
 - **Limits.** A petal has a time budget; when it is used up, the petal is stopped and its
-  memory taken back. (The clock is coarse: a petal that always gives way just before a
-  tick is not charged yet.)
+  memory taken back. It pays for the time it really had, by the processor's own time
+  counter, so giving way just before the clock ticks saves nothing.
 - What a program prints carries its petal's number, and control characters are replaced.
 
-`programs/attack.nn` tries 20 ways out. Not covered: attacks through the processor's
+`programs/attack.nn` tries 22 ways out. Not covered: attacks through the processor's
 caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every
 petal's tables, which an old Intel processor would leak), devices that write to memory by
 themselves (needs the IOMMU), and random placement of the kernel.

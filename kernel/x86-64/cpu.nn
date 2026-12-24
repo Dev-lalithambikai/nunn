@@ -17,6 +17,7 @@ fn hw_in8(port: int) -> int { return 0 }
 fn hw_out8(port: int, value: int) { }
 fn hw_putc(c: int) { }
 fn hw_wait() { }
+fn hw_time() -> int { return 0 }
 fn hw_halt() { }
 fn hw_use_tables(top: int) { }
 fn hw_fault_address() -> int { return 0 }
