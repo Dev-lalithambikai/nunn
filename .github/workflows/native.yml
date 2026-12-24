@@ -332,18 +332,13 @@ jobs:
           done
       - run: |
           compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai
-          mkdir -p ai/ask
-          echo "When does water boil?" > ai/ask/1.txt
-          echo "Who wrote the Thirukkural?" > ai/ask/2.txt
-          ./aios-ai $PWD/ai $PWD/models $PWD/aios/ai/notes.txt --once --mode max | tee service.log
-          for f in 1 2; do echo "answer $f: $(cat ai/answers/$f.txt)"; done
-          grep -q "chose SmolLM2-135M-Instruct" service.log && test -s ai/answers/1.txt && test -s ai/answers/2.txt
+          ./aios-ai $PWD/ai $PWD/models $PWD/aios/ai/notes.txt --mode max \
+            --ask "When does water boil?" --ask "Who wrote the Thirukkural?" | tee service.log
+          grep -q "chose SmolLM2-135M-Instruct" service.log && test "$(grep -c "^answer [0-9]*: ." service.log)" = 2
           grep -q "notes found by meaning with .*all-MiniLM-L6-v2 (384 numbers a note)" service.log
       - run: |
-          echo "When does water boil?" > ai/ask/3.txt
-          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/aios/ai/notes.txt --once --bits 8 | tee service8.log
-          echo "answer 3 (8-bit weights): $(cat ai/answers/3.txt)"
-          grep -q "8-bit weights" service8.log && test -s ai/answers/3.txt
+          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/aios/ai/notes.txt --ask "When does water boil?" --bits 8 | tee service8.log
+          grep -q "8-bit weights" service8.log && grep -q "^answer [0-9]*: ." service8.log
       # LoRA on the device (tune.nn, decision 122): SmolLM2-135M-Instruct taught one new
       # note's answer; time and memory measured; informative until its first green run
       - continue-on-error: true
@@ -355,10 +350,8 @@ jobs:
           # a Nunn program's relative paths start from its own folder)
           python3 -c 'import resource, subprocess, sys, time; t = time.time(); r = subprocess.run(sys.argv[1:]).returncode; print("elapsed %.1f s, peak memory %d MiB" % (time.time() - t, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)); sys.exit(r)' \
             ./aios-tune $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt $PWD/tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 --bits 8 --adapter-only
-          echo "What is the owner's cat called?" > ai/ask/9.txt
-          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt --once --no-router --adapter $PWD/tuned/lora.safetensors | tail -4
-          echo "answer after tuning: $(cat ai/answers/9.txt)"
-          grep -q "Tilu" ai/answers/9.txt
+          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt --ask "What is the owner's cat called?" --no-router --adapter $PWD/tuned/lora.safetensors | tee tuned.log
+          grep -q "^answer 1: .*Tilu" tuned.log
       # MiniMind's weights as published, a PyTorch .pth (decision 133): read without running
       # the pickle; then run as a model (decision 136): model.pth beside a config.json
       # written here (MiniMind2-Small: 512 wide, 8 layers, 8 query and 2 key/value heads,
@@ -405,16 +398,14 @@ jobs:
             python3 tests/check_real_bonsai.py bonsai/b2-$k.gguf
           done
           # the AI service with Bonsai as the USB image holds it: a GGUF model folder
-          # (decision 145), chosen from a folder of models, answering through its socket
-          mkdir -p bmodels/Ternary-Bonsai-2-2B bai/ask
+          # (decision 145), chosen from a folder of models, answering
+          mkdir -p bmodels/Ternary-Bonsai-2-2B
           mv bonsai/b2-PTQ1_0.gguf bmodels/Ternary-Bonsai-2-2B/model.gguf
           rm -f bonsai/*.gguf
           python3 tools/gguf_size.py bmodels/Ternary-Bonsai-2-2B/model.gguf
-          echo "What is the capital of France?" > bai/ask/1.txt
           python3 -c 'import resource, subprocess, sys, time; t = time.time(); r = subprocess.run(sys.argv[1:]).returncode; print("elapsed %.1f s, peak memory %d MiB" % (time.time() - t, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)); sys.exit(r)' \
-            ./aios-ai $PWD/bai $PWD/bmodels $PWD/aios/ai/notes.txt --once --mode balanced | tee bonsai-service.log
-          echo "Bonsai's answer through the service: $(cat bai/answers/1.txt)"
-          grep -q "chose Ternary-Bonsai-2-2B" bonsai-service.log && test -s bai/answers/1.txt
+            ./aios-ai $PWD/bai $PWD/bmodels $PWD/aios/ai/notes.txt --ask "What is the capital of France?" --mode balanced | tee bonsai-service.log
+          grep -q "chose Ternary-Bonsai-2-2B" bonsai-service.log && grep -q "^answer [0-9]*: ." bonsai-service.log
   models:
     # apart from the test job, which is near its time limit (decisions 180-183)
     runs-on: ubuntu-24.04-arm
@@ -427,6 +418,7 @@ jobs:
       - run: python3 tests/compare_gemma3.py --native
       - run: python3 tests/compare_vision.py --native
       - run: python3 tests/compare_service.py --native
+      - run: sudo python3 tests/attack/service_privacy.py && python3 tests/attack/fuzz_service.py && sudo python3 tests/attack/fuzz_prefix.py
   real-vision:
     # MiniMind-3V (Apache 2.0): the published vision encoder, projector and language model
     # on the project's own evaluation pictures, against numpy, and what it says of them

@@ -1,6 +1,6 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
-//     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
+//     aios-ai [folder] [model] [notes.txt or a folder of documents] [--ask question] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder] [--kv-page-rows N]
 //             [--agent-policy file] [--memory folder] [--memory-key file] [--router m1,m2,...] [--no-router]
 //             [--sure P] [--speculate K] [--experts N] [--tool-calls] [--adapter lora.safetensors]
@@ -64,15 +64,17 @@
 // --kv-pages folder pages more to that folder (it should be on disk, writable only by
 // the service), sealed with each app's own key, which lives only in memory and is
 // replaced every 15 minutes. Without --kv-pages they are dropped when memory is short.
-// Apps ask by writing a file into folder/ask (the answer appears in folder/answers),
-// or, quicker, through the local socket folder/socket: one line out, one line back
-// (service.ask, or the aios-ask program). --once answers what is waiting and stops;
-// otherwise it checks for requests every 10 ms until it is stopped.
+// Apps ask through the local socket folder/socket: one line out, one line back
+// (service.ask, or the aios-ask program). The folder must be writable by the service alone,
+// or an app could put a socket of its own there. Other users' apps may ask when the socket
+// lets them (chmod 666, as aios-ai.service does; the folder is made for the owner's own).
+// --ask question answers it (again for more) and stops, opening no socket: for trying a
+// model. (Other programs can see a command line; aios-ask - reads the question instead.)
+// Otherwise the service checks for requests every 10 ms until it is stopped.
 //
 //     compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai
-//     ./aios-ai /tmp/ai &
-//     echo "When does water boil?" > /tmp/ai/ask/q1.txt; sleep 1; cat /tmp/ai/answers/q1.txt
-//     nunnc build aios/ai/aios-ask.nn -o aios-ask; ./aios-ask /tmp/ai "When does water boil?"
+//     ./aios-ai $HOME/ai &
+//     nunnc build aios/ai/aios-ask.nn -o aios-ask; ./aios-ask $HOME/ai "When does water boil?"
 import service
 import models
 import lotus.signing as sg
@@ -93,7 +95,7 @@ fn split_chars(t: text) -> list {
 var folder = "/run/aios/ai"
 var model = "tiny.safetensors"
 var notes_file = "notes.txt"
-var once = false
+var asked = []
 var mode = "balanced"
 var bits = 0
 var embedder = ""
@@ -122,8 +124,9 @@ var plain = []
 let given = args()
 var i = 0
 while i < len(given) {
-    if given[i] == "--once" {
-        once = true
+    if given[i] == "--ask" and i + 1 < len(given) {
+        push(asked, given[i + 1])
+        i = i + 1
     } else if given[i] == "--no-router" {
         router = false
     } else if given[i] == "--speculate" and i + 1 < len(given) {
@@ -321,7 +324,6 @@ if refused != "" {
 } else {
     // the model's products use every core, or half of them in eco mode (saving power)
     if mode == "eco" { threads(max(1, floor(threads() / 2))) }
-    service.prepare(folder)
     service.router_settings(4, sure_pct / 100.0)
     var loaded = ""
     if len(routed) >= 2 {
@@ -376,16 +378,18 @@ if refused != "" {
         }
     }
     let notes_read = service.use_notes(notes_file)
-    print("AIOS AI service:", loaded + ";", notes_read + "; answering in", folder, "with", threads(), "threads (" + mode + " mode)")
-    let server = service.open_socket(folder)
-    print("apps can also ask through", folder + "/socket")
-    var answered = 0
-    while true {
-        let n = service.serve(folder, server)
-        answered = answered + n
-        if once and n == 0 { break }
-        if n == 0 { sleep(10 ms) }
+    let ready_line = "AIOS AI service: " + loaded + "; " + notes_read + "; answering in " + folder + " with " + text(threads()) + " threads (" + mode + " mode)"
+    if len(asked) > 0 {
+        print(replace(ready_line, "answering in " + folder, "answering"))
+        let answers = service.answer_all(asked)
+        for n in 1..len(answers) { print("answer " + text(n) + ":", answers[n - 1]) }
+    } else {
+        print(ready_line)
+        service.prepare(folder)
+        let server = service.open_socket(folder)
+        print("apps ask through", folder + "/socket")
+        while true {
+            if service.serve(server) == 0 { sleep(10 ms) }
+        }
     }
-    close(server)
-    print("answered", answered, "requests")
 }

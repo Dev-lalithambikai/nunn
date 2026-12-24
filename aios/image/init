@@ -26,15 +26,12 @@ esac
 mount -t securityfs securityfs /sys/kernel/security 2>/dev/null
 echo "kernel lockdown: $(sed 's/.*\[\(.*\)\].*/\1/' /sys/kernel/security/lockdown 2>/dev/null)"
 grep -q aios.test /proc/cmdline && echo "command line: $(cat /proc/cmdline)"
-mkdir -p /run/aios/ai/ask /run/aios/ai/answers
+mkdir -p /run/aios/ai
 aios-plan > /run/aios/plan.txt
 cat /run/aios/plan.txt
 echo "=== AIOS: AI service ==="
-echo "When does water boil?" > /run/aios/ai/ask/1.txt
-echo "Who wrote the Thirukkural?" > /run/aios/ai/ask/2.txt
-echo "complete: AIOS runs on" > /run/aios/ai/ask/3.txt
-aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt --once
-for f in 1 2 3; do echo "answer $f: $(cat /run/aios/ai/answers/$f.txt)"; done
+aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/notes.txt \
+    --ask "When does water boil?" --ask "Who wrote the Thirukkural?" --ask "complete: AIOS runs on"
 # the service runs the tiny model, or, when the image holds real models, the largest one
 # that fits this machine's memory (the planner's rule, aios/ai/models.nn)
 MODEL=/usr/share/aios/ai/tiny.safetensors
@@ -43,7 +40,8 @@ if [ -d /usr/share/aios/models ]; then
     MODEL=/usr/share/aios/models
     WAIT=9000
 fi
-aios-ai /run/aios/ai "$MODEL" /usr/share/aios/ai/notes.txt > /run/aios/ai.log 2>&1 &
+# (umask: what the service writes, the agents' sealed notes, is its alone; decision 220)
+(umask 077; exec aios-ai /run/aios/ai "$MODEL" /usr/share/aios/ai/notes.txt) > /run/aios/ai.log 2>&1 &
 i=0
 while [ ! -S /run/aios/ai/socket ] && [ $i -lt $WAIT ]; do usleep 100000; i=$((i+1)); done
 grep -E "^(chose|no installed model|signatures|refused)" /run/aios/ai.log

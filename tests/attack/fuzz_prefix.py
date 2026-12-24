@@ -13,8 +13,8 @@ need one user run):
   - the pages on disk are sealed: they start with the sealed-file header and hold no
     safetensors header; a page swapped for another app's page, or changed, is never
     used (the service must keep answering);
-  - an app that asks through the ask folder (any app could write there) never gets or
-    leaves a cache.
+  - a file left in the service's folder, where earlier versions took requests and nobody
+    knew whose (decision 220), is not answered and neither gets nor leaves a cache.
 
     python3 tests/attack/fuzz_prefix.py
 """
@@ -133,16 +133,14 @@ def main():
             expect("after a swapped page the service still answers", got == a1 and proc.poll() is None)
             expect(f"a swapped page is not used ({reuses()[before:]})",
                    all(x[2] != "uid-1000" for x in reuses()[before:]))
-    # the ask folder: no cache, ever
+    # an ask folder: no answer and no cache, ever
     before = len(reuses())
+    (folder / "ask").mkdir(exist_ok=True)
     for name in ("f1", "f2"):
         (folder / "ask" / f"{name}.txt").write_text("complete: " + START + "When does water boil?\n")
-        for _ in range(200):
-            if (folder / "answers" / f"{name}.txt").exists():
-                break
-            time.sleep(0.05)
-    time.sleep(0.2)
-    expect(f"requests from the ask folder get no cache ({reuses()[before:]})", len(reuses()) == before)
+    time.sleep(2)
+    expect("requests from an ask folder are not answered", not (folder / "answers").exists())
+    expect(f"requests from an ask folder get no cache ({reuses()[before:]})", len(reuses()) == before)
     expect("the service is still running", proc.poll() is None)
     proc.terminate()
     proc.wait()

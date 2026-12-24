@@ -364,6 +364,7 @@ Key decisions so far:
     model and the notes once and answer requests from every app through two folders:
     an app writes ask/<name>.txt (a question, or "complete: text") and reads
     answers/<name>.txt; aios/aios-ai.service runs it at boot with /run/aios/ai.
+    (The folders are gone since decision 220: apps ask through the socket.)
     Decision: files rather than a socket, so any program in any language (a shell script
     too) can use the service, and Nunn needed only three new built-ins, `files(folder)`,
     `delete(path)` and `sleep(time)`, in the interpreter, both checkers, the runtime and
@@ -3077,3 +3078,29 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     most and missing: part of a list (xs[0..2] could take a range, which has no meaning as
     a position today), sorting a list, default values for parameters (records have them),
     and reading a line the user types.
+
+220. One app cannot see another's questions (24 Dec 2026; tracker row 25). Decision 182 left
+    a hole open: the AI service also took questions as files in /run/aios/ai/ask and left
+    answers in /run/aios/ai/answers, and aios-ai.service made these open to every app
+    (0777). tests/attack/service_privacy.py runs the service as that file says and attacks
+    it as another uid. On the code as it was, it found sixteen things: an app could read
+    another's question and its answer, take the question away, put an answer of its own
+    where the other would look, and - not known before - (a) take the service's own socket
+    away and put one of its own there, so that every app asked it instead; (b) read and
+    replace files in the agents' memory folder (their contents are sealed; UMask=0000);
+    (c) stop the service for everyone by holding about a thousand connections open (files()
+    then failed: no file numbers left). Options: a folder for each app, made by root and
+    named by its uid; or only the socket. The socket, because the kernel names the app
+    there, nothing is written anywhere, no name can be guessed, no link planted, nothing
+    left behind, and it is less code. Now: the folders are gone from service.nn, the image,
+    Termux (aios-ai-start removes old ones) and CI; the service's folder is 0755 and what
+    it writes is 0600 (UMask=0077), the agents' memory folder is 0700 (StateDirectory), and
+    only the socket is opened to every app, by ExecStartPost, once it is there. One app may
+    hold 32 connections, all together 512, and is told when it asks for more. aios-ai --ask
+    question (instead of --once) answers and stops, for trying a model without a socket;
+    aios-ask - reads the question from standard input, since other programs outside a petal
+    can see a command line. The same test: 0 findings. fuzz_service.py still plants files
+    and links where the folders were, and checks that they do nothing. What this does not
+    do: two programs with the same uid are one app to the service (on a phone in Termux
+    everything is); root sees everything; and an app can still notice that the service is
+    busy, not with whose question or what.
