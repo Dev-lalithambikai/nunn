@@ -1,0 +1,184 @@
+{
+  "function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:x}: ${3:f64}) -> ${4:f64} {",
+      "    return ${0:x}",
+      "}"
+    ],
+    "description": "A function"
+  },
+  "task": {
+    "prefix": "task",
+    "body": [
+      "task ${1:name}(${2:xs}: ${3:list}) -> ${4:f64}",
+      "    memory <= ${5:1 MB}",
+      "    latency < ${6:200 ms}",
+      "{",
+      "    return ${0:mean(xs)}",
+      "}"
+    ],
+    "description": "A task with its contract"
+  },
+  "record": {
+    "prefix": "record",
+    "body": [
+      "record ${1:Name} { ${2:field}: ${3:text} }"
+    ],
+    "description": "A record"
+  },
+  "for loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:item} in ${2:items} {",
+      "    $0",
+      "}"
+    ],
+    "description": "A loop over a list or a range"
+  },
+  "for range": {
+    "prefix": "fori",
+    "body": [
+      "for ${1:i} in 0..len(${2:items}) - 1 {",
+      "    $0",
+      "}"
+    ],
+    "description": "A loop over the positions of a list"
+  },
+  "while": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condition} {",
+      "    $0",
+      "}"
+    ],
+    "description": "A loop with a condition"
+  },
+  "if": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition} {",
+      "    $0",
+      "}"
+    ],
+    "description": "A decision"
+  },
+  "if else": {
+    "prefix": "ife",
+    "body": [
+      "if ${1:condition} {",
+      "    $2",
+      "} else {",
+      "    $0",
+      "}"
+    ],
+    "description": "A decision with two sides"
+  },
+  "print": {
+    "prefix": "pr",
+    "body": [
+      "print($0)"
+    ],
+    "description": "Show values"
+  },
+  "import": {
+    "prefix": "import",
+    "body": [
+      "import ${1:folder.file} as ${2:name}"
+    ],
+    "description": "Use another file"
+  },
+  "summation": {
+    "prefix": "sum",
+    "body": [
+      "∑(${1:i} in ${2:1..10}) ${0:i²}"
+    ],
+    "description": "A sum, as in mathematics"
+  },
+  "test": {
+    "prefix": "test",
+    "body": [
+      "fn test_${1:name}() {",
+      "    ${2:value} == ${0:what it should be}",
+      "}"
+    ],
+    "description": "A test, in a file named ..._test.nn (docs/tools.md)"
+  },
+  "pi": {
+    "prefix": "\\pi",
+    "body": [
+      "π"
+    ],
+    "description": "The sign π"
+  },
+  "root": {
+    "prefix": "\\sqrt",
+    "body": [
+      "√"
+    ],
+    "description": "The sign √"
+  },
+  "dot": {
+    "prefix": "\\dot",
+    "body": [
+      "·"
+    ],
+    "description": "The sign ·"
+  },
+  "squared": {
+    "prefix": "\\sq",
+    "body": [
+      "²"
+    ],
+    "description": "The sign ²"
+  },
+  "cubed": {
+    "prefix": "\\cube",
+    "body": [
+      "³"
+    ],
+    "description": "The sign ³"
+  },
+  "infinity": {
+    "prefix": "\\inf",
+    "body": [
+      "∞"
+    ],
+    "description": "The sign ∞"
+  },
+  "at most": {
+    "prefix": "\\le",
+    "body": [
+      "≤"
+    ],
+    "description": "The sign ≤"
+  },
+  "at least": {
+    "prefix": "\\ge",
+    "body": [
+      "≥"
+    ],
+    "description": "The sign ≥"
+  },
+  "not equal": {
+    "prefix": "\\ne",
+    "body": [
+      "≠"
+    ],
+    "description": "The sign ≠"
+  },
+  "times": {
+    "prefix": "\\times",
+    "body": [
+      "×"
+    ],
+    "description": "The sign ×"
+  },
+  "divided by": {
+    "prefix": "\\div",
+    "body": [
+      "÷"
+    ],
+    "description": "The sign ÷"
+  }
+}
