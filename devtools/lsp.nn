@@ -14,9 +14,9 @@ import selfhost.parser as ps
 import selfhost.checker as ck
 
 var CONNECTION = 0
-var OPEN = {}            // path -> the text in the editor
-var URIS = {}            // path -> the name the editor has for it
-var TO_CHECK = {}        // paths changed since they were last checked
+var OPEN = {}      // path -> the text in the editor
+var URIS = {}      // path -> the name the editor has for it
+var TO_CHECK = {}  // paths changed since they were last checked
 var FILE = sy.File("", [], [], [])
 var FILE_TEXT = ""
 
@@ -400,7 +400,7 @@ fn note(method: text, params) {
         TO_CHECK[path] = true
     }
     if method == "textDocument/didSave" {
-        for path in OPEN { TO_CHECK[path] = true }      // it may be a module of the others
+        for path in OPEN { TO_CHECK[path] = true }  // it may be a module of the others
     }
     if method == "textDocument/didClose" {
         let path = path_of(params["textDocument"]["uri"])

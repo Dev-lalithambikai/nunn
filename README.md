@@ -22,6 +22,8 @@ quantum machines.
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
 | `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering, optimiser and code generation for every target the Rust compiler has: x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `opt.nn`, `x86.nn`, `arm64.nn`, `riscv64.nn`, `i386.nn`, `armv7.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
 | `tools/` | `bootstrap.sh`: the self-hosting check (the Nunn compiler builds itself twice; both programs must be identical); `make_image.sh` and `mkinitramfs.py`: the bootable AIOS image; `make_usb_image.sh`: the founder's USB test image for BIOS and UEFI laptops (`docs/test-image.md`); `termux-install.sh`: Nunn and the AI service on an Android phone in Termux (`docs/phone-test.md`) |
+| `devtools/` | Tools for programmers, in Nunn: the test runner (`test.nn`), the formatter (`fmt.nn`) and the language server (`lsp.nn`) that editors use: [docs/tools.md](docs/tools.md) |
+| `editor/vscode/` | Nunn in VS Code: colours, mistakes while typing, definitions, signatures |
 | `tests/` | Test suite: example programs and expected output. `tests/attack/` is the attack lab: fuzzers and attacks on Nunn's own compiler, runtime and cryptography |
 
 ## Try it
@@ -31,7 +33,9 @@ has no dependencies.
 
 ```sh
 python3 interpreter/nunn.py examples/hello.nn   # run a program
-python3 interpreter/nunn.py                     # interactive mode
+python3 interpreter/nunn.py                     # interactive mode (:h for help)
+python3 interpreter/nunn.py devtools/test.nn devtools   # run the tests in a folder (docs/tools.md)
+python3 interpreter/nunn.py devtools/fmt.nn --show examples/hello.nn   # a file in the standard layout
 python3 interpreter/nunn.py --debug examples/hello.nn   # stop at each line, look at the variables (--trace: show every line)
 python3 interpreter/nunn.py tools/package.nn shapes shapes 1.0.0 MIT   # pack the folder shapes as a package others can import
 python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
@@ -58,6 +62,11 @@ python3 tests/check_guide.py                     # every example in docs/guide.m
 python3 tests/check_habits.py                    # what people used to Python or Rust write first (tests/habits.md): the right hint from all three
 python3 tests/check_packages.py                  # packages: a changed, missing or added file is refused by all three
 python3 tests/check_debug.py                     # the debugger and --trace show what they should
+python3 tests/check_prompt.py                    # the prompt: a session to the letter, history, Tab, Ctrl-C
+python3 tests/check_test_runner.py               # devtools/test.nn says the right thing about tests that pass, fail and crash
+python3 tests/check_format.py                    # devtools/fmt.nn never changes what a program means
+python3 tests/check_lsp.py --native              # the language server's answers, and damaged programs
+node tests/check_vscode.js                       # the VS Code extension: its colours = the lexer's, on every program
 compiler/target/release/nunnc ir examples/hello.nn --ssa   # the IR in SSA form
 python3 tests/compare_opt.py --native            # random constant-and-branch programs: optimised = not = interpreted
 python3 tests/compare_selfhost.py --native       # the Nunn lexer and parser written in Nunn = the Rust ones, on every program
@@ -124,7 +133,8 @@ sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -ini
 ```
 
 New to Nunn? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every
-example is checked by `python3 tests/check_guide.py`. Teaching models on your own
+example is checked by `python3 tests/check_guide.py`. Tests, the formatter, the
+prompt and VS Code: **[docs/tools.md](docs/tools.md)**. Teaching models on your own
 devices, and pooling devices for a bigger model: **[docs/on-device.md](docs/on-device.md)**.
 
 ## A taste of Nunn

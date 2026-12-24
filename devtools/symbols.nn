@@ -7,20 +7,20 @@ import selfhost.parser as ps
 
 record Name {
     name: text
-    kind: text           // "fn", "task", "record", "let", "var", "for", "parameter", "field" or "import"
-    at: int              // its place in the file's pieces
-    from: int            // where the piece of code that declares it starts, and ends
+    kind: text  // "fn", "task", "record", "let", "var", "for", "parameter", "field" or "import"
+    at: int     // its place in the file's pieces
+    from: int   // where the piece of code that declares it starts, and ends
     to: int
-    depth: int           // how many brackets are open around it
-    end: int             // the piece after which it is not known any more, -1: the end of the file
-    path: text           // the module, for "import": "lib.geometry"
+    depth: int  // how many brackets are open around it
+    end: int    // the piece after which it is not known any more, -1: the end of the file
+    path: text  // the module, for "import": "lib.geometry"
 }
 
 record File {
     path: text
     lines: list
-    p: list              // its pieces, without comments
-    names: list          // of Name
+    p: list      // its pieces, without comments
+    names: list  // of Name
 }
 
 let NONE = Name("", "", 0, 0, 0, 0, 0, "")
@@ -35,8 +35,8 @@ fn names_in(p: list) -> list {
     var out = []
     var depth = 0
     var i = 0
-    var fields = -1      // the depth inside the record being read
-    var params = -1      // the depth inside a function's ( )
+    var fields = -1  // the depth inside the record being read
+    var params = -1  // the depth inside a function's ( )
     let n = len(p)
     while i < n {
         let c = p[i]
@@ -205,7 +205,7 @@ fn cut(s: text, from: int, to: int) -> text {
 // What to show about a declaration: [its line or signature, the comment above it].
 fn about(f: File, d: Name) -> list {
     var notes = ""
-    var line = f.p[d.from].line - 1          // the line above, counted from 1
+    var line = f.p[d.from].line - 1  // the line above, counted from 1
     var words = between(f, d.from, d.to)
     if d.kind == "field" or d.kind == "parameter" { words = d.kind + " " + words }
     else {
