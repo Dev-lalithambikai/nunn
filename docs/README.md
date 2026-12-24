@@ -3199,3 +3199,7 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     1.04 GB. fuzz_picture.py: 73 JPEGs against Pillow's reading (within 2 of 255 where no
     colour is at half size), broken ones among the 1500, 19 hostile ones: 1820 checks, 0
     findings.
+    Found by the mutated copies of picture_test.nn, for whoever owns the language (old
+    differences, nothing here depends on them): abs() of a list says why in the interpreter
+    and only "could not use those values" compiled; round() of a boolean is 1 or 0 in the
+    interpreter and a mistake compiled.

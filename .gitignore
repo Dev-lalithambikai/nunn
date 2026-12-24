@@ -15,3 +15,5 @@ aios/lotus/out/
 .irv*_*.nn
 .ir_driver_*.nn
 .asm_driver_*.nn
+.chk*_*.nn
+.check_driver_*.nn
