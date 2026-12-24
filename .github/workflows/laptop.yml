@@ -7,7 +7,7 @@
 name: laptop
 on:
   push:
-    # (an hour of eight machines, so not for every branch: the job `image` of native.yml
+    # (an hour of nine machines, so not for every branch: the job `image` of native.yml
     # starts a smaller image on an old processor for those)
     branches: [main, 'wip/agent-e-**', 'wip/laptop-**']
     paths: ['compiler/**', 'aios/**', 'examples/**', 'tools/**', 'tests/check_image.py', '.github/workflows/laptop.yml']
@@ -67,6 +67,7 @@ jobs:
           - {name: old-amd, run: cpu phenom qemu64}
           - {name: memory, run: memory 4096 3072 2048}
           - {name: disk, run: disk}
+          - {name: keep, run: keep}
           - {name: screen-bios, run: screen bios-ps2 bios-usb}
           - {name: screen-menu, run: screen bios-line3 uefi-line2 uefi-line3}
           - {name: screen-uefi, run: screen uefi-ps2 uefi-usb secure-ps2 uefi32-ps2}
@@ -75,7 +76,7 @@ jobs:
     timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf ovmf-ia32 ntfs-3g fdisk && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - run: sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf ovmf-ia32 ntfs-3g fdisk mtools && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
       - uses: actions/download-artifact@v4
         with: {pattern: '*usb-image*', path: image, merge-multiple: true}
       - run: python3 tests/check_image.py image ${{ matrix.run }}

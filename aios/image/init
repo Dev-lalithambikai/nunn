@@ -66,7 +66,7 @@ find_stick() {
         [ -b "$p" ] || continue
         # the partition's own number: 4 bytes at 67 of a FAT32 file system's first sector
         [ "$(dd if="$p" bs=1 skip=67 count=4 2>/dev/null | hexdump -v -e '1/4 "%08x"')" = "$STICK" ] || continue
-        mount -t vfat -o ro,nodev,nosuid,noexec "$p" /run/aios/stick || continue
+        mount -t vfat -o ro,nodev,nosuid,noexec,utf8,umask=077 "$p" /run/aios/stick || continue
         echo "$p" > /run/aios/stick.txt
         return 0
     done
@@ -89,6 +89,15 @@ if [ -n "$STICK" ] && [ ! -e /usr/share/aios/models ]; then
         echo "Start again and choose the menu's third line (models copied into memory)."
     fi
 fi
+# the owner's files, if aios-keep put some on the stick (decision 214)
+mkdir -p /root/files
+chmod 700 /root
+for k in my-files my-files.old; do
+    if [ -d /run/aios/stick/$k ]; then
+        cp -r /run/aios/stick/$k/. /root/files/ && echo "your files from the stick are in /root/files"
+        break
+    fi
+done
 aios-plan > /run/aios/plan.txt
 cat /run/aios/plan.txt
 echo "=== AIOS: AI service ==="
@@ -143,11 +152,12 @@ echo "=== AIOS: ready ==="
 cat <<'EOF'
 
 The AI service is running. Things to try:
-  aios-report             all about this start on one screen: please photograph it
+  aios-report             this start on one screen: please photograph it
   aios-ask 'a question'   ask the AI service
   cat /run/aios/ai.log    what the AI service did (the model it chose)
   nunnc run /usr/share/aios/examples/hello.nn    run a Nunn program
-  poweroff                switch off (nothing was written to the disk)
+  aios-keep               keep /root/files on the stick for the next start
+  poweroff                switch off (the computer's own disk was not touched)
 EOF
 # the first screen, or the serial line when the kernel was told to use that
 T=/dev/$(sed 's/.* //' /sys/class/tty/console/active)

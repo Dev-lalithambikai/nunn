@@ -70,8 +70,8 @@ done
 # the petal's own guards (Landlock and seccomp, decision 140), built with nunnc
 cp "$ROOT/compiler/target/release/aios-confine" "$FS/usr/lib/aios/aios-confine"
 cp "$ROOT/aios/image/init" "$FS/init"
-cp "$ROOT/aios/image/aios-report" "$FS/usr/local/bin/aios-report"
-chmod 755 "$FS/usr/local/bin/aios-report"
+cp "$ROOT/aios/image/aios-report" "$ROOT/aios/image/aios-keep" "$FS/usr/local/bin/"
+chmod 755 "$FS/usr/local/bin/aios-report" "$FS/usr/local/bin/aios-keep"
 # drivers (decision 211): those aios/image/modules names and what they need, in the order
 # to load them, unpacked (busybox's insmod reads plain files; the kernel's makers signed them)
 if [ -n "$PINNED" ]; then

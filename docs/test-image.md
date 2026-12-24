@@ -148,7 +148,8 @@ memory it takes. Please report both times, and whether either stopped with a mes
     poweroff                        switch off; then take the stick out
 
 Writing your own Nunn program: `vi /tmp/mine.nn` (i to type, Esc then :wq to save), then
-`nunnc run /tmp/mine.nn`. Everything you write is lost at power-off (it is all in memory).
+`nunnc run /tmp/mine.nn`. Everything you write is lost at power-off (it is all in memory), except what
+`aios-keep` keeps (see the end of this page).
 
 ## 6. Reporting what happened
 
@@ -169,7 +170,10 @@ whatever way is easiest for you; the next session will pick it up.
 
 - It needs the stick while it runs. A model that is loaded stays in memory (Bonsai about 0.6 GB).
 - No Wi-Fi, sound or desktop; the keyboard layout is US.
-- Nothing is saved: every start is fresh.
+- Nothing is saved, unless you ask: put files in `/root/files` and run `aios-keep`, and the
+  next start from this stick finds them there. Run it again after each change; `aios-keep
+  off` deletes them. They are **not encrypted**: whoever has the stick can read them. There
+  is room for about 60 MB.
 - The firmware checks the loader and the kernel under Secure Boot, but not AIOS itself (that
   needs your own key, [secure-boot.md](secure-boot.md)); the models are checked by AIOS.
 - Keyboards other than PS/2 and USB ones (a few tablets and thin laptops from 2015 on have

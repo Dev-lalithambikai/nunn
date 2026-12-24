@@ -3039,8 +3039,8 @@ Key decisions so far:
     firmware files and can turn a working screen black. (c) The stick is one FAT32 partition
     that starts three ways: BIOS GRUB in front of it; Ubuntu's shim (signed with Microsoft's
     2011 certificate, which old laptops know) and signed GRUB, so Secure Boot can stay on; and
-    systemd's 32-bit loader for 32-bit UEFI, as Ubuntu's 32-bit GRUB 2.12 cannot start a
-    64-bit kernel (Launchpad 2043941). These loaders are the distribution's packages, copied
+    systemd's 32-bit loader for 32-bit UEFI, as Ubuntu's 32-bit GRUB 2.12 is reported
+    not to start a 64-bit kernel (Launchpad 2043941). These loaders are the distribution's packages, copied
     at build time (shim BSD-2-Clause, GRUB GPL-3, systemd LGPL-2.1); none is in the
     repository. (d) tests/check_image.py works the stick by its screen and its PS/2 or USB
     keyboard, reads the characters and checks a picture of the screen. secure_boot.py needs
@@ -3066,7 +3066,16 @@ Key decisions so far:
     keyboard, disks seen, times, the model, its first answer and the last errors. Serial
     numbers, UUIDs and hardware addresses are left out. A second and third screen (Alt+F2, F3)
     are open from the start, since the first answer can take minutes on an old computer.
-    Not done: keeping the owner's files on the stick; I2C keyboards; Wi-Fi.
+    Not done: I2C keyboards; Wi-Fi.
+
+214. The owner's files on the stick, only when asked (24 Dec 2026; tracker row 38).
+    `aios-keep` copies /root/files to the stick's own partition, and the next start copies
+    them back; `aios-keep off` deletes them. Nothing is written unless the owner runs it,
+    the stick is writable only for that moment, and a copy is whole before it replaces the
+    last. Tested on a copy of the stick (tests/check_image.py keep): the rest of the stick
+    and the computer's disk stay the same. Not encrypted (said each time): sealing them
+    needs a passphrase or the key core of ring 1. A command, not a background save, so that
+    pulling the stick out at any other time can lose nothing on it.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

@@ -11,8 +11,8 @@
 #                 and GRUB, signed by Canonical like the kernel), so that a laptop with
 #                 Secure Boot on starts it with no setting changed; for the few computers
 #                 with 32-bit UEFI and a 64-bit processor, systemd's small loader (not
-#                 signed), which reads loader/: Ubuntu's 32-bit GRUB 2.12 cannot start a
-#                 64-bit kernel (Launchpad bug 2043941)
+#                 signed), which reads loader/: Ubuntu's 32-bit GRUB 2.12 is reported not to
+#                 start a 64-bit kernel (Launchpad bug 2043941)
 #   boot          the kernel, the initramfs and GRUB's menu; for a BIOS, GRUB lies before
 #                 the partition, as grub-install would put it
 #   models        the models, signed with the image's own key, which /init mounts read-only

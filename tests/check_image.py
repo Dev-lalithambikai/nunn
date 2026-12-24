@@ -6,6 +6,7 @@ must start on (decisions 210 to 213). Needs qemu-system-x86_64; the image is onl
     python3 tests/check_image.py OUT memory MB...      this much memory
     python3 tests/check_image.py OUT screen NAME...    the whole start, by screen and keyboard
     python3 tests/check_image.py OUT disk              beside disks that hold data
+    python3 tests/check_image.py OUT keep              aios-keep, on a copy of the stick (needs mtools)
     python3 tests/check_image.py - pins                drivers only from the pinned package
 
 OUT is the folder make_usb_image.sh wrote (aios-usb.img, vmlinuz, aios.cpio.gz,
@@ -243,14 +244,22 @@ def writing(png):
     return 0.005 < share < 0.4
 
 
-def start_by_screen(name):
+def start_by_screen(name, attempt=0):
     """Starts the stick and works at the keyboard; what went wrong, or None if the firmware
     did not find the stick (this emulated UEFI misses the same stick in some starts)."""
     fw, machine, usb, keyboard, inside, says = SCREENS[name]
     tmp = pathlib.Path(tempfile.mkdtemp())
     accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
+    cores = 2
+    if fw == "uefi32":
+        # this emulated 32-bit firmware crashes on some processors before it reads the stick
+        # (CI, 24 Dec 2026, on the runner's own): plainer ones in turn, then without KVM
+        plain = [("kvm", 2), ("kvm", 1), ("tcg", 2), ("tcg", 1)]
+        kind, cores = plain[attempt % 4] if KVM else plain[2 + attempt % 2]
+        accel = ["-accel", kind, "-cpu", "qemu64"]
+        print(f"        {name}: attempt {attempt}: {kind}, qemu64, {cores} processors", flush=True)
     options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
-    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *stick(usb, "bootindex=0"),
+    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", cores, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *stick(usb, "bootindex=0"),
                 *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
     try:
         # the second screen is open long before the model is loaded: read the first from there
@@ -259,7 +268,7 @@ def start_by_screen(name):
         down = int(name[-1]) - 1 if "-line" in name else 0
         if down == 2:
             files = (OUT / "aios-usb.img").stat().st_size * 85 // 100      # and the models
-        while m.reads()["stick"][1] < files and time.time() - begun < 300:
+        while m.reads()["stick"][1] < files and time.time() - begun < 300 and "ExceptionData" not in m.text():
             time.sleep(1)
             if "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
                 m.picture(f"screen-{name}-menu.png")
@@ -319,8 +328,8 @@ def start_by_screen(name):
 def screens(names):
     before = sha(laptop_disk())
     for name in names:
-        for _ in range(6 if not name.startswith("bios") else 1):
-            if start_by_screen(name):
+        for attempt in range(6 if not name.startswith("bios") else 1):
+            if start_by_screen(name, attempt):
                 break
             print(f"        {name}: not started, once more", flush=True)
         else:
@@ -338,6 +347,58 @@ def screens(names):
         m.end()
         check("a 32-bit processor is told so in plain words", "its processor is a 32-bit one" in said and "Nothing on this computer was changed" in said, said)
     check("the laptop's disk is byte for byte the same", sha(laptop_disk()) == before)
+
+
+def keep():
+    """aios-keep: files are there at the next start, until off; nothing else on the stick changes."""
+    copy, before = pathlib.Path("stick-copy.img"), sha(laptop_disk())
+    shutil.copy(OUT / "aios-usb.img", copy)
+    accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
+    line = f"console=tty0 quiet libata.force=disable aios.stick={(OUT / 'stick-id.txt').read_text().strip()}"
+
+    def others():
+        """The stick's own files: {name: SHA-256}."""
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run(["mcopy", "-s", "-n", "-i", f"{copy}@@1M", "::/EFI", "::/boot", "::/models", t], check=True)
+            return {str(p.relative_to(t)): sha(p) for p in pathlib.Path(t).rglob("*") if p.is_file()}
+
+    def start(n, *typed):
+        """One start: types each command on the second screen, waits for its last word."""
+        m = Machine(f"keep-{n}", "-kernel", OUT / "vmlinuz", "-initrd", OUT / "aios.cpio.gz", "-append", line, *accel, "-smp", 2, "-m", 4096,
+                    "-device", "qemu-xhci,id=usb", "-drive", f"if=none,id=stick,format=raw,file={copy}", "-device", "usb-storage,bus=usb.0,drive=stick", *disk("ide"))
+        try:
+            begun = time.time()
+            while "up-2" not in m.text() and time.time() - begun < 300:
+                time.sleep(3)
+                m.key("alt", "f2")
+                m.type("[ -e /run/aios/stick.txt ] && [ -d /root/files ] && sleep 1 && echo up-$((1+1)) >/dev/ttyS0\n")
+            written = m.reads()["stick"][2]
+            for i, c in enumerate(typed):
+                m.type(f"( {c} ) >/dev/ttyS0 2>&1; echo end-$(({i}+100)) >/dev/ttyS0\n")
+                until = time.time() + 120
+                while f"end-{i + 100}" not in m.text() and time.time() < until:
+                    time.sleep(1)
+            mounted = m.reads()
+            m.type("poweroff\n")
+            m.over(40)
+            return m.text(), written, mounted
+        finally:
+            m.end()
+    stick_files = others()
+    t, written, seen = start(1, "ls /root/files; grep aios/stick /proc/mounts", "mkdir /root/files/notes; echo my own words > /root/files/notes/one.txt; echo x > /root/files/two.txt",
+                             "aios-keep", "echo bad > '/root/files/a:b'; aios-keep; rm /root/files/a:b", "aios-keep nonsense", "grep aios/stick /proc/mounts")
+    check("nothing is written to the stick unless aios-keep runs", written == 0, t)
+    check("aios-keep says what it kept", "kept on the stick: 2 files" in t, t)
+    check("a name the stick cannot hold: said, and the last copy stays", "NOT saved" in t, t)
+    check("an unknown word does nothing", "use: aios-keep" in t, t)
+    check("the stick is read-only before and after", len(re.findall(r"aios/stick vfat ro,", t)) == 2, t)
+    check("the computer's own disk was not touched", seen["laptop"][0] == seen["laptop"][2] == 0, str(seen))
+    t, written, _ = start(2, "cat /root/files/notes/one.txt; ls /root/files", "aios-keep off")
+    check("the next start has the files", "my own words" in t and "two.txt" in t and written == 0, t)
+    t, _, _ = start(3, "ls -A /root/files | wc -l", "ls /run/aios/stick")
+    check("after off they are gone", "my own words" not in t and re.search(r"^0\r?$", t, re.M) and "my-files" not in t, t)
+    check("every other file on the stick is the same", others() == stick_files and len(stick_files) > 8, str(stick_files))
+    check("the computer's own disk is byte for byte the same", sha(laptop_disk()) == before)
 
 
 def pins():
@@ -371,6 +432,8 @@ def main():
         memory(rest)
     elif what == "disk":
         disks()
+    elif what == "keep":
+        keep()
     elif what == "pins":
         pins()
     elif what == "screen":
