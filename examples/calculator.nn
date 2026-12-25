@@ -1,0 +1,115 @@
+// A calculator: splits a formula into tokens, parses it with precedence, works it out.
+record Token { kind: text, value: text }
+
+fn tokenize(src: text) -> list<Token> {
+    var out: list<Token> = []
+    var i = 0
+    while i < len(src) {
+        let c = src[i]
+        if c == " " { i = i + 1  continue }
+        if char_kind(c) == "number" {
+            var n = ""
+            while i < len(src) and (char_kind(src[i]) == "number" or src[i] == ".") {
+                n = n + src[i]
+                i = i + 1
+            }
+            push(out, Token("number", n))
+            continue
+        }
+        if char_kind(c) == "letter" {
+            var n = ""
+            while i < len(src) and char_kind(src[i]) == "letter" { n = n + src[i]  i = i + 1 }
+            push(out, Token("name", n))
+            continue
+        }
+        if has("+-*/^()=", c) { push(out, Token(c, c)) } else { push(out, Token("wrong", c)) }
+        i = i + 1
+    }
+    push(out, Token("end", ""))
+    return out
+}
+
+var toks: list<Token> = []
+var pos = 0
+var names: map<text, f64> = {"pi": π}
+var problem = ""
+
+fn peek() -> text { return toks[pos].kind }
+fn next() -> Token {
+    let t = toks[pos]
+    if t.kind != "end" { pos = pos + 1 }
+    return t
+}
+fn fail(why: text) -> f64 {
+    if problem == "" { problem = why }
+    return 0
+}
+
+fn primary() -> f64 {
+    let t = next()
+    if t.kind == "number" { return float(t.value) }
+    if t.kind == "-" { return -power() }
+    if t.kind == "(" {
+        let v = expression()
+        if next().kind != ")" { return fail("a ) is missing") }
+        return v
+    }
+    if t.kind == "name" {
+        if peek() == "(" {
+            next()
+            let v = expression()
+            if next().kind != ")" { return fail("a ) is missing") }
+            if t.value == "sqrt" { return sqrt(v) }
+            if t.value == "sin" { return sin(v) }
+            return fail("no function " + t.value)
+        }
+        if has(names, t.value) { return names[t.value] }
+        return fail("no name " + t.value)
+    }
+    return fail("a number is missing")
+}
+
+fn power() -> f64 {
+    let base = primary()
+    if peek() == "^" { next()  return base ^ power() }
+    return base
+}
+
+fn term() -> f64 {
+    var v = power()
+    while peek() == "*" or peek() == "/" {
+        if next().kind == "*" { v = v * power() } else {
+            let d = power()
+            if d == 0 { return fail("division by zero") }
+            v = v / d
+        }
+    }
+    return v
+}
+
+fn expression() -> f64 {
+    var v = term()
+    while peek() == "+" or peek() == "-" {
+        if next().kind == "+" { v = v + term() } else { v = v - term() }
+    }
+    return v
+}
+
+fn calculate(line: text) {
+    toks = tokenize(line)
+    pos = 0
+    problem = ""
+    var name = ""
+    if len(toks) > 2 and toks[0].kind == "name" and toks[1].kind == "=" {
+        name = toks[0].value
+        pos = 2
+    }
+    let v = expression()
+    if problem == "" and peek() != "end" { fail("I do not expect '" + toks[pos].value + "' here") }
+    if problem != "" { print(line, "->", problem) return }
+    if name != "" { names[name] = v }
+    print(line, "=", v)
+}
+
+for line in ["1 + 2 * 3", "(1 + 2) * 3", "2^3^2", "-2^2", "10 / 4 - 1", "r = 2.5", "area = pi * r^2", "sqrt(area / pi)",
+             "1 / (2 - 2)", "3 + ", "(4 * 5", "foo + 1", "7 7", "2 $ 3", "((((((1))))))"] { calculate(line) }

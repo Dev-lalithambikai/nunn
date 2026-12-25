@@ -45,6 +45,20 @@ Vec	[] is an empty list, [1, 2, 3] a list of three
 input	a program reads the words after its name with args(), and files with read(path)
 open	read(path) and write(path, value) work on files directly
 append	write push(list, item)
+sort	there is no sort() yet: docs/guide.md, section 3, has one to copy
+sorted	there is no sort() yet: docs/guide.md, section 3, has one to copy
+reverse	count from the end: for i in 1..len(xs) { push(out, xs[-i]) }
+reversed	count from the end: for i in 1..len(xs) { ... xs[-i] ... }
+pop	make the list without it: push() the items you keep onto a new list
+insert	make a new list: push() the items before, the new one, and the items after
+extend	push the items one by one: for x in more { push(xs, x) }
+map	write a loop: for x in xs { push(out, f(x)) }
+filter	write a loop: for x in xs { if keep(x) { push(out, x) } }
+zip	loop over the positions: for i in 0..len(xs) - 1 { ... }
+strip	write trim(text)
+slice	push(part, xs[i]) in a loop copies the items you want
+substring	add up the characters you want: for i in a..b { part = part + t[i] }
+to_json	there is no to_json() yet: examples/inventory.nn has one to copy
 length	write len(value)
 pow	write a ^ b
 isinstance	type(value) gives the name of a value's type, e.g. type(5) == "int"

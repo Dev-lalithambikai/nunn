@@ -534,6 +534,17 @@ pub fn is_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
+/// A text that may hold a number, without spaces around it and with the digits of the nine
+/// scripts from Devanagari to Malayalam (128 apart in Unicode) and of Urdu as 0 to 9.
+fn digits(t: &str) -> String {
+    let digit = |c: char| match c as u32 {
+        n @ 0x966..=0xD6F if (n - 0x966) % 128 < 10 => char::from(b'0' + ((n - 0x966) % 128) as u8),
+        n @ 0x6F0..=0x6F9 => char::from(b'0' + (n - 0x6F0) as u8),
+        _ => c,
+    };
+    trim(t).chars().map(digit).collect()
+}
+
 pub fn trim(t: &str) -> &str {
     t.trim_matches(is_space)
 }
@@ -646,7 +657,8 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
         if let (Value::List(x), Value::List(y)) = (a, b) {
             let (x, y) = (x.borrow(), y.borrow());
             if op == "+" && x.len() != y.len() {
-                return Err(err(format!("cannot add vectors of length {} and {}", x.len(), y.len()), line));
+                return Err(err(format!("cannot add vectors of length {} and {}", x.len(), y.len()), line)
+                    .hint("lists add item by item, like vectors; to put one after the other, push() its items in a loop"));
             }
             let items: RtResult<Vec<Value>> = x.iter().zip(y.iter()).map(|(p, q)| binop(op, p, q, line)).collect();
             return Ok(Value::list(items?));
@@ -870,7 +882,8 @@ pub fn negate(v: &Value, line: usize) -> RtResult<Value> {
 
 pub fn check_index(len: usize, idx: &Value, line: usize) -> RtResult<usize> {
     let Value::Int(i) = idx else {
-        return Err(err("list positions must be whole numbers", line));
+        let e = err("list positions must be whole numbers", line);
+        return Err(if matches!(idx, Value::List(_)) { e.hint("to copy a part, push() the items you want in a loop") } else { e });
     };
     let n = len as i64;
     if !(-n <= *i && *i < n) {
@@ -2470,6 +2483,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                     }
                     Value::list(t.split(&**sep).map(Value::text).collect())
                 }
+                ("split", []) => {
+                    return Err(err("split(): this needs a text and what to split at", line)
+                        .hint("split(line, \",\"); words(t) splits at spaces"));
+                }
                 ("split", [v]) => {
                     return Err(err(format!("split(): what to split at must be text, not a {}", v.type_name()), line)
                         .hint("words(t) splits at spaces"));
@@ -2609,9 +2626,9 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::Float(f) => Value::Int(f.trunc() as i64),
             Value::Bool(b) => Value::Int(*b as i64),
             Value::Text(s) => {
-                let t = trim(s);
-                let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
-                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                let t = &digits(s);
+                let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+                if unsigned.is_empty() || !unsigned.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(err(format!("int(): {} is not a whole number", show_inner(&args[0])), line));
                 }
                 Value::Int(t.parse().map_err(|_| too_big(line))?)
@@ -2621,7 +2638,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         "float" => match one()? {
             v if v.is_num() => float(v.as_f64()),
             Value::Bool(b) => float(*b as i64 as f64),
-            Value::Text(s) => float(trim(s).parse().map_err(|_| {
+            Value::Text(s) => float(digits(s).parse().map_err(|_| {
                 err(format!("float(): {} is not a number", show_inner(&args[0])), line)
             })?),
             _ => return Err(bad()),

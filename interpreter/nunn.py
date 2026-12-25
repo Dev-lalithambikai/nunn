@@ -831,12 +831,19 @@ def _builtin(fn, name):
     wrapped.built_in = name
     return wrapped
 
+def _digit(c):
+    """0 to 9 for a digit of the nine scripts from Devanagari to Malayalam, whose digits are
+    128 apart in Unicode, or of Urdu; -1 for other characters."""
+    n = ord(c)
+    if 0x966 <= n < 0xD70 and (n - 0x966) % 128 < 10: return (n - 0x966) % 128
+    return n - 0x6F0 if 0x6F0 <= n < 0x6FA else -1
+
 def _written(kind, what):
     """int("12") and float("1.5"): the text must be a number as it is written in Nunn or
-    JSON (Python also takes 1_000 and the digits of every script)."""
+    JSON (Python also takes 1_000), in the digits 0 to 9 or those of an Indian script."""
     def f(x):
         if isinstance(x, str):
-            t = x.strip()
+            t = "".join(chr(48 + _digit(c)) if _digit(c) >= 0 else c for c in x.strip())
             if not re.fullmatch(what, t, re.A | re.I):
                 raise TensorError(f"{show_inner(x)} is not a {'whole ' if kind is int else ''}number")
             return kind(t)
@@ -954,7 +961,10 @@ def _text(fn):
         return fn(t, *a)
     return f
 
-def _split(t, sep):
+def _split(t, *seps):
+    if len(seps) != 1:
+        raise TensorError("this needs a text and what to split at", 'split(line, ","); words(t) splits at spaces')
+    sep = seps[0]
     if not isinstance(sep, str):
         raise TensorError(f"what to split at must be text, not a {type_name(sep)}", 'words(t) splits at spaces')
     if not sep: raise TensorError("what to split at must not be empty", "loop over the text for its characters")
@@ -1806,7 +1816,8 @@ class Interpreter:
         if not isinstance(lst, (list, str)):
             raise NunnError(f"cannot index into a {type_name(lst)}", line)
         if not isinstance(idx, int) or isinstance(idx, bool):
-            raise NunnError("list positions must be whole numbers", line)
+            raise NunnError("list positions must be whole numbers", line,
+                            "to copy a part, push() the items you want in a loop" if isinstance(idx, list) else None)
         if not -len(lst) <= idx < len(lst):
             raise NunnError(f"position {idx} is outside the list (it has {len(lst)} items)", line,
                              f"positions start at 0, so the last one is {len(lst) - 1}")
@@ -2236,7 +2247,8 @@ class Interpreter:
             op = "*"
         if isinstance(a, list) or isinstance(b, list):
             if op == "+" and isinstance(a, list) and isinstance(b, list) and len(a) != len(b):
-                raise NunnError(f"cannot add vectors of length {len(a)} and {len(b)}", line)
+                raise NunnError(f"cannot add vectors of length {len(a)} and {len(b)}", line,
+                                "lists add item by item, like vectors; to put one after the other, push() its items in a loop")
             if isinstance(a, list) and isinstance(b, list):
                 return [self.binop(op, x, y, line) for x, y in zip(a, b)]
             if isinstance(a, list): return [self.binop(op, x, b, line) for x in a]

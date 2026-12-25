@@ -1,0 +1,71 @@
+// Conway's game of life on a torus: a glider and a blinker.
+let WIDTH = 16
+let HEIGHT = 8
+
+fn empty() -> list<list<int>> {
+    var rows: list<list<int>> = []
+    for y in 1..HEIGHT {
+        var row: list<int> = []
+        for x in 1..WIDTH { push(row, 0) }
+        push(rows, row)
+    }
+    return rows
+}
+
+fn put(world: list<list<int>>, picture: text, left: int, top: int) -> list<list<int>> {
+    var w = world
+    var y = top
+    for line in lines(picture) {
+        for x in 0..len(line) - 1 { if line[x] == "#" { w[y][left + x] = 1 } }
+        y = y + 1
+    }
+    return w
+}
+
+fn neighbours(w: list<list<int>>, x: int, y: int) -> int {
+    var n = 0
+    for dy in -1..1 {
+        for dx in -1..1 {
+            if dx != 0 or dy != 0 { n = n + w[(y + dy) % HEIGHT][(x + dx) % WIDTH] }
+        }
+    }
+    return n
+}
+
+fn next(w: list<list<int>>) -> list<list<int>> {
+    var out = empty()
+    for y in 0..HEIGHT - 1 {
+        for x in 0..WIDTH - 1 {
+            let n = neighbours(w, x, y)
+            if n == 3 or n == 2 and w[y][x] == 1 { out[y][x] = 1 }
+        }
+    }
+    return out
+}
+
+fn show(w: list<list<int>>) {
+    for row in w {
+        var line = ""
+        for c in row { if c == 1 { line = line + "#" } else { line = line + "." } }
+        print(line)
+    }
+}
+
+fn alive(w: list<list<int>>) -> int { return sum(∑(row in w) row) }
+
+var world = put(empty(), ".#.\n..#\n###", 1, 0)
+world = put(world, "###", 10, 4)
+let start = world
+show(world)
+for generation in 1..64 {
+    let old = world
+    world = next(world)
+    if generation == 4 or generation == 64 {
+        print("generation", generation)
+        show(world)
+    }
+    if world == old { print("nothing moves any more") break }
+}
+var count = 0
+for row in world { count = count + sum(row) }
+print(count, "cells alive; a copy kept from the start is unchanged:", start != world)

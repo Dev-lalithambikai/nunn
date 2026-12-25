@@ -1,0 +1,83 @@
+// A to-do list kept in a file. Run it with words after the program's name:
+//   todo.nn add Buy rice        todo.nn done 1        todo.nn list
+// Without words it shows a short example.
+
+record Item { what: text, done: bool = false }
+
+let FILE = "out/todo.txt"
+
+// one line per item: "x Buy rice" when done, "- Buy rice" when not
+fn load() -> list<Item> {
+    var items: list<Item> = []
+    if not exists(FILE) { return items }
+    for line in lines(read(FILE)) {
+        if len(line) > 2 { push(items, Item(slice(line, 2, len(line)), line[0] == "x")) }
+    }
+    return items
+}
+
+fn slice(t: text, from: int, end: int) -> text {
+    var out = ""
+    for i in from..end - 1 { out = out + t[i] }
+    return out
+}
+
+fn save(items: list<Item>) {
+    var out = ""
+    for it in items {
+        var mark = "- "
+        if it.done { mark = "x " }
+        out = out + mark + it.what + "\n"
+    }
+    write(FILE, out)
+}
+
+fn show(items: list<Item>) {
+    if len(items) == 0 { print("Nothing to do.") return }
+    var n = 1
+    var left = 0
+    for it in items {
+        if it.done { print(n, "[x]", it.what) } else {
+            print(n, "[ ]", it.what)
+            left = left + 1
+        }
+        n = n + 1
+    }
+    print(left, "left of", len(items))
+}
+
+// "2" when it is the number of an item, else a message and 0
+fn number(t: text, items: list<Item>) -> int {
+    for c in t { if char_kind(c) != "number" { print("not a number:", t) return 0 } }
+    let n = int(t)
+    if n < 1 or n > len(items) { print("there is no item", n) return 0 }
+    return n
+}
+
+fn run(words: list<text>) {
+    var items = load()
+    let command = words[0]
+    var rest: list<text> = []
+    for i in 1..len(words) - 1 { push(rest, words[i]) }
+    if command == "add" and len(rest) > 0 { push(items, Item(join(rest))) }
+    else if command == "done" and len(rest) == 1 {
+        let n = number(rest[0], items)
+        if n > 0 { items[n - 1].done = true }
+    } else if command == "clear" {
+        var keep: list<Item> = []
+        for it in items { if not it.done { push(keep, it) } }
+        items = keep
+    } else if command != "list" { print("I know: add, done, clear, list") return }
+    save(items)
+    show(items)
+}
+
+if len(args()) > 0 { run(args()) } else {
+    if exists(FILE) { delete(FILE) }
+    run(["add", "Buy", "rice"])
+    run(["add", "தமிழ்", "பாடம்"])
+    run(["add", "Call the bank"])
+    run(["done", "2"])
+    run(["done", "9"])
+    run(["clear"])
+}

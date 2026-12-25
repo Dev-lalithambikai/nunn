@@ -1427,7 +1427,9 @@ fn check_index(lt: list, it: list, line: int) -> bool {
         return false
     }
     if known(it) and it[0] != "int" and it[0] != "num" {
-        fail("list positions must be whole numbers", line, "")
+        var hint = ""
+        if it[0] == "list" { hint = "to copy a part, push() the items you want in a loop" }
+        fail("list positions must be whole numbers", line, hint)
         return false
     }
     return true
@@ -1700,7 +1702,8 @@ fn binop(op_in: text, a: list, b: list, aexpr: list, bexpr: list, line: int) -> 
         let m = items_count(b, bexpr)
         let certain = n >= 0 and m >= 0
         if certain and op == "+" and n > 0 and m > 0 and n != m {
-            return fail("cannot add vectors of length " + text(n) + " and " + text(m), line, "")
+            return fail("cannot add vectors of length " + text(n) + " and " + text(m), line,
+                "lists add item by item, like vectors; to put one after the other, push() its items in a loop")
         }
         if not certain { QUIET = QUIET + 1 }
         let r = binop(op, ea, eb, first_item(aexpr), first_item(bexpr), line)
@@ -2115,7 +2118,7 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         options = ["p", "quantize", "key", "sha512"]
     } else if name == "write" {
         options = ["p", "value", "key"]
-    } else {
+    } else if name != "print" {
         takes_options = false
     }
     if len(named) > 0 {

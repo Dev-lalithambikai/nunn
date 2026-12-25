@@ -1042,7 +1042,8 @@ impl Checker {
             return false;
         }
         if it.known() && !matches!(it, Ty::Int | Ty::Num) {
-            self.err(NunnError::new("list positions must be whole numbers", line));
+            let e = NunnError::new("list positions must be whole numbers", line);
+            self.err(if matches!(it, Ty::List(_)) { e.hint("to copy a part, push() the items you want in a loop") } else { e });
             return false;
         }
         true
@@ -1330,7 +1331,8 @@ impl Checker {
             if certain && op == "+" {
                 if let (Some(n), Some(m)) = (items(a, aexpr), items(b, bexpr)) {
                     if n > 0 && m > 0 && n != m {
-                        return self.err(NunnError::new(format!("cannot add vectors of length {} and {}", n, m), line));
+                        return self.err(NunnError::new(format!("cannot add vectors of length {} and {}", n, m), line)
+                            .hint("lists add item by item, like vectors; to put one after the other, push() its items in a loop"));
                     }
                 }
             }
@@ -1716,6 +1718,7 @@ impl Checker {
             "quantize" => Some(&["t", "bits", "per_row"]),
             "read" => Some(&["p", "quantize", "key", "sha512"]),
             "write" => Some(&["p", "value", "key"]),
+            "print" => Some(&[]),
             _ => None,
         };
         if !named.is_empty() {

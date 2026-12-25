@@ -1,0 +1,57 @@
+// Prints a month, counts days between dates, finds weekdays (Zeller's rule).
+record Date { year: int, month: int, day: int }
+let MONTHS = {"en": ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+                     "October", "November", "December"],
+              "hi": ["जनवरी", "फ़रवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"]}
+let DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+fn is_leap(y: int) -> bool { return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0) }
+
+fn days_in(y: int, m: int) -> int {
+    if m == 2 { if is_leap(y) { return 29 } else { return 28 } }
+    if has([4, 6, 9, 11], m) { return 30 }
+    return 31
+}
+
+// days since 1 January of year 1
+fn number(d: Date) -> int {
+    let y = d.year - 1
+    var n = y * 365 + floor(y / 4) - floor(y / 100) + floor(y / 400)
+    for m in 1..d.month - 1 { n = n + days_in(d.year, m) }
+    return n + d.day
+}
+
+fn weekday(d: Date) -> int { return (number(d) - 1) % 7 }
+
+fn parse(t: text) {
+    let p = split(t, "-")
+    if len(p) != 3 { return none }
+    for x in p { for c in x { if not has("0123456789", c) { return none } } }
+    let d = Date(int(p[0]), int(p[1]), int(p[2]))
+    if d.month < 1 or d.month > 12 or d.day < 1 or d.day > days_in(d.year, d.month) { return none }
+    return d
+}
+
+fn two(n: int) -> text { if n < 10 { return " " + n } return text(n) }
+
+fn month(y: int, m: int, language: text) {
+    print("      " + MONTHS[language][m - 1] + " " + y)
+    print("Mo Tu We Th Fr Sa Su")
+    var line = ""
+    for i in 1..weekday(Date(y, m, 1)) { line = line + "   " }
+    for d in 1..days_in(y, m) {
+        line = line + two(d) + " "
+        if weekday(Date(y, m, d)) == 6 { print(line)  line = "" }
+    }
+    if line != "" { print(line) }
+}
+
+month(2026, 12, "en")
+month(2028, 2, "hi")
+let freedom = Date(1947, 8, 15)
+print("15 August 1947 was a", DAYS[weekday(freedom)])
+print("days from then to 25 December 2026:", number(Date(2026, 12, 25)) - number(freedom))
+for t in ["2026-02-29", "2024-02-29", "2026-13-01", "tomorrow", "1-2-3"] {
+    let d = parse(t)
+    if d == none { print(t, "is not a date") } else { print(t, "is a", DAYS[weekday(d)]) }
+}

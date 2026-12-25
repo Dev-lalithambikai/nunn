@@ -1,0 +1,10 @@
+ x | x | o
+   | o | x
+ o |   |  
+
+winner: o after looking at 1869 positions
+ x | x | o
+ o | o | x
+ x | o | x
+
+two perfect players: a draw

@@ -1,0 +1,74 @@
+// A text adventure: rooms, things to carry, a locked door. Nunn cannot read the keyboard
+// yet, so the moves come from the words after the program's name, or from a script.
+record Room { name: text, about: text, ways: map<text, text>, things: list<text> = [], locked: bool = false }
+
+var rooms = {
+    "yard": Room("the yard", "A well and a mango tree.", {"north": "hall"}, ["rope"]),
+    "hall": Room("the hall", "Dusty, with three doors.", {"south": "yard", "east": "kitchen", "up": "attic"}, ["lamp"]),
+    "kitchen": Room("the kitchen", "It smells of cardamom.", {"west": "hall"}, ["key", "mango"]),
+    "attic": Room("the attic", "A chest stands under the window.", {"down": "hall"}, ["treasure"], locked: true),
+}
+var here = "yard"
+var bag: list<text> = []
+var moves = 0
+var won = false
+
+fn without(xs: list<text>, x: text) -> list<text> {
+    var out: list<text> = []
+    for y in xs { if y != x { push(out, y) } }
+    return out
+}
+
+fn look() {
+    let r = rooms[here]
+    print("You are in " + r.name + ". " + r.about)
+    if len(r.things) > 0 { print("  You see: " + join(r.things, ", ")) }
+    print("  Ways out: " + join(keys(r.ways), ", "))
+}
+
+fn go(way: text) {
+    if not has(rooms[here].ways, way) { print("You cannot go " + way + ".") return }
+    let next = rooms[here].ways[way]
+    if rooms[next].locked {
+        if not has(bag, "key") { print("The door is locked.") return }
+        print("The key turns.")
+        rooms[next].locked = false
+    }
+    here = next
+    look()
+}
+
+fn take_thing(thing: text) {
+    if not has(rooms[here].things, thing) { print("There is no " + thing + " here.") return }
+    rooms[here].things = without(rooms[here].things, thing)
+    push(bag, thing)
+    print("Taken: " + thing)
+    if thing == "treasure" { won = true }
+}
+
+fn drop(thing: text) {
+    if not has(bag, thing) { print("You have no " + thing + ".") return }
+    bag = without(bag, thing)
+    push(rooms[here].things, thing)
+    print("Dropped: " + thing)
+}
+
+let actions = {"go": go, "take": take_thing, "drop": drop}
+
+fn obey(line: text) {
+    let w = words(lower(line))
+    if len(w) == 0 { return }
+    moves = moves + 1
+    print("> " + line)
+    if w[0] == "look" { look() }
+    else if w[0] == "bag" { if len(bag) == 0 { print("Empty.") } else { print(join(bag, ", ")) } }
+    else if has(actions, w[0]) and len(w) == 2 { actions[w[0]](w[1]) }
+    else { print("I do not understand that.") }
+}
+
+let script = "look\ntake rope\ngo west\ngo north\ngo up\ntake lamp\ngo east\ntake key\ndrop rope\nbag\nsing\ngo west\ngo up\ntake treasure"
+for line in lines(script) {
+    if won { break }
+    obey(line)
+}
+if won { print("You found the treasure in", moves, "moves.") }

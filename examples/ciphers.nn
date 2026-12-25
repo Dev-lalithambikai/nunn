@@ -1,0 +1,91 @@
+// Secret writing for fun (not for secrets): Caesar, Vigenere, run lengths, Morse, palindromes.
+let ABC = "abcdefghijklmnopqrstuvwxyz"
+
+fn shift(c: text, by: int) -> text {
+    let i = find(ABC, lower(c))
+    if i < 0 { return c }
+    let moved = ABC[(i + by) % 26]
+    if c == upper(c) { return upper(moved) }
+    return moved
+}
+
+fn caesar(t: text, by: int) -> text {
+    var out = ""
+    for c in t { out = out + shift(c, by) }
+    return out
+}
+
+fn vigenere(t: text, key: text, sign: int) -> text {
+    var out = ""
+    var k = 0
+    for c in t {
+        if has(ABC, lower(c)) {
+            out = out + shift(c, sign * find(ABC, key[k % len(key)]))
+            k = k + 1
+        } else { out = out + c }
+    }
+    return out
+}
+
+// the shift that makes the text look most like English, by its common letters
+fn crack(t: text) -> int {
+    var best = 0
+    var most = -1
+    for by in 0..25 {
+        var score = 0
+        for c in lower(caesar(t, -by)) { if has("etaoin shr", c) { score = score + 1 } }
+        if score > most { most = score  best = by }
+    }
+    return best
+}
+
+fn squeeze(t: text) -> text {
+    var out = ""
+    var i = 0
+    while i < len(t) {
+        var n = 1
+        while i + n < len(t) and t[i + n] == t[i] { n = n + 1 }
+        out = out + t[i] + n
+        i = i + n
+    }
+    return out
+}
+
+fn unsqueeze(t: text) -> text {
+    var out = ""
+    var i = 0
+    while i < len(t) {
+        let c = t[i]
+        var digits = ""
+        i = i + 1
+        while i < len(t) and char_kind(t[i]) == "number" { digits = digits + t[i]  i = i + 1 }
+        for k in 1..int(digits) { out = out + c }
+    }
+    return out
+}
+
+// by its letters: spaces, commas and vowel signs do not count
+fn is_palindrome(t: text) -> bool {
+    var letters: list<text> = []
+    for c in lower(t) { if char_kind(c) == "letter" { push(letters, c) } }
+    for i in 0..floor(len(letters) / 2) - 1 { if letters[i] != letters[-1 - i] { return false } }
+    return true
+}
+
+let morse = {"s": "...", "o": "---", "n": "-.", "u": "..-"}
+fn to_morse(t: text) -> text {
+    var parts: list<text> = []
+    for c in lower(t) { if has(morse, c) { push(parts, morse[c]) } else { push(parts, "?") } }
+    return join(parts)
+}
+
+let plain = "Meet me at the station, near the tea stall!"
+let hidden = caesar(plain, 7)
+print(hidden)
+print(caesar(hidden, -7) == plain, "cracked:", crack(hidden))
+let v = vigenere(plain, "lotus", 1)
+print(v)
+print(vigenere(v, "lotus", -1))
+print(squeeze("aaabccdddddddddddd"), unsqueeze(squeeze("aaabccdddddddddddd")))
+print(is_palindrome("A man, a plan, a canal: Panama"), is_palindrome("Nunn"), is_palindrome("விகடகவி"))
+print(to_morse("Nunn SOS!"))

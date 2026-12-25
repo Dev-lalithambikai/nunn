@@ -1,0 +1,72 @@
+// Noughts and crosses: the computer never loses (minimax with a memory).
+let LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]]
+
+fn winner(b: list<text>) -> text {
+    for l in LINES { if b[l[0]] != " " and b[l[0]] == b[l[1]] and b[l[1]] == b[l[2]] { return b[l[0]] } }
+    return ""
+}
+
+fn free(b: list<text>) -> list<int> {
+    var out: list<int> = []
+    for i in 0..8 { if b[i] == " " { push(out, i) } }
+    return out
+}
+
+fn other(p: text) -> text { if p == "x" { return "o" } return "x" }
+
+var seen: map<text, int> = {}
+
+// 1 when player p, whose turn it is, wins; 0 a draw; -1 when p loses
+fn worth(b: list<text>, p: text) -> int {
+    let key = p + join(b, "")
+    if has(seen, key) { return seen[key] }
+    var best = -1
+    if winner(b) != "" { best = -1 }
+    else if len(free(b)) == 0 { best = 0 }
+    else {
+        for i in free(b) {
+            var after = b
+            after[i] = p
+            best = max(best, -worth(after, other(p)))
+        }
+    }
+    seen[key] = best
+    return best
+}
+
+fn best_move(b: list<text>, p: text) -> int {
+    var choice = -1
+    var most = -2
+    for i in free(b) {
+        var after = b
+        after[i] = p
+        let w = -worth(after, other(p))
+        if w > most { most = w  choice = i }
+    }
+    return choice
+}
+
+fn show(b: list<text>) {
+    for r in 0..2 { print(" " + b[3 * r] + " | " + b[3 * r + 1] + " | " + b[3 * r + 2]) }
+    print("")
+}
+
+var board: list<text> = []
+for i in 1..9 { push(board, " ") }
+var plans = [0, 1, 5, 7, 8, 2, 3, 4, 6]    // a careless player takes the first free one of these
+var turn = "x"
+while winner(board) == "" and len(free(board)) > 0 {
+    var move = -1
+    if turn == "x" { for m in plans { if board[m] == " " { move = m  break } } }
+    else { move = best_move(board, turn) }
+    board[move] = turn
+    turn = other(turn)
+}
+show(board)
+print("winner:", winner(board), "after looking at", len(seen), "positions")
+
+board = [" ", " ", " ", " ", " ", " ", " ", " ", " "]
+turn = "x"
+while winner(board) == "" and len(free(board)) > 0 { board[best_move(board, turn)] = turn  turn = other(turn) }
+show(board)
+if winner(board) == "" { print("two perfect players: a draw") }

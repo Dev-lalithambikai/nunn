@@ -1,0 +1,62 @@
+// A cricket ball in the air, with and without the drag of the air, in small steps of time.
+record Ball { x: Length, y: Length, vx: Speed, vy: Speed }
+
+let g = 9.81 m/s²
+let mass = 160 g
+let radius = 3.6 cm
+let area = π * radius²
+let air = 1.2 kg/m³
+let drag = 0.45
+
+fn step(b: Ball, dt: Time, with_drag: bool) -> Ball {
+    let speed = sqrt(b.vx² + b.vy²)
+    var ax = 0 m/s²
+    var ay = -g
+    if with_drag and speed > 0 m/s {
+        let force = 0.5 * air * drag * area * speed²
+        ax = -(force / mass) * (b.vx / speed)
+        ay = ay - (force / mass) * (b.vy / speed)
+    }
+    return Ball(b.x + b.vx * dt, b.y + b.vy * dt, b.vx + ax * dt, b.vy + ay * dt)
+}
+
+fn fly(speed: Speed, degrees: f64, with_drag: bool) -> list {
+    let a = degrees * π / 180
+    var b = Ball(0 m, 1 m, speed * cos(a), speed * sin(a))
+    var t = 0 s
+    var top = b.y
+    let dt = 5 ms
+    while b.y > 0 m {
+        b = step(b, dt, with_drag)
+        t = t + dt
+        top = max(top, b.y)
+    }
+    return [b.x, top, t]
+}
+
+fn show(q, unit_size, digits: int) -> f64 { return round(q / unit_size, digits) }
+
+let speed = 120 km/h
+print("thrown at", speed to m/s)
+for degrees in [30, 45, 60] {
+    let free = fly(speed, degrees, false)
+    let real = fly(speed, degrees, true)
+    print(degrees, "degrees: without air", show(free[0], 1 m, 1), "m, with air", show(real[0], 1 m, 1), "m, top",
+          show(real[1], 1 m, 1), "m after", show(real[2], 1 s, 2), "s")
+}
+
+// the best angle, to the degree
+var best = 0
+var far = 0 m
+for d in 36..46 {
+    let x = fly(speed, d, true)[0]
+    if x > far {
+        far = x
+        best = d
+    }
+}
+print("best angle with air:", best)
+
+let energy = 0.5 * mass * speed²
+print("energy", energy, "momentum", mass * speed)
+print("mass of 12 balls:", 12 * mass to kg, "area of one:", area to cm²)

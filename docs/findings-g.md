@@ -31,3 +31,6 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 24 | trim, words, int, float compiled did not take U+001C to U+001F as spaces, chunks neither | fixed (compare_random.py) |
 | 25 | `m[true]` found the entry of 1 compiled and `has({1: 2}, true)` was true: a boolean is no key | fixed (builtin_values.nn) |
 | 26 | `10^10^10` interpreted runs for hours; compiled says it is too big | open |
+| 27 | print(x, end: "") compiled: "the compiler cannot build named options yet" instead of the interpreter's "has no option" | fixed |
+| 28 | int("௫") was a mistake although char_kind("௫") is "number" | fixed (compare_random.py --values) |
+| 29 | sort, sorted, pop, reverse...: the hint was "did you mean 'sqrt'?" and the like | fixed: 14 hints, and section 3 of the guide |

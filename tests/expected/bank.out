@@ -1,0 +1,15 @@
+transfers keep the total: true
+Statement for Lakshmi
+   1      deposit    1,50,000.00    1,50,000.00
+   3   withdrawal     -45,000.75    1,04,999.25
+   8      deposit           1.25    1,05,000.50
+Statement for Imran
+   1      deposit       2,500.50       2,500.50
+   3      deposit      45,000.75      47,501.25
+   6   withdrawal        -500.00      47,001.25
+   8   withdrawal          -1.25      47,000.00
+with a month's interest: 1,05,350.50 47,156.67
+refused: account A1 exists already
+refused: no account Z9
+refused: Imran has only 47501.25
+refused: an amount must be more than 0, not -5

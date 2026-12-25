@@ -93,6 +93,11 @@ and section 14 splits a program into files.
 | `None`, `True`, `&&`, `!x` | `none`, `true`, `and`, `not x` |
 | `# note` | `// note` |
 | `b = a` shares a list | `var b = a` is a copy |
+| `[1] + [2, 3]` is a longer list | `+` adds lists item by item: see section 3 |
+| `xs[1:3]`, `sorted(xs)` | a loop: see section 3 |
+| `1e5` | `100000.0` or `10.0^5` |
+| `try` / `except` | test first: `if has(d, key) { ... }`, `if exists(path) { ... }` |
+| `input()` | not yet: `args()` gives the words after the program's name |
 
 Write any of these the old way and Nunn says what to write here:
 
@@ -179,6 +184,62 @@ print(a, b)
 
 ```output
 [1, 2, 3] [100, 2, 3]
+```
+
+Between lists, `+ - * /` work item by item, like vectors: `[1, 2] + [3, 4]` is `[4, 6]`, not
+a longer list. To put lists together, copy a part or sort, write a loop; these are short
+enough to copy:
+
+```nunn
+fn joined(a: list, b: list) -> list {
+    var out = a
+    for x in b { push(out, x) }
+    return out
+}
+fn part(xs: list, first: int, last: int) -> list {
+    var out = []
+    for i in first..last { push(out, xs[i]) }
+    return out
+}
+fn sort(xs: list) -> list {
+    var out = xs
+    for i in 1..len(out) - 1 {
+        let x = out[i]
+        var j = i
+        while j > 0 and min(x, out[j - 1]) == x and x != out[j - 1] {
+            out[j] = out[j - 1]
+            j = j - 1
+        }
+        out[j] = x
+    }
+    return out
+}
+print(joined([1, 2], [3]), part([10, 20, 30, 40], 1, 2))
+print(sort([3, 1, 2]), sort(["pear", "fig", "apple"]))
+print([1, 2] + [3, 4], [1, 2] * 10, [5, 6, 7][-1])
+```
+
+```output
+[1, 2, 3] [20, 30]
+[1, 2, 3] ["apple", "fig", "pear"]
+[4, 6] [10, 20] 7
+```
+
+`<` and `>` compare numbers and quantities; for text, `min(a, b) == a` says that `a` comes
+first (by the characters' Unicode numbers).
+
+To count things, look first whether the map has the key:
+
+```nunn
+var times: map<text, int> = {}
+for w in words("जल ही जीवन है जल") {
+    if has(times, w) { times[w] = times[w] + 1 } else { times[w] = 1 }
+}
+print(times)
+```
+
+```output
+{"जल": 2, "ही": 1, "जीवन": 1, "है": 1}
 ```
 
 ## 4. Decisions and loops
@@ -374,6 +435,27 @@ print(word[1], char_kind(word[1]), char_kind(word[2]), char_kind(word[5]), char_
 
 ```output
 ण letter mark number other
+```
+
+`int` and `float` read a number from text, in the digits 0 to 9 or those of an Indian script;
+text that is not a number is a mistake that ends the program, so look first when the text
+comes from a file or a person. In text, `\n` is a new line, `\t` a tab, `\"` a quote and
+`\\` a backslash.
+
+```nunn
+fn is_whole(t: text) -> bool {
+    for c in t { if char_kind(c) != "number" { return false } }
+    return t != ""
+}
+for t in ["12", "௧௨", "12a"] {
+    if is_whole(t) { print(int(t) + 1) } else { print("not a number:", t) }
+}
+```
+
+```output
+13
+13
+not a number: 12a
 ```
 
 `code` gives a character's Unicode number and `char` turns a number back into a character.

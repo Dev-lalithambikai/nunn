@@ -1,0 +1,83 @@
+// Number theory for school: primes, factors, perfect numbers, Collatz, big Fibonacci numbers.
+fn primes_to(n: int) -> list<int> {
+    var is_prime: list<bool> = []
+    for i in 0..n { push(is_prime, i >= 2) }
+    var i = 2
+    while i * i <= n {
+        if is_prime[i] {
+            var k = i * i
+            while k <= n { is_prime[k] = false  k = k + i }
+        }
+        i = i + 1
+    }
+    var out: list<int> = []
+    for k in 0..n { if is_prime[k] { push(out, k) } }
+    return out
+}
+
+fn gcd(a: int, b: int) -> int {
+    if b == 0 { return abs(a) }
+    return gcd(b, a % b)
+}
+
+fn factors(n_in: int) -> map<int, int> {
+    var n = n_in
+    var out: map<int, int> = {}
+    var p = 2
+    while p * p <= n {
+        while n % p == 0 {
+            if has(out, p) { out[p] = out[p] + 1 } else { out[p] = 1 }
+            n = floor(n / p)
+        }
+        p = p + 1
+    }
+    if n > 1 { out[n] = 1 }
+    return out
+}
+
+fn as_product(f: map<int, int>) -> text {
+    var parts: list<text> = []
+    for p in f {
+        if f[p] == 1 { push(parts, text(p)) } else { push(parts, p + "^" + f[p]) }
+    }
+    return join(parts, " × ")
+}
+
+fn is_perfect(n: int) -> bool { return n > 1 and ∑(d in 1..floor(n / 2)) (if_divides(n, d)) == n }
+fn if_divides(n: int, d: int) -> int {
+    if n % d == 0 { return d }
+    return 0
+}
+
+var known = {1: 1}
+fn collatz(n: int) -> int {
+    if has(known, n) { return known[n] }
+    var next = 3 * n + 1
+    if n % 2 == 0 { next = n / 2 }
+    let steps = 1 + collatz(next)
+    known[n] = steps
+    return steps
+}
+
+fn to_base(n: int, base: int) -> text {
+    if n < 0 { return "-" + to_base(-n, base) }
+    let digit = "0123456789abcdef"[n % base]
+    if n < base { return digit }
+    return to_base(floor(n / base), base) + digit
+}
+
+let ps = primes_to(100)
+print(len(ps), "primes to 100, the last", ps[-1], "sum", sum(ps))
+print("gcd", gcd(1071, 462), gcd(-12, 18), gcd(0, 5))
+for n in [360, 97, 1001, 2^20, 999999] { print(n, "=", as_product(factors(n))) }
+for n in 1..500 { if is_perfect(n) { print(n, "is perfect") } }
+
+var longest = 1
+for n in 1..3000 { if collatz(n) > collatz(longest) { longest = n } }
+print("the longest Collatz way below 3000 starts at", longest, "and has", known[longest], "numbers")
+
+var a = 0
+var b = 1
+for i in 1..90 { let c = a + b  a = b  b = c }
+print("Fibonacci 90:", a, "ratio", b / a)
+print(to_base(255, 2), to_base(255, 16), to_base(-1000, 7), -17 % 5, floor(-17 / 5))

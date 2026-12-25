@@ -1,0 +1,39 @@
+> look
+You are in the yard. A well and a mango tree.
+  You see: rope
+  Ways out: north
+> take rope
+Taken: rope
+> go west
+You cannot go west.
+> go north
+You are in the hall. Dusty, with three doors.
+  You see: lamp
+  Ways out: south, east, up
+> go up
+The door is locked.
+> take lamp
+Taken: lamp
+> go east
+You are in the kitchen. It smells of cardamom.
+  You see: key, mango
+  Ways out: west
+> take key
+Taken: key
+> drop rope
+Dropped: rope
+> bag
+lamp, key
+> sing
+I do not understand that.
+> go west
+You are in the hall. Dusty, with three doors.
+  Ways out: south, east, up
+> go up
+The key turns.
+You are in the attic. A chest stands under the window.
+  You see: treasure
+  Ways out: down
+> take treasure
+Taken: treasure
+You found the treasure in 14 moves.

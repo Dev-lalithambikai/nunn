@@ -1,0 +1,15 @@
+1 + 2 * 3 = 7
+(1 + 2) * 3 = 9
+2^3^2 = 512
+-2^2 = -4
+10 / 4 - 1 = 1.5
+r = 2.5 = 2.5
+area = pi * r^2 = 19.63495408
+sqrt(area / pi) = 2.5
+1 / (2 - 2) -> division by zero
+3 +  -> a number is missing
+(4 * 5 -> a ) is missing
+foo + 1 -> no name foo
+7 7 -> I do not expect '7' here
+2 $ 3 -> I do not expect '$' here
+((((((1)))))) = 1

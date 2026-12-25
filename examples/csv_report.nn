@@ -1,0 +1,89 @@
+// Reads a CSV file with quoted cells, adds up sales by item and by month, prints a table.
+record Sale { month: text, item: text, city: text, quantity: int, price: f64 }
+
+// the cells of one CSV line: a comma inside "..." does not end a cell, "" is one "
+fn cells(line: text) -> list<text> {
+    var out: list<text> = []
+    var cell = ""
+    var quoted = false
+    var i = 0
+    while i < len(line) {
+        let c = line[i]
+        if c == "\"" {
+            if quoted and i + 1 < len(line) and line[i + 1] == "\"" {
+                cell = cell + c
+                i = i + 1
+            } else { quoted = not quoted }
+        } else if c == "," and not quoted {
+            push(out, cell)
+            cell = ""
+        } else { cell = cell + c }
+        i = i + 1
+    }
+    push(out, cell)
+    return out
+}
+
+var sales: list<Sale> = []
+var skipped = 0
+let rows = lines(read("data/sales.csv"))
+for i in 1..len(rows) - 1 {
+    let c = cells(rows[i])
+    if len(c) != 5 or c[3] == "" { skipped = skipped + 1  continue }
+    let d = split(c[0], "-")
+    push(sales, Sale(d[0] + "-" + d[1], c[1], c[2], int(c[3]), float(c[4])))
+}
+
+fn add_to(totals: map<text, f64>, key: text, amount: f64) -> map<text, f64> {
+    var t = totals
+    if not has(t, key) { t[key] = 0 }
+    t[key] = t[key] + amount
+    return t
+}
+
+// the keys of a map, the largest value first
+fn largest_first(m: map<text, f64>) -> list<text> {
+    var ks = keys(m)
+    for i in 1..len(ks) - 1 {
+        var j = i
+        while j > 0 and m[ks[j]] > m[ks[j - 1]] {
+            let k = ks[j]
+            ks[j] = ks[j - 1]
+            ks[j - 1] = k
+            j = j - 1
+        }
+    }
+    return ks
+}
+
+fn left(t: text, width: int) -> text {
+    var out = t
+    while len(out) < width { out = out + " " }
+    return out
+}
+
+fn right(t: text, width: int) -> text {
+    var out = t
+    while len(out) < width { out = " " + out }
+    return out
+}
+
+fn table(title: text, totals: map<text, f64>) {
+    print(title)
+    let all = sum(values(totals))
+    for k in largest_first(totals) {
+        let share = round(100 * totals[k] / all, 1)
+        print("  " + left(k, 20) + right(text(totals[k]), 10) + right(text(share), 7) + " %")
+    }
+}
+
+var by_item: map<text, f64> = {}
+var by_month: map<text, f64> = {}
+for s in sales {
+    let amount = s.quantity * s.price
+    by_item = add_to(by_item, s.item, amount)
+    by_month = add_to(by_month, s.month, amount)
+}
+table("Sales by item", by_item)
+table("Sales by month", by_month)
+print(len(sales), "sales,", skipped, "line without a quantity")

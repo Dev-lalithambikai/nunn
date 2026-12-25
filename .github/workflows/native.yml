@@ -45,6 +45,7 @@ jobs:
       - run: python3 tests/compare_tasks.py
       - run: python3 tests/compare_stores.py
       - run: python3 tests/compare_closures.py
+      - run: python3 tests/compare_random.py && python3 tests/compare_random.py --programs 200 --seed 5000 --native && python3 tests/attack/broken_input.py
       - run: python3 tests/check_guide.py && python3 tests/check_habits.py && python3 tests/check_packages.py && python3 tests/check_debug.py
       - run: python3 tests/compare_opt.py --native
       - run: python3 tests/compare_selfhost.py --native && python3 tests/compare_selfhost.py

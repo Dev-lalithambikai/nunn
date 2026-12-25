@@ -12,7 +12,7 @@ quantum machines.
 | Folder | What it holds |
 | --- | --- |
 | `interpreter/` | Nunn v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Nunn compiler) |
-| `examples/` | Nunn programs (`.nn`) |
+| `examples/` | Nunn programs (`.nn`): a to-do list, a bank, a CSV report, a calculator, games, a simulation with units, ... |
 | `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
 | `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models (Llama 2 and 3, SmolLM, Qwen2, Phi-3 and its 128k long rope, Gemma 2 and 3, TinyLlama, Mistral...) from their published folders or llama.cpp's GGUF files (`llama.nn`; `read()` reads .safetensors and .gguf, K-quants included), pictures for a language model (MiniMind-3V: `vision.nn`, `aios-see.nn`; apps send theirs with `aios-ask --picture`, PNG or JPEG, read by `picture.nn`), sentence embeddings from BERT-family models such as all-MiniLM-L6-v2 (`bert.nn`), answers from notes or a folder of documents (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket, e.g. with `aios-ask.nn`), which picks the largest installed model that fits the machine (`models.nn`), and training on the owner's own text on the device: the tiny model (`train.nn`, `aios-train.nn`) and LoRA adapters for Llama-family models (`tune.nn`, `aios-tune.nn`), and a model's layers split between the owner's devices (`pool.nn`, `aios-pool.nn`) |
 | `aios/lotus/` | The Lotus (தாமரை) security work: cryptography written in Nunn from the standards, constant time, checked against published test vectors: SHA-512/384, HMAC, HKDF (`sha2.nn`), SHA-3 and SHAKE (`sha3.nn`), AES-256-GCM (`aes.nn`), ChaCha20-Poly1305 (`chacha.nn`), X25519 (`x25519.nn`), ML-KEM-1024 (`mlkem.nn`) and the hybrid ML-KEM-1024 + X25519 key exchange (`kem.nn`); app petals (sandboxes: `aios-petal`, decision 109, with Landlock and seccomp from `aios-confine`, compiler/src/bin/aios-confine.rs, decision 140); the Data Gate (`gate.nn`, `aios-gate.nn`), which carries what the owner allows over its own TLS 1.3 client (`tls.nn`, with `x509.nn`, `rsa.nn`, `ecdsa.nn`, `bignum.nn` and SHA-256; decisions 153, 154); the five Owner Gates (`owner.nn`, `aios-owner.nn`, decision 152) |
@@ -58,6 +58,7 @@ python3 tests/compare_tensors.py                 # random tensor programs: compi
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 python3 tests/compare_stores.py                  # random vector-store programs: same results
 python3 tests/compare_closures.py                # random programs with nested functions: same results
+python3 tests/compare_random.py                  # random programs, and every built-in on every kind of value: interpreted = compiled
 python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
 python3 tests/check_habits.py                    # what people used to Python or Rust write first (tests/habits.md): the right hint from all three
 python3 tests/check_packages.py                  # packages: a changed, missing or added file is refused by all three
@@ -98,6 +99,7 @@ python3 tests/compare_crypto.py                  # the Lotus cryptography = Pyth
 python3 tests/compare_pki.py                     # RSA, ECDSA and X.509 chains (the network edge) = OpenSSL
 python3 tests/compare_tls.py                     # the TLS 1.3 client against openssl s_server, and a man in the middle
 python3 tests/attack/fuzz_lang.py --run          # attack lab: mutated programs must never crash the interpreter or nunnc
+python3 tests/attack/broken_input.py             # attack lab: bytes that are not text, programs cut off, damaged packages: always a message
 python3 tests/attack/nesting.py                  # attack lab: code nested at and past the 256-level limit
 python3 tests/attack/timing.py                   # attack lab: the compiled cryptography is constant time (dudect-style t-test)
 python3 tests/attack/fuzz_sealed.py              # attack lab: sealed files: OpenSSL agrees, every flipped bit, swap and wrong key refused

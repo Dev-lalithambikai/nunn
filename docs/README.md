@@ -3332,3 +3332,46 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 284. The prompt is its own file (interpreter/prompt.py): history, lines that go on, Ctrl-C,
     Tab, `:v` and `:s`. It is in Python, because reading what is typed is not in Nunn. A
     name can be declared again there, and only there: at a prompt one corrects oneself.
+
+230. What a built-in takes is Nunn's to say, not Python's (25 Dec 2026, agent G; tracker row
+    16). tests/compare_random.py runs every built-in and operator on 36 kinds of value (some
+    50,000 small programs) in the interpreter and compiled; 1 in 6 gave something else, most
+    of them Python's own behaviour or words showing through. Now: a boolean is never a number
+    (round(true), abs(true), sum([1.5, true]) are mistakes, as true + 1 always was; int(true)
+    and float(true), which ask for a number, stay); keys() takes a map, sum() and mean() a
+    list; the message says what was needed and what came ("abs(): this needs a number, not a
+    list"). dot(a, b) is the operator a · b. mean() of quantities works compiled too. int()
+    and float() read the digits of the nine scripts from Devanagari to Malayalam and of Urdu,
+    since char_kind() calls them numbers, and no longer 1_000. For a program of its own the
+    worst found was in none of these: compiled code forgot the declared type of a program's
+    variable inside functions (docs/findings-g.md, 16).
+
+231. A file that is not a program gets a message (25 Dec 2026, agent G). Not UTF-8, a folder,
+    missing, a package's nunn.json damaged, a range longer than the memory: the interpreter
+    and nunnc say the same, and the exit status is never 0 (tests/attack/broken_input.py). A
+    mistake inside the interpreter itself still shows Python's report, so that it can be
+    reported, but its exit status is 1 now; it was 0. The mark some Windows editors put first
+    in a file (U+FEFF) is left out. A loop over a range counts instead of making the list.
+
+**Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
+115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
+in which they were missed:
+    1. sort(xs) (and by a function): nine of the seventeen needed an order; each wrote a loop.
+    2. A part of a list or text: xs[1..3], which is a mistake today, so nothing would change.
+    3. Reading the keyboard: input() or read_line(). Without it no program can ask anything.
+    4. `<` between texts, in the order min() and max() already have.
+    5. x += 1. Of 1,250 lines about 60 were x = x + 1.
+    6. A way to go on after a mistake (a file that cannot be read, int("abc")), such as
+       int(t, else: 0).
+    7. Joining lists: [1] + [2, 3] adds item by item, which surprises everyone who comes from
+       Python, and ["a"] + ["b"] gives ["ab"] without a word.
+    8. to_json(value), the way back from from_json().
+    9. 1e5 and 1.6e-19 as numbers: science writes them so.
+    10. Aligned output: pad(text, width) and a fixed number of decimals (2.50).
+    11. for i, x in xs, default values for parameters, today's date.
+    12. `7 // 2` is silently 7. nunnc check could warn of a comment that begins with a number
+        directly after a value.
+    13. "\u0b95" and "\x41" silently lose their backslash: a mistake would be better.
+    14. 1 == true is true, as in Python, while 1 + true is a mistake.
+    15. Interpreted whole numbers have no limit, compiled ones 64 bits: a program can work
+        while it is tried and stop when it is built.

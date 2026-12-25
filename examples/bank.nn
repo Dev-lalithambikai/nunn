@@ -1,0 +1,96 @@
+// A small bank: accounts, transfers that must balance, a statement and interest.
+record Entry { day: int, what: text, amount: f64 }
+record Account { owner: text, balance: f64 = 0.0, history: list<Entry> = [] }
+
+var accounts: map<text, Account> = {}
+var log: list<text> = []
+
+fn open(id: text, owner: text, amount: f64) {
+    if has(accounts, id) { return refuse("account " + id + " exists already") }
+    accounts[id] = Account(owner)
+    deposit(1, id, amount)
+}
+
+fn refuse(why: text) -> bool {
+    push(log, "refused: " + why)
+    return false
+}
+
+fn deposit(day: int, id: text, amount: f64) -> bool {
+    if not has(accounts, id) { return refuse("no account " + id) }
+    if amount <= 0 { return refuse("an amount must be more than 0, not " + amount) }
+    accounts[id].balance = accounts[id].balance + amount
+    push(accounts[id].history, Entry(day, "deposit", amount))
+    return true
+}
+
+fn withdraw(day: int, id: text, amount: f64) -> bool {
+    if not has(accounts, id) { return refuse("no account " + id) }
+    let balance = accounts[id].balance
+    if amount > balance { return refuse(accounts[id].owner + " has only " + balance) }
+    accounts[id].balance = balance - amount
+    push(accounts[id].history, Entry(day, "withdrawal", -amount))
+    return true
+}
+
+fn transfer(day: int, from: text, to_id: text, amount: f64) -> bool {
+    if not has(accounts, to_id) { return refuse("no account " + to_id) }
+    return withdraw(day, from, amount) and deposit(day, to_id, amount)
+}
+
+fn total() -> f64 {
+    var t = 0.0
+    for a in values(accounts) { t = t + a.balance }
+    return t
+}
+
+fn pad(t: text, width: int) -> text {
+    var out = t
+    while len(out) < width { out = " " + out }
+    return out
+}
+
+// 1234567.5 -> "12,34,567.50", as amounts are written in India
+fn rupees(x: f64) -> text {
+    let paise = round(abs(x) * 100)
+    var whole = text(floor(paise / 100))
+    var cents = text(paise % 100)
+    if len(cents) < 2 { cents = "0" + cents }
+    var out = ""
+    var n = 0
+    for i in 1..len(whole) {
+        if n == 3 or n > 3 and n % 2 == 1 { out = "," + out }
+        out = whole[-i] + out
+        n = n + 1
+    }
+    var sign = ""
+    if x < 0 { sign = "-" }
+    return sign + out + "." + cents
+}
+
+fn statement(id: text) {
+    let a = accounts[id]
+    print("Statement for", a.owner)
+    var running = 0.0
+    for e in a.history {
+        running = running + e.amount
+        print(pad(text(e.day), 4), pad(e.what, 12), pad(rupees(e.amount), 14), pad(rupees(running), 14))
+    }
+}
+
+open("A1", "Lakshmi", 150000)
+open("B2", "Imran", 2500.5)
+open("A1", "Someone", 10)
+transfer(3, "A1", "B2", 45000.75)
+transfer(4, "B2", "Z9", 10)
+transfer(5, "B2", "A1", 1000000)
+withdraw(6, "B2", 500)
+deposit(7, "B2", -5)
+let before = total()
+transfer(8, "B2", "A1", 1.25)
+print("transfers keep the total:", before == total())
+for id in keys(accounts) { accounts[id].balance = accounts[id].balance * (1 + 0.04 / 12) }
+statement("A1")
+statement("B2")
+print("with a month's interest:", rupees(accounts["A1"].balance), rupees(accounts["B2"].balance))
+for l in log { print(l) }

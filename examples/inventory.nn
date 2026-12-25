@@ -1,0 +1,71 @@
+// A shop's stock kept as JSON: reads it, sells, orders what runs low, writes it back.
+let START = "{\"shop\": \"Anand \\\"Fresh\\\" Stores\", \"open\": true, \"owner\": null, \"items\": [" +
+    "{\"name\": \"rice\", \"count\": 40, \"price\": 62.5}," +
+    "{\"name\": \"தேங்காய்\", \"count\": 3, \"price\": 35}," +
+    "{\"name\": \"soap\", \"count\": 12, \"price\": 28.25}]}"
+let FILE = "out/stock.txt"
+
+fn quoted(t: text) -> text {
+    var out = ""
+    for c in t {
+        if c == "\"" or c == "\\" { out = out + "\\" + c }
+        else if c == "\n" { out = out + "\\n" }
+        else { out = out + c }
+    }
+    return "\"" + out + "\""
+}
+
+// from_json() reads JSON; writing it is up to us
+fn to_json(v) -> text {
+    let kind = type(v)
+    if kind == "text" { return quoted(v) }
+    if kind == "none" { return "null" }
+    if kind == "list" {
+        var parts: list<text> = []
+        for x in v { push(parts, to_json(x)) }
+        return "[" + join(parts, ", ") + "]"
+    }
+    if kind == "map" {
+        var parts: list<text> = []
+        for k in v { push(parts, quoted(text(k)) + ": " + to_json(v[k])) }
+        return "{" + join(parts, ", ") + "}"
+    }
+    return text(v)
+}
+
+fn place(stock, name: text) -> int {
+    for i in 0..len(stock["items"]) - 1 { if stock["items"][i]["name"] == name { return i } }
+    return -1
+}
+
+fn sell(stock_in, name: text, count: int) {
+    var stock = stock_in
+    let i = place(stock, name)
+    if i < 0 { print("we do not have", name) return stock }
+    let have = stock["items"][i]["count"]
+    if have < count { print("only", have, "of", name, "left") return stock }
+    stock["items"][i]["count"] = have - count
+    print("sold", count, name, "for", count * stock["items"][i]["price"])
+    return stock
+}
+
+write(FILE, START)
+var stock = from_json(read(FILE))
+print(stock["shop"], "open:", stock["open"], "owner:", stock["owner"])
+stock = sell(stock, "rice", 15)
+stock = sell(stock, "தேங்காய்", 5)
+stock = sell(stock, "தேங்காய்", 1)
+stock = sell(stock, "tea", 1)
+
+var orders = {}
+for it in stock["items"] { if it["count"] < 10 { orders[it["name"]] = 20 - it["count"] } }
+stock["orders"] = orders
+push(stock["items"], {"name": "tea", "count": 0, "price": 110})
+write(FILE, to_json(stock))
+
+let again = from_json(read(FILE))
+print("the same after writing and reading:", again == stock)
+var worth = 0
+for it in again["items"] { worth = worth + it["count"] * it["price"] }
+print(len(again["items"]), "items worth", worth, "to order:", again["orders"])
+print(to_json(again["items"][1]))

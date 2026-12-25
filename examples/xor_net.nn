@@ -1,0 +1,36 @@
+// A tiny neural network learns XOR: forward, backward and gradient descent, by hand.
+seed(3)
+let X = tensor([[0, 0], [0, 1], [1, 0], [1, 1]], "f64")
+let Y = tensor([[0.0], [1.0], [1.0], [0.0]])
+var W1 = rand(2, 8) * 2 - 1
+var b1 = zeros(8)
+var W2 = rand(8, 1) * 2 - 1
+var b2 = zeros(1)
+
+fn sigmoid(t) { return 1 / (1 + exp(-t)) }
+
+fn sum_rows(t) {
+    var total = t[0]
+    for i in 1..t.shape[0] - 1 { total = total + t[i] }
+    return total
+}
+
+let rate = 1.0
+var first = none
+var last = 0.0
+for epoch in 1..3000 {
+    let h = sigmoid(X · W1 + b1)
+    let out = sigmoid(h · W2 + b2)
+    let miss = out - Y
+    last = mean(miss * miss)
+    if first == none { first = last }
+    let d2 = miss * out * (1 - out)
+    let d1 = (d2 · W2.T) * h * (1 - h)
+    W2 = W2 - rate * (h.T · d2)
+    b2 = b2 - rate * sum_rows(d2)
+    W1 = W1 - rate * (X.T · d1)
+    b1 = b1 - rate * sum_rows(d1)
+}
+print("the error fell to less than a hundredth:", last < first / 100)
+let out = sigmoid(sigmoid(X · W1 + b1) · W2 + b2)
+for i in 0..3 { print(X[i], "->", round(out[i][0]), "wanted", Y[i][0]) }
