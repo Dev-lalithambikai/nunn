@@ -41,3 +41,7 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 23. `sqrt(tensor([2], "i8"))` = 1.4140625 and `exp(tensor([12], "i8"))` = inf (right: 162754.79): i8 tensors were worked out in f16. All three. open
 24. `max(tensor([]))`: none, `argmax(tensor([]))`: 0 in vm/native; a mistake in interp. `quantize(tensor([]), 8)`, `softmax(tensor([]))`: a Python message in interp. open
 25. `0 / tensor([0.0])` = nan silently (`1 / tensor([0.0])` is a mistake); `tensor([-8.0]) ^ 0.5` = nan silently (sqrt is a mistake). All three. open
+26. **`let x = 1.5e-3` gives x = 1.5, without a word, in all three**: read as `let x = 1.5` and then `e - 3` (e is 2.718...) on the same line. `let dt = 1e-6` is 1. open
+27. **`let c = 2 π` gives c = 2, without a word, in all three**: `π` is read as a second statement on the line. open
+28. `5 m^-1` was 0.2 1/m (read as `(5 m)^-1`), so `5 m·s^-1` was 0.2, not 5 m/s; `4 m^0.5` was 4 without a unit. fixed (302)
+29. cos(6381956970095103 * 2^797), the decimal nearest to a multiple of pi/2: the C library is 8 units in the last place away. The only such case found. No action.

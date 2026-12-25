@@ -3380,3 +3380,63 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 284. The prompt is its own file (interpreter/prompt.py): history, lines that go on, Ctrl-C,
     Tab, `:v` and `:s`. It is in Python, because reading what is typed is not in Nunn. A
     name can be declared again there, and only there: at a prompt one corrects oneself.
+
+300. A whole number that does not fit is a mistake in tensors too (25 Dec 2026, agent N;
+    docs/findings-n.md). Plain whole numbers were always told ("too big for 64 bits"), but
+    whole-number tensors wrapped as numpy's do: `tensor([100, 100], "i8") · tensor([100,
+    100], "i8")` gave 32, not 20000, without a word. Now `+ - * ^ · -x abs sum` on i8, i32
+    and i64 tensors are worked out exactly and must fit in the result's type, and a number
+    put into such a tensor (`tensor(t, "i8")`, `t[0] = 300`, a declared type) must fit too;
+    a decimal is still cut to a whole number first. Wrapping on purpose has its own names
+    (wrap_add, wrap_mul). A line of tests/cases/tensor_compiled.nn that recorded the
+    wrapping was changed. `int()`, `floor`, `ceil` and `round` of a decimal past 2^63 are
+    mistakes in compiled programs; they gave 9223372036854775807 or -9223372036854775808.
+
+301. What a tensor gives as one number is worked out in f64. `sum` and `mean` of f16 and f32
+    tensors were rounded to the tensor's type: `sum(ones(100000, "f16"))` was infinite. The
+    order of adding is still numpy's (pairwise). A product of f16 tensors adds in f32 and
+    rounds once at the end (f16 alone cannot count past 2048). `sqrt`, `exp`, `log` and
+    `softmax` of whole numbers give f64 (i8 gave f16: `exp` of 12 was infinite). An empty
+    tensor has no max, min, mean or argmax. `x / 0` is a mistake for every x, 0 included.
+
+302. Quantities: one rounding, and an order that agrees with `==`. The scale of `g/mL` is
+    a whole number over a whole number, rounded once. A quantity is kept in SI units, so 7 cm
+    came back as 7.000000000000001 and `floor(value(29 cm))` was 28: the amount is now the
+    whole number when that is within the rounding of those two steps. `==` on quantities
+    has always allowed one part in 10^12 (3 ft-long sums of rounded units would never be
+    equal), but `0.1 m + 0.2 m` was both `==` and `>` 0.3 m; now what is `==` is neither
+    `<` nor `>`. `5 m^-1` is five per metre: it was read as `(5 m)^-1`, 0.2. The power of a
+    unit is a whole number (`m^0.5` silently became no unit at all).
+
+303. Lists: `sum`, `mean` and `norm` keep what each addition rounds away (Neumaier), so
+    [10^16, 1, -10^16] adds to 1. The interpreter did this only on Python 3.12 and later,
+    and compiled code never. `∑` and `·` add plainly, in order, as a loop does.
+    `norm` no longer overflows when only the squares do. Not-a-number in a list
+    makes `max` and `min` not-a-number wherever it stands, as on tensors.
+
+304. Comparing a whole number with a decimal is exact: 9007199254740993 is not 9007199254740992.0.
+    Compiled code made the whole number a decimal first. It still does so for a whole number
+    written in the program (they fit), so `x > 0` is as fast as before; another whole number
+    against a decimal goes through the runtime.
+
+305. `^` follows `sqrt`: what is not a real number is a mistake (`(-8.0) ^ 0.5` printed a complex
+    number in the interpreter, nan compiled), and `0 ^ -1` is a division by zero. Too
+    large is infinite, as for `*`. `round(x, n)` rounds the decimal's exact value (2.675 is a
+    little less than it looks: 2.67).
+
+306. **Open, for the founder:** four questions of taste about numbers. (a) *How many digits print
+    shows.* It shows 10, so 0.1 + 0.2 shows 0.3 but 12345678901.5 shows 1.23456789e+10, and
+    text(x) read back is not x. Options: as now; the shortest digits that read back the same
+    (Python, Rust, JavaScript: 0.30000000000000004); as now for print, plus a way to ask,
+    say `text(x, digits: 17)`. Recommended: the last. (b) *Powers of ten in programs.* `6.022e23`
+    cannot be written; one writes 6.022 * 10^23, whose last digits are rounded twice (and
+    10^23 does not fit in a whole number: 10.0^23). Recommended: allow `6.022e23`, `1e-9`.
+    (c) *The last digit of sin, cos, tan, exp, log and `^`.* They come from the C library, within
+    1 unit in the last place of the truth, but about 1 answer in 1000 has another last digit
+    on a processor with other instructions, and on another system's library. Everything else
+    gives the same bits on all five processors. Our own versions would give the same bits
+    everywhere; they cost some 300 lines and some speed. Recommended: only if reproducing
+    results to the last bit matters for papers or for pooled devices. (d) *Temperatures.* Only
+    kelvin: `C` is coulomb, and there is no way to write 20 °C. A temperature scale with
+    another zero is not a unit; a function `celsius(20)` giving 293.15 K would be the
+    simplest.
