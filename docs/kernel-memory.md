@@ -225,8 +225,8 @@ never idle. When only waiting pages are left, taking one cleans that one. Attack
 with a secret ends; the test looks for it in all of memory after the promised time.
 
 **Done, 25 Dec 2026** (`page_give`, `page_take` and `pages_clean` in `core/pages.nn`; `clean_up`,
-`stack_clean` and `idle`, since step 4 in `core/ends.nn`). *What must always be true:* a free page holds only
-zeros, a page that came back is dirty until the kernel has cleaned it, and the equation of step
+`stack_clean` and `idle`, since step 4 in `core/ends.nn`). *What must always be true:* a free page
+holds only zeros, a page that came back is dirty until the kernel has cleaned it, and the equation of step
 2 holds with both on its left side:
 
     free + dirty = promised to nobody + for each petal (limit - counted) + shared pages
@@ -479,26 +479,28 @@ in all four ways tried. And what a petal can do today, start and end again and a
 1,049,151 looks at every start; now for 12,871 at most, and for 2,311 when it ends.
 
 *Tested:* the counts against the bytes after every step of everything below. Every state of the
-machines of step 3 again, with blocks of 2, 4 and 512 pages, and new ones in which a petal that
-ended gives back one page a step while the other goes on: 445,769 states and more (once by hand also 5 pages
-in every detail: 713,871 states, 7,843,753 steps). 1.2 million random steps with 309,093 slices of
-giving back of 1 to 8,192 looks and 75,084 of cleaning among them (the seeds of step 2); 300,000
-steps of whole lives with 44,960 slices and 30,312 ticks in the middle of a start (seed
-20261225). Every pattern of free, dirty and used pages on small maps, with every place to start
-(58,000), where the page must come from the right block; 472,608 slices of cleaning. A secret is
-gone within the promised ticks in five cases, also beside a hostile petal that ends at every
-tick. At a tick all is the work of 32,839 looks at most, and the stacks. 33 more planted
-mistakes, 126 in all, all caught.
+machines of step 3 again, with blocks of 2, 4 and 512 pages, and of new ones in which a petal that
+ended gives back one page a step while the other goes on: 549,463 states, 15,125,555 steps (once
+by hand also 5 pages in every detail with such ends: 713,871 states, 7,843,753 steps). 1.2 million
+random steps with 309,093 slices of giving back, of 1 to 8,192 looks, and 75,084 of cleaning
+among them (the seeds of step 2); 300,000 steps of whole lives with 44,960 slices and 30,312
+ticks in the middle of a start (seed 20261225). Every pattern of free, dirty and used pages on
+small maps, with every place to start (58,000), where the page must come from the right block;
+472,608 slices of cleaning. A secret is gone within the promised ticks in five cases, also beside
+a hostile petal that ends at every tick. All the work of a tick is that of 32,839 looks at most,
+the stacks included. 37 more planted mistakes, 130 in all, all caught. In QEMU, new: the clock must
+go on ticking while the hostile file gets 20,000 pages.
 
 *The plan corrected:* a petal leaves "at most one half-used block" only when the blocks it got were
 clean all over. Clean pages come first (step 3), so it leaves a block for another when only
 dirty pages are left there. And "in slices if need be" was needed for the end of a petal; the
 loader needed no slices, only a moment for the clock after each page.
 
-*Not covered:* when memory is short, no block is nobody's, and each search that must change its block
-finds that out again by looking at every count: 2,570 looks on average, not only at worst (a count
-of such blocks would end that, one more truth). While a petal is put together its neighbours have no
-turn. More than 4 GiB. A line that is printed still holds the clock (step 3).
+*Not covered:* when memory is short, no block is nobody's, and each search that must change its
+block finds that out again by looking at every count: 2,570 looks on average, not only at worst (a
+count of such blocks would end that, one more truth). While a petal is put together its neighbours
+have no turn. More than 4 GiB. A line that is printed still holds the clock (step 3). The times
+are measured, not proved: the bounds are in looks.
 
 **5. Memory on request** (rules 5, 9, 10). Two calls: more pages, and give them back. The kernel
 chooses the address, the limit decides, a page never comes with the right to run. In

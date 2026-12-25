@@ -40,7 +40,7 @@ def caught_by(mistake, tests):
         for test, command in tests:
             try:
                 run = subprocess.run(command, cwd=copy, env={**os.environ, "NUNNC": NUNNC},
-                                     capture_output=True, text=True, timeout=300)
+                                     capture_output=True, text=True, timeout=900)     # states: 3 to 5 minutes
             except subprocess.TimeoutExpired:
                 return test + ": it never ended"
             if run.returncode != 0:

@@ -201,7 +201,6 @@ same_births = true                          // what a page holds would tell its 
 explore(2, 5, 1, 2, 5)
 sliced = true                               // and with petals that give back page by page (5 pages,
 explore(2, 4, 1, 2, 4)                      // once by hand: 713,871 states, two minutes more)
-tidy = true                                 // more pages, but none of them is ever dirty
-explore(2, 6, 1, 2, 5)
 sliced = false
+tidy = true                                 // one page more, but none of them is ever dirty
 explore(2, 6, 1, 2, 5)

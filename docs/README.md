@@ -3561,14 +3561,17 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     so a search looks at 2,570 numbers at most, and the cleaner passes over blocks with nothing
     to clean. A petal gets blocks of its own while there are any, so whole blocks come back for
     large pages later (step 6). The counts are a second truth beside the bytes, so one function
-    writes both, and a wrong count can cost a petal a page but never give it another's. Chosen over
-    a bit for each page (41 looks, but each page's truth stands there twice), a third level of
-    counts (1,040 looks; it comes with memory above 4 GiB) and a list of free pages (one look, but
-    free pages would no longer hold only zeros, and attackers change such lists first). A petal
+    writes both, and the tests compare them after every step; a wrong count could refuse a petal a
+    page or leave one uncleaned, but never give away a page that somebody has. Chosen over a bit
+    for each page (41 looks, but each page's truth stands there twice), a third level of counts
+    (1,040 looks; it comes with memory above 4 GiB) and a list of free pages (one look, but free
+    pages would no longer hold only zeros, and attackers change such lists first). A petal
     that ended gives its memory back in slices at the ticks, who ended first is first, and keeps
     its place, its promise and what others may send to it until the last page is back; its page
     tables themselves say what is left to do. While a program is loaded the clock may tick after
     each page; the others have their turn when it is loaded, which is enough while only the kernel
     starts programs. The price: 256 MiB of an ended petal are gone after 2.1 s on a busy machine,
     not 1.6, and after 42 s at most, not 21, whatever others do in 4 GiB; 256 KiB after 0.03 s,
-    not 0.33. At a tick giving back and cleaning share one bound, less than half a millisecond. Tested as in decision 310: all states of tiny machines, 1.2 million random steps, 126 planted mistakes, all caught.
+    not 0.33. At a tick giving back and cleaning share one bound, less than half a millisecond.
+    Tested as in decision 310: 549,463 states of tiny machines, 1.2 million random steps with
+    ends in slices of any size, wrong counts, and 37 more planted mistakes, 130 in all, all caught.
