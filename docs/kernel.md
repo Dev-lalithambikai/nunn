@@ -116,36 +116,36 @@ as the wall:
   and a start that cannot be promised is refused. The kernel itself takes no page after its
   start.
 - **Nothing is left behind.** When a petal ends, its pages and page tables are given to nobody
-  until the kernel has cleaned them. First it gives them back, then it cleans them, both in slices
-  whenever it has nothing else to do and at every tick of the clock, so there is a time after
-  which nothing of the petal is in memory any more. For a petal with t page tables and h other
-  pages, D pages in k blocks of 2 MiB to clean (those that other petals leave meanwhile too) and
-  B blocks in all, it is (520 t + 8 h) / 8,192 + (B + 512 k + 65 D) / 32,768 ticks of 10 ms, both
-  rounded up, and one more: 0.03 s for 256 KiB, 2.1 s for 256 MiB in 4 GiB. While others end too
-  it is 23,036 and not 32,768, and whatever they do 3 s at most for 128 MiB of memory and 42 s
-  for 4 GiB. Until its last page is back nobody gets the petal's
-  place, its promise of memory or what others may send to it. The petal's registers are gone from
-  the kernel's stack at the next tick, the last message sent to it at once. No petal pays for this
+  until the kernel has cleaned them. First it gives them back, then it cleans them, both in
+  slices whenever it has nothing else to do and at every tick of the clock, so there is a time
+  after which nothing of the petal is in memory any more. For a petal with t page tables and h
+  other pages, D pages in k blocks of 2 MiB to clean (those that other petals leave meanwhile
+  too) and B blocks in all, it is (520 t + 8 h) / 8,192 + (B + 512 k + 65 D) / 32,768 ticks of
+  10 ms, both rounded up, and one more: 0.03 s for 256 KiB, 2.1 s for 256 MiB in 4 GiB. While
+  others end too it is 23,036 and not 32,768, and whatever they do 3 s at most for 128 MiB of
+  memory and 42 s for 4 GiB. Until its last page is back nobody gets the petal's place, its
+  promise of memory or what others may send to it. The petal's registers are gone from the
+  kernel's stack at the next tick, the last message sent to it at once. No petal pays for this
   time with its own. A page it shared stays as long as the other petal lives.
-- **The clock does not wait.** Everything the kernel does with memory has a bound, written beside
-  the function and counted by the tests: a page is found after 2,570 looks at most in 4 GiB
-  (before, 1,048,576, as often as a hostile petal liked), a tick gives back and cleans for less than
-  half a millisecond, and while a program is loaded the clock may tick after each page. Its
-  neighbours have no turn until it is loaded, though: enough while only the kernel starts programs.
+- **The clock does not wait.** Everything the kernel does with memory has a bound, written
+  beside the function and counted by the tests: a page is found after 2,570 looks at most in 4
+  GiB (before, 1,048,576, as often as a hostile petal liked), a tick gives back and cleans for
+  less than half a millisecond, and while a program is loaded the clock may tick after each
+  page. Its neighbours have no turn until it is loaded, though: enough while only the kernel
+  starts programs.
 - What a program prints carries its petal's number, and control characters are replaced.
 
 `programs/attack.nn` tries 22 ways out, to send and receive without the right, to write to a
 page it may only read, to find pages that are not its own, to leave marks for the next petal in
 registers the kernel might forget, to make the kernel work with its flags, to read low memory
 through a table of the processor, and ends with a secret in its memory, its registers and a
-message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file
-of 960 bytes that asks for 257 MiB; `tests/search.nn` makes every search for a page the longest
-there is. Not covered: a line that is printed holds the clock, on a real
-serial port for 22 ms with 256 characters; a petal can tell from how long a tick takes
-that another has ended; attacks through the processor's caches and guessing (Meltdown,
-Spectre and their kind; the kernel's memory is in every petal's tables, which an old Intel
-processor would leak), devices that write to memory by themselves (needs the IOMMU), and
-random placement of the kernel.
+message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file of
+960 bytes that asks for 257 MiB; `tests/search.nn` makes every search for a page the longest
+there is. Not covered: a line that is printed holds the clock, on a real serial port for 22 ms
+with 256 characters; a petal can tell from how long a tick takes that another has ended; attacks
+through the processor's caches and guessing (Meltdown, Spectre and their kind; the kernel's
+memory is in every petal's tables, which an old Intel processor would leak), devices that write
+to memory by themselves (needs the IOMMU), and random placement of the kernel.
 
 ## From Linux to this, step by step
 

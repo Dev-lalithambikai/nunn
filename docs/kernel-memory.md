@@ -503,12 +503,11 @@ have no turn. More than 4 GiB. A line that is printed still holds the clock (ste
 are measured, not proved: the bounds are in looks.
 
 **5. Memory on request** (rules 5, 9, 10). Two calls: more pages, and give them back. The kernel
-chooses the address, the limit decides, a page never comes with the right to run. In
-batches, so a program's own memory manager seldom asks. Since step 4 a page is found after 2,570
-looks at most in 4 GiB and cleaned first at worst, 0.04 ms: eight pages a call and three tables
-for them stay below half a millisecond. This is what lets ordinary Nunn (text, lists, maps) run
-in a petal. Attack: give back what is not yours, twice, in the middle
-of a page, and go on using it.
+chooses the address, the limit decides, a page never comes with the right to run. In batches, so
+a program's own memory manager seldom asks. Since step 4 a page is found after 2,570 looks at
+most in 4 GiB and cleaned first at worst, 0.04 ms: eight pages a call and three tables for them
+stay below half a millisecond. This is what lets ordinary Nunn (text, lists, maps) run in a
+petal. Attack: give back what is not yours, twice, in the middle of a page, and go on using it.
 
 **6. Large pages**, for AI models above all, given where they are used most, and memory above
 4 GiB. When there are several cores, each works in blocks of its own.
