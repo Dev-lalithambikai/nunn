@@ -3,7 +3,10 @@
 For someone who has never programmed: five minutes, nothing else to install first, no
 administrator rights. Nunn goes into your own folder and one command removes it again.
 
-> **Status (24 Dec 2026): there is no public download yet**, so the one-line installs below
+Windows 10 and 11 come first. Another computer: [Linux](#linux), [Mac](#mac),
+[Android phone](phone-test.md).
+
+> **Status (25 Dec 2026): there is no public download yet**, so the one-line installs below
 > stop with "could not download" until the founder publishes the first release. Until then
 > the packages are on GitHub, for anyone signed in there: open
 > [Actions, platforms](https://github.com/Dev-lalithambikai/nunn/actions/workflows/platforms.yml?query=branch%3Amain+is%3Asuccess),
@@ -11,44 +14,47 @@ administrator rights. Nunn goes into your own folder and one command removes it 
 > with the packages for every system and `SHA256SUMS` in it; unpack it and follow "From a
 > file" for your system.
 
-| Your computer | Package |
-| --- | --- |
-| Windows 10 or 11, 64-bit | `nunn-windows-x86-64.zip` |
-| Linux, Intel or AMD, 64-bit | `nunn-linux-x86-64.tar.gz` |
-| Linux, ARM, 64-bit (Raspberry Pi 4 or 5 with a 64-bit system) | `nunn-linux-arm64.tar.gz` |
-| Mac with an Apple processor (M1 or later) | `nunn-macos-arm64.tar.gz` |
-| Android phone | [docs/phone-test.md](phone-test.md) |
-
 ## Windows
 
-1. Press the Windows key, type `powershell`, press Enter. A window with a prompt opens.
+1. Press the Windows key, type `powershell`, press Enter. A window opens in which you type
+   commands; each one starts when you press Enter.
 2. Paste this line (right-click pastes) and press Enter:
 
        irm https://raw.githubusercontent.com/Dev-lalithambikai/nunn/main/tools/install.ps1 | iex
 
 3. Close that window, open PowerShell again and type `nunn --version`. It answers with
-   Nunn's version.
+   Nunn's version. Now write [your first program](#your-first-program).
+
+(The line downloads the script [tools/install.ps1](../tools/install.ps1) and runs it. You can
+read it first.)
 
 ### From a file
 
-1. Right-click the .zip file, *Extract All*, *Extract*. (Opening the .zip without extracting
+1. Have `nunn-windows-x86-64.zip` on your computer. Right-click it, *Extract All*, *Extract*. (Opening the .zip without extracting
    it is not enough.)
 2. In the new folder, open the folder `nunn` and double-click `install.cmd`.
 3. Close the window it opened, open PowerShell and type `nunn --version`.
 
 ### When Windows warns you
 
-A blue box **"Windows protected your PC"** with *Unknown publisher* may appear when you
-double-click `install.cmd` from a download. It means that Windows does not know who made
-the file. That is true: **the Nunn files are not signed yet.** Windows has found nothing bad
-in them, and it has not found them good either. So first make sure that you have the real
-file. In PowerShell, in the folder with the .zip:
+**The Nunn files are not signed yet**, so Windows does not know who made them and says so.
+With the one line you probably see no warning; that is no proof that a program is safe. With
+a file from a browser you may meet:
+
+- the browser: the download "isn't commonly downloaded" (Edge: *...*, then *Keep*),
+- a box **"Open File - Security Warning"** with *Publisher: Unknown Publisher* and *Run*,
+- a blue box **"Windows protected your PC"** with *Unknown publisher*.
+
+They do not say that something bad was found, nor that the file is good. So before you go
+on, make sure that you have the real file. In PowerShell, in the folder with the .zip:
 
     Get-FileHash nunn-windows-x86-64.zip
 
 The long number must be the one beside `nunn-windows-x86-64.zip` in `SHA256SUMS`, from the
-same page (big and small letters do not matter). If it is, choose *More info*, then *Run
-anyway*. If it is not, delete the file. The one-line install compares the number for you.
+same page (big and small letters do not matter). If it is another one, delete the file. If it is the
+same, you have the file this project made; whether you trust the project is your decision.
+To go on, press *Run*, or in the blue box *More info*, then *Run anyway*. The one-line install compares the number for you.
+
 
 - **There is no "Run anyway"**: the computer belongs to a school or a company, or Windows
   11's *Smart App Control* is on. It blocks unsigned programs with no exception for one
@@ -139,6 +145,19 @@ If something goes wrong:
 - **Odd letters in a file after `nunn hello.nn > out.txt`** in the older Windows PowerShell:
   type `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
 
+## Test and tidy your programs
+
+- **Tests**: a file whose name ends in `_test.nn` holds them. `hello_test.nn`:
+
+      fn double(x) { return 2 * x }
+      fn test_double() { double(21) == 42 }
+
+  `nunn test .` runs the tests of all files in this folder (the dot means "this folder") and
+  says which are right.
+- **Tidy**: `nunn fmt hello.nn` puts the spaces and lines of a file in order.
+- **A better editor**: Nunn has an extension for the free VS Code, which shows mistakes while
+  you type. It is installed with Nunn; [Tools](tools.md#vs-code) says how to switch it on.
+
 ## Update and remove
 
 - Update: run the install line again.
@@ -147,6 +166,19 @@ If something goes wrong:
 - Remove on Linux and Mac: `sh ~/.local/share/nunn/install.sh --remove`
 
 This removes Nunn and the line that made its command known. Your own programs stay.
+
+## All packages
+
+| Your computer | Package |
+| --- | --- |
+| Windows 10 or 11, 64-bit | `nunn-windows-x86-64.zip` |
+| Linux, Intel or AMD, 64-bit | `nunn-linux-x86-64.tar.gz` |
+| Linux, ARM, 64-bit (Raspberry Pi 4 or 5 with a 64-bit system) | `nunn-linux-arm64.tar.gz` |
+| Mac with an Apple processor (M1 or later) | `nunn-macos-arm64.tar.gz` |
+| Android phone | [docs/phone-test.md](phone-test.md) |
+
+In each: `nunn`, `nunnc`, the examples, the tools (`devtools/`, with the parts of `selfhost/`
+they are made of), the VS Code extension (`editor/vscode/`), these pages and the installer.
 
 ## What the installer does
 
@@ -157,7 +189,7 @@ GitHub account, since the numbers come from the same place; only a signature can
 
 | | Windows | Linux and Mac |
 | --- | --- | --- |
-| Nunn, the examples, the uninstaller | `%LOCALAPPDATA%\Programs\Nunn` | `~/.local/share/nunn` |
+| Nunn, the examples, the tools, the uninstaller | `%LOCALAPPDATA%\Programs\Nunn` | `~/.local/share/nunn` |
 | The commands `nunn` and `nunnc` | your `Path` gets that folder | links in `~/.local/bin`, and a line in your shell's file if that folder is not in `PATH` |
 
 ## For the project: what signing would take

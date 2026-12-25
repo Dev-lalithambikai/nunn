@@ -7,7 +7,7 @@ installs PACKAGE in a home folder of its own whose name has a space and Tamil in
 web server on this machine, runs programs with it, sees a damaged package refused, and
 removes it again. On Windows a program also prints Tamil in a real console window, and the
 user's Path, the one thing outside that home, must end as it was."""
-import functools, hashlib, http.server, os, pathlib, shutil, subprocess, sys, tempfile, threading
+import functools, hashlib, http.server, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WINDOWS = sys.platform == "win32"
@@ -44,6 +44,55 @@ k.ReadConsoleOutputCharacterW(h, buf, 2000, wintypes._COORD(0, 0), ctypes.byref(
 open(sys.argv[1], "w", encoding="utf-8").write(f"{k.GetConsoleOutputCP()}\n" + buf.value)
 """
 
+def tools(nunn, nunnc, folder):
+    """nunn test, nunn fmt and the language server VS Code starts, as installed (docs/tools.md)."""
+    shapes = folder / "வடிவம் shapes"
+    shapes.mkdir()
+    (shapes / "area.nn").write_bytes(b"fn square(a) { return a*a }\r\n")   # as Notepad saves it
+    (shapes / "area_test.nn").write_bytes(b"import area as a\r\nfn test_right() { a.square(3) == 9 }\r\nfn test_wrong() { a.square(3) == 8 }\r\n")
+    said = "\n  ok    test_right\n  FAIL  test_wrong\n        line 3: fn test_wrong() { a.square(3) == 8 }\n          left:  9\n          right: 8\n\n1 passed, 1 failed\n"
+    for where, word, name in [(folder, shapes.name, shapes.name + "/area_test.nn"), (shapes, ".", "area_test.nn"),
+                              (folder, os.path.realpath(shapes / "area_test.nn"), shapes.name + "/area_test.nn")]:
+        got = run([nunn, "test", word], cwd=where)
+        ok(f"nunn test {word}", got[0] == 1 and got[1].startswith(name + said), got)
+    got = run([nunn, "test", shapes, "--only", "right"])
+    ok("nunn test --only right", got[0] == 0 and "1 passed, 0 failed" in got[1], got)
+    got = run([nunn, "fmt", "--check", shapes.name], cwd=folder)
+    ok("nunn fmt --check", got[0] == 1 and "2 to format" in got[1], got)
+    got = run([nunn, "fmt", shapes.name], cwd=folder)
+    ok("nunn fmt", got[0] == 0 and (shapes / "area.nn").read_bytes() == b"fn square(a) { return a * a }\n", got)
+    ok("the tools leave no file behind", len(list(shapes.iterdir())) == 2, list(shapes.iterdir()))
+    (folder / "test").write_bytes(b'print("mine")')
+    got = run([nunn, "test"], cwd=folder)
+    ok("a program of the user's called test comes first", got == (0, "mine\n"), got)
+    (folder / "test").unlink()
+    top = pathlib.Path(os.path.realpath(nunnc)).parent
+    ok("the VS Code extension", (top / "editor" / "vscode" / "extension.js").exists() and (top / "tools.md").exists())
+    with socket.create_server(("127.0.0.1", 0)) as listener:   # as extension.js does on Windows
+        listener.settimeout(60)
+        server = subprocess.Popen([str(nunnc), "run", str(top / "devtools" / "lsp.nn"), f"tcp:127.0.0.1:{listener.getsockname()[1]}"])
+        try:
+            c, _ = listener.accept()
+            c.settimeout(60)
+            text = "let x = 5 kg + 3 m\n"
+            for m in ({"id": 1, "method": "initialize", "params": {"processId": None, "rootUri": None, "capabilities": {}}},
+                      {"method": "initialized", "params": {}},
+                      {"method": "textDocument/didOpen", "params": {"textDocument": {"uri": (folder / "bad.nn").as_uri(), "version": 1, "languageId": "nunn", "text": text}}}):
+                body = json.dumps({"jsonrpc": "2.0", **m}).encode()
+                c.sendall(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+            heard = b""
+            while b"cannot use '+' on mass and length" not in heard:
+                more = c.recv(65536)
+                if not more: break
+                heard += more
+            ok("the language server finds a mistake", b"cannot use '+' on mass and length" in heard, heard)
+            c.close()
+        except OSError as e:
+            ok("the language server answers", False, e)
+        finally:
+            server.kill()
+            server.wait()
+
 def programs(nunn, nunnc, folder):
     """What a user does first, in a folder whose name has a space and Tamil in it."""
     folder.mkdir(parents=True)
@@ -75,6 +124,7 @@ print(receive(d) == "")
 ''')
     got = run([nunn, folder / "net.nn"])
     ok("sockets on this machine, random numbers", got == (0, "true hello 32 true -1\ntrue\n"), got)
+    tools(nunn, nunnc, folder)
     if WINDOWS:
         (folder / "exe.nn").write_bytes(b'let r = execute(["C:/Windows/System32/cmd.exe", "/c", "echo hi& exit 3"])\nprint(r[0], trim(r[1]))\n')
         got = run([nunn, folder / "exe.nn"])

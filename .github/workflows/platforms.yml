@@ -9,7 +9,7 @@ on:
   push:
     branches: [main, 'wip/agent-m-*']
     paths: ['compiler/**', 'tests/run_tests.py', 'tests/check_install.py', 'tests/cases/**', 'tests/expected/**', 'examples/**',
-            'docs/install.md', 'tools/install*', 'tools/uninstall.cmd', 'tools/make_package.py', '.github/workflows/platforms.yml']
+            'devtools/**', 'editor/vscode/**', 'docs/install.md', 'tools/install*', 'tools/uninstall.cmd', 'tools/make_package.py', '.github/workflows/platforms.yml']
   workflow_dispatch:
 permissions:
   contents: read

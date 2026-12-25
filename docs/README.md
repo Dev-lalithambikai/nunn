@@ -3221,6 +3221,24 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     they have; (c) leave "Set as a pre-release" off, since the installers ask for the latest
     release and GitHub does not count pre-releases, and press Publish release. Then the
     status note at the top of docs/install.md can go. All five files must be from the same run.
+295. sum(), mean() and norm() take numbers only, in the interpreter too (25 Dec 2026). It gave
+    4 for sum([1, 2, true]), Python's answer, where compiled programs stop and where 1 + true
+    is a mistake in both; and its message for text was Python's. Changed: the interpreter,
+    not the test that found it (tests/compare_native.py, on the new windows_text.nn). Seen
+    beside it and left for whoever owns the language: in the interpreter mean([]) ends in
+    Python's own trace, min([1, true]) gives an answer and min([1, "a"]) shows Python's words;
+    mean([1 m, 2 m]) works in the interpreter only.
+
+296. nunn test and nunn fmt (25 Dec 2026). The packages hold devtools/, editor/vscode/, tools.md
+    and the six files of selfhost/ the tools import (docs/findings-l.md). Options to start
+    them: (a) their whole path, which a beginner cannot be asked for, and which left the test
+    runner useless on Windows and macOS, where a Nunn program cannot learn the folder it was
+    started in; (b) a new built-in for that folder, a change of the language in three
+    places; (c) nunn knows the two names, starts the tool beside itself and passes it the
+    folder and what runs a program (--started). (c). A file of the user's named just "test"
+    or "fmt" comes first, and nunnc run is as before. tests/check_install.py tries both
+    tools, and the language server over the socket VS Code uses on Windows, on every system.
+
 221. An app's picture goes to the AI service through the socket (24 Dec 2026; tracker row
     40). A request is one line, `picture: <base64> question`; the service never opens a file
     for an app. Options for the bytes: (a) raw bytes after a line that says how many: then

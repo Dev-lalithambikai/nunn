@@ -66,10 +66,12 @@ fn real_main() -> ExitCode {
     }
     if nunn && (args.len() == 1 || matches!(args[1].as_str(), "--help" | "-h")) {
         println!("Nunn {}: write a program in a file, for example hello.nn, and run it with:  nunn hello.nn\n\
+                  nunn test my_folder runs its tests, nunn fmt hello.nn tidies a file\n\
                   (nunnc has the other tools: nunnc check hello.nn finds mistakes without running)", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if nunn {
+        installed_tool(&mut args);
         args.insert(1, "run".into());
     }
     // options: -o out, --target name
@@ -200,6 +202,26 @@ fn real_main() -> ExitCode {
             eprintln!("{}", e.pretty(&src));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// nunn test my_folder, nunn fmt my_folder: the tools installed beside this program
+/// (devtools/). They hear from here what only Linux tells a Nunn program: the folder they were
+/// started in, and what runs a program.
+fn installed_tool(args: &mut Vec<String>) {
+    if !matches!(args[1].as_str(), "test" | "fmt") || std::path::Path::new(&args[1]).exists() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else { return };
+    let tool = exe.with_file_name("devtools").join(format!("{}.nn", args[1]));
+    let Ok(here) = std::env::current_dir() else { return };
+    if tool.is_file() {
+        let slashes = |p: &std::path::Path| if cfg!(windows) { whole_path(p).replace('\\', "/") } else { whole_path(p) };
+        let nunn = exe.with_file_name(if cfg!(windows) { "nunn.exe" } else { "nunn" });
+        args[1] = slashes(&tool);
+        // (not whole_path for nunn: a link's own name says that it runs programs)
+        let nunn = if cfg!(windows) { slashes(&nunn) } else { nunn.to_string_lossy().into_owned() };
+        args.splice(2..2, ["--started".into(), slashes(&here), nunn]);
     }
 }
 

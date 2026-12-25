@@ -124,12 +124,35 @@ fn ends_with(s: text, ending: text) -> bool {
     return find(s + "\n", ending + "\n") >= 0
 }
 
+var HERE = ""  // the folder the tool was started in, and the program that runs a file,
+var NUNN = ""  // when the installed nunn says so (nunn test, nunn fmt: --started HERE NUNN ...)
+
+// the words a tool was given, without those from nunn itself
+fn started(words: list) -> list {
+    if len(words) < 3 or words[0] != "--started" { return words }
+    HERE = words[1]
+    NUNN = words[2]
+    var out = []
+    for i in 3..len(words) - 1 { push(out, words[i]) }
+    return out
+}
+
 // A program's paths start from its own folder; the words after its name start where it was run.
 fn from_here(path: text) -> text {
+    if HERE != "" {
+        if path == "." { return HERE }
+        var p = path
+        if find(HERE, ":") == 1 { p = replace(path, "\\", "/") }  // Windows: C:/Users/me
+        if p[0] == "/" or find(p, ":") == 1 { return p }
+        return HERE + "/" + p
+    }
     if path == "." { return "/proc/self/cwd" }
     if path[0] == "/" or not exists("/proc/self/cwd") { return path }  // no /proc: a full path is needed
     return "/proc/self/cwd/" + path
 }
 
 // the same path as the programmer would write it
-fn shown(path: text) -> text { return replace(path, "/proc/self/cwd/", "") }
+fn shown(path: text) -> text {
+    if HERE != "" { return replace(replace(char(0) + path, char(0) + HERE + "/", ""), char(0), "") }
+    return replace(path, "/proc/self/cwd/", "")
+}

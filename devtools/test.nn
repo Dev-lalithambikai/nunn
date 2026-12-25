@@ -199,9 +199,11 @@ fn verdict(name: text, rows: list, bad: list, printed: text) {
     }
 }
 
-fn main(words: list) {
+fn main(all: list) {
+    let words = sr.started(all)
     var places = []
     ENGINE = engine()
+    if sr.NUNN != "" { ENGINE = [sr.NUNN] }
     var i = 0
     while i < len(words) {
         if (words[i] == "--only" or words[i] == "--with") and i + 1 < len(words) {
