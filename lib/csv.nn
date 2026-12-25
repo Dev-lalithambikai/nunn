@@ -1,0 +1,202 @@
+// lib/csv.nn - tables in CSV files, as spreadsheets save them (docs/library.md, "CSV files").
+//
+//     import csv
+//     let marks = csv.load("marks.csv")          // [{"name": "Divya", "marks": "88"}, ...]
+//     print(mean(csv.numbers(marks, "marks")))
+import exact
+import mistake
+
+// The rows of CSV text, each a list of text. Values may be in quotes, with separators, new
+// lines and doubled quotes in them, as RFC 4180 says; empty lines are left out.
+fn rows(t: text) -> list { return rows_with(t, ",") }
+
+// The same with another sign between the values: ";" or "\t" (a tab).
+fn rows_with(t: text, separator: text) -> list {
+    if len(separator) != 1 or has("\"\n\r", separator) {
+        mistake.stop("the separator of a CSV file is one character, such as \",\" or \";\"")
+    }
+    // Excel puts an invisible mark at the start of a file
+    var pieces = split(t, "\"")
+    if len(t) > 0 and code(t[0]) == 65279 { pieces[0] = replace(pieces[0], char(65279), "") }
+    var out = []
+    var row = []
+    var value = ""
+    var quoted = false  // this value began with a quote
+    var inside = false  // between its quotes
+    var closed = false  // straight after the closing one
+    var opened = 0
+    var i = 0
+    for piece in pieces {
+        if i > 0 {  // a quote stands before this piece
+            if inside {
+                inside = false
+                closed = true
+            } else if closed {
+                value = value + "\""
+                inside = true
+            } else if value == "" and not quoted {
+                quoted = true
+                inside = true
+                opened = len(out) + 1
+            } else { value = value + "\"" }
+        }
+        i = i + 1
+        if inside { value = value + piece } else if piece != "" {
+            closed = false
+            var first_line = true
+            for line in split(replace(replace(piece, "\r\n", "\n"), "\r", "\n"), "\n") {
+                if not first_line {
+                    push(row, value)
+                    if len(row) > 1 or value != "" or quoted { push(out, row) }
+                    row = []
+                    value = ""
+                    quoted = false
+                }
+                first_line = false
+                var first = true
+                for part in split(line, separator) {
+                    if not first {
+                        push(row, value)
+                        value = ""
+                        quoted = false
+                    }
+                    first = false
+                    value = value + part
+                }
+            }
+        }
+    }
+    if inside { mistake.stop("the quote that opens in row " + opened + " is never closed") }
+    push(row, value)
+    if len(row) > 1 or value != "" or quoted { push(out, row) }
+    return out
+}
+
+// The rows as maps, named by the first row: [{"name": "Divya", "marks": "88"}, ...].
+fn table(t: text) -> list { return table_with(t, ",") }
+
+fn table_with(t: text, separator: text) -> list {
+    let all = rows_with(t, separator)
+    var out = []
+    if len(all) == 0 { return out }
+    let names = all[0]
+    var seen = {}
+    for name in names {
+        if has(seen, name) { mistake.stop("two columns are both named '" + name + "'; csv.rows() reads such a file") }
+        seen[name] = true
+    }
+    var n = 0
+    for row in all {
+        n = n + 1
+        if n > 1 {
+            if len(row) != len(names) {
+                mistake.stop("row " + n + " has " + len(row) + " values, but the first row names " + len(names) + " columns; csv.rows() reads such a file")
+            }
+            var entry = {}
+            var i = 0
+            for name in names {
+                entry[name] = row[i]
+                i = i + 1
+            }
+            push(out, entry)
+        }
+    }
+    return out
+}
+
+// A file as a table; its path starts from the program's folder. (Every end of line becomes
+// "\n", inside quotes too: read() does so in the interpreter, but not in compiled programs.)
+fn load(path: text) -> list {
+    return table(replace(replace(read(path), "\r\n", "\n"), "\r", "\n"))
+}
+
+// One column of a table, as text.
+fn column(table: list, name: text) -> list {
+    var out = []
+    for entry in table {
+        if not has(entry, name) { mistake.stop("there is no column '" + name + "'; the columns are " + join(keys(entry), ", ")) }
+        push(out, entry[name])
+    }
+    return out
+}
+
+// Is t a number as float() reads it? Digits, a sign, one point, an exponent.
+fn is_number(t: text) -> bool {
+    var digits = 0
+    var point = false
+    var power = false
+    var before = ""
+    for i in 0..len(t) - 1 {
+        let c = t[i]
+        if has("0123456789", c) { digits = digits + 1 } else if has("+-", c) {
+            if before != "" and before != "e" { return false }
+        } else if c == "." {
+            if point or power { return false }
+            point = true
+        } else if c == "e" or c == "E" {
+            if power or digits == 0 { return false }
+            power = true
+            digits = 0
+        } else { return false }
+        before = lower(c)
+    }
+    return digits > 0
+}
+
+// One column of a table, as numbers.
+fn numbers(table: list, name: text) -> list {
+    var out = []
+    for v in column(table, name) {
+        let t = trim(text(v))
+        if not is_number(t) {
+            mistake.stop("'" + v + "' in column '" + name + "', row " + (len(out) + 2) + ", is not a number")
+        }
+        push(out, float(t))
+    }
+    return out
+}
+
+fn _written(v, separator: text) -> text {
+    if type(v) == "none" { return "" }
+    if type(v) == "f64" { return exact.digits(v) }
+    let t = text(v)
+    if has(t, separator) or has(t, "\"") or has(t, "\n") or has(t, "\r") {
+        return "\"" + replace(t, "\"", "\"\"") + "\""
+    }
+    return t
+}
+
+// CSV text from a list of rows, each a list of values; none is written as nothing.
+fn from_rows(rows: list) -> text { return from_rows_with(rows, ",") }
+
+fn from_rows_with(rows: list, separator: text) -> text {
+    var out = []
+    for row in rows {
+        var line = []
+        for v in row { push(line, _written(v, separator)) }
+        // a row of one empty value would read as an empty line
+        if len(line) == 1 and line[0] == "" { line = ["\"\""] }
+        push(out, join(line, separator) + "\n")
+    }
+    return join(out, "")
+}
+
+// CSV text from a table: a list of maps with the same names. The first map orders the columns.
+fn from_table(table: list) -> text {
+    if len(table) == 0 { return "" }
+    let names = keys(table[0])
+    var all = [names]
+    for entry in table {
+        var row = []
+        for name in names {
+            if not has(entry, name) { mistake.stop("entry " + len(all) + " of the table has no '" + name + "'") }
+            push(row, entry[name])
+        }
+        if len(entry) != len(names) { mistake.stop("entry " + len(all) + " of the table has names the first has not") }
+        push(all, row)
+    }
+    return from_rows(all)
+}
+
+// Writes a table to a file that spreadsheets open.
+fn save(path: text, table: list) { write(path, from_table(table)) }

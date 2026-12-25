@@ -2049,10 +2049,11 @@ class Interpreter:
     def load_module(self, name, line):
         import os
         rel = os.path.join(*name.split(".")) + ".nn"
-        # next to the file that imports it, next to the main program, or one folder up
+        # next to the file that imports it, next to the main program, one folder up, or in
+        # Nunn's own library
         here = os.path.dirname(self.loading[-1]) if self.loading else self.root
         path = os.path.abspath(os.path.join(self.root, rel))
-        for folder in (here, self.root, os.path.join(self.root, os.pardir)):
+        for folder in (here, self.root, os.path.join(self.root, os.pardir), *packages.library()):
             found = os.path.join(folder, rel)
             if not os.path.exists(found) and os.path.exists(os.path.join(found[:-3], packages.MANIFEST)):
                 found = os.path.join(found[:-3], "main.nn")   # `import shapes`, a package

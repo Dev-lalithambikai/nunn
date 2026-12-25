@@ -1,0 +1,83 @@
+// lib/lists.nn - lists in order (docs/library.md, "Lists").
+//
+//     import lists
+//     print(lists.sorted([3, 1, 2]), lists.sorted_by(csv.load("marks.csv"), "name"))
+
+// Does the text a come before b, by the Unicode numbers of their characters? (< is for numbers.)
+fn _before(a: text, b: text) -> bool {
+    let shorter = min(len(a), len(b))
+    var i = 0
+    while i < shorter {
+        if a[i] != b[i] { return code(a[i]) < code(b[i]) }
+        i = i + 1
+    }
+    return len(a) < len(b)
+}
+
+// The positions of xs from its smallest item to its largest: order([30, 10, 20]) is [1, 2, 0].
+// Items that are equal keep their order. (A merge sort: runs of 1, 2, 4... are joined.)
+fn order(xs: list) -> list<int> {
+    let n = len(xs)
+    let words = n > 0 and type(xs[0]) == "text"
+    var from = 0..n - 1
+    var width = 1
+    while width < n {
+        var out = []
+        var start = 0
+        while start < n {
+            var a = start
+            let middle = min(start + width, n)
+            var b = middle
+            let end = min(start + 2 * width, n)
+            while a < middle and b < end {
+                let x = xs[from[a]]
+                let y = xs[from[b]]
+                if (words and _before(y, x)) or (not words and y < x) {
+                    push(out, from[b])
+                    b = b + 1
+                } else {
+                    push(out, from[a])
+                    a = a + 1
+                }
+            }
+            while a < middle {
+                push(out, from[a])
+                a = a + 1
+            }
+            while b < end {
+                push(out, from[b])
+                b = b + 1
+            }
+            start = end
+        }
+        from = out
+        width = 2 * width
+    }
+    return from
+}
+
+// Numbers from the smallest, or text from A to Z (by the characters' Unicode numbers).
+fn sorted(xs: list) -> list {
+    var out = []
+    for i in order(xs) { push(out, xs[i]) }
+    return out
+}
+
+// A list of maps, such as a table of csv.nn, in the order of one of their values.
+fn sorted_by(table: list, name) -> list {
+    var values = []
+    for entry in table { push(values, entry[name]) }
+    var out = []
+    for i in order(values) { push(out, table[i]) }
+    return out
+}
+
+fn reversed(xs: list) -> list {
+    var out = []
+    var i = len(xs)
+    while i > 0 {
+        i = i - 1
+        push(out, xs[i])
+    }
+    return out
+}
