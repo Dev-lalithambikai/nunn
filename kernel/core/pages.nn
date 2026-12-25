@@ -1,0 +1,69 @@
+// The page allocator: which 4 KiB pages of memory are free. One byte a page:
+// 0 not ours (or not memory), 1 free, 2 handed out.
+// shortcut: taking a page looks at the bytes one after another, from where the last
+// search ended; a list of free pages is faster and hides mistakes such as giving twice.
+var page_map = 0
+var page_count = 0
+var pages_free = 0
+var page_next = 0
+
+fn page_of(at: int) -> int { return hw_shr(at, 12) }
+
+fn pages_start(map_at: int, count: int) {
+    page_map = map_at
+    page_count = count
+    pages_free = 0
+    page_next = 0
+    hw_fill(map_at, 0, count)
+}
+
+// Memory that may be used, [from, end): only pages wholly inside it.
+fn pages_add(from: int, end: int) {
+    var last = page_of(end)
+    if last > page_count { last = page_count }
+    for p in page_of(from + 4095)..last - 1 {
+        if hw_peek8(page_map + p) == 0 {
+            hw_poke8(page_map + p, 1)
+            pages_free = pages_free + 1
+        }
+    }
+}
+
+// Memory that must not be used: every page it touches.
+fn pages_remove(from: int, end: int) {
+    var last = page_of(end + 4095)
+    if last > page_count { last = page_count }
+    for p in page_of(from)..last - 1 {
+        if hw_peek8(page_map + p) == 1 {
+            pages_free = pages_free - 1
+        }
+        hw_poke8(page_map + p, 0)
+    }
+}
+
+// A page filled with zeros, so nothing passes from one program to another; 0 = no more.
+fn page_take() -> int {
+    if pages_free == 0 { return 0 }
+    for i in 1..page_count {
+        let p = page_next
+        page_next = page_next + 1
+        if page_next == page_count { page_next = 0 }
+        if hw_peek8(page_map + p) == 1 {
+            hw_poke8(page_map + p, 2)
+            pages_free = pages_free - 1
+            hw_fill(p * 4096, 0, 4096)
+            return p * 4096
+        }
+    }
+    return 0
+}
+
+// Takes a page back. False: it was not handed out, which is a mistake in the kernel.
+fn page_give(at: int) -> bool {
+    let p = page_of(at)
+    if hw_and(at, 4095) != 0 or p >= page_count { return false }
+    if hw_peek8(page_map + p) != 2 { return false }
+    hw_poke8(page_map + p, 1)
+    pages_free = pages_free + 1
+    return true
+}
