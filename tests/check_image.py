@@ -137,7 +137,7 @@ def stick(controller, *boot):
 
 def bad_stick(times):
     """The options of stick() for one that gives an error in the middle of the initramfs, this
-    many times (0: always). GRUB itself asks more than four times before it gives up a read."""
+    many times (0: always). GRUB and the BIOS ask 28 times before they give up a read."""
     initramfs = (OUT / "aios.cpio.gz").read_bytes()
     with open(OUT / "aios-usb.img", "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         sector = image.find(initramfs[len(initramfs) // 2 & ~4095:][:4096]) // 512
@@ -237,6 +237,8 @@ SCREENS = {
     "uefi-line3": ("uefi", "q35", "xhci", "ps2", "nvme", [r"stick: not used"]),
     # a stick with a read error that goes away: GRUB reads it all again (decision 216)
     "bios-badread": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
+    # a stick that gives nothing for 20 seconds while GRUB reads
+    "bios-stall": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
 }
 
 
@@ -272,7 +274,7 @@ def start_by_screen(name):
     tmp = pathlib.Path(tempfile.mkdtemp())
     accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
     options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
-    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(12) if name == "bios-badread" else stick(usb, "bootindex=0")),
+    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(40) if name == "bios-badread" else stick(usb, "bootindex=0")),
                 *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
     try:
         # the second screen is open long before the model is loaded: read the first from there
@@ -291,6 +293,11 @@ def start_by_screen(name):
         while m.reads()["stick"][1] < files and time.time() - begun < patience and "ExceptionData" not in m.text():
             time.sleep(1)
             listen()
+            if name == "bios-stall" and not down and m.reads()["stick"][1] > files // 2:
+                down = -1
+                for rate in (512, 0):
+                    m.qmp("block_set_io_throttle", device="stick", bps=0, bps_rd=rate, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+                    time.sleep(20 if rate else 0)
             if "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
                 m.picture(f"screen-{name}-menu.png")
                 for k in ["down"] * down + ["ret"] * (down > 0):
