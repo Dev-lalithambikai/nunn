@@ -43,9 +43,15 @@ fn poke8
 fn poke64
     movq %rsi, (%rdi)
     ret
-fn fill                                         # (address, byte, count)
+fn fill                                         # (address, byte, count): 8 bytes at a time
+    movzbl %sil, %eax
+    movabsq $0x0101010101010101, %rcx
+    imulq %rcx, %rax
     movq %rdx, %rcx
-    movl %esi, %eax
+    shrq $3, %rcx
+    rep stosq
+    movl %edx, %ecx
+    andl $7, %ecx
     rep stosb
     ret
 fn copy                                         # (to, from, count)
@@ -65,6 +71,11 @@ fn out8                                         # (port, value)
 fn wait                                         # until an interrupt has been handled
     sti
     hlt
+    cli
+    ret
+fn let_in                                       # an interrupt that waits already, without
+    sti                                         # waiting for one: it is let in after the
+    nop                                         # instruction that follows sti, not before
     cli
     ret
 fn time                                         # beats of the processor since it started

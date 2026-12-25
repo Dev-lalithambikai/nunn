@@ -11,7 +11,7 @@ pages_add(2 * LARGE_PAGE, 1073741824)
 let kernel = page_take(KERNEL)
 hw_poke64(kernel, 4096 + TABLE_ENTRY)
 pages_ready()
-let all = pages_free
+let all = pages_left()
 
 // The neighbour takes one page after another until it is refused.
 fn take_all(space: int) -> int {
@@ -24,7 +24,7 @@ fn books() {                                // every promise can still be kept
         rule(page_held(p) <= page_most(p), 5, p)
         left = left + page_most(p) - page_held(p)
     }
-    rule(left == pages_free, 5, pages_free - left)
+    rule(left == pages_left(), 5, pages_left() - left)
 }
 
 fn attack(limit: int, may_load: bool) {
@@ -56,7 +56,7 @@ fn attack(limit: int, may_load: bool) {
         let space = m_space(p)
         if space != 0 { rule(space_give(space), 8, p) }
     }
-    rule(pages_free == all and pages_spare == all, 8, pages_free)
+    rule(pages_left() == all and pages_spare == all, 8, pages_left())
 }
 // The top table of petal p, found by its byte: the first page it was given.
 fn m_space(p: int) -> int {

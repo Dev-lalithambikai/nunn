@@ -71,19 +71,27 @@ fn all_rules() {
         rule(found == m_get(p, M_HELD), 8, p)           // nothing it has is out of reach
     }
     var free = 0
+    var dirty = 0
     var kernels = 0
     var shared = 0
     var all = 0
-    for n in 0..page_count - 1 {
+    rule(hw_peek64(page_map) == 0 and hw_peek64(page_map + 8) == 0, 1, 0)   // never ours
+    for n in 16..page_count - 1 {
         let kind = hw_peek8(page_map + n)
-        if kind != 0 { all = all + 1 }
-        if kind == FREE { free = free + 1 }
-        if kind == KERNEL { kernels = kernels + 1 }
-        let a = hw_shr(kind, 4)
+        if kind == 0 { continue }
+        all = all + 1
         let b = hw_and(kind, 15)
-        rule(b != 0 or kind == 0 or kind == FREE or kind == KERNEL, 1, n)
-        if b != 0 {
-            rule(a <= petals and b <= petals, 1, n)
+        if b == 0 {
+            if kind == FREE {
+                free = free + 1
+                if hw_next(4096 * n, 0) != 512 { rule(false, 6, n) }        // only zeros in it
+            } else { if kind == DIRTY { dirty = dirty + 1 } else {
+                rule(kind == KERNEL, 1, n)
+                kernels = kernels + 1
+            } }
+        } else {
+            let a = hw_shr(kind, 4)
+            if a > petals or b > petals { rule(false, 1, n) }
             hw_poke64(NAMED + 8 * b, hw_peek64(NAMED + 8 * b) + 1)
             if a != 0 and a != b {
                 hw_poke64(NAMED + 8 * a, hw_peek64(NAMED + 8 * a) + 1)
@@ -100,7 +108,8 @@ fn all_rules() {
     }
     rule(kernels == 1 and page_held(0) == 1 and page_most(0) == 1, 7, kernels)
     rule(all == total, 8, all)
-    rule(free == pages_free and free == m_free, 8, free)
+    rule(free == pages_free and free + dirty == m_left, 8, free)
+    rule(dirty == pages_dirty and dirty == m_dirty, 6, dirty)
     // every promise can be kept: a shared page was paid for twice
-    rule(pages_spare == m_spare and free == pages_spare + promised + shared, 5, free)
+    rule(pages_spare == m_spare and free + dirty == pages_spare + promised + shared, 5, free)
 }

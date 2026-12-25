@@ -25,7 +25,8 @@ fn entry(from: int, length: int, kind: int) {
     entries = entries + 1
     put64(info + 44, 24 * entries + 4294967296 * map_at)
 }
-fn free(at: int) -> bool { return page_kind(at) == FREE }
+// free for petals, and not clean: something ran here before the kernel
+fn free(at: int) -> bool { return page_kind(at) == DIRTY }
 
 // the usual one, with a hole and memory above 4 GiB
 fn usual(map_at: int) {
@@ -43,13 +44,14 @@ check(page_map == 4194304 + 4096, "the table is right behind the kernel")
 check(not free(0) and not free(MIB - 4096) and free(MIB), "the first MiB is left alone")
 check(free(2 * MIB - 4096) and not free(2 * MIB) and not free(4 * MIB), "the kernel is not free")
 check(not free(page_map) and free(page_map + 4096), "nor the table")
-let count = pages_free
+let count = pages_left()
+check(pages_free == 0, "nothing is taken for clean")
 check(count == 2016 - 256 - 512 - 1 - 1, "how many pages")
 
 // the map itself right behind the kernel: the table must not go over it
 usual(4194304 + 4096 + 8)
 check(memory_start() and page_map == 4194304 + 2 * 4096, "the table goes behind the map")
-check(pages_free == count, "and the map's page is used afterwards")
+check(pages_left() == count, "and the map's page is used afterwards")
 
 // parts that overlap: what is not memory wins; lengths that lie
 begin(40960)

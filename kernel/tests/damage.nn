@@ -13,7 +13,14 @@ fn set_up() {
         add_page(p, 1, false, true)
     }
     share_page(3, 4)
+    clean_some(500)                         // some of what is left is clean then, some not
     all_rules()
+}
+
+fn first_page(kind: int) -> int {
+    for n in 0..page_count - 1 { if hw_peek8(page_map + n) == kind { return 4096 * n } }
+    rule(false, 0, kind)
+    return 0
 }
 
 var tried = 0
@@ -36,18 +43,18 @@ fn attack(level: int, page: int, name: int) {
         let was = hw_peek8(SEEN + n)
         let is = hw_peek8(page_map + n)
         // only what was petal 1's has come back
-        if was == 1 or was == own(1) { rule(is == FREE, 8, 100 * level + name) } else { rule(is == was, 1, 100 * level + name) }
-        if is == FREE { free = free + 1 }
+        if was == 1 or was == own(1) { rule(is == DIRTY, 8, 100 * level + name) } else { rule(is == was, 1, 100 * level + name) }
+        if is == FREE or is == DIRTY { free = free + 1 }
     }
-    rule(free == pages_free, 8, free)
+    rule(free == pages_left(), 8, free)
     // and the others still have all of theirs
     for p in 2..4 { rule(space_give(m_get(p, M_SPACE)), 1, p) }
-    rule(pages_free == 40, 8, pages_free)
+    rule(pages_left() == 40, 8, pages_free)
     tried = tried + 1
 }
 
 for level in 1..4 {
-    for what in 1..11 {
+    for what in 1..12 {
         set_up()
         let mine = m_get(1, M_SPACE)
         let other = m_get(2, M_SPACE)
@@ -59,10 +66,10 @@ for level in 1..4 {
         if what == 6 { page = hw_and(space_entry(other, place(0)), ADDRESS) }   // and page
         if what == 7 { page = hw_and(space_entry(mine, place(0)), ADDRESS) }    // its own, again
         if what == 8 { page = hw_and(space_entry(m_get(3, M_SPACE), SHARED_AT), ADDRESS) }
-        if what == 9 { page = MACHINE + 4096 * (page_count - 17) }      // a free page
+        if what == 9 { page = first_page(FREE) }
+        if what == 12 { page = first_page(DIRTY) }              // one that waits to be cleaned
         if what == 10 { page = MACHINE }                        // not a page to give: the byte map
         if what == 11 { page = 4096 * page_count }              // behind all memory
-        if what == 9 { rule(page_kind(page) == FREE, 0, page) }
         attack(level, page, what)
     }
 }

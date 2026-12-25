@@ -156,7 +156,7 @@ them at every step:
 | `program_load`, limit L (step 2) | (L - 1) N + 5 L + 10 | 7 L + 80 | L - 1 |
 
 *The attack* (`tests/damage.nn`): by some mistake an entry in a petal's tables leads to a page it
-may not have (11 kinds of page, 4 levels of tables), and the petal ends. Before: of 44 such
+may not have (12 kinds of page, 4 levels of tables), and the petal ends. Before: of 44 such
 entries 14 were not noticed, 16 gave pages of others or of the kernel to whoever came next,
 and 8 made the kernel follow addresses that were none. Now all 44 are noticed and nothing of
 others is given away.

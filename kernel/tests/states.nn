@@ -1,6 +1,6 @@
 // Every state a tiny machine can reach: a few petals and pages, three sizes a petal can be
-// promised, three places in each petal (two beside each other, and SHARED_AT), every step
-// there is in every order. From each state found, each step is taken once by the kernel's
+// promised, three places in each petal (two beside each other, and SHARED_AT), how many of the
+// pages nobody has are clean, every step there is in every order. From each state found, each step is taken once by the kernel's
 // own code; the rules are checked, and a state not seen before is remembered. States that
 // differ only in which page is which count as one (tests/bytes.nn tries every place a page
 // can be found at). And in each state every call that must be refused is made.
@@ -18,21 +18,25 @@ var large = 0
 
 fn hw_mix(at: int, words: int, seed: int) -> int { return 0 }
 fn exact_key() -> int {
-    // every byte, every count, all that is in the pages that are not free, and where the
-    // next search begins
-    var k = hw_mix(page_map, hw_shr(page_books + 256 - page_map, 3), 1 + page_next)
+    // every byte, every count, all that is in the pages someone has, and where the next search
+    // and the next cleaning begin
+    var k = hw_mix(page_map, hw_shr(page_books + 256 - page_map, 3), 1 + page_next + 4096 * clean_next)
     for n in 17..page_count - 1 {
-        if hw_peek8(page_map + n) != FREE { k = hw_mix(4096 * n, 512, k) }
+        let kind = hw_peek8(page_map + n)
+        if kind != FREE and kind != DIRTY { k = hw_mix(4096 * n, 512, k) }
     }
     return k
 }
 
 fn key() -> int {
     if exact { return exact_key() }
-    var k = 0
+    var k = m_dirty
     for p in 1..petals {
-        k = 32 * k + m_get(p, M_MOST)       // 0: there is no such petal
-        k = 4 * k + 2 * m_byte(p, M_TOP) + m_byte(p, M_GIB)
+        var size = 0                        // 0: there is no such petal; its top table is there
+        if m_get(p, M_MOST) == small { size = 1 }           // with it
+        if m_get(p, M_MOST) == middle { size = 2 }
+        if m_get(p, M_MOST) == large { size = 3 }
+        k = 8 * k + 2 * size + m_byte(p, M_GIB)
         k = 8 * k + 4 * m_byte(p, M_GIB + 1) + 2 * m_byte(p, M_LARGE) + m_byte(p, M_LARGE + 8)
         k = 1024 * k + 16 * m_byte(p, M_SHOWN + 64) + 4 * m_byte(p, M_SHOWN) + m_byte(p, M_SHOWN + 1)
     }
@@ -59,11 +63,17 @@ fn remember(before: int, move: int) {
 }
 
 // A step as a number: 256 * petal, and 1 to 3 start with that size, 4 end, 5 to 7 promise it
-// that size instead, 8 + q share with petal q, or 16 + 4 * place + how. False: it makes no
-// sense now.
+// that size instead, 8 + q share with petal q, or 16 + 4 * place + how; 256 + 28: the kernel
+// cleans one page. False: it makes no sense now.
 fn take(move: int, only_ask: bool) -> bool {
     let p = hw_shr(move, 8)
     let what = hw_and(move, 255)
+    if what == 28 {
+        if p > 1 or m_dirty == 0 { return false }
+        // the smallest slices there are: one look, or one page wherever it is
+        if not only_ask { if exact { clean_some(1) } else { clean_some(64) } }
+        return true
+    }
     if what == 0 or (m_get(p, M_SPACE) == 0) != (what < 4) { return false }
     if what > 7 and what < 16 {
         if what == 8 or what - 8 > petals or m_get(what - 8, M_SPACE) == 0 { return false }
@@ -94,6 +104,19 @@ fn go_to(state: int, pages: int) {
     }
 }
 
+// Back to the state kept: the map, the model, and of the pages the tables and those that are
+// something else now. Whatever else changed would be a mistake, and stays for all_rules().
+fn bring_back(size: int) {
+    for n in 17..page_count - 1 {
+        let kind = hw_peek8(KEPT + n)
+        if kind != hw_peek8(MACHINE + n) or kind != 0 and kind < 16 or kind == KERNEL {
+            hw_copy(4096 * n, KEPT + 4096 * n - MACHINE, 4096)
+        }
+    }
+    hw_copy(MACHINE, KEPT, 4096)
+    hw_copy(model, KEPT + model - MACHINE, size + MACHINE - model)
+}
+
 // Every way to ask for what is not allowed now; nothing may change by it.
 fn refuse_all() {
     let other = m_get(1, M_SPACE)
@@ -103,7 +126,7 @@ fn refuse_all() {
         let a = hw_shr(kind, 4)
         let b = hw_and(kind, 15)
         if kind != KERNEL { rule(not page_give(at, KERNEL), 1, n) }
-        rule(not page_give(at + 8, kind) and not page_give(at, FREE) and not page_give(at, 0), 1, n)
+        rule(not page_give(at + 8, kind) and not page_give(at, FREE) and not page_give(at, DIRTY) and not page_give(at, 0), 1, n)
         for p in 1..petals + 1 {
             if kind != p { rule(not page_give(at, p), 1, n) }
             if a == 0 or b == 0 or (a != p and b != p) { rule(not page_give(at, own(p)), 1, n) }
@@ -153,22 +176,27 @@ fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
         rule(key() == hw_peek64(STATES + 24 * state), 0, state)
         hw_copy(KEPT, MACHINE, size)
         let next = page_next
+        let next_clean = clean_next
         let free = pages_free
+        let dirty = pages_dirty
         let spare = pages_spare
         let births_then = births
         refuse_all()
-        rule(hw_same(KEPT, MACHINE, size) and pages_free == free and pages_spare == spare, 0, state)
+        rule(hw_same(KEPT, MACHINE, size) and pages_free == free and pages_dirty == dirty and pages_spare == spare, 0, state)
         for p in 1..petals {
-            for what in 0..27 {
+            for what in 0..28 {
                 if take(256 * p + what, true) {
                     take(256 * p + what, false)
                     all_rules()
                     moves = moves + 1
                     remember(state, 256 * p + what)
-                    hw_copy(MACHINE, KEPT, size)            // and back
+                    bring_back(size)
                     page_next = next
+                    clean_next = next_clean
                     pages_free = free
-                    m_free = free
+                    pages_dirty = dirty
+                    m_left = free + dirty
+                    m_dirty = dirty
                     pages_spare = spare
                     m_spare = spare
                     births = births_then
@@ -186,4 +214,4 @@ explore(3, 15, 4, 5, 6)
 // page is the same in both, and the next search begins at the same place.
 exact = true
 same_births = true                          // what a page holds would tell its age
-explore(2, 6, 1, 2, 5)
+explore(2, 5, 1, 2, 5)

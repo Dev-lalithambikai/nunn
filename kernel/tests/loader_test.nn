@@ -38,7 +38,7 @@ fn good_image() {
     hw_poke8(IMAGE + 8192 + 99, 42)
 }
 fn try_load() -> bool {
-    let free = pages_free
+    let free = pages_left()
     let space = space_new(kernel, 15, free)
     let start = program_load(IMAGE, IMAGE_SIZE, space)
     if start != 0 {
@@ -49,7 +49,7 @@ fn try_load() -> bool {
             if entry_runs(entry) { check(bit_and(entry, WRITE) == 0, "a page to change and run") }
         }
     }
-    check(space_give(space) and pages_free == free, "all pages back after loading")
+    check(space_give(space) and pages_left() == free, "all pages back after loading")
     return start != 0
 }
 readable = IMAGE + IMAGE_SIZE + 4            // reading past the file ends the test
@@ -105,14 +105,14 @@ print("loader: damaged programs refused:", 700 - loaded, "harmless:", loaded)
 
 // --- too small a limit at every step: refused, and every page comes back ---
 good_image()
-let free = pages_free
+let free = pages_left()
 var enough = 0
 for most in 1..40 {
     let space = space_new(kernel, 1, most)
     let start = program_load(IMAGE, IMAGE_SIZE, space)
     check(page_held(1) <= most, "never more than its limit")
     if start != 0 { enough = enough + 1 } else { check(page_held(1) == most, "refused only at its limit") }
-    check(space_give(space) and pages_free == free, "pages back when the limit was reached")
+    check(space_give(space) and pages_left() == free, "pages back when the limit was reached")
 }
 // one page of code, two of data, 16 of stack and five tables
 check(enough == 40 - 23, "24 pages are enough")

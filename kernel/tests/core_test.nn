@@ -9,18 +9,18 @@ fn random(n: int) -> int {                  // 0 to n - 1, the same on every run
 // --- pages: odd edges, parts that overlap, holes ---
 pages_start(4096, 1024)                     // 4 MiB
 pages_add(1048576 + 1, 1048576 + 3 * 4096)  // two whole pages
-check(pages_free == 2, "a part page is not a page")
+check(pages_left() == 2, "a part page is not a page")
 pages_add(1048576, 1048576 + 3 * 4096)      // again, one more
-check(pages_free == 3, "overlapping memory counted twice")
+check(pages_left() == 3, "overlapping memory counted twice")
 pages_add(2097152, 99999999999)             // past the table's end
-check(pages_free == 3 + 512, "memory past the table")
+check(pages_left() == 3 + 512, "memory past the table")
 pages_remove(2097152 + 100, 2097152 + 200)
-check(pages_free == 2 + 512, "a page touched by what is not memory")
+check(pages_left() == 2 + 512, "a page touched by what is not memory")
 pages_remove(2097152 + 100, 2097152 + 200)
-check(pages_free == 2 + 512, "removed twice")
+check(pages_left() == 2 + 512, "removed twice")
 pages_add(5000, 5001)
 pages_remove(5000, 5000 - 4096)             // nothing
-check(pages_free == 2 + 512, "an empty part")
+check(pages_left() == 2 + 512, "an empty part")
 check(not page_give(0, KERNEL) and not page_give(1048577, KERNEL) and not page_give(1048576, KERNEL), "gave what was not taken")
 check(not page_give(4194304, KERNEL) and not page_give(-4096, KERNEL), "gave what is not memory")
 
@@ -44,17 +44,17 @@ for step in 1..6000 {
         check(page_give(page, KERNEL) and not page_give(page, KERNEL), "giving back")
         remove(out, page)
     }
-    check(pages_free == 514 - (len(out) - 1), "the count of free pages")
+    check(pages_left() == 514 - (len(out) - 1), "the count of free pages")
 }
 for page in keys(out) { if page != 0 { page_give(page, KERNEL) } }
-check(pages_free == 514, "all pages back")
+check(pages_left() == 514, "all pages back")
 print("core: pages ok")
 
 // --- spaces against a map of address -> page ---
 let kernel = page_take(KERNEL)
 hw_poke64(kernel, 4096 + TABLE_ENTRY)       // stands for the kernel's own part
 pages_ready()
-let before = pages_free
+let before = pages_left()
 for round in 1..6 {
     let space = space_new(kernel, round, before)
     var shown = {0: 0}
@@ -80,7 +80,7 @@ for round in 1..6 {
     check(space_byte(space, 4096) == -1 and space_byte(space, -1) == -1, "the kernel's part is closed")
     check(space_byte(space, SPACE_END) == -1 and space_byte(space, SPACE_END - 1) == -1, "nothing there")
     check(space_add(space, SPACE_FROM + 4096 * 50, true, true) == 0, "nothing to change and run")
-    check(space_give(space) and pages_free == before, "a space gives all its pages back")
+    check(space_give(space) and pages_left() == before, "a space gives all its pages back")
 }
 for who in [0, -1, 16, 17, 34, KERNEL, 255] { check(space_new(kernel, who, 9) == 0, "no such petal") }
 check(space_add(kernel, SPACE_FROM, true, false) == 0 and not space_give(kernel), "the kernel's space is nobody's")
@@ -108,7 +108,7 @@ for first in 0..1 {
     }
     for i in 1..200 { page_give(out[i], own(4)) }
     check(pages_promise(4, 0), "all back")
-    check(space_give(two[1 - first]) and space_give(other) and pages_free == before, "and comes back once")
+    check(space_give(two[1 - first]) and space_give(other) and pages_left() == before, "and comes back once")
     check(not page_give(page, own(1)) and not page_give(page, own(2)) and not page_share(page, 1, 2), "nobody holds it now")
 }
 // every two petals can hold a page, no third one can, and each gives it back once
@@ -123,10 +123,10 @@ for a in 1..15 {
                 if c != a and c != b { check(not page_give(held_page, own(c)), "not theirs to give back") }
             }
             check(page_give(held_page, own(a)) and not page_give(held_page, own(a)), "one gives it back, once")
-            check(pages_free == before - 1, "the other still has it")
+            check(pages_left() == before - 1, "the other still has it")
         }
         check(page_give(held_page, own(b)) and not page_give(held_page, own(b)), "and then the other")
-        check(pages_free == before, "free after the last")
+        check(pages_left() == before, "free after the last")
     }
 }
 let held_page = page_take(own(1))
@@ -142,7 +142,7 @@ for first in 1..7 {
         check(space_share(a, b) == (first >= 5 and second >= 5), "five pages for each")
         check(page_held(1) <= first and page_held(2) <= second, "never more than its limit")
         check(space_give(a) and space_give(b), "all given back")
-        check(pages_free == before and pages_spare == before, "nothing lost at a limit")
+        check(pages_left() == before and pages_spare == before, "nothing lost at a limit")
     }
 }
 print("core: shared pages ok")

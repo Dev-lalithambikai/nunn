@@ -2,7 +2,7 @@
 # speed (tests/fast.sh): memory from 64 KiB to 4 GiB is asked of Linux at exactly those
 # addresses, so an address means the same as in the kernel.
     .text
-    .globl _start, putc, stop, hw_stop, hw_next, hw_same, hw_mix
+    .globl _start, putc, stop, hw_stop, hw_next, hw_same, hw_mix, hw_count
 _start:
     movl $9, %eax                               # mmap(64 KiB, 4 GiB - 64 KiB,
     movl $0x10000, %edi
@@ -38,12 +38,36 @@ putc:
 hw_next:                                        # (page, i) -> its first word that is not 0,
     movq %rsi, %rax                             # from word i on; 512: there is none
 1:  cmpq $512, %rax
-    jae 2f
-    cmpq $0, (%rdi, %rax, 8)
+    jae 3f
+    testb $7, %al                               # eight zeros at once where they are
+    jnz 2f
+    movdqu (%rdi, %rax, 8), %xmm0
+    movdqu 16(%rdi, %rax, 8), %xmm1
+    por 32(%rdi, %rax, 8), %xmm0
+    por 48(%rdi, %rax, 8), %xmm1
+    por %xmm1, %xmm0
+    pxor %xmm1, %xmm1
+    pcmpeqb %xmm1, %xmm0
+    pmovmskb %xmm0, %ecx
+    cmpl $0xFFFF, %ecx
     jne 2f
+    addq $8, %rax
+    jmp 1b
+2:  cmpq $0, (%rdi, %rax, 8)
+    jne 3f
     incq %rax
     jmp 1b
-2:  ret
+3:  ret
+hw_count:                                       # (at, words, value) -> how many of them are it
+    xorl %eax, %eax
+1:  xorl %ecx, %ecx
+    cmpq %rdx, (%rdi)
+    sete %cl
+    addq %rcx, %rax
+    addq $8, %rdi
+    decq %rsi
+    jnz 1b
+    ret
 hw_same:                                        # (a, b, bytes, a multiple of 8) -> the same?
     movq %rdx, %rcx
     shrq $3, %rcx

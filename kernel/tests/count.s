@@ -1,5 +1,5 @@
 # What the memory code costs, counted: the linker sends its looks at a page's byte
-# (hw_peek8), its looks at a word (hw_peek64) and its clearings of a whole page (hw_fill)
+# (hw_peek8), its looks at a word (hw_peek64) and its clearings of whole pages (hw_fill)
 # through here (--wrap in tests/fast.sh). The kernel's code itself stays the same.
     .text
     .macro counted name, place
@@ -12,10 +12,10 @@ __wrap_hw_\name:
     counted peek64, words
     .globl __wrap_hw_fill
 __wrap_hw_fill:
-    cmpq $4096, %rdx
-    jne 1f
-    incq cleared(%rip)
-1:  jmp __real_hw_fill
+    movq %rdx, %rax
+    shrq $12, %rax
+    addq %rax, cleared(%rip)
+    jmp __real_hw_fill
 # and which page tables are used is remembered: a program may not say it to the processor.
     .globl __wrap_hw_use_tables, hw_stacks
 __wrap_hw_use_tables:

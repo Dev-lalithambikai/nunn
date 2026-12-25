@@ -1,8 +1,6 @@
-// A small machine and a simple model of its memory, for the tests of tests/fast.sh. Each step
-// (new_space, new_promise, add_page, share_page, give_space) is first worked out in the
-// model, then done by the kernel's own code; the answers must agree, and what it cost is
-// counted and must stay within its formula. tests/rules.nn then compares the two and checks
-// every rule.
+// A small machine and a simple model of its memory, for the tests of tests/fast.sh: what each
+// petal has, and how many pages nobody has. tests/calls.nn does every step in both,
+// tests/rules.nn compares them.
 fn hw_looks() -> int { return 0 }           // counted in count.s
 fn hw_words() -> int { return 0 }
 fn hw_cleared() -> int { return 0 }
@@ -27,7 +25,9 @@ var born = 0                                // the number written into each page
 var births = 0
 var same_births = false                     // tests/states.nn, when every page counts
 var total = 0                               // all the pages there are: this never changes
-var m_free = 0                              // the free ones, says the model
+var m_left = 0                              // those nobody has, says the model
+var m_dirty = 0                             // how many of them are not clean
+var m_cleaned = 0                           // and how many were cleaned in a step, to be taken
 var m_spare = 0                             // and those promised to nobody
 fn machine_start(pages: int) {
     let count = 18 + pages
@@ -37,11 +37,19 @@ fn machine_start(pages: int) {
     pages_start(MACHINE, count)
     pages_add(KERNEL_PAGE, model)
     total = pages + 1
-    m_free = pages
+    m_left = pages
+    m_dirty = pages
     m_spare = pages
     births = 0
     hw_poke64(page_take(KERNEL), 4096 + TABLE_ENTRY)
     pages_ready()
+    spoil()
+}
+// A dirty page may hold anything: here all of it is, so what is not cleaned, or is read, shows.
+fn spoil() {
+    for n in 17..page_count - 1 {
+        if hw_peek8(page_map + n) == DIRTY and hw_peek64(4096 * n) != -1 { hw_fill(4096 * n, 255, 4096) }
+    }
 }
 fn machine_size(count: int) -> int { return born + 8 * count - MACHINE }
 
@@ -65,10 +73,18 @@ fn place(a: int) -> int {
 }
 fn m_page(p: int) -> bool {                 // one page more for petal p, if it may
     if m_get(p, M_HELD) >= m_get(p, M_MOST) { return false }
-    rule(m_free > 0, 5, p)                  // what was promised is there, whatever the others did
-    m_free = m_free - 1
+    rule(m_left > 0, 5, p)                  // what was promised is there, whatever the others did
+    if m_dirty == m_left {                  // no clean one is left: one is cleaned for it
+        m_dirty = m_dirty - 1
+        m_cleaned = m_cleaned + 1
+    }
+    m_left = m_left - 1
     m_set(p, M_HELD, m_get(p, M_HELD) + 1)
     return true
+}
+fn m_back(pages: int) {                     // nobody has them any more
+    m_left = m_left + pages
+    m_dirty = m_dirty + pages
 }
 fn m_table(p: int, field: int) -> bool {
     if m_byte(p, field) == 1 { return true }
@@ -91,7 +107,8 @@ fn cost_begin() {
     cleared = hw_cleared()
 }
 fn cost_end(taken: int, more_looks: int, most_words: int) {
-    rule(hw_cleared() - cleared <= taken, 10, hw_cleared() - cleared)
+    rule(hw_cleared() - cleared == m_cleaned and m_cleaned <= taken, 10, hw_cleared() - cleared)
+    m_cleaned = 0
     rule(hw_looks() - looks <= taken * page_count + more_looks, 10, hw_looks() - looks)
     rule(hw_words() - words <= most_words, 10, hw_words() - words)
 }
@@ -101,92 +118,4 @@ fn new_page(page: int) {                    // zeros when it comes; then a numbe
     if not same_births { births = births + 1 }
     hw_poke64(page + 2048, births)
     hw_poke64(born + 8 * page_of(page), births)
-}
-
-// --- the steps ---
-fn new_space(p: int, most: int) {
-    step = step + 1
-    let want = most > 0 and most <= m_spare
-    if want {
-        m_spare = m_spare - most
-        m_set(p, M_MOST, most)
-        m_set(p, M_TABLES, 1)
-        m_page(p)
-    }
-    cost_begin()
-    let space = space_new(KERNEL_PAGE, p, most)
-    cost_end(1, 0, 8)
-    rule((space != 0) == want, 0, p)
-    m_set(p, M_SPACE, space)
-}
-
-fn new_promise(p: int, most: int) {         // to a petal that has one already
-    step = step + 1
-    let want = most >= m_get(p, M_HELD) and most - m_get(p, M_MOST) <= m_spare
-    if want {
-        m_spare = m_spare - most + m_get(p, M_MOST)
-        m_set(p, M_MOST, most)
-    }
-    cost_begin()
-    let done = pages_promise(p, most)
-    cost_end(0, 0, 3)
-    rule(done == want, 0, p)
-}
-
-fn add_page(p: int, a: int, can_write: bool, can_run: bool) {
-    step = step + 1
-    let held = m_get(p, M_HELD)
-    let want = not (can_write and can_run) and m_tables(p, a) and m_byte(p, M_SHOWN + a) == 0 and m_page(p)
-    if want {
-        var how = 2
-        if can_write { how = 1 }
-        if can_run { how = 3 }
-        m_put(p, M_SHOWN + a, how)
-    }
-    let taken = m_get(p, M_HELD) - held
-    let space = m_get(p, M_SPACE)
-    cost_begin()
-    let page = space_add(space, place(a), can_write, can_run)
-    cost_end(taken, 5, 4 + 3 * (taken + 1))
-    rule((page != 0) == want, 0, a)
-    if want { new_page(page) }
-}
-
-fn share_page(p: int, q: int) {
-    step = step + 1
-    let held = m_get(p, M_HELD) + m_get(q, M_HELD)
-    let places = m_tables(p, 64) and m_byte(p, M_SHOWN + 64) == 0 and m_tables(q, 64) and m_byte(q, M_SHOWN + 64) == 0
-    let want = places and p != q and m_get(q, M_HELD) < m_get(q, M_MOST) and m_page(p)
-    if want {
-        m_set(q, M_HELD, m_get(q, M_HELD) + 1)
-        m_put(p, M_SHOWN + 64, 16 + q)
-        m_put(q, M_SHOWN + 64, 32 + p)
-    }
-    let taken = m_get(p, M_HELD) + m_get(q, M_HELD) - held + 1
-    let writer = m_get(p, M_SPACE)
-    let reader = m_get(q, M_SPACE)
-    cost_begin()
-    let done = space_share(writer, reader)
-    cost_end(taken, 12, 8 + 3 * taken + 4)
-    rule(done == want, 0, p)
-    if want { new_page(hw_and(space_entry(writer, SHARED_AT), ADDRESS)) }
-}
-
-fn give_space(p: int) {
-    step = step + 1
-    let held = m_get(p, M_HELD)
-    let tables = m_get(p, M_TABLES)
-    let space = m_get(p, M_SPACE)
-    let shown = m_byte(p, M_SHOWN + 64)
-    m_free = m_free + held
-    m_spare = m_spare + m_get(p, M_MOST)
-    if shown > 3 {                          // the other has it for itself from now on, as it was
-        m_free = m_free - 1
-        m_put(hw_and(shown, 15), M_SHOWN + 64, 3 - hw_shr(shown, 4))
-    }
-    hw_fill(model + 1024 * p, 0, 1024)
-    cost_begin()
-    let good = space_give(space)
-    cost_end(0, 1 + tables + held, 512 * tables + held + 3)
-    rule(good, 0, p)
 }

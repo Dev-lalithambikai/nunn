@@ -22,6 +22,7 @@ var task_now = 0
 var task_switches = 0
 var kernel_space = 0
 var tick_time = 0                           // hw_time from one tick to the next
+let CLEAN_WORK = 32768                      // at each tick: 505 pages, or so many looks for them
 var turn_began = 0
 
 fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 128 + field) }
@@ -36,6 +37,35 @@ fn task_place() -> int {
     return 0
 }
 
+// The kernel's stack for a task that ended holds what was in its registers. In use it has its
+// mark at the end, cleaned it has nothing there. 16 KiB, as much work as four pages.
+fn stack_clean(id: int) {
+    let bottom = hw_stacks() + id * STACK_SIZE
+    if hw_peek64(bottom) != 0 { hw_fill(bottom, 0, STACK_SIZE) }
+}
+
+// Cleans what ended tasks left behind: their stacks (none of them can be the one the kernel is
+// on now), then a slice of the pages. Called at each tick, and by a kernel with nothing else to
+// do. Nobody pays for this time: whose turn it is did not leave it.
+fn clean_up() {
+    let began = hw_time()
+    for id in 1..TASKS - 1 {
+        let state = task_get(id, T_STATE)
+        if state == 0 or state == 2 { stack_clean(id) }
+    }
+    pages_clean(CLEAN_WORK)
+    turn_began = turn_began + hw_time() - began
+}
+
+// The kernel has nothing else to do: it cleans, and lets the clock tick after each slice; it
+// sleeps until an interrupt when no page is dirty.
+fn idle() {
+    if pages_dirty == 0 { hw_wait() } else {
+        clean_up()
+        hw_let_in()
+    }
+}
+
 // Starts a task; `start` is a program's address in `space`, or a kernel function when
 // space is the kernel's own. A program gets the place its space was made for. Gives its
 // number, or 0 when there is no place.
@@ -43,6 +73,7 @@ fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -
     var id = space_owner(space)
     if space == kernel_space { id = task_place() }
     if id == 0 or task_get(id, T_STATE) != 0 { return 0 }
+    stack_clean(id)                         // the one before may have ended since the last tick
     let bottom = hw_stacks() + id * STACK_SIZE
     hw_poke64(bottom, STACK_MARK)
     task_set(id, T_FRAME, frame_new(bottom + STACK_SIZE, start, space != kernel_space))
@@ -132,6 +163,7 @@ fn task_stop(id: int, code: int) {
     let space = task_get(id, T_SPACE)
     task_set(id, T_STATE, 2)
     task_set(id, T_CODE, code)
+    task_set(id, T_BOX, 0)                  // what it was sent goes with it
     if space != kernel_space {
         hw_use_tables(kernel_space)
         task_set(id, T_SPACE, kernel_space)
