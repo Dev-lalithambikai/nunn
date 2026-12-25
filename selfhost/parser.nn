@@ -1019,16 +1019,41 @@ fn folder_of(path: text) -> text {
     return j
 }
 
+// Nunn's own library (decision 270): the package in the folder lib at or above the program
+// that reads Nunn - this compiler, or the interpreter it runs in - in a list; [] when there
+// is none. shortcut: Linux tells where that program is, other systems have no /proc.
+fn library() -> list {
+    if not exists("/proc/self/maps") { return [] }
+    let first = lines(read("/proc/self/maps"))[0]
+    var programs = []
+    if has(first, "/") { push(programs, "/" + replace(first, split(first, "/")[0] + "/", "")) }
+    for w in split(read("/proc/self/cmdline"), char(0)) {
+        if has(w + char(0), ".nn" + char(0)) { break }
+        if find(w, "/") == 0 { push(programs, w) } else { push(programs, "/proc/self/cwd/" + w) }
+    }
+    for p in programs {
+        var folder = norm_path(p)
+        while folder != "/" and folder != "." {
+            folder = folder_of(folder)
+            if exists(folder + "/lib/nunn.json") { return [norm_path(folder + "/lib")] }
+        }
+    }
+    return []
+}
+
 // Where `import a.b` finds a/b.nn (rel): next to the file that imports it (here), next
 // to the main program (root), or in the folder above it; the first that exists, else
-// the main program's (for the "cannot find module" message). Where there is no such file
-// but a package's folder (packages.nn) of that name, it is the package's main.nn.
+// the main program's (for the "cannot find module" message). Last comes Nunn's own library.
+// Where there is no such file but a package's folder (packages.nn) of that name, it is the package's main.nn.
 fn find_module(root: text, here: text, rel: text) -> text {
     for folder in [here, root, root + "/.."] {
         let full = norm_path(folder + "/" + rel)
         if exists(full) { return full }
         let pack = replace(full + "\n", ".nn\n", "")
         if exists(pack + "/nunn.json") and exists(pack + "/main.nn") { return pack + "/main.nn" }
+    }
+    for folder in library() {
+        if exists(folder + "/" + rel) { return folder + "/" + rel }
     }
     return norm_path(root + "/" + rel)
 }

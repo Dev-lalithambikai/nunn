@@ -325,10 +325,14 @@ const TASKS_KEY: &str = "@tasks";
 
 /// Where `import a.b` finds a/b.nn: next to the file that imports it (`here`), next to
 /// the main program (`root`), or in the folder above the main program; the first that
-/// exists (else the main program's, for the "cannot find module" message). Where there is
+/// exists (else the main program's, for the "cannot find module" message). Last comes
+/// Nunn's own library (decision 270): the package in the folder lib at or above the folder
+/// nunnc is in. Where there is
 /// no such file but a package's folder (package.rs) of that name, it is the package's main.nn.
 pub fn find_module(root: &std::path::Path, here: &std::path::Path, rel: &std::path::Path) -> std::path::PathBuf {
-    for folder in [here.to_path_buf(), root.to_path_buf(), root.join("..")] {
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_default();
+    let library = exe.ancestors().map(|d| d.join("lib")).find(|d| d.join(crate::package::MANIFEST).exists());
+    for folder in [here.to_path_buf(), root.to_path_buf(), root.join("..")].into_iter().chain(library) {
         let mut full = folder.join(rel);
         if !full.exists() && full.with_extension("").join(crate::package::MANIFEST).exists() {
             full = full.with_extension("").join("main.nn");
