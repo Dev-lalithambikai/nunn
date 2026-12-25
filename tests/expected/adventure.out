@@ -1,7 +1,11 @@
+> bag
+Empty.
 > look
 You are in the yard. A well and a mango tree.
   You see: rope
   Ways out: north
+> take sword
+There is no sword here.
 > take rope
 Taken: rope
 > go west
@@ -22,6 +26,8 @@ You are in the kitchen. It smells of cardamom.
 Taken: key
 > drop rope
 Dropped: rope
+> drop sword
+You have no sword.
 > bag
 lamp, key
 > sing
@@ -36,4 +42,4 @@ You are in the attic. A chest stands under the window.
   Ways out: down
 > take treasure
 Taken: treasure
-You found the treasure in 14 moves.
+You found the treasure in 17 moves.

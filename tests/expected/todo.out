@@ -1,3 +1,4 @@
+Nothing to do.
 1 [ ] Buy rice
 1 left of 1
 1 [ ] Buy rice
@@ -16,6 +17,12 @@ there is no item 9
 2 [x] தமிழ் பாடம்
 3 [ ] Call the bank
 2 left of 3
+not a number: two
+1 [ ] Buy rice
+2 [x] தமிழ் பாடம்
+3 [ ] Call the bank
+2 left of 3
+I know: add, done, clear, list
 1 [ ] Buy rice
 2 [ ] Call the bank
 2 left of 2

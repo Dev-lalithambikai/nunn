@@ -72,12 +72,17 @@ fn run(words: list<text>) {
     show(items)
 }
 
-if len(args()) > 0 { run(args()) } else {
+if len(args()) > 0 {
+    run(args())
+} else {
     if exists(FILE) { delete(FILE) }
+    run(["list"])
     run(["add", "Buy", "rice"])
     run(["add", "தமிழ்", "பாடம்"])
     run(["add", "Call the bank"])
     run(["done", "2"])
     run(["done", "9"])
+    run(["done", "two"])
+    run(["remove", "2"])
     run(["clear"])
 }

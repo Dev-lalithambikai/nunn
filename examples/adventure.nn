@@ -66,7 +66,7 @@ fn obey(line: text) {
     else { print("I do not understand that.") }
 }
 
-let script = "look\ntake rope\ngo west\ngo north\ngo up\ntake lamp\ngo east\ntake key\ndrop rope\nbag\nsing\ngo west\ngo up\ntake treasure"
+let script = "\nbag\nlook\ntake sword\ntake rope\ngo west\ngo north\ngo up\ntake lamp\ngo east\ntake key\ndrop rope\ndrop sword\nbag\nsing\ngo west\ngo up\ntake treasure\ngo down"
 for line in lines(script) {
     if won { break }
     obey(line)

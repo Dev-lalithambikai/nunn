@@ -12,4 +12,7 @@ sqrt(area / pi) = 2.5
 foo + 1 -> no name foo
 7 7 -> I do not expect '7' here
 2 $ 3 -> I do not expect '$' here
+sin(0) = 0
+foo(1) -> no function foo
+sqrt(4 -> a ) is missing
 ((((((1)))))) = 1

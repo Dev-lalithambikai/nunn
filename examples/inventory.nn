@@ -1,5 +1,5 @@
 // A shop's stock kept as JSON: reads it, sells, orders what runs low, writes it back.
-let START = "{\"shop\": \"Anand \\\"Fresh\\\" Stores\", \"open\": true, \"owner\": null, \"items\": [" +
+let START = "{\"shop\": \"Anand \\\"Fresh\\\" Stores\", \"motto\": \"fresh\\ndaily\", \"open\": true, \"owner\": null, \"items\": [" +
     "{\"name\": \"rice\", \"count\": 40, \"price\": 62.5}," +
     "{\"name\": \"தேங்காய்\", \"count\": 3, \"price\": 35}," +
     "{\"name\": \"soap\", \"count\": 12, \"price\": 28.25}]}"

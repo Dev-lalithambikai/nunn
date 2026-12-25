@@ -51,7 +51,7 @@ fn show(w: list<list<int>>) {
     }
 }
 
-fn alive(w: list<list<int>>) -> int { return sum(∑(row in w) row) }
+fn alive(w: list<list<int>>) -> int { return ∑(row in w) sum(row) }
 
 var world = put(empty(), ".#.\n..#\n###", 1, 0)
 world = put(world, "###", 7, 1)
@@ -64,8 +64,9 @@ for generation in 1..16 {
         print("generation", generation)
         show(world)
     }
-    if world == old { print("nothing moves any more") break }
+    if world == old {
+        print("nothing moves any more")
+        break
+    }
 }
-var count = 0
-for row in world { count = count + sum(row) }
-print(count, "cells alive; a copy kept from the start is unchanged:", start != world)
+print(alive(world), "cells alive; a copy kept from the start is unchanged:", start != world)

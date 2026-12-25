@@ -51,7 +51,7 @@ month(2028, 2, "hi")
 let freedom = Date(1947, 8, 15)
 print("15 August 1947 was a", DAYS[weekday(freedom)])
 print("days from then to 25 December 2026:", number(Date(2026, 12, 25)) - number(freedom))
-for t in ["2026-02-29", "2024-02-29", "2026-13-01", "tomorrow", "1-2-3"] {
+for t in ["2026-02-29", "2024-02-29", "2026-13-01", "tomorrow", "2026-1x-02", "1-2-3"] {
     let d = parse(t)
     if d == none { print(t, "is not a date") } else { print(t, "is a", DAYS[weekday(d)]) }
 }
