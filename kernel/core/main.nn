@@ -135,6 +135,7 @@ for n in 1..ATTACKS {
 let good = start_program(hw_hello(), hw_hello_end(), everything, 500, 9)
 wait_for_tasks()
 check(good != 0 and task_get(good, T_CODE) == 0, 11)
+forget_tasks()
 print("a good program still runs after them")
 
 // A program that always gives way just before the clock ticks, beside one that never does:

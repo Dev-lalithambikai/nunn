@@ -1,0 +1,26 @@
+# The drivers in the AIOS image (decision 211), loaded by /init in this order; what they
+# need is added when the image is built (tools/make_image.sh). A driver built into the
+# kernel is skipped, one that is in neither place stops the build.
+# NOT here, on purpose: drivers for the computer's own disks (ahci, nvme, sdhci/mmc...).
+# Without them the kernel cannot even see those disks. Nor graphics drivers: the text
+# screen the firmware leaves works on every computer.
+#
+# keyboards: the built-in one (PS/2), then USB
+i8042
+atkbd
+xhci-hcd
+xhci-pci
+ehci-hcd
+ehci-pci
+uhci-hcd
+ohci-hcd
+ohci-pci
+usbhid
+hid-generic
+# the USB stick and its FAT32 partition
+sd_mod
+usb-storage
+uas
+vfat
+nls_cp437
+nls_iso8859-1

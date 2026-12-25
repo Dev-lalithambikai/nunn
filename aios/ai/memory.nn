@@ -24,8 +24,9 @@
 //     embeddings: from the top, the heading whose part of the note shares the most words
 //     with the question is followed down to a section, which comes back with its path.
 //
-// The master key: 32 bytes the AI service holds (from the owner's key file, or new and
-// kept in memory only, when notes do not outlive the service). Everything given back is
+// The master key: 32 bytes the AI service holds (opened with the owner's PIN, aios-key.nn;
+// from the owner's key file; or new and kept in memory only, when notes do not outlive the
+// service). Everything given back is
 // untrusted data for whoever reads it (agent.nn labels it).
 import lotus.sha2 as sha2
 import lotus.bytes as by
@@ -80,6 +81,13 @@ fn key_of(m: Memory, app: text) -> list {
     return sha2.hkdf("sha512", m.master, by.utf8("aios-memory"), by.utf8("aios-memory-v1|" + app), 32)
 }
 
+// A name for the master key that says nothing about it. The service keeps the notes of each
+// master key in a folder of this name (decision 222): notes sealed with another key are
+// never opened (that would stop the program) and never written over.
+fn key_name(master: list) -> text {
+    return by.hex(sha2.hkdf("sha512", master, by.utf8("aios-memory"), by.utf8("aios-memory-name-v1"), 8))
+}
+
 // An app name that can be a folder name: letters, digits and "-" only ("uid-1000").
 fn good_app(app: text) -> bool {
     if len(app) == 0 or len(app) > 64 { return false }
@@ -101,19 +109,38 @@ fn folder(m: Memory, app: text) -> text {
     return m.root + "/" + app
 }
 
-// The text of an app's note ("" when it has none of that name).
+fn sum_of(key: list, name: text, what: text) -> text {
+    return by.hex(sha2.hmac("sha512", key, by.utf8("aios-memory-sum-v1|" + name + "|" + what)))
+}
+
+// The text of an app's note ("" when it has none of that name, or when the file is not as it
+// was written: the disk damaged it, or somebody put it there, and opening it would stop the
+// program). The sum beside it is made with the app's key, so that nobody else can make one.
 fn note(m: Memory, app: text, name: text) -> text {
     if not good_app(app) or not good_note(name) { return "" }
     let p = folder(m, app) + "/" + name
     if not exists(p) { return "" }
-    return read(p, key: key_of(m, app))
+    let key = key_of(m, app)
+    var sum = ""
+    if exists(p + ".sum") { sum = trim(read(p + ".sum")) }
+    if sum != sum_of(key, name, file_sha512(p)) and sum != sum_of(key, name, "being written") {
+        print("memory: a damaged note of", app, "was left out")
+        return ""
+    }
+    return read(p, key: key)
 }
 
 // Writes an app's whole note, sealed, and indexes it.
 fn put(m: Memory, app: text, name: text, body: text) -> Memory {
     var s = m
     if not good_app(app) or not good_note(name) { return s }
-    write(folder(s, app) + "/" + name, body, key: key_of(s, app))
+    // (the power may fail between any two of these: a note that was being written is either
+    // the old or the new one, whole, as write() leaves it)
+    let p = folder(s, app) + "/" + name
+    let key = key_of(s, app)
+    write(p + ".sum", sum_of(key, name, "being written"))
+    write(p, body, key: key)
+    write(p + ".sum", sum_of(key, name, file_sha512(p)))
     s = index_note(s, app, name, body)
     return s
 }

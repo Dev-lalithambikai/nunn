@@ -123,7 +123,9 @@ cat > "$PREFIX/bin/aios-ai-start" <<EOF
 if [ -e "$HOME_AIOS/ai.pid" ] && kill -0 "\$(cat "$HOME_AIOS/ai.pid")" 2> /dev/null; then
     echo "the AI service is already running"; exit 0
 fi
-rm -f "$HOME_AIOS/run/socket"
+# (ask and answers: folders of questions that versions before decision 220 left there)
+rm -rf "$HOME_AIOS/run/socket" "$HOME_AIOS/run/ask" "$HOME_AIOS/run/answers"
+umask 077
 nohup "$HOME_AIOS/bin/aios-ai" "$HOME_AIOS/run" "$HOME_AIOS/models" "$SRC/aios/ai/notes.txt" \\
     --keys "$HOME_AIOS/trusted" --memory "$HOME_AIOS/memory" --kv-pages "$HOME_AIOS/run" \\
     > "$HOME_AIOS/ai.log" 2>&1 &

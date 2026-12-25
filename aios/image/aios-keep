@@ -1,0 +1,37 @@
+#!/bin/sh
+# aios-keep - keeps the owner's files, /root/files, on the AIOS stick until the next start
+# (decision 214). Nothing is ever kept unless the owner runs this:
+#
+#   aios-keep         saves /root/files as it is now (run it again after every change)
+#   aios-keep off     deletes what is kept on the stick
+#
+# The stick is writable only while this runs; no other disk is touched. The files are not
+# encrypted: whoever has the stick can read them.
+export PATH=/bin:/usr/local/bin
+STICK=/run/aios/stick
+FILES=${AIOS_FILES:-/root/files}      # (set by the test only, as is AIOS_STICK)
+STICK=${AIOS_STICK:-$STICK}
+KEPT=$STICK/my-files
+die() { echo "aios-keep: $*" >&2; exit 1; }
+[ $# = 0 ] || { [ $# = 1 ] && [ "$1" = off ]; } || die "use: aios-keep, or aios-keep off"
+grep -q " $STICK " /proc/mounts || die "the AIOS stick is not in use here, so nothing can be kept"
+mount -o remount,rw "$STICK" || die "the stick cannot be written (a write lock on it?)"
+trap 'sync; mount -o remount,ro "$STICK"' EXIT
+if [ "${1:-}" = off ]; then
+    rm -rf "$KEPT" "$KEPT.old" "$KEPT.new" || die "could not delete everything"
+    echo "nothing is kept on the stick any more"
+    exit 0
+fi
+# a whole new copy first, then the change of names: pulled out halfway, one copy is whole
+# (/init takes my-files, or my-files.old if that is all there is)
+rm -rf "$KEPT.new"
+if ! cp -r "$FILES" "$KEPT.new" || ! sync; then
+    rm -rf "$KEPT.new"
+    die "NOT saved: no room on the stick, or a name it cannot hold (no : ? * \" < > |). What was kept before is still there"
+fi
+if [ -d "$KEPT" ]; then
+    rm -rf "$KEPT.old"
+    mv "$KEPT" "$KEPT.old"
+fi
+mv "$KEPT.new" "$KEPT" && sync && rm -rf "$KEPT.old"
+echo "kept on the stick: $(find "$KEPT" -type f | wc -l) files. The next start finds them in $FILES. (Not encrypted.)"

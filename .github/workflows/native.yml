@@ -9,8 +9,7 @@
 #    run under qemu-riscv64, compared with the interpreter.
 #  - image: the bootable AIOS image (tools/make_image.sh) booted in qemu: the planner and
 #    the AI service (written in Nunn) must run and answer the test questions.
-#  - usb-image: the founder's test image (tools/make_usb_image.sh): BIOS and UEFI boots
-#    from an emulated USB stick in a 4 GB machine, with real signed models.
+#    (The founder's USB image has a workflow of its own: laptop.yml.)
 #  - termux: the founder's phone test, tools/termux-install.sh in Termux's Android
 #    userland (termux-docker) on an ARM64 machine.
 #  - image-arm64: the same image built on an ARM64 machine (ARM64 programs, the runner's
@@ -137,73 +136,17 @@ jobs:
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_opt.py --native
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_selfhost.py --native
   image:
-    runs-on: ubuntu-latest
+    # (24.04: ubuntu-latest's packages are for processors from 2013 on, decision 210)
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 kmod zstd
       - run: sudo chmod a+r /boot/vmlinuz-*
       - run: sh tools/make_image.sh
-      - run: timeout 900 qemu-system-x86_64 -cpu max -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
+      - run: timeout 900 qemu-system-x86_64 -cpu qemu64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append "console=ttyS0 quiet aios.test panic=-1" -nographic -m 1024 -no-reboot | tee boot.log
       - run: |
           grep -q "AIOS: ready" boot.log && grep -q "answer 1: At 100 degrees Celsius" boot.log && grep -q "answer 2: Thiruvalluvar" boot.log && grep -q "socket answer: At 0 degrees Celsius" boot.log && grep -q "petal answer: At 0 degrees Celsius" boot.log && grep -q "petal secrets: hidden" boot.log && grep -q "petal guards: seccomp 2" boot.log
-  usb-image:
-    # the founder's test image (tools/make_usb_image.sh, docs/test-image.md): a hybrid
-    # BIOS + UEFI USB image with two real signed models, booted as a USB stick in an
-    # emulated 4 GB x86-64 machine, once with a BIOS and once with UEFI (OVMF)
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static qemu-system-x86 ovmf grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
-      - run: sudo chmod a+r /boot/vmlinuz-* && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
-      - run: |
-          # (small models only: a bundled initrd over ~900 MB breaks GRUB's load address)
-          for m in HuggingFaceTB/SmolLM2-135M-Instruct; do
-            d=models/$(basename $m)
-            mkdir -p $d
-            for f in config.json model.safetensors tokenizer.json; do
-              curl -sSfL --retry 6 --retry-delay 10 -o $d/$f https://huggingface.co/$m/resolve/main/$f
-            done
-          done
-          # PrismML's Ternary Bonsai 2 2B (Apache 2.0), the founder's choice, in its smallest
-          # packing (PTQ1_0, 0.43 GB) as a GGUF model folder (decision 145)
-          mkdir -p models/Ternary-Bonsai-2-2B
-          curl -sSfL --retry 6 --retry-delay 10 -o models/Ternary-Bonsai-2-2B/model.gguf \
-            https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf/resolve/main/Ternary-Bonsai-2-2B-PTQ1_0.gguf
-          python3 tools/gguf_size.py models/Ternary-Bonsai-2-2B/model.gguf
-          ls -l models/*
-      - run: AIOS_MODELS=models AIOS_TEST=1 sh tools/make_usb_image.sh
-      - run: |
-          if [ -w /dev/kvm ]; then ACCEL="-accel kvm -cpu host"; else ACCEL="-accel tcg -cpu max"; fi
-          IMG=aios/image/usb/aios-usb.img
-          for fw in bios uefi; do
-            FW=""
-            if [ $fw = uefi ]; then cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd; FW="-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=vars.fd"; fi
-            timeout 3000 qemu-system-x86_64 $ACCEL -m 4096 -smp 2 $FW -nographic -no-reboot \
-              -device qemu-xhci -drive if=none,id=stick,format=raw,readonly=on,file=$IMG -device usb-storage,drive=stick,bootindex=0 \
-              | tee boot-$fw.log || true
-            echo "== $fw: $(grep -E '^(chose|model answer|petal answer)' boot-$fw.log | tr '\n' ' ')"
-            for want in "AIOS: ready" "answer 1: At 100 degrees Celsius" "chose " "signatures checked" "model answer: [A-Za-z]"; do
-              grep -Eq "$want" boot-$fw.log || { echo "$fw boot: no '$want'"; exit 1; }
-            done
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: usb-image-boot-logs
-          path: boot-*.log
-      # the image for the founder's laptop: the same, without the self-test (it stops at
-      # the console); its signing key stays on the runner
-      - run: AIOS_MODELS=models sh tools/make_usb_image.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aios-usb-image
-          path: |
-            aios/image/usb/aios-usb.img
-            aios/image/usb/aios-usb.img.sha256
-          retention-days: 30
-          compression-level: 0
   termux:
     # the founder's phone test (tools/termux-install.sh, docs/phone-test.md): the install
     # script in Termux's own Android userland (bionic libc, ARM64; the termux-docker
@@ -332,18 +275,13 @@ jobs:
           done
       - run: |
           compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai
-          mkdir -p ai/ask
-          echo "When does water boil?" > ai/ask/1.txt
-          echo "Who wrote the Thirukkural?" > ai/ask/2.txt
-          ./aios-ai $PWD/ai $PWD/models $PWD/aios/ai/notes.txt --once --mode max | tee service.log
-          for f in 1 2; do echo "answer $f: $(cat ai/answers/$f.txt)"; done
-          grep -q "chose SmolLM2-135M-Instruct" service.log && test -s ai/answers/1.txt && test -s ai/answers/2.txt
+          ./aios-ai $PWD/ai $PWD/models $PWD/aios/ai/notes.txt --mode max \
+            --ask "When does water boil?" --ask "Who wrote the Thirukkural?" | tee service.log
+          grep -q "chose SmolLM2-135M-Instruct" service.log && test "$(grep -c "^answer [0-9]*: ." service.log)" = 2
           grep -q "notes found by meaning with .*all-MiniLM-L6-v2 (384 numbers a note)" service.log
       - run: |
-          echo "When does water boil?" > ai/ask/3.txt
-          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/aios/ai/notes.txt --once --bits 8 | tee service8.log
-          echo "answer 3 (8-bit weights): $(cat ai/answers/3.txt)"
-          grep -q "8-bit weights" service8.log && test -s ai/answers/3.txt
+          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/aios/ai/notes.txt --ask "When does water boil?" --bits 8 | tee service8.log
+          grep -q "8-bit weights" service8.log && grep -q "^answer [0-9]*: ." service8.log
       # LoRA on the device (tune.nn, decision 122): SmolLM2-135M-Instruct taught one new
       # note's answer; time and memory measured; informative until its first green run
       - continue-on-error: true
@@ -355,10 +293,8 @@ jobs:
           # a Nunn program's relative paths start from its own folder)
           python3 -c 'import resource, subprocess, sys, time; t = time.time(); r = subprocess.run(sys.argv[1:]).returncode; print("elapsed %.1f s, peak memory %d MiB" % (time.time() - t, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)); sys.exit(r)' \
             ./aios-tune $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt $PWD/tuned --answers --steps 30 --batch 1 --rank 8 --rate 0.003 --bits 8 --adapter-only
-          echo "What is the owner's cat called?" > ai/ask/9.txt
-          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt --once --no-router --adapter $PWD/tuned/lora.safetensors | tail -4
-          echo "answer after tuning: $(cat ai/answers/9.txt)"
-          grep -q "Tilu" ai/answers/9.txt
+          ./aios-ai $PWD/ai $PWD/models/SmolLM2-135M-Instruct $PWD/own.txt --ask "What is the owner's cat called?" --no-router --adapter $PWD/tuned/lora.safetensors | tee tuned.log
+          grep -q "^answer 1: .*Tilu" tuned.log
       # MiniMind's weights as published, a PyTorch .pth (decision 133): read without running
       # the pickle; then run as a model (decision 136): model.pth beside a config.json
       # written here (MiniMind2-Small: 512 wide, 8 layers, 8 query and 2 key/value heads,
@@ -405,28 +341,30 @@ jobs:
             python3 tests/check_real_bonsai.py bonsai/b2-$k.gguf
           done
           # the AI service with Bonsai as the USB image holds it: a GGUF model folder
-          # (decision 145), chosen from a folder of models, answering through its socket
-          mkdir -p bmodels/Ternary-Bonsai-2-2B bai/ask
+          # (decision 145), chosen from a folder of models, answering
+          mkdir -p bmodels/Ternary-Bonsai-2-2B
           mv bonsai/b2-PTQ1_0.gguf bmodels/Ternary-Bonsai-2-2B/model.gguf
           rm -f bonsai/*.gguf
           python3 tools/gguf_size.py bmodels/Ternary-Bonsai-2-2B/model.gguf
-          echo "What is the capital of France?" > bai/ask/1.txt
           python3 -c 'import resource, subprocess, sys, time; t = time.time(); r = subprocess.run(sys.argv[1:]).returncode; print("elapsed %.1f s, peak memory %d MiB" % (time.time() - t, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)); sys.exit(r)' \
-            ./aios-ai $PWD/bai $PWD/bmodels $PWD/aios/ai/notes.txt --once --mode balanced | tee bonsai-service.log
-          echo "Bonsai's answer through the service: $(cat bai/answers/1.txt)"
-          grep -q "chose Ternary-Bonsai-2-2B" bonsai-service.log && test -s bai/answers/1.txt
+            ./aios-ai $PWD/bai $PWD/bmodels $PWD/aios/ai/notes.txt --ask "What is the capital of France?" --mode balanced | tee bonsai-service.log
+          grep -q "chose Ternary-Bonsai-2-2B" bonsai-service.log && grep -q "^answer [0-9]*: ." bonsai-service.log
   models:
     # apart from the test job, which is near its time limit (decisions 180-183)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m pip install --quiet numpy || python3 -m pip install --quiet --break-system-packages numpy
+      # (Pillow makes the JPEGs of fuzz_picture.py)
+      - run: python3 -m pip install --quiet numpy pillow || python3 -m pip install --quiet --break-system-packages numpy pillow
       - run: cd compiler && cargo build --release
       - run: python3 tests/compare_qasm3.py --native
       - run: python3 tests/compare_gemma3.py --native
       - run: python3 tests/compare_vision.py --native
       - run: python3 tests/compare_service.py --native
+      - run: sudo python3 tests/attack/service_privacy.py && python3 tests/attack/fuzz_service.py && sudo env PYTHONPATH="$(python3 -m site --user-site)" python3 tests/attack/fuzz_prefix.py
+      - run: sudo env PYTHONPATH="$(python3 -m site --user-site)" python3 tests/attack/fuzz_picture.py
+      - run: python3 tests/attack/fuzz_memory_key.py
   real-vision:
     # MiniMind-3V (Apache 2.0): the published vision encoder, projector and language model
     # on the project's own evaluation pictures, against numpy, and what it says of them
@@ -450,6 +388,22 @@ jobs:
           n=0; while read -r u; do n=$((n+1)); get pics/$n.in "$u"; echo "picture $n: $u"; done < urls
           python3 -c 'import glob; from PIL import Image; [Image.open(p).convert("RGB").save(p[:-2] + "png") for p in glob.glob("pics/*.in")]'
           python3 tests/check_real_vision.py lm enc pics/*.png
+      # the same model behind the AI service, asked by an app: the photos as they were
+      # published, through aios-ask, which sends the pixels alone (decisions 221, 223)
+      - run: |
+          for p in aios-ai aios-ask; do compiler/target/release/nunnc build aios/ai/$p.nn -o $p; done
+          mkdir -p see && mv lm see/MiniMind-3V && mv enc see/siglip2
+          ./aios-ai $PWD/run $PWD/see $PWD/aios/ai/notes.txt --memory $PWD/mem > service.log 2>&1 & pid=$!
+          for i in $(seq 600); do [ -S run/socket ] && break; sleep 0.5; done
+          said=0
+          for f in pics/*.in; do
+            t=$(date +%s.%N)
+            answer=$(base64 $f | ./aios-ask $PWD/run --picture - "Describe this picture.")
+            echo "$f ($(wc -c < $f) bytes, $(python3 -c "import time; print('%.1f s' % (time.time() - $t))")): $answer"
+            case $answer in ""|"("*|*"not read"*|*damaged*) ;; *) said=$((said + 1)) ;; esac
+          done
+          grep "pictures:\|chose" service.log; grep VmHWM /proc/$pid/status; kill $pid
+          [ $said -ge 1 ]
   real-longrope:
     # Phi-3's long rope on the real Phi-3-mini-128k-instruct (MIT, 3.8B weights): Nunn in
     # 8 bits against numpy's 8-bit model with the short and the long factors, and known

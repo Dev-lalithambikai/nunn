@@ -1,0 +1,50 @@
+#!/bin/sh
+# aios-report - everything a phone photo of the screen must hold when AIOS is tried on a
+# computer (decision 213; docs/test-image.md): the computer, its processor and memory,
+# how it started, screen and keyboard, times, the model and its speed, and the last
+# errors. It fits 80 x 25 characters, and leaves out serial numbers, UUIDs and network
+# addresses. Reads only what the kernel and /init already know.
+export PATH=/bin:/usr/local/bin:$PATH
+RUN=/run/aios
+DMI=/sys/class/dmi/id
+get() { cat "$1" 2>/dev/null; }
+line() { printf '%-9s %s\n' "$1" "$2" | cut -c1-79; }
+cpu() { sed -n "s/^$1[[:space:]]*: *//p" /proc/cpuinfo | head -n 1; }
+mem() { sed -n "s/^$1: *\([0-9]*\) kB/\1/p" /proc/meminfo; }
+at() { sed -n "s/^$1 //p" $RUN/start.txt 2>/dev/null | tail -n 1 | grep . || echo -; }
+
+echo "======== AIOS report: please photograph this whole screen ========"
+line computer "$(get $DMI/sys_vendor) $(get $DMI/product_name) $(get $DMI/product_version)"
+line firmware "$(if [ -d /sys/firmware/efi ]; then echo "UEFI ($(get /sys/firmware/efi/fw_platform_size)-bit)"; else echo BIOS; fi), $(get $DMI/bios_vendor) $(get $DMI/bios_version) $(get $DMI/bios_date)"
+line secure "$(sed 's/^secure boot: //' $RUN/secure-boot.txt 2>/dev/null)"
+line processor "$(cpu 'model name' | tr -s ' '), $(grep -c ^processor /proc/cpuinfo) cores"
+# the newest of these is what decides how fast a model can run
+HAS=
+for f in avx512f avx2 avx sse4_2 sse4_1 ssse3; do
+    case " $(cpu flags) " in *" $f "*) HAS=$f; break ;; esac
+done
+line "" "family $(cpu 'cpu family') model $(cpu model), newest instructions: ${HAS:-sse2}"
+line memory "$(($(mem MemTotal) / 1024)) MB, free now $(($(mem MemAvailable) / 1024)) MB"
+line kernel "$(uname -r)"
+FB=$(sed 's/^[0-9]* //' /proc/fb 2>/dev/null | head -n 1)
+line screen "${FB:-VGA text (no frame buffer)} $(get /sys/class/graphics/fb0/virtual_size | tr , x), $(stty size 2>/dev/null | sed 's/\(.*\) \(.*\)/\2 x \1 characters/')"
+# keyboards: input devices with a full set of keys (EV=12001*), by name and connection
+line keyboard "$(awk '/^N:/ {n=$0; sub(/.*Name="/, "", n); sub(/"$/, "", n)} /^P:/ {p=/isa/ ? "PS/2" : (/usb/ ? "USB" : "other")}
+    /^B: EV=12001/ {printf "%s%s (%s)", s, n, p; s=", "}' /proc/bus/input/devices)"
+DISKS=
+for d in /sys/block/*; do
+    n=${d##*/}
+    case $n in ram*|loop*|zram*) continue ;; esac
+    case $(readlink -f "$d") in */usb*) DISKS="$DISKS $n (USB)" ;; *) DISKS="$DISKS $n (NOT USB: please tell us)" ;; esac
+done
+line disks "seen by AIOS:${DISKS:- none}; stick: $(get $RUN/stick.txt || echo not used)"
+line start "stick after $(at stick) s, AI service after $(at service) s, ready after $(at ready) s"
+line model "$(grep -E '^(chose|no installed model|refused)' $RUN/ai.log 2>/dev/null | tail -n 1)"
+read -r SECS WORDS ANSWER 2>/dev/null < $RUN/first-answer.txt && line speed "first answer: $WORDS words in $SECS s: $ANSWER"
+echo "-------- last errors --------"
+# (kernel messages of level 3 and worse, without anything that names this one machine)
+{ cat $RUN/modules.txt; grep -iE 'error|refused|cannot' $RUN/ai.log
+  dmesg -r | sed -n 's/^<[0-3]>//p'; } 2>/dev/null | grep -vi serial \
+    | sed -E 's/([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}/(address)/g; s/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/(id)/g' \
+    | tail -n 5 | cut -c1-79
+echo "=================================================================="

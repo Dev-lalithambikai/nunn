@@ -1,0 +1,298 @@
+// devtools/format.nn - one standard layout for Nunn source (docs/tools.md).
+//
+// Only spaces, indentation and empty lines change: no word, symbol or comment is added,
+// removed, moved to another line or written differently. format() checks this itself on
+// every file: the lexer must give the same tokens before and after, and since the parser
+// sees nothing else, the program means the same.
+import devtools.source as sr
+import selfhost.lexer as lx
+import selfhost.parser as ps
+
+let VALUE_WORDS = ["true", "false", "none"]
+let HEADERS = ["if", "while", "for", "fn", "task", "record"]
+let BINARY = ["+", "-", "*", "/", "%", "·", "×", "÷", "==", "!=", "<", ">", "<=", ">=", "≤", "≥", "≠", "=", "->"]
+let TIGHT = ["..", "^", "**", "."]
+let OPENERS = ["(", "[", "{"]
+let CLOSERS = [")", "]", "}"]
+
+// what format() found wrong, "" when it gave a layout
+var PROBLEM = ""
+
+// can this be the end of a value?
+fn is_value(p) -> bool {
+    if p.kind == "Num" or p.kind == "Str" or p.kind == "Id" { return true }
+    if p.kind == "Kw" { return has(VALUE_WORDS, p.raw) }
+    return has([")", "]", "}", "²", "³"], p.raw)
+}
+
+// how wide text is on the screen: vowel signs and other marks sit on their letter
+fn width(s: text) -> int {
+    var n = 0
+    for c in s {
+        if has(lx.ASCII, c) or char_kind(c) != "mark" { n = n + 1 }
+    }
+    return n
+}
+
+fn spaces(n: int) -> text {
+    var out = ""
+    for i in 1..n { out = out + " " }
+    return out
+}
+
+// What each piece is, where its text alone does not say:
+//   "unary"   a - before a value          "unit"     * / · ^ inside a unit, m/s²
+//   "type"    the < > of list<f64>        "block"    the { } of a block or record
+//   "map"     the { } of a map            "sum"      the ( ) of ∑(i in 1..9)
+//   "group"   a ( or [ that is not a call or an index, and its closing one
+//   "head"    a { } block's first word (if, fn ...), until its { has come
+fn roles(p: list) -> list {
+    var role = []
+    var stack = []  // the brackets that are open, as places in p; it never gets shorter
+    var open = 0
+    var pending = []  // for each open bracket: is a block's { still to come here?
+    push(pending, false)
+    var types = 0
+    var unit = false  // inside a unit
+    var i = 0
+    while i < len(p) {
+        let c = p[i]
+        var r = ""
+        var before = false
+        if i > 0 and (is_value(p[i - 1]) or role[i - 1] == "type" and p[i - 1].raw == ">") { before = true }
+        let near = before and not c.nl
+        if c.kind == "Kw" and has(HEADERS, c.raw) { pending[open] = true }
+        if c.kind == "Id" and near and has(ps.UNIT_NAMES, c.raw)
+                and (p[i - 1].kind == "Num" or p[i - 1].raw == "to" and i > 1 and is_value(p[i - 2])) {
+            unit = true
+        } else if unit and c.kind == "Op" and not c.nl and has(["*", "/", "·", "×", "÷"], c.raw) and i + 1 < len(p) and p[i + 1].kind == "Id" and has(ps.UNIT_NAMES, p[i + 1].raw) {
+            r = "unit"
+        } else if not (unit and (c.kind == "Num" or has(["²", "³", "^", "**"], c.raw)) or i > 0 and role[i - 1] == "unit") {
+            unit = false
+        }
+        if c.raw == "-" and not near and c.kind == "Op" { r = "unary" }
+        if c.raw == "<" and near and p[i - 1].kind == "Id" and i > 1 {
+            let b = p[i - 2]
+            if has(["list", "map", "Vector", "Matrix", "Tensor"], p[i - 1].raw) and (has([":", "->"], b.raw) or types > 0) {
+                types = types + 1
+                r = "type"
+            }
+        } else if c.raw == ">" and types > 0 {
+            types = types - 1
+            r = "type"
+        }
+        if c.kind == "Op" and has(OPENERS, c.raw) {
+            if c.raw == "{" {
+                r = "map"
+                if pending[open] and (before or i > 0 and p[i - 1].raw == "else") or i > 0 and p[i - 1].raw == "else" {
+                    r = "block"
+                    pending[open] = false
+                }
+            } else if i > 0 and p[i - 1].raw == "∑" {
+                r = "sum"
+            } else if not near {
+                r = "group"
+            }
+            open = open + 1
+            if open < len(pending) {
+                stack[open - 1] = i
+                pending[open] = false
+            } else {
+                push(stack, i)
+                push(pending, false)
+            }
+        } else if c.kind == "Op" and has(CLOSERS, c.raw) and open > 0 {
+            open = open - 1
+            r = role[stack[open]]
+        }
+        push(role, r)
+        i = i + 1
+    }
+    return role
+}
+
+// is there a space between two pieces that stand on one line?
+fn gap(a, ra: text, b, rb: text) -> bool {
+    if b.raw == "," or b.raw == ":" { return false }
+    if a.raw == "," or a.raw == ":" { return true }
+    if a.kind == "Op" {
+        if ra == "unary" or ra == "unit" or has(TIGHT, a.raw) or a.raw == "√" or a.raw == "∑" { return false }
+        if ra == "block" and (a.raw == "}" or b.raw != "}") { return true }
+        if has(OPENERS, a.raw) or ra == "type" and a.raw == "<" { return false }
+        if ra == "sum" and a.raw == ")" { return true }
+    }
+    if b.kind == "Op" {
+        if rb == "unit" or has(TIGHT, b.raw) or b.raw == "²" or b.raw == "³" { return false }
+        if rb == "type" { return false }
+        if rb == "block" { return b.raw == "{" or a.raw != "{" }
+        if has(CLOSERS, b.raw) { return false }
+        if (b.raw == "(" or b.raw == "[") and rb == "" { return false }
+    }
+    return true
+}
+
+// does the statement go on after a line that ends with a, or before one that starts with b?
+fn goes_on(a, b) -> bool {
+    if a.kind == "Op" and (has(BINARY, a.raw) or has(TIGHT, a.raw)) and a.raw != ">" { return true }
+    if a.kind == "Kw" and has(["and", "or", "not", "in", "return"], a.raw) { return b.raw != "}" }
+    if b.kind == "Op" { return has(BINARY, b.raw) and b.raw != "-" and b.raw != "+" or has(TIGHT, b.raw) }
+    return b.kind == "Kw" and (b.raw == "and" or b.raw == "or" or b.raw == "in")
+}
+
+fn lay_out(all: list) -> text {
+    var p = []  // the code, without comments
+    for c in all { if c.kind != "Comment" { push(p, c) } }
+    let role = roles(p)
+    var rows = []  // [indentation, code, comment, empty line before, goes on from the comment above]
+    var open = 0
+    var inner = []     // for each open bracket: where lines inside it start,
+    var outer = []     // where a line that begins with its closing one starts,
+    var blocks = []    // and is it a block
+    var header = -1    // the bracket depth of an unfinished if, fn, task ..., or -1,
+    var header_at = 0  // its place in p, and its line's indentation
+    var header_indent = 0
+    var k = 0  // in all
+    var i = 0  // in p
+    var last_line = 0
+    var opened = false  // did the last line end with a {
+    var note_col = -1   // where the comment after the last line's code stood
+    while k < len(all) {
+        let line = all[k].line
+        let first = all[k]
+        var indent = 0
+        var block_level = true
+        if open > 0 {
+            indent = inner[open - 1]
+            block_level = blocks[open - 1]
+        }
+        if first.kind == "Op" and has(CLOSERS, first.raw) and open > 0 {
+            indent = outer[open - 1]
+        } else if i > 0 and block_level {
+            if goes_on(p[i - 1], first) or header == open and first.raw != "{" {
+                indent = indent + 4
+                // more than the block that comes after the condition
+                if header == open and p[header_at].raw != "task" { indent = indent + 4 }
+            }
+        }
+        var code = ""
+        var at = indent
+        var note = ""
+        while k < len(all) and all[k].line == line {
+            let c = all[k]
+            if c.kind == "Comment" {
+                note = c.raw
+                k = k + 1
+                continue
+            }
+            if code != "" and gap(p[i - 1], role[i - 1], c, role[i]) {
+                code = code + " "
+                at = at + 1
+            }
+            code = code + c.raw
+            at = at + width(c.raw)
+            if c.kind == "Kw" and has(HEADERS, c.raw) {
+                header = open
+                header_at = i
+                header_indent = indent
+            }
+            if c.kind == "Op" and has(OPENERS, c.raw) {
+                let is_block = role[i] == "block"
+                var from = indent
+                if is_block {
+                    if header == open { from = header_indent }
+                    header = -1
+                }
+                var inside = at
+                if is_block or i + 1 < len(p) and p[i + 1].line != line { inside = from + 4 }
+                open = open + 1
+                if open > len(inner) {
+                    push(inner, inside)
+                    push(outer, from)
+                    push(blocks, is_block)
+                } else {
+                    inner[open - 1] = inside
+                    outer[open - 1] = from
+                    blocks[open - 1] = is_block
+                }
+            } else if c.kind == "Op" and has(CLOSERS, c.raw) and open > 0 {
+                open = open - 1
+            }
+            i = i + 1
+            k = k + 1
+        }
+        let follows = first.kind == "Comment" and first.col == note_col and note_col > indent and line == last_line + 1
+        if first.kind != "Comment" and note != "" { note_col = all[k - 1].col }
+        else if not follows { note_col = -1 }
+        // no empty lines at the start or the end of a block
+        let empty = len(rows) > 0 and line > last_line + 1 and not opened and find(code, "}") != 0
+        opened = sr.ends_with(code, "{")
+        last_line = line
+        push(rows, [indent, code, note, empty, follows])
+    }
+    return write_rows(rows)
+}
+
+// Comments after code on lines that follow each other stand under each other.
+fn write_rows(rows: list) -> text {
+    var out = []
+    var k = 0
+    while k < len(rows) {
+        var end = k
+        var widest = 0
+        while end < len(rows) and rows[end][2] != "" and (rows[end][1] != "" and (end == k or not rows[end][3]) or rows[end][4]) {
+            if rows[end][1] != "" { widest = max(widest, rows[end][0] + width(rows[end][1])) }
+            end = end + 1
+        }
+        if end == k { end = k + 1 }
+        while k < end {
+            let r = rows[k]
+            if r[3] { push(out, "") }
+            var row = spaces(r[0]) + r[1]
+            if r[4] { row = spaces(widest + 2) }
+            if r[2] != "" {
+                if r[1] != "" { row = row + spaces(widest + 2 - r[0] - width(r[1])) }
+                row = row + r[2]
+            }
+            push(out, row)
+            k = k + 1
+        }
+    }
+    if len(out) == 0 { return "" }
+    return join(out, "\n") + "\n"
+}
+
+fn comments(all: list) -> list {
+    var out = []
+    for c in all { if c.kind == "Comment" { push(out, c.raw) } }
+    return out
+}
+
+fn same_program(a: text, b: text) -> bool {
+    let x = lx.lex(a)
+    let y = lx.lex(b)
+    if len(x) != len(y) { return false }
+    var k = 0
+    while k < len(x) {
+        if x[k].kind != y[k].kind or x[k].value != y[k].value or x[k].nl != y[k].nl { return false }
+        k = k + 1
+    }
+    return true
+}
+
+// The program in the standard layout; "" and PROBLEM when it cannot be read.
+fn format(source: text) -> text {
+    PROBLEM = ""
+    ps.parse_program(source)
+    if ps.ERR != "" {
+        PROBLEM = "Error on line " + text(ps.ERR_LINE) + ": " + ps.ERR
+        if ps.HINT != "" { PROBLEM = PROBLEM + "\n  Hint: " + ps.HINT }
+        return ""
+    }
+    let all = sr.pieces(source)
+    let out = lay_out(all)
+    if not same_program(source, out) or comments(sr.pieces(out)) != comments(all) {
+        PROBLEM = "Error: the formatter would change this program, so it leaves it alone (please report this)"
+        return ""
+    }
+    return out
+}

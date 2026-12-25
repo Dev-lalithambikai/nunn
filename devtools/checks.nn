@@ -1,0 +1,251 @@
+// devtools/checks.nn - finds the checks in a test file and rewrites the file so that they
+// report themselves (for devtools/test.nn; the programmer's file is never changed).
+//
+// A check is a line that is only a value, `area(2) == 12`. It becomes
+//     _nunn_check(5, _nunn_side( area(2) ) == _nunn_side( 12 ))
+// with the same words on the same lines, so what is compared, and any mistake in it, is as
+// the programmer wrote it. The functions are in HELPERS, put before the file.
+import devtools.source as sr
+import selfhost.parser as ps
+
+let COMPARE = ["==", "!=", "<", ">", "<=", ">=", "≤", "≥", "≠"]
+let BETWEEN = ["+", "-", "*", "/", "%", "·", "×", "÷", "..", "^", "**"]
+
+var P = []       // the program's pieces, comments left out
+var CHECKS = []  // [first piece, last piece, its comparison sign or -1]
+var SIGN = -1    // the comparison of the expression just read, -1: none or not alone
+
+fn raw(i: int) -> text {
+    if i < len(P) { return P[i].raw }
+    return ""
+}
+
+fn op(i: int, what: list) -> bool {
+    return i < len(P) and (P[i].kind == "Op" or P[i].kind == "Kw") and has(what, P[i].raw)
+}
+
+// after the bracket that closes the one at i
+fn matching(i: int) -> int {
+    var depth = 0
+    var k = i
+    while true {
+        if op(k, ["(", "[", "{"]) { depth = depth + 1 }
+        if op(k, [")", "]", "}"]) { depth = depth - 1 }
+        k = k + 1
+        if depth == 0 { return k }
+    }
+    return k
+}
+
+// Where the expression that starts at i ends. The program is known to parse, so it is enough
+// to see where a value is finished and nothing after it goes on with it.
+fn expr_end(i: int) -> int {
+    var k = i
+    var signs = 0
+    SIGN = -1
+    while true {
+        // a value: words before it, then one piece or a pair of brackets
+        while op(k, ["-", "√", "not", "∑"]) {
+            if raw(k) == "not" { signs = signs + 2 }
+            k = k + 1
+            if raw(k - 1) == "∑" { k = matching(k) }
+        }
+        if op(k, ["(", "[", "{"]) { k = matching(k) } else { k = k + 1 }
+        // what stands behind a value on its line
+        var more = true
+        while more {
+            let here = k < len(P) and not P[k].nl
+            if op(k, ["²", "³"]) {
+                k = k + 1
+            } else if here and op(k, ["(", "["]) {
+                k = matching(k)
+            } else if here and op(k, ["."]) {
+                k = k + 2
+            } else if here and P[k].kind == "Id" and P[k - 1].kind == "Num" and has(ps.UNIT_NAMES, raw(k)) {
+                k = k + 1
+            } else if here and P[k].kind == "Id" and raw(k) == "to" {
+                k = k + 2
+            } else {
+                more = false
+            }
+        }
+        if op(k, COMPARE) {
+            SIGN = k
+            signs = signs + 1
+        } else if op(k, ["and", "or"]) {
+            signs = signs + 2
+        } else if not op(k, BETWEEN) or op(k, ["+", "-"]) and P[k].nl {
+            if signs != 1 { SIGN = -1 }
+            return k
+        }
+        k = k + 1
+    }
+    return k
+}
+
+fn block(i: int) -> int {
+    var k = i + 1
+    while raw(k) != "}" or P[k].kind != "Op" { k = statement(k) }
+    return k + 1
+}
+
+fn statement(i: int) -> int {
+    var k = i
+    if op(i, ["record"]) { return matching(i + 2) }
+    if op(i, ["import"]) {
+        k = i + 2
+        while op(k, ["."]) and not P[k].nl { k = k + 2 }
+        if k < len(P) and raw(k) == "as" and P[k].kind == "Id" and not P[k].nl { k = k + 2 }
+        return k
+    }
+    if op(i, ["let", "var"]) {
+        while not op(k, ["="]) { k = k + 1 }
+        return expr_end(k + 1)
+    }
+    if op(i, ["fn", "task"]) {
+        k = matching(i + 2)
+        while not op(k, ["{"]) { k = k + 1 }
+        return block(k)
+    }
+    if op(i, ["return"]) {
+        if op(i + 1, ["}"]) { return i + 1 }
+        return expr_end(i + 1)
+    }
+    if op(i, ["break", "continue"]) { return i + 1 }
+    if op(i, ["while"]) { return block(expr_end(i + 1)) }
+    if op(i, ["for"]) { return block(expr_end(i + 3)) }
+    if op(i, ["if"]) {
+        k = block(expr_end(i + 1))
+        if not op(k, ["else"]) { return k }
+        if op(k + 1, ["if"]) { return statement(k + 1) }
+        return block(k + 1)
+    }
+    k = expr_end(i)
+    let sign = SIGN
+    if op(k, ["="]) { return expr_end(k + 1) }
+    push(CHECKS, [i, k - 1, sign])
+    return k
+}
+
+// The tests of the file and what they should stop with: [name, message or "", first line,
+// last line], ...
+// `// stops: words of the message` above a test, or after its first line, says that it
+// must end in that mistake.
+fn tests(source: text) -> list {
+    var out = []
+    var note = ""
+    var note_line = -1
+    var depth = 0
+    let all = sr.pieces(source)
+    for i in 0..len(all) - 1 {
+        let c = all[i]
+        if c.kind == "Comment" {
+            if find(c.raw, "// stops:") == 0 {
+                note = trim(replace(c.raw, "// stops:", ""))
+                note_line = c.line
+                if len(out) > 0 and out[len(out) - 1][2] == c.line { out[len(out) - 1][1] = note }
+            }
+            continue
+        }
+        if c.kind == "Op" and c.raw == "{" { depth = depth + 1 }
+        if c.kind == "Op" and c.raw == "}" {
+            depth = depth - 1
+            if depth == 0 and len(out) > 0 and out[len(out) - 1][3] == 0 { out[len(out) - 1][3] = c.line }
+        }
+        if c.kind == "Kw" and c.raw == "fn" and depth == 0 and i + 1 < len(all) and find(all[i + 1].raw, "test_") == 0 {
+            var stops = ""
+            if note_line == c.line - 1 { stops = note }
+            push(out, [all[i + 1].raw, stops, c.line, 0])
+        }
+    }
+    return out
+}
+
+// What the test program says to test.nn goes between two copies of a word nobody can guess
+// (KEY), its parts with character 31 between them; the rest of the output is the tests' own.
+// A check inside a function that another check calls comes in between, so sides are stacked.
+let HELPERS = [
+    "var _nunn_sides = []",
+    "var _nunn_open = 0",
+    "fn _nunn_say(words: list) { print(\"KEY\" + join(words, char(31)) + \"KEY\") }",
+    "fn _nunn_side(v) {",
+    "    if _nunn_open < len(_nunn_sides) { _nunn_sides[_nunn_open] = v } else { push(_nunn_sides, v) }",
+    "    _nunn_open = _nunn_open + 1",
+    "    return v",
+    "}",
+    "fn _nunn_check(line: int, ok) {",
+    "    _nunn_open = _nunn_open - 2",
+    "    if ok == true { _nunn_say([\"good\"]) }",
+    "    else { _nunn_say([\"bad\", text(line), text([_nunn_sides[_nunn_open]]), text([_nunn_sides[_nunn_open + 1]])]) }",
+    "}",
+    "fn _nunn_value(line: int, v) {",
+    "    if type(v) == \"bool\" {",
+    "        if v == true { _nunn_say([\"good\"]) } else { _nunn_say([\"bad\", text(line)]) }",
+    "    }",
+    "}",
+]
+
+// How many lines come before the file's own. So many that a mistake on a smaller line is in
+// a file it imports: Nunn does not say so itself for a mistake while a program runs
+// (docs/findings-l.md).
+let OFFSET = 20000
+
+// The program that runs the tests from number `from` on (tests as tests() gives them): HELPERS,
+// the file with its checks reporting themselves and without the tests in skip, then the calls.
+fn rewrite(source: text, tests: list, skip: map, from: int, key: text) -> text {
+    P = []
+    CHECKS = []
+    for c in sr.pieces(source) { if c.kind != "Comment" { push(P, c) } }
+    var i = 0
+    var before = {}  // piece -> what goes before it, and after it
+    var after = {}
+    var left_out = {}  // the pieces of the tests in skip
+    while i < len(P) {
+        let end = statement(i)
+        if raw(i) == "fn" and has(skip, raw(i + 1)) {
+            for k in i..end - 1 { left_out[k] = true }
+        }
+        i = end
+    }
+    for c in CHECKS {
+        let line = text(P[c[0]].line)
+        if c[2] < 0 {
+            before[c[0]] = "_nunn_value(" + line + ", "
+            after[c[1]] = ")"
+        } else {
+            before[c[0]] = "_nunn_check(" + line + ", _nunn_side("
+            before[c[2]] = ") "
+            before[c[2] + 1] = "_nunn_side("
+            after[c[1]] = "))"
+        }
+    }
+    var rows = []
+    for h in HELPERS { push(rows, replace(h, "KEY", key)) }
+    var empty = ""
+    for k in len(HELPERS) + 1..OFFSET - 1 { empty = empty + "\n" }
+    push(rows, empty)
+    push(rows, "")
+    var line = 1
+    i = 0
+    while i < len(P) {
+        while line < P[i].line {
+            push(rows, "")
+            line = line + 1
+        }
+        if has(left_out, i) {
+            i = i + 1
+            continue
+        }
+        var row = P[i].raw + " "
+        if has(before, i) { row = before[i] + row }
+        if has(after, i) { row = row + after[i] + " " }
+        rows[len(rows) - 1] = rows[len(rows) - 1] + row
+        i = i + 1
+    }
+    for k in from..len(tests) - 1 {
+        push(rows, "_nunn_say([\"begin\", \"" + text(k) + "\"])")
+        push(rows, tests[k][0] + "()")
+        push(rows, "_nunn_say([\"end\"])")
+    }
+    return join(rows, "\n") + "\n"
+}

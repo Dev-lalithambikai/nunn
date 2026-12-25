@@ -391,14 +391,11 @@ def service_folder(tmp, gguf):
     subprocess.run([str(tmp / "aios-sign"), "keygen", str(tmp / "owner")], check=True, capture_output=True)
     shutil.copy(tmp / "owner.pub", keys / "owner.pub")
     subprocess.run([str(tmp / "aios-sign"), "model", str(folder), str(tmp / "owner.key")], check=True, capture_output=True)
-    ai = tmp / "ai"
-    (ai / "ask").mkdir(parents=True)
-    (ai / "ask" / "1.txt").write_text("The Sun is a star.\n")
     notes = tmp / "notes.txt"
     notes.write_text("The Sun is a star.\n")
-    r = subprocess.run([str(tmp / "aios-ai"), str(ai), str(tmp / "models"), str(notes), "--once", "--keys", str(keys), "--no-router"],
+    r = subprocess.run([str(tmp / "aios-ai"), str(tmp / "ai"), str(tmp / "models"), str(notes), "--ask", "The Sun is a star.", "--keys", str(keys), "--no-router"],
                        capture_output=True, text=True, timeout=600)
-    answer = (ai / "answers" / "1.txt").read_text() if (ai / "answers" / "1.txt").exists() else ""
+    answer = r.stdout.partition("\nanswer 1: ")[2]
     ok = ("chose bonsai-test" in r.stdout and "signatures checked" in r.stdout and "ternary matrices in 2 bits" in r.stdout
           and answer.strip() != "")
     print(f"{'ok  ' if ok else 'DIFF'} a GGUF model folder in the service: chosen, signature checked, ternary in 2 bits, "

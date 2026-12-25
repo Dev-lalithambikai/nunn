@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""The founder's USB image (tools/make_usb_image.sh) on emulated computers like the ones it
+must start on (decisions 210 to 213). Needs qemu-system-x86_64; the image is only read.
+
+    python3 tests/check_image.py OUT cpu MODEL...      old processors, emulated in software
+    python3 tests/check_image.py OUT memory MB...      this much memory
+    python3 tests/check_image.py OUT screen NAME...    the whole start, by screen and keyboard
+    python3 tests/check_image.py OUT disk              beside disks that hold data
+    python3 tests/check_image.py OUT keep              aios-keep, on a copy of the stick (needs mtools)
+    python3 tests/check_image.py - pins                drivers only from the pinned package
+
+OUT is the folder make_usb_image.sh wrote (aios-usb.img, vmlinuz, aios.cpio.gz,
+stick-id.txt). `cpu`, `memory` and `disk` start the image's own kernel and initramfs with
+the self-test (aios.test) and the stick plugged in. `screen` starts the stick itself, as
+the firmware would, and uses it as a person does: it types on the emulated keyboard, reads
+the characters on the screen (the kernel's own copy, /dev/vcs1, sent out through the
+serial port by a typed command) and saves pictures of it, screen-NAME-*.png. In every one
+of them a disk with data stands beside the stick, and must be byte for byte the same after.
+"""
+import hashlib, json, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time
+
+OVMF = pathlib.Path("/usr/share/OVMF")
+KVM = os.access("/dev/kvm", os.W_OK)
+OUT, FAILURES = pathlib.Path(), []
+SHIFTED = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./"))
+KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", "[": "bracket_left", "]": "bracket_right", "\\": "backslash",
+        ";": "semicolon", "'": "apostrophe", ",": "comma", ".": "dot", "/": "slash", "`": "grave_accent"}
+
+
+def check(what, ok, log=""):
+    print(("ok      " if ok else "FAILED  ") + what, flush=True)
+    if not ok:
+        FAILURES.append(what)
+        print("    it said: ..." + log[-3000:].replace("\r", "").replace("\n", "\n    "), flush=True)
+
+
+class Machine:
+    """An emulated computer; its serial line goes to a file, and QMP controls it."""
+
+    def __init__(self, name, *args):
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+        self.log = pathlib.Path(f"boot-{name}.log")
+        self.log.write_bytes(b"")
+        self.p = subprocess.Popen(["qemu-system-x86_64", "-display", "none", "-nic", "none", "-no-reboot", "-serial", f"file:{self.log}",
+                                   "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off", *map(str, args)])
+        self.s = socket.socket(socket.AF_UNIX)
+        for _ in range(100):
+            try:
+                self.s.connect(f"{self.dir}/qmp")
+                break
+            except OSError:
+                time.sleep(0.1)
+        self.f = self.s.makefile("rw")
+        self.f.readline()
+        self.qmp("qmp_capabilities")
+
+    def qmp(self, command, **arguments):
+        self.f.write(json.dumps({"execute": command, "arguments": arguments}) + "\n")
+        self.f.flush()
+        while True:
+            line = self.f.readline()
+            if not line:
+                raise EOFError("the machine is gone")
+            r = json.loads(line)
+            if "return" in r or "error" in r:
+                return r.get("return")
+
+    def text(self):
+        return self.log.read_bytes().decode("utf-8", "replace")
+
+    def key(self, *names):
+        self.qmp("send-key", keys=[{"type": "qcode", "data": n} for n in names], **{"hold-time": 30})
+        time.sleep(0.07)
+
+    def type(self, text):
+        for c in text:
+            low = SHIFTED.get(c, c.lower())
+            name = KEYS.get(low, low)
+            self.key(*(["shift"] if low != c else []), name)
+
+    def picture(self, name):
+        self.qmp("screendump", filename=str(pathlib.Path(name).resolve()), format="png")
+
+    def vga_text(self):
+        """The characters in the VGA's text memory (a BIOS start, before the kernel)."""
+        f = self.dir / "vga"
+        self.qmp("pmemsave", val=0xb8000, size=0x8000, filename=str(f))
+        return f.read_bytes()[::2].decode("latin-1")
+
+    def reads(self):
+        """What was read from and written to each disk: {name: (reads, bytes, writes)}."""
+        return {b["device"]: (b["stats"]["rd_operations"], b["stats"]["rd_bytes"], b["stats"]["wr_operations"]) for b in self.qmp("query-blockstats")}
+
+    def over(self, seconds=0):
+        try:
+            self.p.wait(seconds)
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+
+    def end(self):
+        self.p.kill()
+        self.p.wait()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def laptop_disk():
+    """A disk like a laptop's: a partition table and an NTFS file system with files."""
+    d = pathlib.Path("laptop-disk.img")
+    if not d.exists():
+        subprocess.run(["truncate", "-s", "128M", d], check=True)
+        subprocess.run(["sfdisk", "-q", d], input="label: dos\nstart=2048, type=7, bootable\n", text=True, check=True)
+        part = pathlib.Path("laptop-part.img")
+        subprocess.run(["truncate", "-s", "127M", part], check=True)
+        subprocess.run(["mkfs.ntfs", "-q", "-F", "-L", "Windows", part], check=True, stdout=subprocess.DEVNULL)
+        pathlib.Path("letter.txt").write_text("The owner's own letter. " * 40000)
+        subprocess.run(["ntfscp", part, "letter.txt", "letter.txt"], check=True, stdout=subprocess.DEVNULL)
+        with open(d, "r+b") as f:
+            f.seek(1 << 20)
+            f.write(part.read_bytes())
+        part.unlink()
+    return d
+
+
+def sha(p):
+    return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+
+
+def stick(controller, *boot):
+    return ["-device", {"xhci": "qemu-xhci,id=usb", "ehci": "usb-ehci,id=usb"}[controller],
+            "-drive", f"if=none,id=stick,format=raw,readonly=on,file={OUT / 'aios-usb.img'}", "-device", ",".join(["usb-storage,bus=usb.0,drive=stick", *boot])]
+
+
+def disk(kind, name="laptop", path=None):
+    drive = f"if=none,id={name},format=raw,file={path or laptop_disk()}"
+    if kind == "emmc":
+        return ["-device", "sdhci-pci", "-drive", drive, "-device", f"sd-card,drive={name}"]
+    if kind == "ahci":
+        return ["-device", "ahci,id=sata", "-drive", drive, "-device", f"ide-hd,bus=sata.0,drive={name}"]
+    return ["-drive", drive, "-device", {"ide": f"ide-hd,bus=ide.0,drive={name}", "nvme": f"nvme,serial=laptop1,drive={name}"}[kind]]
+
+
+def self_test(name, seconds, *args):
+    """The image's kernel and initramfs with the self-test, the stick in; its console."""
+    line = f"console=tty0 console=ttyS0,115200 quiet aios.test panic=-1 libata.force=disable aios.stick={(OUT / 'stick-id.txt').read_text().strip()}"
+    m = Machine(name, "-kernel", OUT / "vmlinuz", "-initrd", OUT / "aios.cpio.gz", "-append", line, *args)
+    begun, seen = time.time(), {}
+    while not m.over(1) and time.time() - begun < seconds:
+        try:
+            seen = m.reads()
+        except (EOFError, OSError):
+            break
+    ended = m.over(5)
+    m.end()
+    text = m.text().replace("\r", "")
+    print(f"        {name}: {time.time() - begun:.0f} s", *re.findall(r"^(?:chose|model answer|memory  |speed  |processor|disks).*", text, re.M), sep="\n        ")
+    return text, ended, seen
+
+
+WANT = ["=== AIOS: ready", "the models are read from the stick", "answer 1: At 100 degrees Celsius", "chose ", "signatures checked",
+        "model answer: .*Paris", "petal answer: [A-Za-z]", "petal secrets: hidden", "petal guards: seccomp 2", r"disks +seen by AIOS: sda \(USB\); stick: /dev/sda1"]
+
+
+def missing(text):
+    return [w for w in WANT if not re.search(w, text)]
+
+
+def cpus(models):
+    for cpu in models:
+        # (software emulation: the only kind that really refuses what the processor lacks)
+        text, ended, _ = self_test(f"cpu-{cpu}", 5400, "-accel", "tcg,thread=multi", "-cpu", cpu, "-smp", 4, "-m", 4096, *stick("ehci"), *disk("ide"))
+        check(f"{cpu}: starts, checks, answers and switches off", ended and not missing(text), f"missing {missing(text)}\n{text}")
+
+
+def memory(sizes):
+    for mb in sizes:
+        accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
+        text, ended, _ = self_test(f"memory-{mb}", 3600, *accel, "-smp", 2, "-m", mb, *stick("xhci"), *disk("nvme"))
+        check(f"{mb} MB: starts, checks, answers and switches off", ended and not missing(text), f"missing {missing(text)}\n{text}")
+
+
+def disks():
+    before = sha(laptop_disk())
+    shutil.copy(laptop_disk(), "second-disk.img")
+    accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
+    for first, second in (("ide", "nvme"), ("ahci", "emmc")):
+        text, ended, seen = self_test(f"disk-{first}-{second}", 3600, *accel, "-smp", 2, "-m", 4096, *stick("xhci"),
+                                      *disk(first), *disk(second, "other", "second-disk.img"))
+        check(f"{first} and {second} disks beside it: AIOS starts", ended and not missing(text), f"missing {missing(text)}\n{text}")
+        for n, kind in (("laptop", first), ("other", second)):
+            check(f"the {kind} disk: not one read and not one write {seen.get(n)}", seen.get(n, (1, 1, 1))[0::2] == (0, 0), str(seen))
+        check("the stick was read, so reads are counted, and never written", seen["stick"][0] > 100 and seen["stick"][2] == 0, str(seen))
+    check("both disks are byte for byte the same", sha(laptop_disk()) == before == sha("second-disk.img"))
+
+
+def firmware(kind, tmp):
+    if kind == "bios":
+        return []
+    code, variables = {"uefi": ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"), "uefi-off": ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.fd"),
+                       "secure": ("OVMF_CODE_4M.secboot.fd", "OVMF_VARS_4M.ms.fd"),
+                       "uefi32": ("OVMF32_CODE_4M.secboot.fd", "OVMF32_VARS_4M.fd")}[kind]
+    shutil.copy(OVMF / variables, tmp / "vars.fd")
+    smm = [] if kind == "uefi" else ["-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1"]
+    return [*smm, "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={OVMF / code}", "-drive", f"if=pflash,format=raw,unit=1,file={tmp / 'vars.fd'}"]
+
+
+# name: firmware, machine, the stick's USB controller, keyboard, the laptop's disk, what aios-report must say
+SCREENS = {
+    "bios-ps2": ("bios", "pc", "ehci", "ps2", "ide", [r"firmware +BIOS", r"screen +VGA text", r"secure +none \(started by a BIOS", r"keyboard +.*\(PS/2\)"]),
+    "bios-usb": ("bios", "q35", "ehci", "usb", "ahci", [r"firmware +BIOS", r"keyboard +.*\(USB\)"]),
+    "uefi-ps2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI \(64-bit\)", r"screen +(?!VGA text)\w+", r"keyboard +.*\(PS/2\)", r"secure +none \(this computer's UEFI"]),
+    "uefi-usb": ("uefi-off", "q35", "xhci", "usb", "ahci", [r"firmware +UEFI \(64-bit\)", r"keyboard +.*\(USB\)", r"secure +off \(nobody"]),
+    "secure-ps2": ("secure", "q35", "xhci", "ps2", "nvme", [r"firmware +UEFI", r"secure +on \(the firmware checked the boot loader"]),
+    # (by hand only: Ubuntu 24.04's ovmf-ia32 crashes before it reads the stick, newer Ubuntus have none)
+    "uefi32-ps2": ("uefi32", "q35", "xhci", "ps2", "ahci", [r"firmware +UEFI \(32-bit\)"]),
+    # the menu's other lines, for a computer the first one does not work on
+    "bios-line3": ("bios", "pc", "ehci", "ps2", "ide", [r"stick: not used"]),
+    "uefi-line2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"screen +(?!VGA text)\w+"]),
+    "uefi-line3": ("uefi", "q35", "xhci", "ps2", "nvme", [r"stick: not used"]),
+}
+
+
+def writing(png):
+    """Whether a QEMU screen picture (8-bit PNG, any filter) is mostly dark with light text."""
+    import zlib
+    d, at, data = pathlib.Path(png).read_bytes(), 8, b""
+    width, height, depth, kind = int.from_bytes(d[16:20], "big"), int.from_bytes(d[20:24], "big"), d[24], d[25]
+    while at < len(d):
+        n = int.from_bytes(d[at:at + 4], "big")
+        if d[at + 4:at + 8] == b"IDAT":
+            data += d[at + 8:at + 8 + n]
+        at += 12 + n
+    raw, bpp = zlib.decompress(data), {2: 3, 6: 4, 0: 1, 3: 1}[kind] * depth // 8
+    stride, before, light = width * bpp, bytes(width * bpp), 0
+    for y in range(height):
+        f, row = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for x in range(stride if f else 0):
+            a, b, c = row[x - bpp] if x >= bpp else 0, before[x], before[x - bpp] if x >= bpp else 0
+            near = min((abs(b - c), 0, a), (abs(a - c), 1, b), (abs(a + b - 2 * c), 2, c))[2]
+            row[x] = (row[x] + (0, a, b, (a + b) // 2, near)[f]) & 255
+        light += sum(v > 120 for v in row[::bpp])
+        before = bytes(row)
+    share = light / (width * height)
+    print(f"        {png}: {width} x {height}, {100 * share:.1f}% light", flush=True)
+    return 0.005 < share < 0.4
+
+
+def start_by_screen(name):
+    """Starts the stick and works at the keyboard; what went wrong, or None if the firmware
+    did not find the stick (this emulated UEFI misses the same stick in some starts)."""
+    fw, machine, usb, keyboard, inside, says = SCREENS[name]
+    tmp = pathlib.Path(tempfile.mkdtemp())
+    accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
+    options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
+    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *stick(usb, "bootindex=0"),
+                *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
+    try:
+        # the second screen is open long before the model is loaded: read the first from there
+        # (no key before GRUB has read the kernel and the initramfs: one would stop its countdown)
+        begun, files = time.time(), sum((OUT / f).stat().st_size for f in ("vmlinuz", "aios.cpio.gz"))
+        down, patience = int(name[-1]) - 1 if "-line" in name else 0, 300
+        if down == 2:
+            # and the models: a BIOS reads USB 2 slowly (150 s, or 370 MB in 300 s, on two runners)
+            files, patience = (OUT / "aios-usb.img").stat().st_size * 85 // 100, 1500
+        while m.reads()["stick"][1] < files and time.time() - begun < patience and "ExceptionData" not in m.text():
+            time.sleep(1)
+            if "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
+                m.picture(f"screen-{name}-menu.png")
+                for k in ["down"] * down + ["ret"] * (down > 0):
+                    m.key(k)
+                down = 0
+        loaded = m.reads()["stick"][1] >= files
+        load_time = time.time() - begun
+        while loaded and "second-screen-2" not in m.text() and time.time() - begun < load_time + 456:
+            time.sleep(5)
+            m.key("alt", "f2")
+            m.type("echo second-screen-$((1+1)) >/dev/ttyS0\n")
+        if "second-screen-2" not in m.text():
+            m.picture(f"screen-{name}-stopped.png")
+            print(f"        {name}: read {m.reads()['stick'][1]} bytes of the stick; the firmware's last words: {m.text()[-600:]!r}", flush=True)
+            return None
+        print(f"        {name}: the second screen answers after {time.time() - begun:.0f} s", flush=True)
+        at_start = m.reads()["laptop"]
+        while "=== AIOS: ready" not in m.text() and time.time() - begun < load_time + 1800:
+            time.sleep(10)
+            m.type("cat /dev/vcs1 >/dev/ttyS0\n")
+        check(f"{name}: AIOS is ready", "=== AIOS: ready" in m.text() and re.search("model answer: .*Paris", m.text()), m.text())
+        m.key("alt", "f1")
+        time.sleep(1)
+        m.picture(f"screen-{name}-ready.png")
+        m.type("clear; aios-report | tee /dev/ttyS0\n")
+        time.sleep(8)
+        m.picture(f"screen-{name}-report.png")
+        check(f"{name}: the picture of the screen shows writing", writing(f"screen-{name}-report.png"))
+        report = m.text().split("======== AIOS report")[-1]
+        print("        " + report.replace("\r", "").replace("\n", "\n        "), flush=True)
+        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: " + ("not used" if name.endswith("line3") else "/dev/sda1"), r"model +chose Ternary", r"speed +first answer: \d+ words in \d+ s: .*Paris"]:
+            check(f"{name}: aios-report says {w!r}", re.search(w, report), report)
+        lines = report.replace("\r", "").split("==================================================================")[0].count("\n") + 1
+        check(f"{name}: the report fits a screen of 25 lines ({lines})", lines <= 24, report)
+        m.type("nunnc run /usr/share/aios/examples/hello.nn >/dev/ttyS0\nsleep 1000\n")
+        time.sleep(4)
+        m.key("ctrl", "c")
+        m.type("exit\n")
+        time.sleep(2)
+        m.type("echo still-$((40+2)) >/dev/ttyS0\n")
+        time.sleep(2)
+        check(f"{name}: Ctrl+C stops a program, and leaving the shell opens another", "still-42" in m.text(), m.text())
+        now = m.reads()["laptop"]
+        check(f"{name}: the laptop's disk was not read once AIOS ran, nor ever written {at_start} {now}", now == at_start and now[2] == 0)
+        check(f"{name}: the stick was never written", m.reads()["stick"][2] == 0)
+        m.type("poweroff\n")
+        check(f"{name}: poweroff switches the computer off", m.over(40))
+        return True
+    except (EOFError, OSError) as e:
+        check(f"{name}: the machine keeps running ({e})", False, m.text())
+        return True
+    finally:
+        m.end()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def screens(names):
+    before = sha(laptop_disk())
+    for name in names:
+        for _ in range(6 if not name.startswith("bios") else 1):
+            if start_by_screen(name):
+                break
+            print(f"        {name}: not started, once more", flush=True)
+        else:
+            check(f"{name}: starts from the stick", False)
+    if "bios-ps2" in names:
+        # a 32-bit processor: GRUB must say so in plain words
+        m = Machine("cpu-32bit", "-accel", "tcg", "-cpu", "coreduo", "-m", 1024, *stick("ehci", "bootindex=0"))
+        said = ""
+        for _ in range(60):
+            time.sleep(2)
+            said = m.vga_text()
+            if "32-bit" in said:
+                break
+        m.picture("screen-32bit.png")
+        m.end()
+        check("a 32-bit processor is told so in plain words", "its processor is a 32-bit one" in said and "Nothing on this computer was changed" in said, said)
+    check("the laptop's disk is byte for byte the same", sha(laptop_disk()) == before)
+
+
+def keep():
+    """aios-keep: files are there at the next start, until off; nothing else on the stick changes."""
+    copy, before = pathlib.Path("stick-copy.img"), sha(laptop_disk())
+    shutil.copy(OUT / "aios-usb.img", copy)
+    accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
+    line = f"console=tty0 quiet libata.force=disable aios.stick={(OUT / 'stick-id.txt').read_text().strip()}"
+
+    def others():
+        """The stick's own files: {name: SHA-256}."""
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run(["mcopy", "-s", "-n", "-i", f"{copy}@@1M", "::/EFI", "::/boot", "::/models", t], check=True)
+            return {str(p.relative_to(t)): sha(p) for p in pathlib.Path(t).rglob("*") if p.is_file()}
+
+    def start(n, *typed):
+        """One start: types each command on the second screen, waits for its last word."""
+        m = Machine(f"keep-{n}", "-kernel", OUT / "vmlinuz", "-initrd", OUT / "aios.cpio.gz", "-append", line, *accel, "-smp", 2, "-m", 4096,
+                    "-device", "qemu-xhci,id=usb", "-drive", f"if=none,id=stick,format=raw,file={copy}", "-device", "usb-storage,bus=usb.0,drive=stick", *disk("ide"))
+        try:
+            begun = time.time()
+            while "up-2" not in m.text() and time.time() - begun < 300:
+                time.sleep(3)
+                m.key("alt", "f2")
+                m.type("[ -e /run/aios/stick.txt ] && [ -d /root/files ] && sleep 1 && echo up-$((1+1)) >/dev/ttyS0\n")
+            written = m.reads()["stick"][2]
+            for i, c in enumerate(typed):
+                m.type(f"( {c} ) >/dev/ttyS0 2>&1; echo end-$(({i}+100)) >/dev/ttyS0\n")
+                until = time.time() + 120
+                while f"end-{i + 100}" not in m.text() and time.time() < until:
+                    time.sleep(1)
+            mounted = m.reads()
+            m.type("poweroff\n")
+            m.over(40)
+            return m.text(), written, mounted
+        finally:
+            m.end()
+    stick_files = others()
+    t, written, seen = start(1, "ls /root/files; grep aios/stick /proc/mounts", "mkdir /root/files/notes; echo my own words > /root/files/notes/one.txt; echo x > /root/files/two.txt",
+                             "aios-keep", "echo bad > '/root/files/a:b'; aios-keep; rm /root/files/a:b", "aios-keep nonsense", "grep aios/stick /proc/mounts")
+    check("nothing is written to the stick unless aios-keep runs", written == 0, t)
+    check("aios-keep says what it kept", "kept on the stick: 2 files" in t, t)
+    check("a name the stick cannot hold: said, and the last copy stays", "NOT saved" in t, t)
+    check("an unknown word does nothing", "use: aios-keep" in t, t)
+    check("the stick is read-only before and after", len(re.findall(r"aios/stick vfat ro,", t)) == 2, t)
+    check("the computer's own disk was not touched", seen["laptop"][0] == seen["laptop"][2] == 0, str(seen))
+    t, written, _ = start(2, "cat /root/files/notes/one.txt; ls /root/files", "aios-keep off")
+    check("the next start has the files", "my own words" in t and "two.txt" in t and written == 0, t)
+    t, _, _ = start(3, "ls -A /root/files | wc -l", "ls /run/aios/stick")
+    check("after off they are gone", "my own words" not in t and re.search(r"^0\r?$", t, re.M) and "my-files" not in t, t)
+    check("every other file on the stick is the same", others() == stick_files and len(stick_files) > 8, str(stick_files))
+    check("the computer's own disk is byte for byte the same", sha(laptop_disk()) == before)
+
+
+def pins():
+    """tools/get_modules.sh gives no drivers from a package with another SHA-256."""
+    root = pathlib.Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        (t / "tools").mkdir()
+        (t / "aios/image").mkdir(parents=True)
+        shutil.copy(root / "tools/get_modules.sh", t / "tools")
+        (t / "evil.deb").write_bytes(b"another package")
+        for what, line, code in (("another package", f"{os.uname().machine} 9.9.9 {'0' * 64} file://{t}/evil.deb", 1),
+                                 ("a broken line", f"{os.uname().machine} 9.9.9 file://{t}/evil.deb", 1), ("no line for this machine", "m68k 9.9.9 x y", 0)):
+            (t / "aios/image/modules.pin").write_text(line + "\n")
+            r = subprocess.run(["sh", t / "tools/get_modules.sh", t / "out"], capture_output=True, text=True)
+            left = list((t / "out").iterdir()) if (t / "out").exists() else []
+            check(f"{what}: no drivers", r.returncode == code and r.stdout == "" and not left, f"{r} {left}")
+    kernel, modules = [[l.split() for l in (root / "aios/image" / f).read_text().splitlines() if l.startswith("x86_64 ")] for f in ("kernel.pin", "modules.pin")]
+    check("both pins name one kernel", len(kernel) == len(modules) == 1 and kernel[0][1] == modules[0][1] and len(modules[0][2]) == 64, f"{kernel} {modules}")
+
+
+def main():
+    global OUT
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    OUT = pathlib.Path(sys.argv[1]).resolve()
+    what, rest = sys.argv[2], sys.argv[3:]
+    if what == "cpu":
+        cpus(rest)
+    elif what == "memory":
+        memory(rest)
+    elif what == "disk":
+        disks()
+    elif what == "keep":
+        keep()
+    elif what == "pins":
+        pins()
+    elif what == "screen":
+        screens(rest or [n for n in SCREENS if n != "uefi32-ps2"])
+    else:
+        sys.exit(__doc__)
+    print(f"{len(FAILURES)} findings")
+    sys.exit(1 if FAILURES else 0)
+
+
+if __name__ == "__main__":
+    main()

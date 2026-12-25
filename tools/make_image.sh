@@ -12,13 +12,25 @@
 #               -append console=ttyAMA0 -nographic -m 1024
 #
 # Add aios.test to -append to boot, answer the test questions and power off (CI does).
-# Needs: cargo, cc, a static busybox (Ubuntu: busybox-static), util-linux, a kernel image.
+# Needs: cargo, cc, a static busybox (Ubuntu: busybox-static), util-linux, a kernel image,
+# and on x86-64 kmod and zstd (the drivers, aios/image/modules).
+# The image must start on any 64-bit processor (decision 210), so build it on a machine
+# whose packages are Ubuntu's ordinary amd64 ones (GitHub: ubuntu-24.04, not ubuntu-latest,
+# which has amd64v3 packages for processors from 2013 on; those are refused here).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 KERNEL=${1:-}
 OUT=${2:-$ROOT/aios/image/out}
 BUSYBOX=$(command -v busybox || true)
 [ -n "$BUSYBOX" ] || { echo "make_image.sh: needs busybox (a static one: apt install busybox-static)"; exit 1; }
+# the image takes busybox, util-linux and the C library from this machine, so they must be
+# the ones for every processor: with amd64v3 ones an older laptop stops at once (decision 210)
+if command -v dpkg > /dev/null && dpkg -s busybox-static libc6 util-linux 2>/dev/null | grep -i '^Architecture-Variant:.*v[2-9]'; then
+    echo "make_image.sh: this machine's packages are for newer processors only (see above): the image would not start on older ones. Build on Ubuntu 24.04, or without amd64v3 packages."
+    exit 1
+fi
+PINNED=""
+[ -n "$KERNEL" ] || PINNED=yes
 if [ -z "$KERNEL" ]; then
     KERNEL=$(sh "$ROOT/tools/get_kernel.sh") || exit 1
 else
@@ -39,6 +51,7 @@ ln -s busybox "$FS/bin/sh"
 "$NUNNC" build "$ROOT/aios/ai/aios-ai.nn" -o "$FS/usr/local/bin/aios-ai"
 "$NUNNC" build "$ROOT/aios/ai/aios-ask.nn" -o "$FS/usr/local/bin/aios-ask"
 "$NUNNC" build "$ROOT/aios/lotus/aios-pin.nn" -o "$FS/usr/local/bin/aios-pin"
+"$NUNNC" build "$ROOT/aios/ai/aios-key.nn" -o "$FS/usr/local/bin/aios-key"
 # privileged actions behind the five Owner Gates (decision 152)
 "$NUNNC" build "$ROOT/aios/lotus/aios-owner.nn" -o "$FS/usr/local/bin/aios-owner"
 # training on the device (decisions 121-129): the tiny model, and LoRA for real models
@@ -58,6 +71,29 @@ done
 # the petal's own guards (Landlock and seccomp, decision 140), built with nunnc
 cp "$ROOT/compiler/target/release/aios-confine" "$FS/usr/lib/aios/aios-confine"
 cp "$ROOT/aios/image/init" "$FS/init"
+cp "$ROOT/aios/image/aios-report" "$ROOT/aios/image/aios-keep" "$FS/usr/local/bin/"
+chmod 755 "$FS/usr/local/bin/aios-report" "$FS/usr/local/bin/aios-keep"
+# drivers (decision 211): those aios/image/modules names and what they need, in the order
+# to load them, unpacked (busybox's insmod reads plain files; the kernel's makers signed them)
+if [ -n "$PINNED" ]; then
+    BASE=$(sh "$ROOT/tools/get_modules.sh")
+    if [ -n "$BASE" ]; then
+        REL=$(ls "$BASE/lib/modules")
+        [ "$(basename "$KERNEL")" = "vmlinuz-$REL" ] || { echo "make_image.sh: kernel.pin and modules.pin name different kernels"; exit 1; }
+        mkdir -p "$FS/lib/aios-modules"
+        : > "$FS/lib/aios-modules/order"
+        for m in $(grep -v '^#' "$ROOT/aios/image/modules"); do
+            WHERE=$(modprobe -C /dev/null -d "$BASE" -S "$REL" --show-depends "$m") || { echo "make_image.sh: the kernel has no driver $m"; exit 1; }
+            for ko in $(echo "$WHERE" | sed -n 's/^insmod \([^ ]*\).*/\1/p'); do
+                n=$(basename "$ko" | sed 's/\.ko.*//')
+                [ ! -e "$FS/lib/aios-modules/$n.ko" ] || continue
+                case $ko in *.zst) zstd -dqc "$ko" > "$FS/lib/aios-modules/$n.ko" ;; *) cp "$ko" "$FS/lib/aios-modules/$n.ko" ;; esac
+                echo "$n" >> "$FS/lib/aios-modules/order"
+            done
+        done
+        echo "drivers in the image: $(tr '\n' ' ' < "$FS/lib/aios-modules/order")(the others in aios/image/modules are part of the kernel)"
+    fi
+fi
 chmod 755 "$FS/usr/local/bin/aios-petal"
 # Nunn itself on the console: the compiler (nunnc run program.nn; building native programs
 # needs a C linker, which the image does not have) and the examples
@@ -69,13 +105,18 @@ cp "$ROOT"/examples/*.nn "$FS/usr/share/aios/examples/"
 # the image), whose public half goes into /etc/aios/keys, so the AI service checks every
 # model it loads. The service chooses the largest that fits the machine (models.nn). With
 # keys installed the tiny model is signed too.
+# With AIOS_MODELS_ON=stick they go to $OUT/stick/models instead, for a stick's own file
+# system (tools/make_usb_image.sh), and the image holds only the key.
 if [ -n "${AIOS_MODELS:-}" ]; then
+    MODELS="$FS/usr/share/aios/models"
+    [ "${AIOS_MODELS_ON:-}" != stick ] || MODELS="$OUT/stick/models"
+    rm -rf "$MODELS"
     "$NUNNC" build "$ROOT/aios/lotus/aios-sign.nn" -o "$OUT/aios-sign"
-    mkdir -p "$OUT/keys" "$FS/etc/aios/keys" "$FS/usr/share/aios/models"
+    mkdir -p "$OUT/keys" "$FS/etc/aios/keys" "$MODELS"
     # (a whole path: aios-sign takes a relative one from its source folder)
     [ -e "$OUT/keys/image.key" ] || "$OUT/aios-sign" keygen "$OUT/keys/image"
-    cp -r "$AIOS_MODELS/." "$FS/usr/share/aios/models/"
-    for m in "$FS/usr/share/aios/models"/*/; do
+    cp -r "$AIOS_MODELS/." "$MODELS/"
+    for m in "$MODELS"/*/; do
         "$OUT/aios-sign" model "${m%/}" "$OUT/keys/image.key"
     done
     "$OUT/aios-sign" model "$FS/usr/share/aios/ai/tiny.safetensors" "$OUT/keys/image.key"
@@ -91,6 +132,9 @@ for prog in "$FS/usr/local/bin/"* "$FS/usr/lib/aios/"*; do
     done
 done
 echo "aios" > "$FS/etc/hostname"
+# every shell on the console reads this: there is no init to ask for a clean switch-off
+mkdir -p "$FS/etc/aios"
+printf "alias poweroff='poweroff -f'\nalias reboot='reboot -f'\nPS1='aios:\\w# '\n" > "$FS/etc/aios/shell"
 python3 "$ROOT/tools/mkinitramfs.py" "$FS" "$OUT/aios.cpio.gz"
 if [ -r "$KERNEL" ] && [ "$(uname -m)" = aarch64 ]; then
     python3 "$ROOT/tools/unpack_kernel.py" "$KERNEL" "$OUT/vmlinuz"   # qemu boots a plain Image

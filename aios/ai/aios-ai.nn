@@ -1,8 +1,9 @@
 // aios/ai/aios-ai.nn - run the AIOS AI service (see service.nn).
 //
-//     aios-ai [folder] [model] [notes.txt or a folder of documents] [--once] [--mode eco|balanced|max] [--bits 8|4|2]
+//     aios-ai [folder] [model] [notes.txt or a folder of documents] [--ask question] [--mode eco|balanced|max] [--bits 8|4|2]
 //             [--embedder folder] [--keys folder] [--kv-bits K,V] [--kv-window N] [--prefix-tokens N] [--kv-pages folder] [--kv-page-rows N]
-//             [--agent-policy file] [--memory folder] [--memory-key file] [--router m1,m2,...] [--no-router]
+//             [--agent-policy file] [--memory folder] [--memory-key file] [--memory-pin locked,opened] [--router m1,m2,...] [--no-router]
+//             [--vision encoder] [--vision-model folder]
 //             [--sure P] [--speculate K] [--experts N] [--tool-calls] [--adapter lora.safetensors]
 //             [--pool tcp:HOST:PORT,FROM,TO --pool-key keyfile]
 //
@@ -23,6 +24,10 @@
 // the owner's public keys (*.pub, made by aios/lotus/aios-sign.nn), the service loads a
 // model or embedder only if its ML-DSA-87 signature is valid for one of them, and
 // refuses to start otherwise. With no keys installed it says the model is unchecked.
+// Pictures (vision.nn, decision 221): --vision ENCODER (a SigLIP folder) with --vision-model
+// FOLDER (MiniMind-3V, its projector with it; else the model itself) lets apps send a
+// picture with a question (aios-ask --picture); a folder of models that holds both does so
+// by itself when they fit. Without them a picture is not answered.
 // --kv-bits 8,4 keeps a Llama-family model's key cache in 8 bits and its value cache in
 // 4 (0 = f32); by default the caches are f32, or 8/8 when the weights run in 8 or 4 bits
 // (the machine is short of memory). --kv-window N keeps the newest N tokens' keys and
@@ -56,7 +61,9 @@
 // /etc/aios/agents: "<app> read <folder>", "<app> write <folder>", "<app> send").
 // Their notes (RECALL, NOTE) go to a sealed folder per app (--memory, else
 // /var/lib/aios/memory), keyed from the owner's key file (--memory-key, else
-// /etc/aios/memory.key: 64 hexadecimal digits) or from a key kept in memory only.
+// /etc/aios/memory.key: 64 hexadecimal digits) or from a key kept in memory only; or, better,
+// from a key the owner's PIN opens (aios-key.nn, aios-lock): --memory-pin, else
+// /etc/aios/memory.locked and, while it is open, /run/aios/memory.key.
 // Prefix caches (prefix.nn): an app that asks through the socket again with the start of
 // an earlier prompt of its own (a system prompt, a document) reuses that start's key and
 // value rows; never another app's (the kernel says which app is on a connection).
@@ -64,15 +71,17 @@
 // --kv-pages folder pages more to that folder (it should be on disk, writable only by
 // the service), sealed with each app's own key, which lives only in memory and is
 // replaced every 15 minutes. Without --kv-pages they are dropped when memory is short.
-// Apps ask by writing a file into folder/ask (the answer appears in folder/answers),
-// or, quicker, through the local socket folder/socket: one line out, one line back
-// (service.ask, or the aios-ask program). --once answers what is waiting and stops;
-// otherwise it checks for requests every 10 ms until it is stopped.
+// Apps ask through the local socket folder/socket: one line out, one line back
+// (service.ask, or the aios-ask program). The folder must be writable by the service alone,
+// or an app could put a socket of its own there. Other users' apps may ask when the socket
+// lets them (chmod 666, as aios-ai.service does; the folder is made for the owner's own).
+// --ask question answers it (again for more) and stops, opening no socket: for trying a
+// model. (Other programs can see a command line; aios-ask - reads the question instead.)
+// Otherwise the service checks for requests every 10 ms until it is stopped.
 //
 //     compiler/target/release/nunnc build aios/ai/aios-ai.nn -o aios-ai
-//     ./aios-ai /tmp/ai &
-//     echo "When does water boil?" > /tmp/ai/ask/q1.txt; sleep 1; cat /tmp/ai/answers/q1.txt
-//     nunnc build aios/ai/aios-ask.nn -o aios-ask; ./aios-ask /tmp/ai "When does water boil?"
+//     ./aios-ai $HOME/ai &
+//     nunnc build aios/ai/aios-ask.nn -o aios-ask; ./aios-ask $HOME/ai "When does water boil?"
 import service
 import models
 import lotus.signing as sg
@@ -93,7 +102,7 @@ fn split_chars(t: text) -> list {
 var folder = "/run/aios/ai"
 var model = "tiny.safetensors"
 var notes_file = "notes.txt"
-var once = false
+var asked = []
 var mode = "balanced"
 var bits = 0
 var embedder = ""
@@ -102,6 +111,7 @@ var agent_policy = "/etc/aios/agents"
 var routed = []
 var memory_folder = "/var/lib/aios/memory"
 var memory_key = "/etc/aios/memory.key"
+var memory_pin = "/etc/aios/memory.locked,/run/aios/memory.key"
 var kv = [-1, -1]
 var kv_window = 32
 var prefix_tokens = 2048
@@ -109,6 +119,8 @@ var kv_pages = ""
 var kv_page_rows = 0
 var experts_kept = 0
 var adapter = ""
+var see_with = ""
+var see_model = ""
 var pool_at = []
 var pool_key = ""
 var tool_calls = false
@@ -122,8 +134,9 @@ var plain = []
 let given = args()
 var i = 0
 while i < len(given) {
-    if given[i] == "--once" {
-        once = true
+    if given[i] == "--ask" and i + 1 < len(given) {
+        push(asked, given[i + 1])
+        i = i + 1
     } else if given[i] == "--no-router" {
         router = false
     } else if given[i] == "--speculate" and i + 1 < len(given) {
@@ -216,6 +229,9 @@ while i < len(given) {
     } else if given[i] == "--memory-key" and i + 1 < len(given) {
         memory_key = given[i + 1]
         i = i + 1
+    } else if given[i] == "--memory-pin" and i + 1 < len(given) {
+        memory_pin = given[i + 1]
+        i = i + 1
     } else if given[i] == "--pool" and i + 1 < len(given) {
         push(pool_at, given[i + 1])
         i = i + 1
@@ -224,6 +240,12 @@ while i < len(given) {
         i = i + 1
     } else if given[i] == "--adapter" and i + 1 < len(given) {
         adapter = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--vision" and i + 1 < len(given) {
+        see_with = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--vision-model" and i + 1 < len(given) {
+        see_model = given[i + 1]
         i = i + 1
     } else if given[i] == "--tool-calls" {
         tool_calls = true
@@ -265,7 +287,18 @@ if is_folder and embedder == "" { embedder = models.embedder(model) }
 // a .gguf file: ternary matrices (Bonsai) stay in their 2 bits; nothing else changes
 if is_file and find(model, ".gguf") >= 0 and bits == 0 { bits = 2 }
 if is_folder and len(models.installed(model)) > 0 {
-    let budget = models.budget(mode)
+    var budget = models.budget(mode)
+    // a picture model installed beside the others, when it takes no more than half the room
+    let sees = models.seeing(model)
+    if len(sees) > 0 and see_with == "" {
+        if sees[2] <= budget / 2 {
+            see_with = sees[0]
+            see_model = sees[1]
+            budget = budget - sees[2]
+        } else {
+            print("pictures: not answered, the picture model needs", models.gb(sees[2]), "and half of", models.gb(budget), "is the most")
+        }
+    }
     let pick = models.choose(model, budget)
     if len(pick) == 0 {
         print("no installed model fits in", models.gb(budget), "(" + mode + " mode): using the tiny model")
@@ -299,7 +332,7 @@ if is_folder and len(models.installed(model)) > 0 {
 let trusted = sg.trusted_keys(keys_folder)
 var refused = ""
 if len(trusted) > 0 {
-    var checked_models = [model, embedder, first_path, adapter]
+    var checked_models = [model, embedder, first_path, adapter, see_with, see_model]
     for m in routed { push(checked_models, m) }
     for m in checked_models {
         if m != "" and refused == "" {
@@ -321,7 +354,6 @@ if refused != "" {
 } else {
     // the model's products use every core, or half of them in eco mode (saving power)
     if mode == "eco" { threads(max(1, floor(threads() / 2))) }
-    service.prepare(folder)
     service.router_settings(4, sure_pct / 100.0)
     var loaded = ""
     if len(routed) >= 2 {
@@ -341,6 +373,10 @@ if refused != "" {
             if why == "" { print("pooled: layers", parts[1], "to", int(parts[2]) - 1, "run at", parts[0]) } else { print("not pooled:", why) }
         }
     }
+    if see_with != "" {
+        if see_model == "" { see_model = model }
+        print(service.use_vision(see_with, see_model, see_model == model and len(routed) < 2 and first_path == ""))
+    }
     let spec_line = service.use_speculation(spec_k)
     if spec_line != "" { print(spec_line) }
     if kv[0] < 0 {
@@ -353,7 +389,10 @@ if refused != "" {
     if window_line != "" { print(window_line) }
     let policy_line = service.use_agent_policy(agent_policy)
     if policy_line != "" { print(policy_line) }
-    print(service.use_memory(memory_folder, memory_key))
+    let pin_files = split(memory_pin, ",")
+    var pin_line = ""
+    if len(pin_files) == 2 { pin_line = service.use_pin(memory_folder, pin_files[0], pin_files[1]) }
+    if pin_line != "" { print(pin_line) } else { print(service.use_memory(memory_folder, memory_key)) }
     let paging_line = service.use_kv_paging(kv_page_rows, kv_pages)
     if paging_line != "" { print(paging_line) }
     let calls_line = service.use_tool_calls(tool_calls)
@@ -376,16 +415,18 @@ if refused != "" {
         }
     }
     let notes_read = service.use_notes(notes_file)
-    print("AIOS AI service:", loaded + ";", notes_read + "; answering in", folder, "with", threads(), "threads (" + mode + " mode)")
-    let server = service.open_socket(folder)
-    print("apps can also ask through", folder + "/socket")
-    var answered = 0
-    while true {
-        let n = service.serve(folder, server)
-        answered = answered + n
-        if once and n == 0 { break }
-        if n == 0 { sleep(10 ms) }
+    let ready_line = "AIOS AI service: " + loaded + "; " + notes_read + "; answering in " + folder + " with " + text(threads()) + " threads (" + mode + " mode)"
+    if len(asked) > 0 {
+        print(replace(ready_line, "answering in " + folder, "answering"))
+        let answers = service.answer_all(asked)
+        for n in 1..len(answers) { print("answer " + text(n) + ":", answers[n - 1]) }
+    } else {
+        print(ready_line)
+        service.prepare(folder)
+        let server = service.open_socket(folder)
+        print("apps ask through", folder + "/socket")
+        while true {
+            if service.serve(server) == 0 { sleep(10 ms) }
+        }
     }
-    close(server)
-    print("answered", answered, "requests")
 }

@@ -1,0 +1,4 @@
+# The drivers that belong to the kernel in kernel.pin (decision 211): machine, release,
+# SHA-256 of the package, the package's address. Read by tools/get_modules.sh. Move both
+# files together (tools/pin_kernel.sh writes both).
+x86_64 7.0.0-56-generic 2434e3476eb8f77d37905fd3faddf87026507e4a66aa3e04d12ddccf2e3d34ae https://launchpad.net/ubuntu/+archive/primary/+files/linux-modules-7.0.0-56-generic_7.0.0-56.56_amd64.deb
