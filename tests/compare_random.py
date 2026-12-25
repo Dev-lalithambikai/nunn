@@ -129,9 +129,9 @@ class Gen:
         fns = [f for f in self.fns if f[2] == t]
         if fns and r.random() < 0.25:
             f = r.choice(fns)
-            cut = r.randint(0, len(f[1])) if r.random() < 0.3 else len(f[1])
+            cut = r.randint(0, len(f[1])) if f[3] and r.random() < 0.3 else len(f[1])
             return f"{f[0]}(" + ", ".join((f"{n}: " if i >= cut else "") + self.expr(a, d - 1)
-                                          for i, (n, a) in enumerate(zip(f[3], f[1]))) + ")"
+                                          for i, (n, a) in enumerate(zip(f[3] or f[1], f[1]))) + ")"
         e = lambda u: self.expr(u, d - 1)
         some = lambda: self.type_(1)
         if t == "int":
@@ -257,8 +257,18 @@ class Gen:
         elif k < 0.84 and loop: self.out(f"if {self.expr('bool')} {{ {r.choice(['break', 'continue'])} }}")
         elif k < 0.87 and result: self.out(f"if {self.expr('bool')} {{ return {self.expr(result)} }}")
         elif k < 0.92 and self.depth < 3: self.function()
+        elif k < 0.94: self.maker()
         else: self.out(f"print({', '.join(self.expr(self.type_()) for _ in range(r.randint(1, 3)))})")
         self.depth -= 1
+
+    def maker(self):
+        """A function made by another function, used where it is (tests/cases/fn_from_fn.nn)."""
+        make, up, n = self.name("make"), self.r.choice(["up", "down", self.name("fn_")]), self.name()
+        self.out(f"fn {make}({n}: int) {{ var here = {n}  fn {up}(k: int) {{ here = (here * 3 + k) % 1000  return here + {n} }}  return {up} }}")
+        for _ in range(self.r.randint(1, 2)):
+            made = self.name("made")
+            self.out(f"let {made} = {make}({self.expr('int')})")
+            self.fns.append((made, ["int"], "int", None))
 
     def function(self):
         r = self.r
@@ -293,6 +303,7 @@ class Gen:
             self.out(f"let {a} = {b}()")
             self.out(f"let {a}b = {b}()")
             self.out(f"print({a}(2), {a}(3), {a}b(1), {a}(1))")
+        if r.random() < 0.3: self.maker()
         for _ in range(r.randint(3, 12)): self.statement()
         for n in self.scopes[0]: self.out(f'print("{n}", {n})')
         return "\n".join(self.lines) + "\n"
