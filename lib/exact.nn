@@ -1,0 +1,55 @@
+// lib/exact.nn - decimals with every digit they need (print and text() show 10).
+
+import mistake
+
+// Text with as few digits as it takes for float() to read back as exactly x: 0.1, 0.30000000000000004, 1e-07.
+fn digits(x: f64) -> text {
+    let short = text(x)
+    if x != x or x - x != 0 or float(short) == x { return short }
+    let size = abs(x)
+    var e = int(floor(log(size) / log(10)))
+    var sign = ""
+    if x < 0 { sign = "-" }
+    for p in 9..17 {
+        // size as a whole number of p digits; past 15 digits the arithmetic rounds too, so
+        // the whole numbers next to it are tried as well
+        var m = size
+        var up = p - 1 - e
+        while up != 0 {  // 10^22 is the largest power of ten without rounding
+            let some = max(-22, min(up, 22))
+            if some > 0 { m = m * 10.0^some } else { m = m / 10.0^-some }
+            up = up - some
+        }
+        let middle = int(round(m))
+        for step in 0..20 {
+            for n in [middle - step, middle + step] {
+                if float(n + "e" + (e - p + 1)) == size { return sign + _placed(text(n), e - p + 1) }
+            }
+        }
+    }
+    mistake.stop("no digits found for " + short + "; please report this number: bits " + bits(x))
+    return ""
+}
+
+// The digits n with the point put in: ("12345", -2) is 123.45.
+fn _placed(n: text, power: int) -> text {
+    let point = len(n) + power
+    if point > 17 or point < -4 {
+        var rest = ""
+        for i in 0..len(n) - 1 {
+            if i > 0 { rest = rest + n[i] }
+        }
+        return n[0] + "." + rest + "e" + (point - 1)
+    }
+    var out = ""
+    if point <= 0 {
+        out = "0."
+        for i in 1..-point { out = out + "0" }
+        return out + n
+    }
+    for i in 0..max(len(n), point) - 1 {
+        if i == point { out = out + "." }
+        if i < len(n) { out = out + n[i] } else { out = out + "0" }
+    }
+    return out
+}

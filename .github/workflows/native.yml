@@ -25,7 +25,7 @@ name: native
 on:
   push:
     branches: [main, 'wip/**']
-    paths: ['compiler/**', 'interpreter/**', 'tests/**', 'aios/**', 'quantum/**', 'examples/**', 'tools/**', '.github/workflows/**']
+    paths: ['compiler/**', 'interpreter/**', 'tests/**', 'aios/**', 'quantum/**', 'examples/**', 'tools/**', 'lib/**', 'docs/library.md', '.github/workflows/**']
   workflow_dispatch:
 jobs:
   test:
@@ -46,6 +46,7 @@ jobs:
       - run: python3 tests/compare_stores.py
       - run: python3 tests/compare_closures.py
       - run: python3 tests/check_guide.py && python3 tests/check_habits.py && python3 tests/check_packages.py && python3 tests/check_debug.py
+      - run: python3 tests/check_library.py
       - run: python3 tests/compare_opt.py --native
       - run: python3 tests/compare_selfhost.py --native && python3 tests/compare_selfhost.py
       - run: python3 tests/compare_chars.py
