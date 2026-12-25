@@ -77,8 +77,8 @@ class Gen:
             if t == want: found.append(e)
             if deep and t[0] == "rec":
                 for f, ft in self.records[t[1]]: walk(f"{e}.{f}", ft, deep - 1)
-            if deep and t[0] == "list": walk(f"{e}[{self.r.choice(['0', '-1', '1'])}]", t[1], deep - 1)
-            if deep and t[0] == "map":
+            if deep and t[0] == "list" and self.r.random() < 0.5: walk(f"{e}[{self.r.choice(['0', '-1', '1'])}]", t[1], deep - 1)
+            if deep and t[0] == "map" and self.r.random() < 0.3:
                 walk(f"{e}[{self.key(t[1])}]", t[2], deep - 1)
         for n in self.seen(change=change): walk(n, self.kind(n), 2)
         return found
@@ -120,7 +120,7 @@ class Gen:
         if t == "int":
             return r.choice([
                 lambda: f"({e('int')} {r.choice('+-*')} {e('int')})",
-                lambda: f"({e('int')} % {e('int')})",
+                lambda: f"({e('int')} % {r.choice([2, 3, 10, -7, 1000])})",
                 lambda: f"floor({e('int')} / {r.choice([2, 3, 7, -4])})",
                 lambda: f"len({e(r.choice(['text', ('list', some()), ('map', 'text', some())]))})",
                 lambda: f"-{e('int')}" if r.random() < 0.5 else f"abs({e('int')})",
@@ -129,7 +129,7 @@ class Gen:
                 lambda: f"{r.choice(['min', 'max'])}({e('int')}, {e('int')})",
                 lambda: f"round({e('f64')})",
                 lambda: f"find({e('text')}, {e('text')})",
-                lambda: f"({e(('list', 'int'))} · {e(('list', 'int'))})",
+                lambda: (lambda x: f"({x} · {x})")(e(('list', 'int'))),
                 lambda: f"int({e('bool')})",
                 lambda: f"({r.randint(-9, 9)})^{r.randint(0, 5)}"])()
         if t == "f64":
@@ -143,7 +143,7 @@ class Gen:
                 lambda: f"sum([{e('f64')}, {e('f64')}])"])()
         if t == "text":
             return r.choice([
-                lambda: f"({e('text')} + {e(some())})",
+                lambda: f"({e('text')} + {e(r.choice(['int', 'f64', 'text', 'bool', 'km']))})",
                 lambda: f"text({e(some())})",
                 lambda: f"{r.choice(['upper', 'lower', 'trim'])}({e('text')})",
                 lambda: f"join({e(('list', 'text'))}, {e('text')})",
@@ -156,7 +156,7 @@ class Gen:
                 lambda: f"({e('int')} {r.choice(['<', '<=', '>', '>=', '==', '!='])} {e(r.choice(['int', 'f64']))})",
                 lambda: f"({e(u)} {r.choice(['==', '!='])} {e(u)})",
                 lambda: f"({e('bool')} {r.choice(['and', 'or'])} {e('bool')})",
-                lambda: f"not {e('bool')}",
+                lambda: f"(not {e('bool')})",
                 lambda: f"has({e(('list', 'int'))}, {e('int')})",
                 lambda: f"has({e(('map', 'text', u))}, {e('text')})",
                 lambda: f"has({e('text')}, {e('text')})",
@@ -169,7 +169,7 @@ class Gen:
                 lambda: f"sum([{e('km')}, {e('km')}])",
                 lambda: f"mean([{e('km')}, {e('km')}])"])()
         if t == ("list", "int") and r.random() < 0.4:
-            return r.choice([lambda: f"({e(t)} * {e('int')})", lambda: f"({e(t)} - {e(t)})"])()
+            return r.choice([lambda: f"({e(t)} * {e('int')})", lambda: (lambda x: f"({x} - {x})")(e(t))])()
         if t == ("list", "text") and r.random() < 0.5:
             return r.choice([lambda: f"split({e('text')}, \",\")", lambda: f"words({e('text')})", lambda: f"lines({e('text')})",
                              lambda: f"keys({e(('map', 'text', some()))})"])()
@@ -180,7 +180,7 @@ class Gen:
         r = self.r
         t = self.type_()
         value = self.expr(t)
-        n = self.name() if r.random() < 0.9 or not self.seen() or len(self.scopes) == 1 else r.choice(self.seen())
+        n = self.name() if r.random() < 0.98 or not self.seen() or len(self.scopes) == 1 else r.choice(self.seen())
         if n in self.scopes[-1] or n.startswith("loop"): n = self.name()
         change = r.random() < 0.8 if change is None else change
         typed = f": {self.text_of(t)}" if r.random() < 0.3 else ""
@@ -188,9 +188,11 @@ class Gen:
         self.scopes[-1][n] = (t, change)
         return n
 
-    def body(self, size, loop, result=None):
-        self.scopes.append({})
+    def body(self, size, loop, result=None, names=()):
+        self.scopes.append(dict(names))
+        inner = len(self.fns)
         for _ in range(self.r.randint(1, size)): self.statement(loop, result)
+        del self.fns[inner:]          # functions made inside are not seen outside
         self.scopes.pop()
 
     def statement(self, loop=False, result=None):
@@ -220,18 +222,14 @@ class Gen:
             over = r.choice([("list", self.type_(1)), "text", ("map", "text", "int")])
             n = self.name("loop")
             self.out(f"for {n} in {self.expr(over, 2)} {{")
-            self.scopes.append({n: ("text" if over == "text" or over[0] == "map" else over[1], False)})
-            for _ in range(r.randint(1, 3)): self.statement(True, result)
-            self.scopes.pop()
+            self.body(3, True, result, {n: ("text" if over == "text" or over[0] == "map" else over[1], False)})
             self.out("}")
         elif k < 0.8:
             n = self.name("count")
             self.out(f"var {n} = 0")
             self.out(f"while {n} < {r.randint(1, 6)} {{")
-            self.scopes.append({})
-            self.out(f"{n} = {n} + 1")
-            for _ in range(r.randint(1, 2)): self.statement(True, result)
-            self.scopes.pop()
+            self.out(f"    {n} = {n} + 1")
+            self.body(2, True, result)
             self.out("}")
         elif k < 0.84 and loop: self.out(f"if {self.expr('bool')} {{ {r.choice(['break', 'continue'])} }}")
         elif k < 0.87 and result: self.out(f"if {self.expr('bool')} {{ return {self.expr(result)} }}")

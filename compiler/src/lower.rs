@@ -446,7 +446,11 @@ impl Lowerer {
         // the top level
         self.b = Builder::new("main", None, IrTy::Val, true);
         self.b.celled = celled_names(prog, false);
-        self.fn_decls = vec![declared_names(prog, &[])];
+        // the program's own names are found as globals, whichever function uses them; only
+        // those declared inside its blocks can be a nested function's "declared further on"
+        let blocks: Vec<Stmt> = prog.iter()
+            .filter(|s| matches!(s, Stmt::If { .. } | Stmt::While { .. } | Stmt::For { .. })).cloned().collect();
+        self.fn_decls = vec![declared_names(&blocks, &[])];
         self.block(prog)?;
         self.b.term(Term::Ret(None));
         self.finish_func(init, vec![], &file);

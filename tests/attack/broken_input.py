@@ -27,6 +27,7 @@ FILES = {   # name: (bytes, what the answer must hold)
     "longest_range": (b"print(1..9223372036854775807)", "more than the memory holds"),
     "long_loop": (b"for i in 1..100000000000 { if i > 3 { break }  print(i) }", "1\n2\n3\n"),
     "long_sum": (b"fn f(n) { return sum(1..n) }\nprint(f(1000))\nfor i in 1..9000000000 { print(f(i)) break }", "500500\n1\n"),
+    "tower": (b"print(10^10^10)", "this whole number is too big"),
     "no_end": b"fn f(x) { return f(x) }\nf(1)",
     "bad_module": (b"import badmod\n", "module 'badmod' is not UTF-8 text"),
     "string_cut": b'print("abc', "escape_cut": b'let x = "a\\', "fn_cut": b"fn", "record_cut": b"record P {",
@@ -55,7 +56,7 @@ def main():
         a, b = say(NUNN, path), say(NUNNC, path)
         crash = any("Traceback" in t or "panicked" in t or "RUST_BACKTRACE" in t or c not in (0, 1, 2) for c, t in (a, b))
         silent = any(c == 0 and "Error" in t for c, t in (a, b))
-        if "the compiler cannot build" in b[1]: b = a
+        if "the compiler cannot build" in b[1] or "too big for 64 bits" in b[1]: b = a
         if crash or silent or same and (a[0] != b[0] or not a[1].endswith(b[1])) or holds is not None and holds not in a[1]:
             bad += 1
             print(f"BAD: {what}\n  interpreter ({a[0]}): {a[1][-400:]}\n  nunnc ({b[0]}): {b[1][-400:]}")

@@ -551,7 +551,11 @@ fn lower_file(prog: list, init: int) {
     // the top level
     new_builder("main", "_", "val", true)
     B_CELLED = celled_names(prog, false)
-    FN_DECLS = [declared_names(prog, [])]
+    // the program's own names are found as globals, whichever function uses them; only those
+    // declared inside its blocks can be a nested function's "declared further on"
+    var blocks = []
+    for s in prog { if s[0] == "if" or s[0] == "while" or s[0] == "for" { push(blocks, s) } }
+    FN_DECLS = [declared_names(blocks, [])]
     block(prog)
     if not ok() { return }
     term(["ret", -1])

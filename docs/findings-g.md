@@ -30,7 +30,9 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 23 | A whole number of more than 4300 digits: a Python traceback | fixed (broken_input.py) |
 | 24 | trim, words, int, float compiled did not take U+001C to U+001F as spaces, chunks neither | fixed (compare_random.py) |
 | 25 | `m[true]` found the entry of 1 compiled and `has({1: 2}, true)` was true: a boolean is no key | fixed (builtin_values.nn) |
-| 26 | `10^10^10` interpreted runs for hours; compiled says it is too big | open |
+| 26 | `10^10^10`, or a number squared again and again, interpreted: runs for hours and takes all memory | fixed: a mistake beyond a million digits (broken_input.py) |
 | 27 | print(x, end: "") compiled: "the compiler cannot build named options yet" instead of the interpreter's "has no option" | fixed |
 | 28 | int("௫") was a mistake although char_kind("௫") is "number" | fixed (compare_random.py --values) |
 | 29 | sort, sorted, pop, reverse...: the hint was "did you mean 'sqrt'?" and the like | fixed: 14 hints, and section 3 of the guide |
+| 30 | A function declared inside an `if` or a loop of the program itself that uses the program's variables, records or functions: the compiler refused it ("a variable declared after it") | fixed (tests/cases/fn_in_block.nn) |
+| 31 | A nested function that uses a variable or function declared further on in the block it is in (two that call each other): the interpreter runs it, the compiler refuses it and says so | open |

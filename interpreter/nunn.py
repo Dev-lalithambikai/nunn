@@ -1524,6 +1524,11 @@ BUILTINS["execute"] = _execute
 
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
+MAX_BITS = 4_000_000   # a whole number's bits: beyond these, one * takes seconds and all memory
+
+def too_large(line):
+    return NunnError("this whole number is too big: it has more than a million digits", line)
+
 def too_long(r, line):
     return NunnError(f"this list would have {r.stop - r.start} items, more than the memory holds", line,
                      "a loop over the range itself needs no list: for i in 1..n { ... }")
@@ -2264,12 +2269,18 @@ class Interpreter:
         try:
             if op == "+": return a + b
             if op == "-": return a - b
-            if op == "*": return a * b
+            if op == "*":
+                r = a * b
+                if isinstance(r, int) and r.bit_length() > MAX_BITS: raise too_large(line)
+                return r
             if op == "/":
                 r = a / b
                 return int(r) if isinstance(a, int) and isinstance(b, int) and r.is_integer() else r
             if op == "%": return a % b
-            if op == "^": return a ** b
+            if op == "^":
+                if isinstance(a, int) and isinstance(b, int) and b * (a.bit_length() - 1) > MAX_BITS:
+                    raise too_large(line)
+                return a ** b
             if op == "<": return a < b
             if op == "<=": return a <= b
             if op == ">": return a > b
