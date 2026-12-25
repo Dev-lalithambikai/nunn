@@ -133,6 +133,7 @@ python3 tests/attack/fuzz_owner.py               # attack lab: Owner Gates: five
 python3 tests/attack/kernel_pin.py               # attack lab: images are built only from the pinned kernel; Secure Boot keys are never made in a repository
 python3 tests/attack/secure_boot.py OUT KEYS     # attack lab: Secure Boot in the emulator: only the image signed with the owner's key starts (docs/secure-boot.md)
 sh kernel/tests/core.sh                          # our own kernel's core as ordinary programs, against simple models
+sh kernel/tests/fast.sh && python3 kernel/tests/mistakes.py   # ... its memory: every state of tiny machines; planted mistakes
 sh kernel/build.sh && python3 kernel/tests/run.py   # ... started in QEMU: memory, clock, tasks, petals, hostile programs
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024
 ```

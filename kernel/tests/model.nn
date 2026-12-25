@@ -24,6 +24,7 @@ let KERNEL_PAGE = 69632
 var model = 0                               // 1 KiB for each petal, see below
 var born = 0                                // the number written into each page when it came
 var births = 0
+var same_births = false                     // tests/states.nn, when every page counts
 var total = 0                               // all the pages there are: this never changes
 var m_free = 0                              // the free ones, says the model
 var m_spare = 0                             // and those promised to nobody
@@ -96,7 +97,7 @@ fn cost_end(taken: int, more_looks: int, most_words: int) {
 
 fn new_page(page: int) {                    // zeros when it comes; then a number of its own
     rule(hw_next(page, 0) == 512, 6, page)
-    births = births + 1
+    if not same_births { births = births + 1 }
     hw_poke64(page + 2048, births)
     hw_poke64(born + 8 * page_of(page), births)
 }

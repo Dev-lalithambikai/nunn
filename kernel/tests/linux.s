@@ -2,7 +2,7 @@
 # speed (tests/fast.sh): memory from 64 KiB to 4 GiB is asked of Linux at exactly those
 # addresses, so an address means the same as in the kernel.
     .text
-    .globl _start, putc, stop, hw_stop, hw_next, hw_same
+    .globl _start, putc, stop, hw_stop, hw_next, hw_same, hw_mix
 _start:
     movl $9, %eax                               # mmap(64 KiB, 4 GiB - 64 KiB,
     movl $0x10000, %edi
@@ -50,6 +50,18 @@ hw_same:                                        # (a, b, bytes, a multiple of 8)
     xorl %eax, %eax                             # and equal, should there be nothing to compare
     repe cmpsq
     sete %al
+    ret
+hw_mix:                                         # (at, words, seed) -> one number made of them
+    movabsq $0x9E3779B97F4A7C15, %rcx
+    movq %rdx, %rax
+1:  xorq (%rdi), %rax                           # each word can be told from the result and the
+    imulq %rcx, %rax                            # others, so two that differ in one never meet
+    movq %rax, %rdx
+    shrq $29, %rdx
+    xorq %rdx, %rax
+    addq $8, %rdi
+    decq %rsi
+    jnz 1b
     ret
 
 # The hostile file of 960 bytes that wants 257 MiB, the same bytes as in the kernel.

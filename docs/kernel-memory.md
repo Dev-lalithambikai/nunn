@@ -153,6 +153,7 @@ them at every step:
 | `space_add` | 4 N + 5 (three tables may be missing) | 16 | 4 |
 | `space_share` | 7 N + 12 | 32 | 7 |
 | `space_give` | 1 + 2 t + h | 513 t + h + 3 | 0 |
+| `program_load`, limit L (step 2) | (L - 1) N + 5 L + 10 | 7 L + 80 | L - 1 |
 
 *The attack* (`tests/damage.nn`): by some mistake an entry in a petal's tables leads to a page it
 may not have (11 kinds of page, 4 levels of tables), and the petal ends. Before: of 44 such
@@ -198,14 +199,16 @@ start was over (rule 7).
 and a neighbour that needs 100,000 pages. Before: three files were loaded, the neighbour got
 nothing. Now each stops at its limit (tried: 1, 5, 64, 5,000 and 65,731 pages), or is loaded
 with exactly the 65,732 it needs while so many are left to promise; the neighbour gets its
-100,000 each time. Loading and giving back is bounded by the limit: at most L pages cleared.
+100,000 each time. The work ends at the limit as well: the loader stops at the first page it
+is refused (table above).
 
 *Tested, both steps together:* every state tiny machines can reach (2 and 3 petals, 12 to 18
 pages, three limits: 36,476 states, 1,297,814 steps, and in each state every call that must
-be refused); 1.2 million random steps of 15 petals on up to 900 pages (seeds 20261225, 310,
-1618033) and 300,000 steps of whole lives, from file to end (seed 20261225); every promise
-with small numbers (30,800); 46 planted mistakes, all caught (`tests/mistakes.py`); the
-960-byte file in QEMU. Rules 1 to 5, 7 and 8 are checked after each step, 9 in
+be refused). There states that differ only in which page is which count as one; on machines
+of 6 pages they do not (7,495 states), and once by hand on EXACT. Then 1.2 million random
+steps of 15 petals on up to 900 pages (seeds 20261225, 310, 1618033) and 300,000 steps of
+whole lives, from file to end (seed 20261225); every promise with small numbers (30,800); 48
+planted mistakes, all caught (`tests/mistakes.py`); the 960-byte file in QEMU. Rules 1 to 5, 7 and 8 are checked after each step, 9 in
 `tests/petals.nn` and `tests/tasks_test.nn`; 6 so far says only that a page is cleared when it
 is taken, and 10 only that the costs are the ones in the table: steps 3 and 4.
 
@@ -249,13 +252,14 @@ of tables that holds only the way in. Needed before any real computer.
 
 ## Easy to read
 
-- The whole kernel for one processor family under 5,000 lines (today about 1,500), no file
+- The whole kernel for one processor family under 5,000 lines (today about 1,700), no file
   above 200. seL4 is about 9,000 and has been proved; Linux is tens of millions.
 - One idea a file, a first line that says what the file is for, names in plain words.
-- Every rule above has a test with its number in its name.
+- Every rule above is a line in `tests/rules.nn` or beside it, and a test that fails says
+  its number.
 - Tests are not proofs. A real proof is years of expert work: one of seL4's security proofs
-  took about 51 person-months. What we can do now is check **every** order of a few calls on a tiny
-  memory (8 pages, 2 petals), beside the random tests.
+  took about 51 person-months. What we can do is check **every** order of all calls on tiny
+  memories (`tests/states.nn`), beside the random tests.
 
 ## Easy to install
 

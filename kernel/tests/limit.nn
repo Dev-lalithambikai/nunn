@@ -37,8 +37,11 @@ fn attack(limit: int, may_load: bool) {
         if space != 0 {
             cost_begin()
             let start = program_load(hw_greedy(), 960, space)
-            // cleared pages: what it may have, never more, however much the file asks for
-            rule(hw_cleared() - cleared <= limit, 10, hw_cleared() - cleared)
+            // the work ends at the limit too, however much the file asks for: the top table
+            // is there already, so one page less is cleared, and it stops at the first refusal
+            rule(hw_cleared() - cleared <= limit - 1, 10, hw_cleared() - cleared)
+            rule(hw_looks() - looks <= (limit - 1) * page_count + 5 * limit + 10, 10, hw_looks() - looks)
+            rule(hw_words() - words <= 7 * limit + 80, 10, hw_words() - words)
             rule((start != 0) == may_load and page_held(p) == limit, 5, p)
             if start != 0 { loaded = loaded + 1 } else { refused = refused + 1 }
         } else { rule(pages_spare < limit, 5, p) }

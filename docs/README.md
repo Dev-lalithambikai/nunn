@@ -3435,4 +3435,4 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     price: memory promised and not used lies idle until step 7 lowers promises. The kernel
     has a limit too: after its start it takes nothing more for itself. With 14 hostile files
     beside it, a petal that needs 100,000 pages got none before and gets all now. Tested as
-    in decision 310, in 36,476 states of tiny machines; 46 planted mistakes were caught.
+    in decision 310, in 36,476 states of tiny machines; 48 planted mistakes were caught.

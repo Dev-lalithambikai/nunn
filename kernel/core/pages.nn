@@ -1,8 +1,9 @@
 // The page allocator: what each 4 KiB page of memory is, one byte a page. The byte is two
-// halves, 16 * a + b, and each names a petal (by its task's number, 1 to 15) or nobody (0):
-//   a and a   petal a's own page               0 and b   a table of petal b (spaces.nn)
-//   a and b   shared: petal a may write it,    0 and 0   not ours (or not memory)
-//             petal b may only read it         1, 3 and 0   free, the kernel's own
+// halves, 16 * a + b, and each half names a petal (its task's number, 1 to 15) or is 0:
+//   a, a    petal a's own page
+//   a, b    shared by two: petal a may write it, petal b may only read it
+//   0, b    a table of petal b (spaces.nn)
+//   0, 0    not ours, or not memory;    1, 0  free;    3, 0  the kernel's own
 // So at most one petal may write a page, and it comes back only from those it names.
 // shortcut: two names of 4 bits do while there are 16 tasks and two holders are enough;
 // after that a page needs two bytes.

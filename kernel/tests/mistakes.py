@@ -19,8 +19,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 NUNNC = os.environ.get("NUNNC", str(HERE.parent / "compiler" / "target" / "release" / "nunnc"))
-PAGES, SPACES, TASKS, LOADER = "core/pages.nn", "core/spaces.nn", "core/tasks.nn", "x86-64/multiboot.nn"
+PAGES, SPACES, PROGRAM, TASKS = "core/pages.nn", "core/spaces.nn", "core/program.nn", "core/tasks.nn"
+LOADER = "x86-64/multiboot.nn"
 
+# no mistake at all: every test must pass, or what follows means nothing
+NONE = ("nothing is wrong", PAGES, "let FREE = 16", "let FREE = 16")
 # (what is wrong now, file, the text there, the mistake)
 MISTAKES = [
     ("a table is marked as the petal's own page", PAGES,
@@ -74,6 +77,9 @@ MISTAKES = [
     ("the kernel's own pages are promised too", PAGES, "    pages_spare = pages_free\n", "    pages_spare = pages_free + page_held(0)\n"),
     ("a petal's place is taken while it lives", SPACES, "page_most(who) != 0 or not pages_promise", "not pages_promise"),
     ("the promise of a petal that ended is never given up", SPACES, " and pages_promise(who, 0)\n", "\n"),
+    ("a file goes on asking after its limit", PROGRAM, "        if page == 0 { return false }\n", ""),
+    ("a program starts with half a stack", PROGRAM, "        if space_add(space, PROGRAM_STACK + i * 4096, true, false) == 0 { return 0 }\n",
+     "        space_add(space, PROGRAM_STACK + i * 4096, true, false)\n"),
     ("the allocator's own books are given out as a page", LOADER, "pages_remove(place, place + size)", "pages_remove(place, place + count)"),
     ("a place is taken before all pages are back", TASKS, " and page_most(id) == 0 { return id }", " { return id }"),
     ("a refused program keeps its memory", TASKS, "    if id == 0 { space_end(place, space) }\n", ""),
@@ -95,7 +101,7 @@ def caught_by(mistake):
             raise ValueError("its text is in %s %d times, not once" % (file, text.count(old)))
         (copy / file).write_text(text.replace(old, new))
         # the likeliest to notice first; all of them only when none does
-        for test, command in FAST + CORE if file in (PAGES, SPACES) else CORE + FAST:
+        for test, command in FAST + CORE if file in (PAGES, SPACES, PROGRAM) else CORE + FAST:
             try:
                 run = subprocess.run(command, cwd=copy, env={**os.environ, "NUNNC": NUNNC},
                                      capture_output=True, text=True, timeout=120)
@@ -111,14 +117,16 @@ def caught_by(mistake):
 
 def main():
     chosen = [m for m in MISTAKES if " ".join(sys.argv[1:]) in m[0]]
-    began, bad = time.time(), 0
-    # a clean copy must pass, or everything below means nothing
-    for (name, *_), answer in zip(chosen, ThreadPoolExecutor(os.cpu_count()).map(attempt, chosen)):
-        ok, text = answer
-        bad += not ok
-        print("%s %s\n         %s" % ("caught" if ok else "FAILED", name, text), flush=True)
-    print("mistakes: %d planted, %d caught, %d seconds" % (len(chosen), len(chosen) - bad, time.time() - began))
-    return 1 if bad or not chosen else 0
+    began, caught, clean = time.time(), 0, False
+    for mistake, (ok, text) in zip([NONE] + chosen, ThreadPoolExecutor(os.cpu_count()).map(attempt, [NONE] + chosen)):
+        if mistake is NONE:
+            clean = text == "no test noticed it"
+            print("ok     without a mistake all tests pass" if clean else "FAILED without a mistake: " + text, flush=True)
+        else:
+            caught += ok
+            print("%s %s\n         %s" % ("caught" if ok else "FAILED", mistake[0], text), flush=True)
+    print("mistakes: %d planted, %d caught, %d seconds" % (len(chosen), caught, time.time() - began))
+    return 0 if clean and chosen and caught == len(chosen) else 1
 
 
 def attempt(mistake):

@@ -2,8 +2,8 @@
 // promised, three places in each petal (two beside each other, and SHARED_AT), every step
 // there is in every order. From each state found, each step is taken once by the kernel's
 // own code; the rules are checked, and a state not seen before is remembered. States that
-// differ only in which page is which count as one. And in each state every call that must
-// be refused is made.
+// differ only in which page is which count as one (tests/bytes.nn tries every place a page
+// can be found at). And in each state every call that must be refused is made.
 let KEPT = 142606336                        // the state being tried, to come back to
 let STATES = 268435456                      // of each: its key, the state before, the step between
 let TABLE = 1073741824                      // by key: the state's number + 1
@@ -11,11 +11,24 @@ let TABLE_SIZE = 16777213                   // a prime
 let MOST_STATES = 8000000
 var states = 0
 var moves = 0
+var exact = false                           // which page is which counts too
 var small = 0                               // the three sizes
 var middle = 0
 var large = 0
 
+fn hw_mix(at: int, words: int, seed: int) -> int { return 0 }
+fn exact_key() -> int {
+    // every byte, every count, all that is in the pages that are not free, and where the
+    // next search begins
+    var k = hw_mix(page_map, hw_shr(page_books + 256 - page_map, 3), 1 + page_next)
+    for n in 17..page_count - 1 {
+        if hw_peek8(page_map + n) != FREE { k = hw_mix(4096 * n, 512, k) }
+    }
+    return k
+}
+
 fn key() -> int {
+    if exact { return exact_key() }
     var k = 0
     for p in 1..petals {
         k = 32 * k + m_get(p, M_MOST)       // 0: there is no such petal
@@ -28,7 +41,7 @@ fn key() -> int {
 
 fn remember(before: int, move: int) {
     let k = key()
-    var at = (k % 2147483647 * 48271 + hw_shr(k, 31) % 2147483647 * 69621) % TABLE_SIZE
+    var at = (hw_and(k, 2147483647) * 48271 + hw_shr(k, 33) * 69621) % TABLE_SIZE
     while hw_peek64(TABLE + 8 * at) != 0 {
         if hw_peek64(STATES + 24 * (hw_peek64(TABLE + 8 * at) - 1)) == k { return }
         at = at + 1
@@ -118,6 +131,7 @@ fn refuse_all() {
 }
 
 fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
+    rule(how_many < 4 and a < 32 and b < 32 and c < 32, 0, c)       // or key() would mix them up
     petals = how_many
     small = a
     middle = b
@@ -164,3 +178,8 @@ fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
 explore(2, 12, 5, 7, 12)
 explore(2, 18, 6, 9, 12)
 explore(3, 15, 4, 5, 6)
+// And on a smaller machine without that shortcut: here two states are one only when every
+// page is the same in both, and the next search begins at the same place.
+exact = true
+same_births = true                          // what a page holds would tell its age
+explore(2, 6, 1, 2, 5)
