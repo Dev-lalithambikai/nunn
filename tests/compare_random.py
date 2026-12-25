@@ -108,9 +108,9 @@ class Gen:
         return f"{t[1]}(" + ", ".join((f"{f}: " if i >= cut else "") + self.expr(ft, d - 1)
                                       for i, (f, ft) in enumerate(fields)) + ")"
 
-    def unseen(self, t):
+    def unseen(self, t, other=0.1):
         """A value the checker knows nothing about; now and then of another type."""
-        t = self.r.choice(["int", "text", "bool", "f64"]) if self.r.random() < 0.1 else t
+        t = self.r.choice(["int", "text", "bool", "f64"]) if self.r.random() < other else t
         if t == "int": return f'from_json("{self.r.randint(-9, 99)}")'
         if t == "f64": return f'from_json("{self.r.choice(["0.5", "-2.25", "1e3"])}")'
         if t == "bool": return f'from_json("{self.r.choice(["true", "false"])}")'
@@ -226,13 +226,14 @@ class Gen:
             places = self.places(t, change=True)
             if places:
                 p = r.choice(places)
+                value = lambda t: r.random() < 0.15 and self.unseen(t, 0.5) or self.expr(t)
                 if r.random() < 0.8: self.hidden = p.split(".")[0].split("[")[0]
-                if t[0] == "list" and r.random() < 0.6: self.out(f"push({p}, {self.expr(t[1])})")
-                elif t[0] == "map" and r.random() < 0.6: self.out(f"{p}[{self.key(t[1])}] = {self.expr(t[2])}")
+                if t[0] == "list" and r.random() < 0.6: self.out(f"push({p}, {value(t[1])})")
+                elif t[0] == "map" and r.random() < 0.6: self.out(f"{p}[{self.key(t[1])}] = {value(t[2])}")
                 elif t[0] == "map" and r.random() < 0.3:
                     key = self.key(t[1])
                     self.out(f"if has({p}, {key}) {{ remove({p}, {key}) }}")
-                else: self.out(f"{p} = {self.expr(t)}")
+                else: self.out(f"{p} = {value(t)}")
                 self.hidden = None
         elif k < 0.62:
             self.out(f"if {self.expr('bool')} {{")
