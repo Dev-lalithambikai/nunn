@@ -1406,7 +1406,11 @@ impl Lowerer {
             if ["+", "-", "*", "%"].contains(&sop) {
                 return Ok(self.konst(IrTy::I64, |d| Inst::BinI(d, sop, ra, rb, line)));
             }
-        } else if num(ta) && num(tb) && !sop.is_empty() {
+        } else if num(ta) && num(tb) && !sop.is_empty()
+            // a whole number past 2^53 changes when it becomes a decimal: such a comparison
+            // goes to the runtime, unless the whole number is written out and small
+            && !(cmp && [(a, ta), (b, tb)].iter().any(|(e, t)| *t == IrTy::I64 && !small_int(e)))
+        {
             let fa = self.coerce(ra, ta, IrTy::F64, None, line);
             let fb = self.coerce(rb, tb, IrTy::F64, None, line);
             if cmp {
@@ -1737,16 +1741,33 @@ impl Lowerer {
     }
 }
 
+/// A whole number written in the program that a decimal holds exactly.
+fn small_int(e: &Expr) -> bool {
+    match e {
+        Expr::Int(_, s) => s.replace('_', "").parse::<i64>().is_ok_and(|v| v <= 1 << 53),
+        Expr::Unary(_, op, x) => op == "-" && small_int(x),
+        _ => false,
+    }
+}
+
 /// parse_unit_atoms: dimensions, label and scale of km/h, m/s², ...
 fn unit_scale(atoms: &[UnitAtom]) -> (crate::types::Dims, String, f64) {
     let (dims, label) = crate::types::unit_expr(atoms);
-    let mut scale = 1.0f64;
+    // above / below: whole numbers (cm is 1 / 100), so that the scale is rounded only once
+    let (mut above, mut below) = (1.0f64, 1.0f64);
     for a in atoms {
         let i = crate::units::UNIT_NAMES.iter().position(|u| *u == a.name).unwrap_or(0);
-        let s = crate::units::UNIT_SCALES[i].powf(a.power as f64);
-        if a.divide { scale /= s } else { scale *= s }
+        let s = crate::units::UNIT_SCALES[i];
+        let (n, m) = if s >= 1.0 { (s, 1.0) } else { (1.0, (1.0 / s).round()) };
+        let p = a.power.unsigned_abs() as f64;
+        let (n, m) = (n.powf(p), m.powf(p));
+        if a.divide != (a.power < 0) {
+            (above, below) = (above * m, below * n);
+        } else {
+            (above, below) = (above * n, below * m);
+        }
     }
-    (dims, label, scale)
+    (dims, label, above / below)
 }
 
 

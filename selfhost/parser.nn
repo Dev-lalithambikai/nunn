@@ -631,13 +631,19 @@ fn unit_atoms() -> list {
         if at("²") or at("³") {
             power = 3
             if next().value == "²" { power = 2 }
-        } else if at("^") and (peek_at(1).kind == "Int" or peek_at(1).kind == "Float") {
-            next()
-            let p = next()
-            if p.kind == "Int" {
+        } else if at("^") {
+            var k = 1
+            if peek_at(1).kind == "Op" and peek_at(1).value == "-" { k = 2 }
+            if peek_at(k).kind == "Int" or peek_at(k).kind == "Float" {
+                next()
+                if k == 2 { next() }
+                let p = next()
+                if p.kind == "Float" {
+                    fail("the power of a unit must be a whole number", p.line, "e.g. 5 m^2 or 3 s^-1")
+                    return atoms
+                }
                 power = int(p.value)
-            } else {
-                power = int(split(p.value, ".")[0])
+                if k == 2 { power = -power }
             }
         }
         push(atoms, [divide, name, power])

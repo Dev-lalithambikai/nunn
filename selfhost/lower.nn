@@ -1538,6 +1538,12 @@ fn expr(e: list) -> list {
 }
 
 let CMP_OPS = ["==", "!=", "<", "<=", ">", ">="]
+// a whole number written in the program that a decimal holds exactly
+fn small_int(e: list) -> bool {
+    if e[0] == "un" { return e[2] == "-" and small_int(e[3]) }
+    return e[0] == "int" and int_text_fits(e[2]) and int(replace(e[2], "_", "")) <= 9007199254740992
+}
+
 let PLAIN_OPS = ["+", "-", "*", "/", "%", "^", "==", "!=", "<", "<=", ">", ">="]
 
 fn binary(line: int, op: text, a: list, b: list) -> list {
@@ -1579,7 +1585,9 @@ fn binary(line: int, op: text, a: list, b: list) -> list {
     if ta == "i64" and tb == "i64" and plain {
         if cmp { return konst("bool", ["cmpi", 0, op, ra, rb]) }
         if has(["+", "-", "*", "%"], op) { return konst("i64", ["bini", 0, op, ra, rb, line]) }
-    } else if num_a and num_b and plain {
+    } else if num_a and num_b and plain and not (cmp and (ta == "i64" and not small_int(a) or tb == "i64" and not small_int(b))) {
+        // a whole number past 2^53 changes when it becomes a decimal: such a comparison
+        // goes to the runtime, unless the whole number is written out and small
         let fa = coerce(ra, ta, "f64", [], line)
         let fb = coerce(rb, tb, "f64", [], line)
         if cmp { return konst("bool", ["cmpf", 0, op, fa, fb]) }
@@ -1984,7 +1992,8 @@ fn push_call(line: int, args: list) -> list {
 fn unit_scale(atoms: list) -> list {
     var dims = ZERO
     var label = ""
-    var scale = 1.0
+    var above = 1.0
+    var below = 1.0
     for a in atoms {
         var i = 0
         var at = 0
@@ -2017,14 +2026,24 @@ fn unit_scale(atoms: list) -> list {
             }
         }
         label = label + a[1] + sup
-        let s = power_of(UNIT_SCALES[at], a[2])
-        if a[0] {
-            scale = scale / s
+        // above / below: whole numbers (cm is 1 / 100), so that the scale is rounded only once
+        var n = float(UNIT_SCALES[at])
+        var m = 1.0
+        if n < 1 {
+            m = float(round(1 / n))
+            n = 1.0
+        }
+        n = power_of(n, abs(a[2]))
+        m = power_of(m, abs(a[2]))
+        if a[0] != (a[2] < 0) {
+            above = above * m
+            below = below * n
         } else {
-            scale = scale * s
+            above = above * n
+            below = below * m
         }
     }
-    return [dims, label, scale]
+    return [dims, label, above / below]
 }
 
 // x ^ n for a whole power, as Rust's powf gives it

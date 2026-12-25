@@ -688,10 +688,12 @@ fn gen_inst(i: list) -> text {
             emit(ins + " d0, d0, d1")
             vst("d0", lo(d))
         } else if op == "%" or op == "^" {
-            if op == "%" { zero_check(lo(b), i[5]) }
-            var func = "pow"
-            if op == "%" { func = "gn_fmod" }
-            call(func, [["f", a], ["f", b]])
+            if op == "%" {
+                zero_check(lo(b), i[5])
+                call("gn_fmod", [["f", a], ["f", b]])
+            } else {
+                call("gn_pow", [["f", a], ["f", b], ["imm64", i[5]]])
+            }
             vst("d0", lo(d))
         } else {
             unsupported("the decimal operator " + op)
@@ -1112,8 +1114,13 @@ fn math(d: int, name: text, args: list, line: int) {
     }
     let src = o[1]
     let t = o[2]
-    if (name == "floor" or name == "ceil") and t == "i64" {
-        copy64(lo(src), lo(d))
+    if name == "floor" or name == "ceil" {
+        if t == "i64" {
+            copy64(lo(src), lo(d))
+        } else {
+            call("gn_" + name, [["f", src], ["imm64", line]])
+            store_r0_r1(lo(d))
+        }
         return
     }
     if t == "i64" {
@@ -1135,11 +1142,6 @@ fn math(d: int, name: text, args: list, line: int) {
         }
         emit("bl " + name)
         vst("d0", lo(d))
-    } else if name == "floor" or name == "ceil" {
-        // the result is a whole decimal, so turning it into a whole number is exact
-        emit("bl " + name)
-        emit("bl gn_f64_to_i64")
-        store_r0_r1(lo(d))
     } else {
         unsupported("the built-in " + name + "()")
     }

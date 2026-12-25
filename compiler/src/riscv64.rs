@@ -660,7 +660,10 @@ impl<'a> Gen<'a> {
                         self.zero_check(*line);
                         self.call("gn_fmod");
                     }
-                    "^" => self.call("pow"),
+                    "^" => {
+                        self.li("a0", *line as i64);
+                        self.call("gn_pow");
+                    }
                     other => return Err(unsupported(format!("the decimal operator {}", other))),
                 }
                 self.st("fa0", *d);
@@ -1264,8 +1267,9 @@ impl<'a> Gen<'a> {
                 if t == IrTy::I64 {
                     self.ld(src, "t0");
                 } else {
-                    // round toward -inf / +inf while converting
-                    self.emit(&format!("fcvt.l.d t0, fa0, {}", if name == "floor" { "rdn" } else { "rup" }));
+                    self.li("a0", line as i64);
+                    self.call(if name == "floor" { "gn_floor" } else { "gn_ceil" });
+                    self.emit("mv t0, a0");
                 }
                 self.st("t0", d);
                 return Ok(());

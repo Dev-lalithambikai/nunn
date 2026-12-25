@@ -11,7 +11,7 @@ import math
 
 try:
     import numpy as np
-    np.seterr(all="ignore")  # overflow in a tensor wraps or gives inf, as in compiled code
+    np.seterr(all="ignore")  # a decimal too large for a tensor's type is inf, as in compiled code
 except ImportError:  # tensors are optional; the rest of Nunn runs without numpy
     np = None
 
@@ -85,7 +85,7 @@ def wrap(x):
 def from_value(v, dtype=None):
     need_numpy()
     if isinstance(v, Tensor):
-        return Tensor(v.real().astype(DTYPES[dtype]) if dtype else v.real().copy())
+        return Tensor(cast(v.real(), dtype) if dtype else v.real().copy())
     def depth(x):
         return 1 + depth(x[0]) if isinstance(x, list) and x else (1 if isinstance(x, list) else 0)
     def check(x, level):
@@ -104,10 +104,9 @@ def from_value(v, dtype=None):
         dtype = "f64"
     if dtype not in DTYPES:
         raise TensorError(f"unknown number type '{dtype}'", "use f64, f32, f16, i64, i32 or i8")
-    try:
-        return Tensor(np.array(v, dtype=DTYPES[dtype]))
-    except OverflowError:
-        raise _too_big(v, dtype)
+    if DTYPES[dtype].startswith("int"):
+        fits(_flat(v), dtype)
+    return Tensor(np.array(v, dtype=DTYPES[dtype]))
 
 def make(kind, args, rng):
     """zeros(3, 4), ones(2, 2, "f16"), eye(3), rand(2, 3)"""
@@ -158,14 +157,17 @@ def _libm(fn, A, dtype):
     return flat.reshape(np.shape(A)).astype(dtype)
 
 def _float_type(A):
-    """The float type numpy's exp/log/sqrt give for A's type (i8 -> f16, i32 -> f64)."""
-    return np.sqrt(np.zeros(1, dtype=A.dtype)).dtype
+    """The float type exp, log, sqrt and softmax give: A's own, and f64 for whole numbers."""
+    return A.dtype if A.dtype.kind == "f" else np.dtype("float64")
 
 def _pow(A, B):
     R = A ** B   # numpy's result type, shape and errors (0 ** -1)
     if isinstance(R, np.ndarray) and R.dtype.kind == "f":
         Ab, Bb = np.broadcast_arrays(np.asarray(A).astype(R.dtype), np.asarray(B).astype(R.dtype))
-        return _libm2(math.pow, Ab, Bb, R.dtype)
+        R = _libm2(math.pow, Ab, Bb, R.dtype)
+        if (np.isnan(R) & ~np.isnan(Ab) & ~np.isnan(Bb)).any():
+            raise TensorError("a negative number can only be raised to whole-number powers",
+                              "the result would not be a real number")
     return R
 
 def _libm2(fn, A, B, dtype):
@@ -181,8 +183,17 @@ def _libm2(fn, A, B, dtype):
 
 def _matmul(A, B):
     """a · b as a plain sum of products in order (no fused multiply-add, no
-    reordering), so every machine gives the same answer, unlike BLAS."""
+    reordering), so every machine gives the same answer, unlike BLAS. f16 adds in f32
+    and rounds once at the end; whole numbers are added exactly, and must fit."""
     dt = np.result_type(A, B)
+    if dt.kind == "i":
+        R = _matmul_in(A, B, object)
+        return fits(R, str(dt)).astype(dt) if isinstance(R, np.ndarray) else int(fits(R, str(dt)))
+    if dt == np.float16:
+        return _matmul_in(A, B, np.dtype("float32")).astype(dt)
+    return _matmul_in(A, B, dt)
+
+def _matmul_in(A, B, dt):
     A2 = (A.reshape(1, -1) if A.ndim == 1 else A).astype(dt)
     B2 = (B.reshape(-1, 1) if B.ndim == 1 else B).astype(dt)
     acc = np.zeros((A2.shape[0], B2.shape[1]), dtype=dt)
@@ -193,15 +204,37 @@ def _matmul(A, B):
     if B.ndim == 1: return acc[:, 0]
     return acc
 
-def _too_big(v, dtype):
-    """numpy refuses a whole number too big for a tensor's type: say which."""
-    def flat(x):
-        return [z for y in x for z in flat(y)] if isinstance(x, list) else [x]
-    info = np.iinfo(DTYPES.get(dtype, dtype))
-    whole = [int(x) for x in flat(v) if isinstance(x, (int, float)) and math.isfinite(x)]
-    bad = next((x for x in whole if not info.min <= x <= info.max), None)
-    return TensorError(f"{bad} does not fit in {NAME_OF.get(str(info.dtype), dtype)} "
-                       f"(it holds {info.min} to {info.max})", "use a larger type, e.g. i32 or i64")
+def _flat(x):
+    return [z for y in x for z in _flat(y)] if isinstance(x, list) else [x]
+
+def fits(v, dtype, what=None):
+    """v, when every number in it fits in the whole-number type (a decimal is cut to a whole
+    number first); a mistake that names the first one that does not."""
+    dtype = DTYPES.get(dtype, dtype)
+    info = np.iinfo(dtype)
+    if isinstance(v, np.ndarray) and v.dtype != object:
+        if v.dtype.kind == "i" and v.dtype.itemsize <= info.dtype.itemsize:
+            return v
+        with np.errstate(invalid="ignore"):
+            # -2^63 and 2^63 are decimals; 2^63 - 1 is not
+            t = np.trunc(v.astype("float64")) if v.dtype.kind == "f" else v
+            bad = ~((t >= info.min) & (t < float(info.max) + 1)) if v.dtype.kind == "f" else (t < info.min) | (t > info.max)
+        bad = v[bad][:1].tolist()
+    else:
+        xs = v.ravel().tolist() if isinstance(v, np.ndarray) else v if isinstance(v, list) else [v]
+        bad = [x for x in xs if not (math.isfinite(x) and info.min <= int(x) <= info.max)][:1]
+    if bad:
+        x = bad[0]
+        text = what or str(int(x)) if isinstance(x, int) or math.isfinite(x) and abs(x) < 1e15 else f"{x:.10g}"
+        raise TensorError(f"{text} does not fit in {NAME_OF[dtype]} (it holds {info.min} to {info.max})",
+                          "use a larger type, e.g. i32 or i64")
+    return v
+
+def cast(A, dtype):
+    """A in another number type; numbers that a whole-number type cannot hold are mistakes."""
+    if DTYPES[dtype].startswith("int"):
+        fits(A, dtype)
+    return A.astype(DTYPES[dtype])
 
 def as_array(x):
     if isinstance(x, Tensor): return x.real()
@@ -216,6 +249,20 @@ def elementwise(op, a, b):
     except ValueError:
         raise TensorError(f"cannot use '{op}' on shapes {shape_text(sa)} and {shape_text(sb)}",
                           "shapes must match, or one side must be a single number or a row that repeats")
+    plain = [x for x in (A, B) if isinstance(x, np.ndarray)]
+    if op in ("/", "%") and np.any(np.asarray(B) == 0) and all(x.size for x in plain):
+        raise TensorError("division by zero inside a tensor")
+    whole = plain[0].dtype if op in ("+", "-", "*", "^") and plain[0].dtype.kind == "i" else None
+    if whole and all(isinstance(x, int) or isinstance(x, np.ndarray) and x.dtype.kind == "i" for x in (A, B)):
+        # whole numbers are worked out exactly, and must fit in the result's type
+        t = np.result_type(*[x.dtype for x in plain])
+        fits([x for x in (A, B) if isinstance(x, int)], str(t))
+        if op == "^" and np.any(np.asarray(B) < 0):
+            raise TensorError("whole numbers in a tensor cannot be raised to a negative power",
+                              'make it decimal first, e.g. tensor(t, "f64")')
+        A, B = (x.astype(object) if isinstance(x, np.ndarray) else x for x in (A, B))
+        R = np.asarray(A + B if op == "+" else A - B if op == "-" else A * B if op == "*" else _whole_pow(A, B, t))
+        return wrap(fits(R, str(t), "the result" if op == "^" else None).astype(t))
     with np.errstate(divide="raise", invalid="ignore"):
         try:
             if op == "+": return wrap(A + B)
@@ -228,11 +275,17 @@ def elementwise(op, a, b):
             raise TensorError("division by zero inside a tensor")
         except OverflowError:  # a whole number too big for the tensor's type
             t = a if isinstance(a, Tensor) else b
-            raise _too_big([a if not isinstance(a, Tensor) else b], str(t.real().dtype))
-        except ValueError:   # numpy: integers to negative integer powers
-            raise TensorError("whole numbers in a tensor cannot be raised to a negative power",
-                              'make it decimal first, e.g. tensor(t, "f64")')
+            if t.real().dtype.kind == "i":
+                fits([a if not isinstance(a, Tensor) else b], str(t.real().dtype))
+            raise TensorError("this whole number is too big for a decimal")
     raise TensorError(f"'{op}' does not work on tensors")
+
+def _whole_pow(A, B, t):
+    """A ^ B, exactly, except that one far outside the type's range is only far outside it."""
+    def one(x, y):
+        if abs(x) > 1 and y > 64: return 2**63 if x > 0 or y % 2 == 0 else -2**63 - 1
+        return x ** y
+    return np.vectorize(one, otypes=[object])(A, B) if np.size(A) and np.size(B) else np.asarray(A * B)
 
 def matmul(a, b):
     """a · b with the inner sizes checked."""
@@ -323,7 +376,10 @@ def set_index(t, i, v):
     vs = v.shape if isinstance(v, Tensor) else ()
     if vs != target_shape:
         raise TensorError(f"cannot put shape {shape_text(vs)} where shape {shape_text(target_shape)} goes")
-    t.a[i] = as_array(v)
+    x = as_array(v)
+    if t.a.dtype.kind == "i":
+        fits(x, str(t.a.dtype))
+    t.a[i] = x
 
 def field(t, name):
     if name == "shape": return list(t.shape)
@@ -354,27 +410,44 @@ def show(t, show_num):
 
 # ---- functions used by models
 def reduce(name, t):
+    """One number from a whole tensor. Sums are added in f64 whatever the tensor's type."""
     A = t.real()
-    if name == "sum": return wrap(A.sum())
+    if name in ("mean", "max", "min", "argmax") and not A.size:
+        raise TensorError("this tensor is empty")
+    if A.dtype.kind == "f" and name in ("sum", "mean"):
+        A = A.astype("float64")
+    if name == "sum":
+        if A.dtype.kind == "i":
+            return int(fits(sum(A.ravel().tolist()), "i64"))
+        return wrap(A.sum())
     if name == "mean": return wrap(A.mean())
     if name == "max": return wrap(A.max())
     if name == "min": return wrap(A.min())
-    if name == "norm": return wrap(np.sqrt((A.astype("float64") ** 2).sum()))
+    if name == "norm":
+        A = A.astype("float64")
+        s, top = float((A * A).sum()), float(np.abs(A).max(initial=0))
+        if (math.isinf(s) or s < 1e-280) and 0 < top < math.inf:   # the squares left f64's range
+            A = A / top
+            return top * math.sqrt(float((A * A).sum()))
+        return math.sqrt(s)
     if name == "argmax": return int(A.argmax())
 
 def apply(name, t):
     A = t.real()
     if name == "sqrt":
         if (A < 0).any(): raise TensorError("square root of a negative number in a tensor")
-        return wrap(np.sqrt(A))
+        return wrap(np.sqrt(A.astype(_float_type(A))))
     if name == "exp": return wrap(_libm(math.exp, A, _float_type(A)))
     if name == "log":
         if (A <= 0).any(): raise TensorError("log of zero or a negative number in a tensor")
         return wrap(_libm(math.log, A, _float_type(A)))
-    if name == "abs": return wrap(np.abs(A))
+    if name == "abs":
+        return wrap(np.abs(A)) if A.dtype.kind == "f" else elementwise("*", t, Tensor(np.where(A < 0, -1, 1).astype(A.dtype)))
     if name == "relu": return wrap(np.maximum(A, 0))
     if name == "softmax":
-        e = _libm(math.exp, A - A.max(axis=-1, keepdims=True), _float_type(A))
+        if not A.size: return t.copy()
+        A = A.astype(_float_type(A))
+        e = _libm(math.exp, A - A.max(axis=-1, keepdims=True), A.dtype)
         return wrap(e / e.sum(axis=-1, keepdims=True))
 
 def hadamard(t, n):
@@ -540,7 +613,7 @@ def quantize(t, bits, per_row=False):
         with np.errstate(divide="ignore", invalid="ignore"):
             q = np.clip(np.round(A / s32), -top - 1, top)
         return Tensor(np.nan_to_num(q, nan=0.0).astype("int8"), bits, s32)
-    scale = float(np.abs(A).max()) / top or 1.0
+    scale = float(np.abs(A).max(initial=0)) / top or 1.0
     q = np.clip(np.round(A / scale), -top - 1, top).astype("int8")
     return Tensor(q, bits, scale)
 
@@ -568,5 +641,5 @@ def check_shape(t, base, args):
                 raise TensorError(f"'{d}' must be the same size everywhere, but got "
                                   f"{names[d]} and {actual} in shape {shape_text(t.shape)}")
     if dtype in DTYPES and t.scale is None and t.dtype != dtype:
-        return Tensor(t.a.astype(DTYPES[dtype]))  # store as the declared type
+        return Tensor(cast(t.a, dtype))  # store as the declared type
     return t

@@ -582,7 +582,8 @@ fn gen_inst(i: list) {
             zero_check(i[5])
             call("gn_fmod")
         } else if op == "^" {
-            call("pow")
+            mov_imm("x0", i[5])
+            call("gn_pow")
         } else {
             unsupported("the decimal operator " + op)
             return
@@ -1129,10 +1130,9 @@ fn math(d: int, name: text, args: list, line: int) {
         if t == "i64" {
             ld(src, "x9")
         } else {
-            var ins = "frintp"
-            if name == "floor" { ins = "frintm" }
-            emit(ins + " d0, d0")
-            emit("fcvtzs x9, d0")
+            mov_imm("x0", line)
+            call("gn_" + name)
+            emit("mov x9, x0")
         }
         st("x9", d)
         return

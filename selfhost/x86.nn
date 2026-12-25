@@ -1127,7 +1127,8 @@ fn gen_inst(i: list) {
         } else if op == "^" {
             emit("movsd " + slot(i[3]) + ", %xmm0")
             emit("movsd " + slot(i[4]) + ", %xmm1")
-            emit("call pow@PLT")
+            emit("movq $" + text(i[5]) + ", %rdi")
+            emit("call gn_pow")
         } else {
             x_unsupported("the decimal operator " + op)
             return
@@ -1686,9 +1687,9 @@ fn math(d: int, name: text, args: list, line: int) {
         if t == "i64" {
             emit("movq " + slot(src) + ", %rax")
         } else {
-            // the C library's, not roundsd: processors before about 2008 lack SSE4.1 (decision 210)
-            emit("call " + name + "@PLT")
-            emit("cvttsd2siq %xmm0, %rax")
+            // in C, not roundsd: processors before about 2008 lack SSE4.1 (decision 210)
+            emit("movq $" + text(line) + ", %rdi")
+            emit("call gn_" + name)
         }
         emit("movq %rax, " + slot(d))
         return

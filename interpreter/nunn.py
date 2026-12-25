@@ -26,7 +26,7 @@ except ImportError:           # numpy missing: text still works, images and audi
     class MediaError(Exception): pass
     class Store: pass
     VS = None
-from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, describe
+from units import UNITS, KINDS, ZERO, Quantity, UnitError, parse_unit_atoms, describe, power
 
 # ============================================================ errors
 class NunnError(Exception):
@@ -489,6 +489,12 @@ class Parser:
     def is_unit(self, tok):
         return tok.kind == "id" and tok.val in UNITS
 
+    def unit_power(self, sign):
+        tok = self.next()
+        if not isinstance(tok.val, int):
+            raise NunnError("the power of a unit must be a whole number", tok.line, "e.g. 5 m^2 or 3 s^-1")
+        return sign * tok.val
+
     def unit_atoms(self):
         atoms, op = [], "*"
         while True:
@@ -497,7 +503,9 @@ class Parser:
             if self.at("²") or self.at("³"):
                 power = 2 if self.next().val == "²" else 3
             elif self.at("^") and self.peek(1).kind == "num":
-                self.next(); power = int(self.next().val)
+                self.next(); power = self.unit_power(1)
+            elif self.at("^") and self.peek(1).val == "-" and self.peek(2).kind == "num":
+                self.next(); self.next(); power = self.unit_power(-1)
             atoms.append((op, name, power))
             nxt = self.peek()
             if nxt.kind == "op" and nxt.val in ("/", "*", "·") and not nxt.nl and self.is_unit(self.peek(1)):
@@ -779,7 +787,9 @@ def _builtin(fn, name):
             if m:
                 raise NunnError(f"{name}() has no option '{m.group(1)}'", line)
             raise NunnError(f"{name}() could not use those values ({e})", line)
-        except (TypeError, ValueError) as e:
+        except ZeroDivisionError:
+            raise NunnError("division by zero", line, "check the divisor is not 0 before dividing")
+        except (TypeError, ValueError, OverflowError) as e:
             raise NunnError(f"{name}() could not use those values ({e})", line)
     return wrapped
 
@@ -788,21 +798,61 @@ def _dot(a, b):
         raise NunnError(f"vectors must be the same length for · (got {len(a)} and {len(b)})")
     return sum(x * y for x, y in zip(a, b))
 
+def _sum(xs):
+    """The sum, with the part each addition rounds away kept apart and added at the end
+    (Neumaier), so that [1e16, 1, -1e16] gives 1. Written out because Python's own sum()
+    does this only from 3.12 on."""
+    xs = list(xs)
+    if not any(isinstance(x, float) for x in xs) or not all(isinstance(x, (int, float)) for x in xs):
+        t = 0
+        for x in xs: t = t + x
+        return t
+    s, lost = 0.0, 0.0
+    for x in map(float, xs):
+        t = s + x
+        lost += (s - t) + x if abs(s) >= abs(x) else (x - t) + s
+        s = t
+    return s + lost if math.isfinite(lost) else s
+
+def _norm(xs):
+    xs = [float(x) for x in xs]
+    s = _sum([x * x for x in xs])
+    top = max(map(abs, xs), default=0.0)
+    if (math.isinf(s) or s < 1e-280) and 0 < top < math.inf:   # the squares left f64's range
+        return top * math.sqrt(_sum([(x / top) * (x / top) for x in xs]))
+    return math.sqrt(s)
+
+def _extreme(name, better):
+    """max() and min(): not-a-number anywhere gives not-a-number, as on tensors."""
+    def f(*a):
+        xs = a[0] if len(a) == 1 else a
+        for x in xs:
+            if isinstance(x, float) and x != x and all(isinstance(y, (int, float)) for y in xs): return x
+        return better(xs)
+    return f
+
+def _inf(fn, over):
+    """exp(710) is infinite and sin of infinity is not a number, as in compiled code."""
+    def f(x):
+        try: return fn(x)
+        except OverflowError: return over
+        except ValueError: return math.nan
+    return f
+
 BUILTINS = {
     "print": lambda *a: print(" ".join(show(x) for x in a)),
-    "len": len, "abs": abs, "min": lambda *a: min(a[0]) if len(a) == 1 else min(a),
-    "max": lambda *a: max(a[0]) if len(a) == 1 else max(a),
-    "sum": lambda xs: sum(xs), "sqrt": lambda x: x.sqrt() if isinstance(x, Quantity) else math.sqrt(x),
+    "len": len, "abs": abs, "min": _extreme("min", min), "max": _extreme("max", max),
+    "sum": _sum, "sqrt": lambda x: x.sqrt() if isinstance(x, Quantity) else math.sqrt(x),
     "value": lambda q: q.amount() if isinstance(q, Quantity) else q,
-    "unit": lambda q: q.unit_text() if isinstance(q, Quantity) else "", "sin": math.sin, "cos": math.cos,
-    "tan": math.tan, "log": math.log, "exp": math.exp, "floor": math.floor,
+    "unit": lambda q: q.unit_text() if isinstance(q, Quantity) else "", "sin": _inf(math.sin, math.nan), "cos": _inf(math.cos, math.nan),
+    "tan": _inf(math.tan, math.nan), "log": lambda x: math.log(x), "exp": _inf(math.exp, math.inf), "floor": math.floor,
     "ceil": math.ceil, "round": lambda x, n=0: round(x, n) if n else round(x),
     "text": show, "int": int, "float": float, "type": type_name,
     "dot": _dot, "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
-    "mean": lambda xs: sum(xs) / len(xs),
+    "mean": lambda xs: (lambda t: (float(t) if isinstance(t, int) else t) / len(xs))(_sum(xs)),
     "keys": lambda m: list(m), "values": lambda m: list(m.values()),
     "has": lambda m, k: k in m,
-    "norm": lambda xs: math.sqrt(sum(x * x for x in xs)),
+    "norm": _norm,
 }
 def pick_unit(nbytes):
     for u in ("GB", "MB", "KB"):
@@ -1780,7 +1830,10 @@ class Interpreter:
             if e[2] == "not": return not self.truthy(v, line)
             if isinstance(v, list): return [-x for x in v]
             if isinstance(v, Quantity): return -v
-            if isinstance(v, Tensor): return Tensor(-v.real())
+            if isinstance(v, Tensor):
+                if v.real().dtype.kind == "f": return Tensor(-v.real())
+                try: return T.elementwise("*", v, -1)
+                except TensorError as err: raise NunnError(err.msg, line, err.hint)
             self.need_num(v, "-", line); return -v
         if kind == "bin":
             op = e[2]
@@ -2146,16 +2199,21 @@ class Interpreter:
             if op == "-": return a - b
             if op == "*": return a * b
             if op == "/":
-                r = a / b
-                return int(r) if isinstance(a, int) and isinstance(b, int) and r.is_integer() else r
+                if isinstance(a, int) and isinstance(b, int):
+                    return a // b if a % b == 0 else float(a) / float(b)
+                return a / b
             if op == "%": return a % b
-            if op == "^": return a ** b
+            if op == "^": return power(a, b)
             if op == "<": return a < b
             if op == "<=": return a <= b
             if op == ">": return a > b
             if op == ">=": return a >= b
         except ZeroDivisionError:
             raise NunnError("division by zero", line, "check the divisor is not 0 before dividing")
+        except UnitError as err:
+            raise NunnError(err.msg, line, err.hint)
+        except OverflowError:
+            raise NunnError("this whole number is too big for a decimal", line)
         raise NunnError(f"unknown operator {op}", line)
 
 # ============================================================ entry points

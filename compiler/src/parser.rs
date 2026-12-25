@@ -505,7 +505,7 @@ impl Parser {
                 return Err(NunnError::new(format!("{} is not a unit I know", self.peek().found()), tok.line)
                     .hint("e.g. distance to km, speed to km/h"));
             }
-            let units = self.unit_atoms();
+            let units = self.unit_atoms()?;
             e = Expr::Convert(tok.line, Box::new(e), units);
         }
         Ok(e)
@@ -516,20 +516,30 @@ impl Parser {
     }
 
     /// 5 kg, 9.8 m/s², 3 km/h, 4 GB
-    fn unit_atoms(&mut self) -> Vec<UnitAtom> {
+    fn unit_atoms(&mut self) -> Result<Vec<UnitAtom>> {
         let (mut atoms, mut divide) = (Vec::new(), false);
         loop {
             let name = self.next().text();
             let mut power = 1i64;
             if self.at("²") || self.at("³") {
                 power = if self.next().text() == "²" { 2 } else { 3 };
-            } else if self.at("^") && matches!(self.peek_at(1).kind, Kind::Int(_) | Kind::Float(_)) {
-                self.next();
-                power = match self.next().kind {
-                    Kind::Int(s) => s.parse().unwrap_or(i64::MAX),
-                    Kind::Float(f) => f.trunc() as i64,
-                    _ => 1,
-                };
+            } else if self.at("^") {
+                let minus = matches!(&self.peek_at(1).kind, Kind::Op(s) if s == "-");
+                if matches!(self.peek_at(1 + minus as usize).kind, Kind::Int(_) | Kind::Float(_)) {
+                    self.next();
+                    if minus {
+                        self.next();
+                    }
+                    let tok = self.next();
+                    let Kind::Int(s) = &tok.kind else {
+                        return Err(NunnError::new("the power of a unit must be a whole number", tok.line)
+                            .hint("e.g. 5 m^2 or 3 s^-1"));
+                    };
+                    power = s.parse().unwrap_or(i64::MAX);
+                    if minus {
+                        power = -power;
+                    }
+                }
             }
             atoms.push(UnitAtom { divide, name, power });
             let nxt = self.peek().clone();
@@ -540,7 +550,7 @@ impl Parser {
                 divide = self.next().text() == "/";
                 continue;
             }
-            return atoms;
+            return Ok(atoms);
         }
     }
 
@@ -665,7 +675,7 @@ impl Parser {
                     _ => unreachable!(),
                 };
                 if self.is_unit(self.peek()) && !self.peek().nl {
-                    let units = self.unit_atoms();
+                    let units = self.unit_atoms()?;
                     return Ok(Expr::Quantity(line, Box::new(num), units));
                 }
                 return Ok(num);

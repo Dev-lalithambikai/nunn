@@ -726,8 +726,10 @@ impl<'a> Gen<'a> {
                 "%" | "^" => {
                     if *op == "%" {
                         self.zero_check(lo(*b), *line);
+                        self.call("gn_fmod", &[A::F(*a), A::F(*b)]);
+                    } else {
+                        self.call("gn_pow", &[A::F(*a), A::F(*b), A::Imm64(*line as i64)]);
                     }
-                    self.call(if *op == "%" { "gn_fmod" } else { "pow" }, &[A::F(*a), A::F(*b)]);
                     self.vst("d0", lo(*d));
                 }
                 other => return Err(unsupported(format!("the decimal operator {}", other))),
@@ -1130,8 +1132,13 @@ impl<'a> Gen<'a> {
         let Some(Origin::Boxed(src, t)) = lazy.get(&args[0]).cloned() else {
             return Err(unsupported(format!("{}() with this value", name)));
         };
-        if (name == "floor" || name == "ceil") && t == IrTy::I64 {
-            self.copy64(lo(src), lo(d));
+        if name == "floor" || name == "ceil" {
+            if t == IrTy::I64 {
+                self.copy64(lo(src), lo(d));
+            } else {
+                self.call(if name == "floor" { "gn_floor" } else { "gn_ceil" }, &[A::F(src), A::Imm64(line as i64)]);
+                self.store_r0_r1(lo(d));
+            }
             return Ok(());
         }
         if t == IrTy::I64 {
@@ -1155,12 +1162,6 @@ impl<'a> Gen<'a> {
                 }
                 self.emit(&format!("bl {}", name));
                 self.vst("d0", lo(d));
-            }
-            "floor" | "ceil" => {
-                // the result is a whole decimal, so turning it into a whole number is exact
-                self.emit(&format!("bl {}", name));
-                self.emit("bl gn_f64_to_i64");
-                self.store_r0_r1(lo(d));
             }
             _ => return Err(unsupported(format!("the built-in {}()", name))),
         }

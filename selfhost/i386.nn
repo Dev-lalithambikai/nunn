@@ -498,10 +498,12 @@ fn gen_inst(i: list) -> text {
             emit(ins + " " + m(lo(b)) + ", %xmm0")
             emit("movsd %xmm0, " + m(lo(d)))
         } else if op == "%" or op == "^" {
-            if op == "%" { zero_check(lo(b), i[5]) }
-            var func = "pow"
-            if op == "%" { func = "gn_fmod" }
-            call(func, [["w", a], ["w", b]])
+            if op == "%" {
+                zero_check(lo(b), i[5])
+                call("gn_fmod", [["w", a], ["w", b]])
+            } else {
+                call("gn_pow", [["w", a], ["w", b], ["imm64", i[5]]])
+            }
             emit("fstpl " + m(lo(d)))
         } else {
             unsupported("the decimal operator " + op)
@@ -944,8 +946,13 @@ fn math(d: int, name: text, args: list, line: int) {
     }
     let src = o[1]
     let t = o[2]
-    if (name == "floor" or name == "ceil") and t == "i64" {
-        copy64(lo(src), lo(d))
+    if name == "floor" or name == "ceil" {
+        if t == "i64" {
+            copy64(lo(src), lo(d))
+        } else {
+            call("gn_" + name, [["w", src], ["imm64", line]])
+            store_eax_edx(lo(d))
+        }
         return
     }
     if t == "i64" {
@@ -970,11 +977,6 @@ fn math(d: int, name: text, args: list, line: int) {
         emit("movsd %xmm0, 0(%esp)")
         emit("call " + name)
         emit("fstpl " + m(lo(d)))
-    } else if name == "floor" or name == "ceil" {
-        // the result is a whole decimal, so the x87 store is exact
-        emit("movsd %xmm0, 0(%esp)")
-        emit("call " + name)
-        emit("fistpll " + m(lo(d)))
     } else {
         unsupported("the built-in " + name + "()")
     }

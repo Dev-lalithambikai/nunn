@@ -64,13 +64,9 @@ impl DType {
             I8 => 1,
         }
     }
-    /// The float type sqrt, exp and log give for this type (numpy's loops).
+    /// The float type sqrt, exp, log and softmax give: its own, and f64 for whole numbers.
     fn float_of(self) -> DType {
-        match self {
-            I8 => F16,
-            I32 | I64 => F64,
-            f => f,
-        }
+        if self.is_float() { self } else { F64 }
     }
     fn rank(self) -> u8 {
         match self {
@@ -155,18 +151,39 @@ fn float_to_int(dt: DType, x: f64) -> i64 {
     wrap_i(dt, x.trunc() as i64)
 }
 
-/// numpy refuses a whole number too big for a tensor's type.
-fn check_fits(dt: DType, x: i64) -> TRes<()> {
+fn no_fit<T>(dt: DType, x: impl std::fmt::Display) -> TRes<T> {
     let (lo, hi) = match dt {
         I8 => (i8::MIN as i64, i8::MAX as i64),
         I32 => (i32::MIN as i64, i32::MAX as i64),
-        _ => return Ok(()),
+        _ => (i64::MIN, i64::MAX),
     };
-    if x < lo || x > hi {
-        return terr_h(format!("{} does not fit in {} (it holds {} to {})", x, dt.name(), lo, hi),
-                      "use a larger type, e.g. i32 or i64");
+    terr_h(format!("{} does not fit in {} (it holds {} to {})", x, dt.name(), lo, hi),
+           "use a larger type, e.g. i32 or i64")
+}
+
+/// x, when it fits in the whole-number type; otherwise a mistake (decision 300).
+fn fits(dt: DType, x: i128) -> TRes<i64> {
+    match i64::try_from(x) {
+        Ok(v) if dt.is_float() || wrap_i(dt, v) == v => Ok(v),
+        _ if dt.is_float() => Ok(0),
+        _ => no_fit(dt, x),
     }
-    Ok(())
+}
+
+/// Whether a number can go into a tensor of type dt: a decimal going into whole numbers is
+/// cut to a whole number first.
+fn check_num(dt: DType, x: Num) -> TRes<()> {
+    match x {
+        _ if dt.is_float() => Ok(()),
+        Num::I(i) => fits(dt, i as i128).map(|_| ()),
+        Num::F(f) => {
+            let t = f.trunc();
+            if t >= -9223372036854775808.0 && t < 9223372036854775808.0 && wrap_i(dt, t as i64) == t as i64 {
+                return Ok(());
+            }
+            no_fit(dt, show(&Value::Float(t)))
+        }
+    }
 }
 
 /// One element.
@@ -457,6 +474,13 @@ impl Tensor {
     fn astype(&self, dt: DType) -> Tensor {
         Tensor::new(dt, self.shape.clone(), self.nums())
     }
+    /// astype, when every number can be held in dt.
+    fn cast(&self, dt: DType) -> TRes<Tensor> {
+        if !dt.is_float() {
+            self.nums().into_iter().try_for_each(|x| check_num(dt, x))?;
+        }
+        Ok(self.astype(dt))
+    }
     /// The tensor's rows: what t[i] is for each i (a quantized tensor's real values).
     fn row(&self, i: usize) -> Value {
         let inner: Vec<usize> = self.shape[1..].to_vec();
@@ -611,7 +635,7 @@ pub fn from_value(v: &Value, dtype: Option<&Value>) -> TRes<Tensor> {
     if let Value::Tensor(t) = v {
         let r = t.borrow().real();
         return Ok(match dtype {
-            Some(d) => r.astype(parse(d).ok_or_else(|| unknown(d))?),
+            Some(d) => r.cast(parse(d).ok_or_else(|| unknown(d))?)?,
             None => r,
         });
     }
@@ -667,12 +691,7 @@ pub fn from_value(v: &Value, dtype: Option<&Value>) -> TRes<Tensor> {
     let _ = items;
     flat(v, &mut vals);
     for x in &vals {
-        match x {
-            Num::I(i) => check_fits(dt, *i)?,
-            // numpy: a decimal going into whole numbers is cut to a whole number, then checked
-            Num::F(f) if !dt.is_float() && f.is_finite() => check_fits(dt, f.trunc() as i64)?,
-            _ => {}
-        }
+        check_num(dt, *x)?;
     }
     Ok(Tensor::new(dt, shape, vals))
 }
@@ -803,7 +822,7 @@ fn py_mod32(a: f32, b: f32) -> f32 {
 
 fn float_op(op: &str, dt: DType, x: f64, y: f64) -> TRes<f64> {
     let zero_div = || terr("division by zero inside a tensor");
-    if y == 0.0 && x.is_finite() && x != 0.0 && op == "/" {
+    if y == 0.0 && (op == "/" || op == "%") {
         return zero_div();
     }
     if op == "^" && x == 0.0 && y < 0.0 {
@@ -811,7 +830,12 @@ fn float_op(op: &str, dt: DType, x: f64, y: f64) -> TRes<f64> {
     }
     if op == "^" {
         // worked out in f64 by the C library, then rounded: the same on every machine
-        return Ok(round_f(dt, x.powf(y)));
+        let r = x.powf(y);
+        if r.is_nan() && !x.is_nan() && !y.is_nan() {
+            return terr_h("a negative number can only be raised to whole-number powers",
+                          "the result would not be a real number");
+        }
+        return Ok(round_f(dt, r));
     }
     if dt == F64 {
         return Ok(match op {
@@ -833,34 +857,33 @@ fn float_op(op: &str, dt: DType, x: f64, y: f64) -> TRes<f64> {
     Ok(round_f(dt, r as f64))
 }
 
+/// Whole numbers, worked out exactly: a result that does not fit in dt is a mistake.
 fn int_op(op: &str, dt: DType, x: i64, y: i64) -> TRes<i64> {
-    Ok(wrap_i(dt, match op {
-        "+" => x.wrapping_add(y),
-        "-" => x.wrapping_sub(y),
-        "*" => x.wrapping_mul(y),
+    let (a, b) = (x as i128, y as i128);
+    fits(dt, match op {
+        "+" => a + b,
+        "-" => a - b,
+        "*" => a * b,
         "%" => {
             if y == 0 {
                 return terr("division by zero inside a tensor");
             }
             let m = x.wrapping_rem(y);
-            if m != 0 && ((m < 0) != (y < 0)) { m + y } else { m }
+            (if m != 0 && ((m < 0) != (y < 0)) { m + y } else { m }) as i128
         }
         _ => {
             if y < 0 {
                 return terr_h("whole numbers in a tensor cannot be raised to a negative power",
                               "make it decimal first, e.g. tensor(t, \"f64\")");
             }
-            let (mut base, mut e, mut r) = (x, y as u64, 1i64);
-            while e > 0 {
-                if e & 1 == 1 {
-                    r = wrap_i(dt, r.wrapping_mul(base));
-                }
-                base = wrap_i(dt, base.wrapping_mul(base));
-                e >>= 1;
+            // beyond +-1, a power of 64 or more is past every type
+            let e = if x.abs_diff(0) > 1 { y.min(64) as u32 } else { (y % 2) as u32 + 2 * (y > 1) as u32 };
+            match a.checked_pow(e) {
+                Some(r) if fits(dt, r).is_ok() => r,
+                _ => return no_fit(dt, "the result"),
             }
-            r
         }
-    }))
+    })
 }
 
 /// One side of a quick elementwise operation: a float tensor's own values, or a number.
@@ -941,7 +964,7 @@ fn quick_elementwise(op: &str, a: &Value, b: &Value) -> Option<TRes<Value>> {
                     "-" => x - y,
                     "*" => x * y,
                     _ => {
-                        if y == 0.0 && x.is_finite() && x != 0.0 {
+                        if y == 0.0 {
                             return Some(terr("division by zero inside a tensor"));
                         }
                         x / y
@@ -988,7 +1011,7 @@ pub fn elementwise(op: &str, a: &Value, b: &Value) -> TRes<Value> {
     let (da, db) = (ty(&ta, &na, &tb), ty(&tb, &nb, &ta));
     for (n, t) in [(&na, &tb), (&nb, &ta)] {
         if let (Some(Num::I(i)), Some(t)) = (n, t) {
-            check_fits(t.dtype, *i)?;
+            check_num(t.dtype, Num::I(*i))?;
         }
     }
     let mut dt = promote(da, db);
@@ -1020,13 +1043,13 @@ pub fn elementwise(op: &str, a: &Value, b: &Value) -> TRes<Value> {
 }
 
 /// -t
-pub fn negate(t: &Tensor) -> Value {
+pub fn negate(t: &Tensor) -> TRes<Value> {
     let r = t.real();
-    let vals = r.nums().into_iter().map(|v| match v {
-        Num::I(i) => Num::I(i.wrapping_neg()),
+    let vals: TRes<Vec<Num>> = r.nums().into_iter().map(|v| Ok(match v {
+        Num::I(i) => Num::I(fits(r.dtype, -(i as i128))?),
         Num::F(f) => Num::F(-f),
-    }).collect();
-    wrap(Tensor::new(r.dtype, r.shape.clone(), vals))
+    })).collect();
+    Ok(wrap(Tensor::new(r.dtype, r.shape.clone(), vals?)))
 }
 
 
@@ -1797,12 +1820,9 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
                         s as f64
                     }
                     _ => {
-                        let mut s = 0.0f64;
-                        for p in 0..k {
-                            let prod = round_f(dt, (row[p] as f32 * xb[p * m + j] as f32) as f64);
-                            s = round_f(dt, (s as f32 + prod as f32) as f64);
-                        }
-                        s
+                        // f16: added in f32, rounded once at the end
+                        let s = (0..k).fold(0.0f32, |s, p| s + row[p] as f32 * xb[p * m + j] as f32);
+                        round_f(dt, s as f64)
                     }
                 };
                 vals.push(Num::F(s));
@@ -1812,11 +1832,12 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
         let (ra, rb) = (a.real(), b.real());
         for i in 0..n {
             for j in 0..m {
-                let v = (0..k).fold(0i64, |s, p| {
+                let v = (0..k).try_fold(0i128, |s, p| {
                     let (Num::I(u), Num::I(w)) = (ra.get(i * k + p), rb.get(p * m + j)) else { unreachable!() };
-                    wrap_i(dt, s.wrapping_add(u.wrapping_mul(w)))
+                    s.checked_add(u as i128 * w as i128)
                 });
-                vals.push(Num::I(v));
+                let Some(v) = v else { return no_fit(dt, "the result") };
+                vals.push(Num::I(fits(dt, v)?));
             }
         }
     }
@@ -1868,6 +1889,7 @@ pub fn set_index(t: &mut Tensor, i: &Value, v: &Value) -> TRes<()> {
     if vs != target {
         return terr(format!("cannot put shape {} where shape {} goes", shape_text(&vs), shape_text(&target)));
     }
+    vals.iter().try_for_each(|x| check_num(t.dtype, *x))?;
     let w = vals.len();
     let row = Tensor::new(t.dtype, target, vals);
     let at = t.offset + i * w;
@@ -1996,34 +2018,20 @@ fn pairwise(a: &[f64], f32acc: bool) -> f64 {
     }
 }
 
-/// The sum of a float tensor's values as numpy adds them (f16 adds in f32).
-fn float_sum(dt: DType, v: &[f64]) -> f64 {
-    match dt {
-        F64 => pairwise(v, false),
-        _ => pairwise(v, true),
-    }
-}
-
-/// sum, mean, max, min, norm, argmax of a whole tensor.
-pub fn reduce(name: &str, t: &Tensor) -> Value {
+/// sum, mean, max, min, norm, argmax of a whole tensor. Sums are added in f64 whatever
+/// the tensor's type.
+pub fn reduce(name: &str, t: &Tensor) -> TRes<Value> {
     let r = t.real();
     let dt = r.dtype;
     let v = r.floats();
     let n = v.len();
-    match name {
-        "sum" => match dt.is_float() {
-            false => Value::Int(r.nums().iter().fold(0i64, |s, x| match x {
-                Num::I(i) => s.wrapping_add(*i),
-                Num::F(_) => s,
-            })),
-            true => Value::Float(round_f(dt, float_sum(dt, &v))),
-        },
-        "mean" => match dt {
-            F64 => Value::Float(float_sum(F64, &v) / n as f64),
-            F32 => Value::Float(((float_sum(F32, &v) as f32) / n as f32) as f64),
-            F16 => Value::Float(f16_round(((float_sum(F16, &v) as f32) / n as f32) as f64)),
-            _ => Value::Float(pairwise(&v, false) / n as f64),
-        },
+    if n == 0 && !matches!(name, "sum" | "norm") {
+        return terr("this tensor is empty");
+    }
+    Ok(match name {
+        "sum" if dt.is_float() => Value::Float(pairwise(&v, false)),
+        "sum" => Value::Int(fits(I64, r.nums().iter().map(|x| if let Num::I(i) = x { *i as i128 } else { 0 }).sum())?),
+        "mean" => Value::Float(pairwise(&v, false) / n as f64),
         "max" | "min" => {
             let pick = |a: Num, b: Num| -> Num {
                 match (a, b) {
@@ -2048,7 +2056,7 @@ pub fn reduce(name: &str, t: &Tensor) -> Value {
                 None => Value::None,
             }
         }
-        "norm" => Value::Float(pairwise(&v.iter().map(|x| x * x).collect::<Vec<_>>(), false).sqrt()),
+        "norm" => Value::Float(crate::runtime::root_of_squares(&v, pairwise_sum)),
         _ => {
             // argmax: the first largest (a NaN counts as largest)
             let mut best = 0;
@@ -2062,7 +2070,7 @@ pub fn reduce(name: &str, t: &Tensor) -> Value {
             }
             Value::Int(best as i64)
         }
-    }
+    })
 }
 
 /// exp, log, sqrt: worked out in f64 by the C library and rounded to the type,
@@ -2095,11 +2103,11 @@ pub fn apply(name: &str, t: &Tensor) -> TRes<Value> {
             Tensor::new(fdt, shape, floats(f64::ln))
         }
         "abs" => {
-            let vals = r.nums().into_iter().map(|x| match x {
-                Num::I(i) => Num::I(i.wrapping_abs()),
+            let vals: TRes<Vec<Num>> = r.nums().into_iter().map(|x| Ok(match x {
+                Num::I(i) => Num::I(fits(r.dtype, (i as i128).abs())?),
                 Num::F(f) => Num::F(f.abs()),
-            }).collect();
-            Tensor::new(r.dtype, shape, vals)
+            })).collect();
+            Tensor::new(r.dtype, shape, vals?)
         }
         "relu" => {
             let vals = r.nums().into_iter().map(|x| match x {
@@ -2114,20 +2122,11 @@ pub fn apply(name: &str, t: &Tensor) -> TRes<Value> {
             let rows = if w == 0 { 0 } else { r.size() / w };
             let mut out = Vec::with_capacity(r.size());
             for i in 0..rows {
-                let row: Vec<Num> = (0..w).map(|j| r.get(i * w + j)).collect();
-                let top = row.iter().cloned().reduce(|a, b| match (a, b) {
-                    (Num::I(x), Num::I(y)) => Num::I(x.max(y)),
-                    (x, y) => {
-                        let (x, y) = (x.f(), y.f());
-                        Num::F(if x.is_nan() || y.is_nan() { f64::NAN } else { x.max(y) })
-                    }
-                }).unwrap();
-                let shifted: Vec<f64> = row.iter().map(|x| match (x, top) {
-                    (Num::I(a), Num::I(b)) => wrap_i(r.dtype, a.wrapping_sub(b)) as f64,
-                    (a, b) => float_op("-", r.dtype, a.f(), b.f()).unwrap_or(f64::NAN),
-                }).collect();
-                let e: Vec<f64> = shifted.iter().map(|x| unary(fdt, *x, f64::exp)).collect();
-                let s = round_f(fdt, float_sum(fdt, &e));
+                let row = &v[i * w..(i + 1) * w];
+                let top = row.iter().copied().reduce(|x, y| if x.is_nan() || y.is_nan() { f64::NAN } else { x.max(y) }).unwrap();
+                let e: Vec<f64> = row.iter()
+                    .map(|x| unary(fdt, float_op("-", fdt, *x, top).unwrap_or(f64::NAN), f64::exp)).collect();
+                let s = round_f(fdt, pairwise(&e, fdt != F64));
                 for x in e {
                     out.push(Num::F(float_op("/", fdt, x, s).unwrap_or(f64::NAN)));
                 }
@@ -2400,7 +2399,7 @@ pub fn check_shape(t: &Tensor, base: &str, args: &[String]) -> TRes<Option<Tenso
     }
     if let Some(dt) = DType::parse(dtype) {
         if t.scale.is_none() && t.dtype_name() != dtype {
-            return Ok(Some(t.astype(dt)));
+            return Ok(Some(t.cast(dt)?));
         }
     }
     Ok(None)

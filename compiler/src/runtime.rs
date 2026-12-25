@@ -291,6 +291,27 @@ impl Value {
     }
 }
 
+/// A whole number against a decimal, exactly (as a decimal, a whole number past 2^53
+/// would be rounded first). None when the decimal is not a number.
+fn cmp_int_float(i: i64, f: f64) -> Option<std::cmp::Ordering> {
+    const TOP: f64 = 9223372036854775808.0; // 2^63
+    if f.is_nan() {
+        None
+    } else if f >= TOP {
+        Some(std::cmp::Ordering::Less)
+    } else if f < -TOP {
+        Some(std::cmp::Ordering::Greater)
+    } else {
+        let t = f.trunc();
+        Some(i.cmp(&(t as i64)).then(t.partial_cmp(&f)?))
+    }
+}
+
+/// math.isclose(rel_tol=1e-12, abs_tol=1e-300): when two quantities are ==.
+fn close(a: f64, b: f64) -> bool {
+    a == b || ((a - b).abs() <= (1e-12 * a.abs().max(b.abs())).max(1e-300) && a.is_finite() && b.is_finite())
+}
+
 impl PartialEq for Value {
     /// Python's ==: 1 == 1.0, lists item by item, different kinds are unequal.
     fn eq(&self, o: &Value) -> bool {
@@ -299,6 +320,7 @@ impl PartialEq for Value {
             (None, None) => true,
             (Bool(a), Bool(b)) => a == b,
             (Int(a), Int(b)) => a == b,
+            (Int(a), Float(b)) | (Float(b), Int(a)) => cmp_int_float(*a, *b) == Some(std::cmp::Ordering::Equal),
             (Bool(_) | Int(_) | Float(_), Bool(_) | Int(_) | Float(_)) => self.as_f64() == o.as_f64(),
             (Text(a), Text(b)) => a == b,
             (List(a), List(b)) => *a.borrow() == *b.borrow(),
@@ -322,8 +344,7 @@ impl PartialEq for Value {
             (Store(a), Store(b)) => a.borrow().equal(&b.borrow()),
             (Closure(f, a), Closure(g, b)) => f == g && Rc::ptr_eq(a, b),
             (Qty(a), Qty(b)) => {
-                a.dims == b.dims
-                    && (a.value - b.value).abs() <= (1e-12 * a.value.abs().max(b.value.abs())).max(1e-300)
+                a.dims == b.dims && close(a.value, b.value)
             }
             _ => false,
         }
@@ -513,7 +534,19 @@ pub fn set_field(v: &Value, name: &str, x: Value, line: usize) -> RtResult<()> {
 
 /// The number as shown, in the quantity's own unit.
 pub fn amount(q: &Qty) -> Value {
-    Value::Float(if q.label.is_some() { q.value / q.scale } else { q.value })
+    if q.label.is_none() {
+        return Value::Float(q.value);
+    }
+    let a = q.value / q.scale;
+    if q.scale != 1.0 && a.abs() < 9007199254740992.0 {
+        // 7 cm is kept as 0.07 m, and 0.07 / 0.01 is 7.000000000000001: a whole number
+        // within the rounding of those two steps is the number that was meant
+        let whole = a.round_ties_even();
+        if (a - whole).abs() <= 4.5e-16 * whole.abs() {
+            return Value::Float(whole);
+        }
+    }
+    Value::Float(a)
 }
 
 pub fn unit_text(q: &Qty) -> String {
@@ -553,10 +586,64 @@ fn too_big(line: usize) -> NunnError {
         .hint("compiled programs use 64-bit whole numbers; use a decimal (1.0) for larger values")
 }
 
+/// A whole decimal as a whole number, for int(), round(), floor() and ceil().
+fn whole(f: f64, name: &str, line: usize) -> RtResult<Value> {
+    if !f.is_finite() {
+        let what = if f.is_nan() { "NaN" } else { "infinity" };
+        return Err(err(format!("{}() could not use those values (cannot convert float {} to integer)", name, what), line));
+    }
+    if !(-9223372036854775808.0..9223372036854775808.0).contains(&f) {
+        return Err(too_big(line));
+    }
+    Ok(Value::Int(f as i64))
+}
+
+/// Python's round(x, n) for n other than 0: the nearest decimal with n digits after the point
+/// (n < 0: tens, hundreds...), from x's exact value; halves go to the even digit.
+fn round_digits(x: f64, n: i64) -> f64 {
+    if x == 0.0 || !x.is_finite() || n > 1100 {
+        return x;
+    }
+    if n >= 0 {
+        return format!("{:.*}", n as usize, x).parse().unwrap_or(x);
+    }
+    // the power of ten of the first digit, plus n, is how many digits after the first stay
+    let e: i64 = format!("{:e}", x).split('e').nth(1).and_then(|e| e.parse().ok()).unwrap_or(0);
+    let r = if e + n >= 0 {
+        format!("{:.*e}", (e + n) as usize, x).parse().unwrap_or(x)
+    } else if e + n == -1 && x.abs() > format!("5e{}", e).parse().unwrap_or(f64::MAX) {
+        format!("1e{}", e + 1).parse().unwrap_or(f64::INFINITY)
+    } else {
+        0.0
+    };
+    r.abs().copysign(x)
+}
+
+/// round(x, n) for a whole number and n < 0.
+fn round_int(x: i64, n: i64) -> Option<i64> {
+    let p = 10i128.checked_pow(n.unsigned_abs().min(30) as u32)?;
+    let (q, r) = ((x as i128).div_euclid(p), (x as i128).rem_euclid(p));
+    let up = 2 * r > p || (2 * r == p && q % 2 != 0);
+    i64::try_from((q + up as i128) * p).ok()
+}
+
+/// a ^ b on decimals: what is not a real number is a mistake, as sqrt(-1) is.
+pub fn power(a: f64, b: f64, line: usize) -> RtResult<f64> {
+    if a == 0.0 && b < 0.0 {
+        return Err(zero_div(line));
+    }
+    let r = a.powf(b);
+    if r.is_nan() && !a.is_nan() && !b.is_nan() {
+        return Err(err("a negative number can only be raised to whole-number powers", line)
+            .hint("the result would not be a real number"));
+    }
+    Ok(r)
+}
+
 /// Python's % on floats: the result takes the sign of the divisor.
 pub fn py_fmod(a: f64, b: f64) -> f64 {
     let r = a % b;
-    if r != 0.0 && (r < 0.0) != (b < 0.0) { r + b } else { r }
+    if r == 0.0 { r.copysign(b) } else if (r < 0.0) != (b < 0.0) { r + b } else { r }
 }
 
 pub fn int_op(op: &str, a: i64, b: i64, line: usize) -> RtResult<i64> {
@@ -568,7 +655,8 @@ pub fn int_op(op: &str, a: i64, b: i64, line: usize) -> RtResult<i64> {
             if b == 0 {
                 return Err(zero_div(line));
             }
-            Ok(a.rem_euclid(b) + if b < 0 && a.rem_euclid(b) != 0 { b } else { 0 })
+            let r = a.wrapping_rem(b);
+            Ok(if r != 0 && (r < 0) != (b < 0) { r + b } else { r })
         }
         _ => unreachable!("int_op {}", op),
     }
@@ -591,7 +679,7 @@ pub fn float_op(op: &str, a: f64, b: f64, line: usize) -> RtResult<f64> {
             }
             py_fmod(a, b)
         }
-        "^" => a.powf(b),
+        "^" => power(a, b, line)?,
         _ => unreachable!("float_op {}", op),
     })
 }
@@ -669,6 +757,8 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
                 ">" => p > q,
                 _ => p >= q,
             },
+            (Value::Int(p), Value::Float(q)) => ordered(op, cmp_int_float(*p, *q)),
+            (Value::Float(p), Value::Int(q)) => ordered(op, cmp_int_float(*q, *p).map(|o| o.reverse())),
             _ => match op {
                 "<" => x < y,
                 "<=" => x <= y,
@@ -685,18 +775,29 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
                 return Err(zero_div(line));
             }
             // whole when it divides exactly, as in the interpreter
-            if x % y == 0 { Ok(Value::Int(x / y)) } else { Ok(Value::Float(*x as f64 / *y as f64)) }
+            if x.wrapping_rem(*y) == 0 {
+                x.checked_div(*y).map(Value::Int).ok_or_else(|| too_big(line))
+            } else { Ok(Value::Float(*x as f64 / *y as f64)) }
         }
         (Value::Int(x), Value::Int(y), "^") => {
             if *y >= 0 {
                 let e = u32::try_from(*y).map_err(|_| too_big(line))?;
                 x.checked_pow(e).map(Value::Int).ok_or_else(|| too_big(line))
             } else {
-                Ok(Value::Float((*x as f64).powf(*y as f64)))
+                Ok(Value::Float(power(*x as f64, *y as f64, line)?))
             }
         }
         _ => Ok(Value::Float(float_op(op, a.as_f64(), b.as_f64(), line)?)),
     }
+}
+
+fn ordered(op: &str, o: Option<std::cmp::Ordering>) -> bool {
+    o.is_some_and(|o| match op {
+        "<" => o.is_lt(),
+        "<=" => o.is_le(),
+        ">" => o.is_gt(),
+        _ => o.is_ge(),
+    })
 }
 
 fn unit_error(msg: String, line: usize) -> NunnError {
@@ -760,25 +861,26 @@ fn quantity_op(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
                 return Err(err("quantities with units can only be raised to whole-number powers", line)
                     .hint("use sqrt() for square roots"));
             }
-            Ok(Value::make_qty(q.value.powf(n), dpow(&q.dims, n as i32), None, 1.0))
+            Ok(Value::make_qty(power(q.value, n, line)?, dpow(&q.dims, n as i32), None, 1.0))
         }
         (Value::Qty(q), _, "<" | "<=" | ">" | ">=") => {
             let o = same(q, b, if op.starts_with('<') { "<" } else { ">" }, line)?;
             Ok(Value::Bool(match op {
-                "<" => q.value < o,
-                "<=" => q.value <= o,
-                ">" => q.value > o,
-                _ => q.value >= o,
+                // quantities that are == are neither < nor > (decision 302)
+                "<" => q.value < o && !close(q.value, o),
+                "<=" => q.value <= o || close(q.value, o),
+                ">" => q.value > o && !close(q.value, o),
+                _ => q.value >= o || close(q.value, o),
             }))
         }
         (_, Value::Qty(q), "<" | "<=" | ">" | ">=") => {
             // a < q runs as q > a
             let o = same(q, a, if op.starts_with('<') { ">" } else { "<" }, line)?;
             Ok(Value::Bool(match op {
-                "<" => o < q.value,
-                "<=" => o <= q.value,
-                ">" => o > q.value,
-                _ => o >= q.value,
+                "<" => o < q.value && !close(q.value, o),
+                "<=" => o <= q.value || close(q.value, o),
+                ">" => o > q.value && !close(q.value, o),
+                _ => o >= q.value || close(q.value, o),
             }))
         }
         _ => Err(err(format!("'{}' does not work on quantities with units", op), line)),
@@ -842,7 +944,7 @@ fn tensor_op(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
 
 pub fn negate(v: &Value, line: usize) -> RtResult<Value> {
     match v {
-        Value::Tensor(t) => Ok(crate::tensor::negate(&t.borrow())),
+        Value::Tensor(t) => crate::tensor::negate(&t.borrow()).map_err(|e| terr(e, line)),
         Value::Int(i) => i.checked_neg().map(Value::Int).ok_or_else(|| too_big(line)),
         Value::Float(f) => Ok(Value::Float(-f)),
         Value::Qty(q) => Ok(Value::qty(-q.value, q.dims, q.label.clone(), q.scale)),
@@ -1237,7 +1339,7 @@ fn tensor_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
     };
     Ok(Some(match name {
         "sum" | "mean" | "max" | "min" | "norm" | "argmax" if one_tensor.is_some() => {
-            T::reduce(name, &one_tensor.unwrap().borrow())
+            T::reduce(name, &one_tensor.unwrap().borrow()).map_err(fail)?
         }
         "sqrt" | "exp" | "log" | "abs" | "relu" | "softmax" if one_tensor.is_some() => {
             T::apply(name, &one_tensor.unwrap().borrow()).map_err(fail)?
@@ -1369,6 +1471,28 @@ fn file_path(name: &str, p: &Value, line: usize) -> RtResult<std::path::PathBuf>
         }
         _ => Err(err(format!("{}(): a file path must be text, e.g. \"notes.txt\"", name), line)),
     }
+}
+
+/// The sum, with the part each addition rounds away kept apart and added at the end
+/// (Neumaier), so that [1e16, 1, -1e16] gives 1.
+fn exact_sum(v: &[f64]) -> f64 {
+    let (mut s, mut lost) = (0.0f64, 0.0f64);
+    for &x in v {
+        let t = s + x;
+        lost += if s.abs() >= x.abs() { (s - t) + x } else { (x - t) + s };
+        s = t;
+    }
+    if lost.is_finite() { s + lost } else { s }
+}
+
+/// norm(): √∑x². When the squares leave f64's range they are taken of x / the largest.
+pub fn root_of_squares(v: &[f64], sum: impl Fn(&[f64]) -> f64) -> f64 {
+    let s = sum(&v.iter().map(|x| x * x).collect::<Vec<_>>());
+    let top = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    if (s.is_infinite() || s < 1e-280) && top > 0.0 && top.is_finite() {
+        return top * sum(&v.iter().map(|x| (x / top) * (x / top)).collect::<Vec<_>>()).sqrt();
+    }
+    s.sqrt()
 }
 
 fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
@@ -1991,6 +2115,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 return Err(bad());
             }
             let mut best = items[0].clone();
+            // not-a-number anywhere gives not-a-number, as on tensors
+            if let (true, Some(x)) = (items.iter().all(|x| x.is_num()), items.iter().find(|x| matches!(x, Value::Float(f) if f.is_nan()))) {
+                return Ok(x.clone());
+            }
             for x in &items[1..] {
                 // texts are ordered by Unicode code point (Rust's str order is the same)
                 if let (Value::Text(a), Value::Text(b)) = (x, &best) {
@@ -2012,8 +2140,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         }
         "sum" => match one()? {
             Value::List(l) => {
+                let l = l.borrow();
+                if l.iter().any(|x| matches!(x, Value::Float(_))) && l.iter().all(|x| x.is_num()) {
+                    return Ok(float(exact_sum(&l.iter().map(|x| x.as_f64()).collect::<Vec<_>>())));
+                }
                 let mut t = Value::Int(0);
-                for x in l.borrow().iter() {
+                for x in l.iter() {
                     if !x.is_num() && !matches!(x, Value::Qty(_)) {
                         return Err(bad());
                     }
@@ -2444,12 +2576,14 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 if v.is_empty() {
                     return Err(zero_div(line));
                 }
-                float(v.iter().sum::<f64>() / v.len() as f64)
+                let l = l.borrow();
+                let ints: Option<i128> = l.iter().map(|x| if let Value::Int(i) = x { Some(*i as i128) } else { None }).sum();
+                float(ints.map_or_else(|| exact_sum(&v), |s| s as f64) / v.len() as f64)
             }
             _ => return Err(bad()),
         },
         "norm" => match one()? {
-            Value::List(l) => float(nums(&l.borrow(), name, line)?.iter().map(|x| x * x).sum::<f64>().sqrt()),
+            Value::List(l) => float(root_of_squares(&nums(&l.borrow(), name, line)?, exact_sum)),
             _ => return Err(bad()),
         },
         "dot" => match args {
@@ -2487,7 +2621,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 return Err(not_real(name, x, line));
             }
             let f = if name == "floor" { x.as_f64().floor() } else { x.as_f64().ceil() };
-            Value::Int(f as i64)
+            match x {
+                Value::Int(i) => Value::Int(*i),
+                _ => return whole(f, name, line),
+            }
         }
         "round" if !args.is_empty() && !args[0].is_num() && !matches!(args[0], Value::Bool(_)) => {
             return Err(err(format!("round() could not use those values (type {} doesn't define __round__ method)",
@@ -2500,23 +2637,23 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 return Err(err(format!("round() could not use those values ('{}' object cannot be interpreted as an integer)",
                                        py_type(n)), line));
             }
-            Value::Int(round_half_even(args[0].as_f64()) as i64)
+            return call_builtin("round", &args[..1], line, out);
         }
         "round" => match args {
             // round(x, n) if n else round(x): a missing or "false" n means whole numbers
             [x] | [x, Value::None | Value::Bool(false) | Value::Int(0)] if x.is_num() => {
-                Value::Int(round_half_even(x.as_f64()) as i64)
+                match x {
+                    Value::Int(i) => Value::Int(*i),
+                    _ => return whole(round_half_even(x.as_f64()), name, line),
+                }
             }
             // Python treats true as 1 digit
             [x, Value::Bool(true)] if x.is_num() => return call_builtin("round", &[x.clone(), Value::Int(1)], line, out),
             [x, Value::Int(n)] if x.is_num() => {
-                if *n == 0 {
-                    return Ok(Value::Int(round_half_even(x.as_f64()) as i64));
-                }
-                let p = 10f64.powi(*n as i32);
                 match x {
                     Value::Int(i) if *n > 0 => Value::Int(*i),
-                    _ => float(round_half_even(x.as_f64() * p) / p),
+                    Value::Int(i) => Value::Int(round_int(*i, *n).ok_or_else(|| too_big(line))?),
+                    _ => float(round_digits(x.as_f64(), *n)),
                 }
             }
             _ => return Err(bad()),
@@ -2525,7 +2662,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         "type" => Value::text(&one()?.type_name()),
         "int" => match one()? {
             Value::Int(i) => Value::Int(*i),
-            Value::Float(f) => Value::Int(f.trunc() as i64),
+            Value::Float(f) => return whole(f.trunc(), name, line),
             Value::Bool(b) => Value::Int(*b as i64),
             Value::Text(s) => Value::Int(s.trim().parse().map_err(|_| bad())?),
             _ => return Err(bad()),

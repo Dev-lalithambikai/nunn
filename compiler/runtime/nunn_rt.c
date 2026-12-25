@@ -70,7 +70,8 @@ void gn_fail(long long line, const char *msg, const char *hint) {
 /* Python's % on floats: the result takes the sign of the divisor. */
 double gn_fmod(double a, double b) {
     double r = fmod(a, b);
-    if (r != 0 && ((r < 0) != (b < 0))) r += b;
+    if (r == 0) return copysign(0.0, b);
+    if ((r < 0) != (b < 0)) r += b;
     return r;
 }
 
@@ -81,6 +82,31 @@ static const char *too_big_hint = "compiled programs use 64-bit whole numbers; u
 
 static void nonzero(long long b, long long line) {
     if (b == 0) gn_fail(line, "division by zero", "check the divisor is not 0 before dividing");
+}
+
+/* A whole decimal as a whole number (floor and ceil): one past 64 bits is a mistake. */
+static long long whole(double v, const char *name, long long line) {
+    if (!isfinite(v)) {
+        char msg[80];
+        snprintf(msg, sizeof msg, "%s() could not use those values (cannot convert float %s to integer)",
+                 name, isnan(v) ? "NaN" : "infinity");
+        gn_fail(line, msg, "");
+    }
+    if (!(v >= -9223372036854775808.0 && v < 9223372036854775808.0)) gn_fail(line, too_big, too_big_hint);
+    return (long long)v;
+}
+long long gn_floor(double v, long long line) { return whole(floor(v), "floor", line); }
+long long gn_ceil(double v, long long line) { return whole(ceil(v), "ceil", line); }
+
+/* a ^ b on decimals: what is not a real number is a mistake, as sqrt(-1) is
+ * (compiler/src/runtime.rs, power). */
+double gn_pow(double a, double b, long long line) {
+    if (a == 0 && b < 0) nonzero(0, line);
+    double r = pow(a, b);
+    if (isnan(r) && !isnan(a) && !isnan(b))
+        gn_fail(line, "a negative number can only be raised to whole-number powers",
+                "the result would not be a real number");
+    return r;
 }
 
 long long gn_mul64(long long a, long long b, long long line) {
@@ -112,7 +138,6 @@ long long gn_div64(long long a, long long b, long long line, long long *rem) {
 
 /* Conversions for machines without one instruction for them (compiler/src/armv7.rs). */
 double gn_i64_to_f64(long long v) { return (double)v; }
-long long gn_f64_to_i64(double v) { return (long long)v; }
 
 void gn_set_args(long long argc, char **argv);
 

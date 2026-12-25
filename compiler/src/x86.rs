@@ -929,7 +929,8 @@ impl<'a> Gen<'a> {
                     "^" => {
                         self.emit(&format!("movsd {}, %xmm0", slot(*a)));
                         self.emit(&format!("movsd {}, %xmm1", slot(*b)));
-                        self.emit("call pow@PLT");
+                        self.emit(&format!("movq ${}, %rdi", line));
+                        self.emit("call gn_pow");
                     }
                     other => return Err(unsupported(format!("the decimal operator {}", other))),
                 }
@@ -1522,9 +1523,9 @@ impl<'a> Gen<'a> {
                 if t == IrTy::I64 {
                     self.emit(&format!("movq {}, %rax", slot(src)));
                 } else {
-                    // the C library's, not roundsd: processors before about 2008 lack SSE4.1 (decision 210)
-                    self.emit(&format!("call {}@PLT", name));
-                    self.emit("cvttsd2siq %xmm0, %rax");
+                    // in C, not roundsd: processors before about 2008 lack SSE4.1 (decision 210)
+                    self.emit(&format!("movq ${}, %rdi", line));
+                    self.emit(&format!("call gn_{}", name));
                 }
                 self.emit(&format!("movq %rax, {}", slot(d)));
                 return Ok(());

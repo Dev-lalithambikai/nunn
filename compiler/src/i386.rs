@@ -541,8 +541,10 @@ impl<'a> Gen<'a> {
                     "%" | "^" => {
                         if *op == "%" {
                             self.zero_check(lo(*b), *line);
+                            self.call("gn_fmod", &[A::W(*a), A::W(*b)]);
+                        } else {
+                            self.call("gn_pow", &[A::W(*a), A::W(*b), A::Imm64(*line as i64)]);
                         }
-                        self.call(if *op == "%" { "gn_fmod" } else { "pow" }, &[A::W(*a), A::W(*b)]);
                         self.emit(&format!("fstpl {}", m(lo(*d))));
                     }
                     other => return Err(unsupported(format!("the decimal operator {}", other))),
@@ -954,8 +956,13 @@ impl<'a> Gen<'a> {
         let Some(Origin::Boxed(src, t)) = lazy.get(&args[0]).cloned() else {
             return Err(unsupported(format!("{}() with this value", name)));
         };
-        if (name == "floor" || name == "ceil") && t == IrTy::I64 {
-            self.copy64(lo(src), lo(d));
+        if name == "floor" || name == "ceil" {
+            if t == IrTy::I64 {
+                self.copy64(lo(src), lo(d));
+            } else {
+                self.call(if name == "floor" { "gn_floor" } else { "gn_ceil" }, &[A::W(src), A::Imm64(line as i64)]);
+                self.store_eax_edx(lo(d));
+            }
             return Ok(());
         }
         if t == IrTy::I64 {
@@ -982,12 +989,6 @@ impl<'a> Gen<'a> {
                 self.emit("movsd %xmm0, 0(%esp)");
                 self.emit(&format!("call {}", name));
                 self.emit(&format!("fstpl {}", m(lo(d))));
-            }
-            "floor" | "ceil" => {
-                // the result is a whole decimal, so the x87 store is exact
-                self.emit("movsd %xmm0, 0(%esp)");
-                self.emit(&format!("call {}", name));
-                self.emit(&format!("fistpll {}", m(lo(d))));
             }
             _ => return Err(unsupported(format!("the built-in {}()", name))),
         }

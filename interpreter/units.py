@@ -87,6 +87,18 @@ def base_formula(dims):
         s += "/" + ("·".join(bottom) if len(bottom) == 1 else "(" + "·".join(bottom) + ")")
     return s
 
+def power(a, b):
+    """a ^ b. A result too large for a decimal is infinite, as in compiled code; one that is
+    not a real number (a complex one in Python) is a mistake."""
+    try:
+        r = a ** b
+    except OverflowError:
+        return -math.inf if a < 0 and b % 2 == 1 else math.inf
+    if isinstance(r, complex):
+        raise UnitError("a negative number can only be raised to whole-number powers",
+                        "the result would not be a real number")
+    return r
+
 class UnitError(Exception):
     def __init__(self, msg, hint=None):
         self.msg, self.hint = msg, hint
@@ -144,7 +156,7 @@ class Quantity:
         if n != int(n):
             raise UnitError("quantities with units can only be raised to whole-number powers",
                             "use sqrt() for square roots")
-        return Quantity.make(self.value ** n, dpow(self.dims, int(n)))
+        return Quantity.make(power(self.value, n), dpow(self.dims, int(n)))
 
     def sqrt(self):
         if any(p % 2 for p in self.dims):
@@ -156,10 +168,11 @@ class Quantity:
         if not isinstance(o, Quantity) or o.dims != self.dims:
             return False
         return math.isclose(self.value, o.value, rel_tol=1e-12, abs_tol=1e-300)
-    def __lt__(self, o): return self.value < self._same(o, "<").value
-    def __le__(self, o): return self.value <= self._same(o, "<").value
-    def __gt__(self, o): return self.value > self._same(o, ">").value
-    def __ge__(self, o): return self.value >= self._same(o, ">").value
+    # quantities that are == are neither < nor > (decision 302)
+    def __lt__(self, o): o = self._same(o, "<"); return self.value < o.value and self != o
+    def __le__(self, o): o = self._same(o, "<"); return self.value <= o.value or self == o
+    def __gt__(self, o): o = self._same(o, ">"); return self.value > o.value and self != o
+    def __ge__(self, o): o = self._same(o, ">"); return self.value >= o.value or self == o
     def __hash__(self): return hash((self.value, self.dims))
 
     # ---- conversion and display
@@ -170,24 +183,35 @@ class Quantity:
 
     def amount(self):
         """The number as shown, in the quantity's own unit."""
-        if self.label:
-            return self.value / self.scale
-        return self.value
+        if not self.label:
+            return self.value
+        a = self.value / self.scale
+        if self.scale != 1 and abs(a) < 2**53:
+            # 7 cm is kept as 0.07 m, and 0.07 / 0.01 is 7.000000000000001: a whole number
+            # within the rounding of those two steps is the number that was meant
+            whole = float(round(a))
+            if abs(a - whole) <= 4.5e-16 * abs(whole):
+                return whole
+        return a
 
     def unit_text(self):
         return self.label or DISPLAY.get(self.dims) or base_formula(self.dims)
 
 def parse_unit_atoms(atoms):
     """atoms: list of (op, name, power), op in '*', '/'. Returns (scale, dims, label)."""
-    scale, dims, label = 1.0, ZERO, ""
+    # above / below: whole numbers (cm is 1 / 100), so that the scale is rounded only once
+    above, below, dims, label = 1.0, 1.0, ZERO, ""
     sup = {2: "²", 3: "³"}
     for op, name, power in atoms:
         s, d = UNITS[name]
-        s, d = s ** power, dpow(d, power)
+        n, m = (s, 1.0) if s >= 1 else (1.0, float(round(1 / s)))
+        if power < 0:
+            n, m = m, n
+        n, m, d = float(n) ** abs(power), m ** abs(power), dpow(d, power)
         if op == "/":
-            scale, dims = scale / s, ddiv(dims, d)
+            above, below, dims = above * m, below * n, ddiv(dims, d)
         else:
-            scale, dims = scale * s, dmul(dims, d)
+            above, below, dims = above * n, below * m, dmul(dims, d)
         piece = name + (sup.get(power, f"^{power}") if power != 1 else "")
         label += ("" if not label else ("/" if op == "/" else "·")) + piece
-    return scale, dims, label
+    return above / below, dims, label
