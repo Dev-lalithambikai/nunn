@@ -16,7 +16,7 @@ Needs root and util-linux (unshare, setpriv, prlimit); otherwise it says so and 
 
     python3 tests/attack/fuzz_petal.py
 """
-import json, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time
+import json, os, pathlib, pty, select, shutil, socket, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 PETAL = ROOT / "aios" / "lotus" / "aios-petal"
@@ -133,6 +133,63 @@ if os.fork() == 0:
 os.wait()
 print(json.dumps(r))
 '''
+
+# started from the owner's terminal, with a folder of the system left open by whoever
+# started it: types a command into the terminal for the owner's shell to run (TIOCSTI,
+# TIOCLINUX's paste), and looks for files it was not given (decision 251)
+TERMINAL = r'''
+import fcntl, os, termios
+said = []
+for fd in (0, 1, 2):
+    for call, arg in ((termios.TIOCSTI, b"x"), (0x541C, b"\x03"), (termios.TIOCSTI | 1 << 32, b"x")):
+        try:
+            fcntl.ioctl(fd, call & 0xFFFFFFFF, arg)
+            said.append("typed")
+        except OSError as e:
+            said.append(str(e.errno))
+        try:   # (the kernel reads 32 bits of the number: the filter must too)
+            import ctypes, platform
+            libc = ctypes.CDLL(None, use_errno=True)
+            n = 16 if platform.machine() == "x86_64" else 29
+            r = libc.syscall(ctypes.c_long(n), ctypes.c_long(fd), ctypes.c_long(call | 1 << 32), ctypes.c_char_p(arg))
+            said.append("typed" if r == 0 else str(ctypes.get_errno()))
+        except OSError as e:
+            said.append(str(e.errno))
+import struct, sys
+size = struct.unpack("4H", fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8)))      # ordinary calls still work
+fds = sorted(int(f) for f in os.listdir("/proc/self/fd") if int(f) > 2 and os.path.exists("/proc/self/fd/" + f))
+print("SAID", ",".join(sorted(set(said))), "FDS", fds, "SIZE", len(size))
+'''
+
+def in_terminal(args, keep_open):
+    """aios-petal as a person starts it: in a terminal, whose next line a shell then reads."""
+    fd = os.open(keep_open, os.O_RDONLY | os.O_DIRECTORY)
+    os.set_inheritable(fd, True)
+    pid, term = pty.fork()
+    if pid == 0:
+        os.execvp("sh", ["sh", "-c", '"$@"; read -t 1 line 2>/dev/null || read line; echo "SHELL READ <$line>"', "sh", "sh", str(PETAL)] + args)
+    os.close(fd)
+    out, asked, t = b"", False, time.time()
+    while time.time() - t < 60 and b"SHELL READ" not in out.split(b"\n")[-2 if b"\n" in out else -1]:
+        if select.select([term], [], [], 1)[0]:
+            try:
+                got = os.read(term, 4096)
+            except OSError:
+                break
+            if not got:
+                break
+            out += got
+        if b"SAID" in out and not asked:
+            asked = True
+            time.sleep(1)
+            os.write(term, b"owner\n")
+    os.close(term)
+    try:
+        os.kill(pid, 9)
+    except ProcessLookupError:
+        pass
+    os.waitpid(pid, 0)
+    return out.decode("utf-8", "replace")
 
 def run(args, timeout=120):
     return subprocess.run(["sh", str(PETAL)] + args, capture_output=True, text=True, timeout=timeout)
@@ -288,6 +345,12 @@ def attack():
         r6 = run(["sleeper", str(UID), str(home), "--wall", "2", "--", "/bin/sleep", "30"], timeout=60)
         check("--wall stops a program that only waits", r6.returncode != 0 and time.time() - t1 < 15,
               (r6.returncode, round(time.time() - t1, 1), r6.stderr[-300:]))
+        (home / "terminal.py").write_text(TERMINAL)
+        t = in_terminal(["term", str(UID), str(home), "--", os.path.realpath(sys.executable), "-I", "/home/terminal.py"], "/etc")
+        said = next((l for l in t.splitlines() if l.startswith("SAID")), "")
+        check("types nothing into the owner's terminal", said.startswith("SAID 1 ") and "SHELL READ <owner>" in t, t[-600:])
+        check("has no open file it was not given", "FDS []" in said, said or t[-600:])
+        check("the terminal's ordinary calls work", "SIZE 4" in t, t[-600:])
         # bad arguments, each refused before anything runs (status 125, no marker file)
         marker = home / "ran"
         prog = ["--", "/bin/sh", "-c", "echo > /home/ran"]

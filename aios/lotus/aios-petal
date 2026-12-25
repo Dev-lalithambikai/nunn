@@ -26,7 +26,9 @@
 #     only below /home and /tmp (and /dev/null, /dev/zero), reach no TCP port, signal no
 #     process outside its petal; a seccomp filter refuses the system calls that attack
 #     the kernel or other processes (ptrace, bpf, io_uring, module loading, mount,
-#     unshare, new namespaces, key rings ...) and every socket family but Unix.
+#     unshare, new namespaces, key rings ...) and every socket family but Unix; nothing is
+#     typed into the terminal the petal was started from, and no file left open by whoever
+#     started it is passed on (decision 251).
 # It fails closed: an argument it does not accept, a missing tool or a step that fails
 # stops it before the program runs. Uses the kernel's namespaces through util-linux's
 # unshare, setpriv and prlimit (decision 109), and aios-confine (built with nunnc,
@@ -75,6 +77,8 @@ if [ "${1:-}" = --inside ]; then
     mount -t tmpfs -o mode=1777,nosuid,nodev,size=64m tmp "$R/tmp"
     mount --bind "$HOME_" "$R/home"
     mount -o remount,bind,nosuid,nodev "$R/home"
+    # (looked at again: HOME may have been changed for a link to another folder since)
+    [ "$(stat -c %u "$R/home")" = "$UID_" ] || die "HOME must belong to uid $UID_"
     if [ -n "$SOCKS" ]; then
         OLDIFS=$IFS; IFS='
 '

@@ -21,7 +21,11 @@
 //! whose flags a filter cannot see, fails with ENOSYS so the C library falls back to
 //! clone), open_by_handle_at, personality, swap, reboot, setting the clock or host name,
 //! acct, quotactl, syslog, iopl/ioperm, fanotify_init, vhangup; socket() for any family
-//! but Unix fails with EAFNOSUPPORT. x86-64, ARM64 and RISC-V 64; elsewhere it stops.
+//! but Unix fails with EAFNOSUPPORT. ioctl() may not type into a terminal for whoever reads
+//! it next (TIOCSTI, TIOCLINUX: the owner's shell, when the petal was started from it). x86-64, ARM64 and RISC-V 64; elsewhere it stops.
+//!
+//! Files that whoever started the petal had open are closed, all but the three standard ones:
+//! an open folder of the system would be a way round every wall above.
 //!
 //! no_new_privs is set first (aios-petal's setpriv has set it already). Only the
 //! C library the standard library already links is used (no outside crates). The exit
@@ -160,8 +164,8 @@ const EAFNOSUPPORT: u32 = 97;
 // CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET
 const NEW_NAMESPACE: u32 = 0x0002_0000 | 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
 
-/// This machine's (audit architecture, refused calls, clone, clone3, socket).
-fn calls() -> (u32, Vec<u32>, u32, u32, u32) {
+/// This machine's (audit architecture, refused calls, clone, clone3, socket, ioctl).
+fn calls() -> (u32, Vec<u32>, u32, u32, u32, u32) {
     if cfg!(target_arch = "x86_64") {
         // ptrace, process_vm_readv/writev, kcmp, kexec_load, kexec_file_load, init_module,
         // finit_module, delete_module, bpf, perf_event_open, userfaultfd, io_uring_setup/
@@ -173,7 +177,7 @@ fn calls() -> (u32, Vec<u32>, u32, u32, u32) {
         let deny = vec![101, 310, 311, 312, 246, 320, 175, 313, 176, 321, 298, 323, 425, 426, 427, 248, 249, 250,
                         165, 166, 155, 161, 272, 308, 428, 429, 430, 431, 432, 433, 442, 304, 303, 135, 167, 168,
                         169, 164, 227, 159, 305, 170, 171, 163, 179, 103, 172, 173, 300, 153, 134];
-        (0xC000_003E, deny, 56, 435, 41)
+        (0xC000_003E, deny, 56, 435, 41, 16)
     } else if cfg!(target_arch = "aarch64") || cfg!(target_arch = "riscv64") {
         // the generic table (asm-generic/unistd.h), in the same order as above (no iopl,
         // ioperm or uselib here)
@@ -181,14 +185,14 @@ fn calls() -> (u32, Vec<u32>, u32, u32, u32) {
                         40, 39, 41, 51, 97, 268, 428, 429, 430, 431, 432, 433, 442, 265, 264, 92, 224, 225,
                         142, 170, 112, 171, 266, 161, 162, 89, 60, 116, 262, 58];
         let arch = if cfg!(target_arch = "aarch64") { 0xC000_00B7 } else { 0xC000_00F3 };
-        (arch, deny, 220, 435, 198)
+        (arch, deny, 220, 435, 198, 29)
     } else {
         die("no seccomp filter is written for this architecture yet")
     }
 }
 
 fn seccomp() {
-    let (arch, deny, clone, clone3, socket) = calls();
+    let (arch, deny, clone, clone3, socket, ioctl) = calls();
     let ins = |code, jt, jf, k| Insn { code, jt, jf, k };
     let mut f = vec![
         ins(LD_ABS, 0, 0, 4), // seccomp_data.arch
@@ -219,10 +223,33 @@ fn seccomp() {
     f.push(ins(LD_ABS, 0, 0, 16));
     f.push(ins(JEQ, 1, 0, 1));
     f.push(ins(RET, 0, 0, fail(EAFNOSUPPORT)));
+    // ioctl(file, call, ...): the call is the low half of the second argument, all that the
+    // kernel itself reads of it
+    f.push(ins(LD_ABS, 0, 0, 0));
+    f.push(ins(JEQ, 0, 4, ioctl));
+    f.push(ins(LD_ABS, 0, 0, 24)); // seccomp_data.args[1], low half
+    f.push(ins(JEQ, 1, 0, 0x5412)); // TIOCSTI
+    f.push(ins(JEQ, 0, 1, 0x541C)); // TIOCLINUX
+    f.push(ins(RET, 0, 0, fail(EPERM)));
     f.push(ins(RET, 0, 0, ALLOW));
     let prog = Prog { len: f.len() as u16, filter: f.as_ptr() };
     if unsafe { prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog as *const Prog as u64, 0, 0) } != 0 {
         die(&format!("the seccomp filter could not be applied (errno {})", errno()));
+    }
+}
+
+/// Closes every open file but standard input, output and error.
+fn close_the_rest() {
+    // close_range (Linux 5.9; the same number everywhere); an older kernel: one by one
+    if unsafe { syscall(436, 3u32, u32::MAX, 0u32) } == 0 {
+        return;
+    }
+    let open: Vec<i32> = match std::fs::read_dir("/proc/self/fd") {
+        Ok(d) => d.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect(),
+        Err(e) => die(&format!("the open files could not be listed ({})", e)),
+    };
+    for fd in open.into_iter().filter(|fd| *fd > 2) {
+        unsafe { close(fd) };
     }
 }
 
@@ -245,6 +272,7 @@ fn main() {
     if unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         die("no_new_privs could not be set");
     }
+    close_the_rest();
     landlock(&write, &dev);
     seccomp();
     let e = std::process::Command::new(&args[i + 1]).args(&args[i + 2..]).exec();

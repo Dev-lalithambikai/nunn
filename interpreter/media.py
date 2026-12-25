@@ -216,7 +216,7 @@ def read_wav(path):
         with wave.open(path, "rb") as w:
             ch, width, rate, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
             raw = w.readframes(n)
-    except wave.Error as e:
+    except (wave.Error, EOFError, RuntimeError, struct.error) as e:   # (a chunk that lies ends wave.py in any of these)
         raise MediaError(f"cannot read this WAV file ({e})", "16-bit or 8-bit PCM WAV is supported")
     if not rate:
         raise MediaError("cannot read this WAV file (0 samples a second)", "16-bit or 8-bit PCM WAV is supported")
