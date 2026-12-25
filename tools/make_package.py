@@ -5,14 +5,14 @@
 
 writes OUT/nunn-linux-x86-64.tar.gz (a .zip for windows-*) and its SHA-256 line in
 OUT/nunn-linux-x86-64.sha256. In it: nunnc, the same program as nunn (which runs a program:
-nunn hello.nn), the library `nunnc build` links (Linux only), the examples, the tools for
-programmers (nunn test, nunn fmt), the VS Code extension and the installer.
+nunn hello.nn), the library `nunnc build` links (Linux only), the examples, Nunn's own
+library (lib/), the tools for programmers (nunn test, nunn fmt), the VS Code extension and the installer.
 """
 import hashlib, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-# examples, tools and extension; the parts of the compiler in Nunn that the tools import
-FOLDERS = ["examples", "devtools", "editor/vscode"] + [f"selfhost/{m}.nn" for m in (
+# examples, Nunn's own library, tools and extension; the parts of the compiler in Nunn that the tools import
+FOLDERS = ["examples", "lib", "devtools", "editor/vscode"] + [f"selfhost/{m}.nn" for m in (
     "lexer", "parser", "checker", "habits", "similar", "packages")]
 
 def main():
@@ -35,7 +35,7 @@ def main():
                 shutil.copy2(built / "libnunn_rt.a", top)
                 subprocess.run(["strip", "-g", top / "libnunn_rt.a"], check=True)
             extra = ["tools/install.sh"]
-        for f in extra + ["docs/install.md", "docs/guide.md", "docs/tools.md"]:
+        for f in extra + ["docs/install.md", "docs/guide.md", "docs/tools.md", "docs/library.md"]:
             shutil.copy2(ROOT / f, top)
         for f in subprocess.run(["git", "-C", ROOT, "ls-files", *FOLDERS], check=True, capture_output=True,
                                 text=True).stdout.split("\n"):

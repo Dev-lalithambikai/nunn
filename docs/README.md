@@ -3340,6 +3340,15 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     or "fmt" comes first, and nunnc run is as before. tests/check_install.py tries both
     tools, and the language server over the socket VS Code uses on Windows, on every system.
 
+297. Nunn's own library is in the packages (25 Dec 2026). lib/ is beside nunnc, where decision
+    270 looks for it, and library.md is with the other pages. Windows and macOS have no
+    /proc, so the parser in selfhost/, and with it the mistakes shown in VS Code, did not find
+    it there and would have called `import dates` a mistake. Options: (a) hand the tools the
+    folder, as --started does; (b) `../lib`: a program's paths start from its own folder, and
+    lib/ is beside devtools/ and selfhost/, in the packages as here. (b), three lines.
+    Limit: dates.now() and dates.today() stop with a message on Windows, which has no `date`
+    program; the clock belongs in the language (docs/findings-k.md, missing 2).
+
 221. An app's picture goes to the AI service through the socket (24 Dec 2026; tracker row
     40). A request is one line, `picture: <base64> question`; the service never opens a file
     for an app. Options for the bytes: (a) raw bytes after a line that says how many: then

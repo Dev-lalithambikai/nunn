@@ -74,7 +74,7 @@ def tools(nunn, nunnc, folder):
         try:
             c, _ = listener.accept()
             c.settimeout(60)
-            text = "let x = 5 kg + 3 m\n"
+            text = "import dates\nlet x = 5 kg + 3 m\n"   # (it must find lib/ too, or it stops at line 1)
             for m in ({"id": 1, "method": "initialize", "params": {"processId": None, "rootUri": None, "capabilities": {}}},
                       {"method": "initialized", "params": {}},
                       {"method": "textDocument/didOpen", "params": {"textDocument": {"uri": (folder / "bad.nn").as_uri(), "version": 1, "languageId": "nunn", "text": text}}}):
@@ -124,6 +124,20 @@ print(receive(d) == "")
 ''')
     got = run([nunn, folder / "net.nn"])
     ok("sockets on this machine, random numbers", got == (0, "true hello 32 true -1\ntrue\n"), got)
+    # Nunn's own library (docs/library.md), found from the user's folder
+    (folder / "lib.nn").write_bytes("""import dates
+import csv
+import statistics
+import texts
+import lists
+import linear
+import exact
+print(dates.written(dates.add_days(dates.date(2026, 12, 25), 10)))
+""".encode())
+    got = run([nunn, folder / "lib.nn"])
+    ok("import dates, csv, ... finds Nunn's own library", got == (0, "2027-01-04\n"), got)
+    got = run([nunnc, "check", folder / "lib.nn"])
+    ok("nunnc check finds it too", got[0] == 0, got)
     tools(nunn, nunnc, folder)
     if WINDOWS:
         (folder / "exe.nn").write_bytes(b'let r = execute(["C:/Windows/System32/cmd.exe", "/c", "echo hi& exit 3"])\nprint(r[0], trim(r[1]))\n')

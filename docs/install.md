@@ -70,6 +70,8 @@ What signing would take is at the end of this page.
 
 - `nunnc build`, which turns a program into a program file of its own (an .exe). Programs
   run with `nunn program.nn`.
+- `dates.now()` and `dates.today()`: they stop with a message, as Nunn cannot ask Windows
+  for the date yet. Everything else in [Nunn's own library](library.md) works.
 - Local sockets, `listen()` and `connect()` with a path. Addresses on this machine and your
   own network work: `listen("tcp:127.0.0.1:5000")`.
 - The AIOS programs in this repository (the AI service, the Lotus sandboxes): they are made
@@ -131,6 +133,8 @@ verified"), so use the one line.
 If you write `70 kg + 9.8 m/s²` instead, Nunn tells you what is wrong before anything runs.
 Go on with [Learn Nunn](guide.md): where it says `python3 interpreter/nunn.py first.nn`,
 type `nunn first.nn`. `nunnc check hello.nn` looks for mistakes without running the program.
+Dates, CSV files, statistics and more come with Nunn: `import dates` works in any program
+([Nunn's own library](library.md)).
 
 If something goes wrong:
 
@@ -177,7 +181,7 @@ This removes Nunn and the line that made its command known. Your own programs st
 | Mac with an Apple processor (M1 or later) | `nunn-macos-arm64.tar.gz` |
 | Android phone | [docs/phone-test.md](phone-test.md) |
 
-In each: `nunn`, `nunnc`, the examples, the tools (`devtools/`, with the parts of `selfhost/`
+In each: `nunn`, `nunnc`, the examples, Nunn's own library (`lib/`), the tools (`devtools/`, with the parts of `selfhost/`
 they are made of), the VS Code extension (`editor/vscode/`), these pages and the installer.
 
 ## What the installer does
@@ -189,7 +193,7 @@ GitHub account, since the numbers come from the same place; only a signature can
 
 | | Windows | Linux and Mac |
 | --- | --- | --- |
-| Nunn, the examples, the tools, the uninstaller | `%LOCALAPPDATA%\Programs\Nunn` | `~/.local/share/nunn` |
+| Nunn, its library, the examples, the tools, the uninstaller | `%LOCALAPPDATA%\Programs\Nunn` | `~/.local/share/nunn` |
 | The commands `nunn` and `nunnc` | your `Path` gets that folder | links in `~/.local/bin`, and a line in your shell's file if that folder is not in `PATH` |
 
 ## For the project: what signing would take

@@ -1003,9 +1003,13 @@ fn folder_of(path: text) -> text {
 
 // Nunn's own library (decision 270): the package in the folder lib at or above the program
 // that reads Nunn - this compiler, or the interpreter it runs in - in a list; [] when there
-// is none. shortcut: Linux tells where that program is, other systems have no /proc.
+// is none. Linux tells where that program is. Other systems do not, but a path starts from
+// the running program's own folder, and lib/ is beside selfhost/ and devtools/ (decision 297).
 fn library() -> list {
-    if not exists("/proc/self/maps") { return [] }
+    if not exists("/proc/self/maps") {
+        if exists("../lib/nunn.json") { return ["../lib"] }
+        return []
+    }
     let first = lines(read("/proc/self/maps"))[0]
     var programs = []
     if has(first, "/") { push(programs, "/" + replace(first, split(first, "/")[0] + "/", "")) }
