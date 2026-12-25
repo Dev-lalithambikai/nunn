@@ -205,6 +205,8 @@ def read_wav(path):
         with wave.open(path, "rb") as w:
             ch, width, rate, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
             raw = w.readframes(n)
+    except EOFError:
+        raise MediaError("cannot read this WAV file (file does not start with RIFF id)", "16-bit or 8-bit PCM WAV is supported")
     except wave.Error as e:
         raise MediaError(f"cannot read this WAV file ({e})", "16-bit or 8-bit PCM WAV is supported")
     if width == 2:
@@ -378,7 +380,7 @@ def read(p, quantize=None, key=None, sha512=None):
                 return W.read_bytes(data, p, int(quantize) if quantize is not None else None)
             except W.WeightsError as e:
                 raise MediaError(e.msg, e.hint)
-        return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
+        return data.decode("utf-8", "replace")
     if os.path.isfile(path) and _is_sealed_file(path):
         raise MediaError("this file is sealed", f'read it with its key: read("{p}", key: k)')
     if sha512 is not None:
@@ -410,7 +412,8 @@ def read(p, quantize=None, key=None, sha512=None):
     if os.path.isdir(path):
         raise MediaError(f"{p} is a folder")
     # bytes that are not UTF-8 become "\ufffd", as receive() and from_utf8 do
-    with open(path, encoding="utf-8", errors="replace") as f:
+    # and line ends stay as they are (lines() takes each kind), so read() gives what write() took
+    with open(path, encoding="utf-8", errors="replace", newline="") as f:
         return f.read()
 
 def _read_checked(p, path, ext, quantize, want):
@@ -448,7 +451,7 @@ def _read_checked(p, path, ext, quantize, want):
             raise MediaError(e.msg, e.hint)
     if ext in (".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
         raise MediaError("sha512 works on .safetensors, .gguf, .onnx, .pth, .png, .wav and text files")
-    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
+    return data.decode("utf-8", "replace")
 
 def exists(p):
     """exists("notes.txt"): is there a file or folder at this path?"""
@@ -504,7 +507,11 @@ def write(p, value, key=None):
             raise MediaError(*SEALABLE)
         key = _key(key)
     folder = os.path.dirname(path)
-    if folder: os.makedirs(folder, exist_ok=True)
+    if os.path.isdir(path): raise MediaError(f"{p} is a folder")
+    if "\0" in path: raise MediaError("a file's name cannot hold char(0)")
+    try:
+        if folder: os.makedirs(folder, exist_ok=True)
+    except OSError: pass    # the file cannot be made either: that says why
     data = _encode(p, value)
     if key is not None:
         data = SEAL.seal(os.path.basename(p), key, data)

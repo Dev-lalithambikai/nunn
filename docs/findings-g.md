@@ -40,3 +40,7 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 33 | `print(g, grow())` where grow() changes g: compiled code printed the changed g for the first value (every built-in with a later argument that runs a function) | fixed (loop_while_changing.nn) |
 | 34 | A list that holds a "not a number" was equal to itself interpreted, not compiled | fixed (loop_while_changing.nn) |
 | 35 | `var x: list<f64> = [1]` and a field `x: f64` keep a whole number as int; a variable or parameter `x: f64` turns it into f64. The same everywhere | open, for the founder |
+| 36 | remove(m, key) on a large map compiled: each one indexed the whole map again (30,000 took 22 s, the interpreter 0.2 s) | fixed: 0.5 s (tests/cases/map_remove.nn) |
+| 37 | read() of a text file with Windows line ends: the interpreter gave "\n", compiled code the "\r\n" that is there, so read(write(x)) was not x | fixed: as compiled; lines() takes both (tests/one_liners.txt) |
+| 38 | write() to a folder or to "", a WAV file cut short, a folder that may not be read: a Python traceback; compiled "(os error 21)" | fixed (one_liners.txt) |
+| 39 | from_bits(2^63), memory_used(1): a Python traceback | fixed (one_liners.txt) |

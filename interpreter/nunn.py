@@ -829,6 +829,8 @@ def _builtin(fn, name):
             raise NunnError(f"{name}(): {e.msg}", line, e.hint)
         except (TensorError, MediaError) as e:
             raise NunnError(f"{name}(): {e.msg}", line, e.hint)
+        except OSError as e:
+            raise NunnError(f"{name}() could not use those values ({e.strerror})", line)
         except TypeError as e:
             m = re.search(r"unexpected keyword argument '(\w+)'", str(e))
             if m:
@@ -1048,6 +1050,7 @@ def _from_bits(n):
     """from_bits(n): the decimal whose 64 bits are n (the other way from bits)."""
     if isinstance(n, bool) or not isinstance(n, int):
         raise TensorError(f"this needs a whole number, not a {type_name(n)}")
+    if not -2 ** 63 <= n < 2 ** 63: raise TensorError("this needs a whole number of 64 bits")
     return struct.unpack("<d", struct.pack("<q", n))[0]
 
 def _sleep(t):
@@ -2005,6 +2008,8 @@ class Interpreter:
             if isinstance(f, Function):
                 return self.call_function(f, args, line)
             if callable(f):
+                if f in (self.memory_used, self.power_mode) and (args or kw):
+                    raise NunnError(f"{f.built_in}() could not use those values", line)
                 result = f(line, *args, **kw)
                 if not any(result is a for a in args):
                     self.last_fresh = result

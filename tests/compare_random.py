@@ -306,6 +306,12 @@ def value_programs():
             for w in VALUES: yield f"{body} | {v} | {w}", f"{start}fn f(a, b) {{ {body} }}\nprint(f({v}, {w}))\n"
 
 
+def one_liners():
+    """tests/one_liners.txt: what people try first, and the corners of the language."""
+    for line in (ROOT / "tests" / "one_liners.txt").read_text(encoding="utf-8").split("\n"):
+        if line and not line.startswith("# "): yield line, line + "\n"
+
+
 # ------------------------------------------------------------------ comparing
 
 def little_memory(): resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
@@ -342,10 +348,13 @@ def main():
     if not NUNNC.exists(): sys.exit("build the compiler first: cd compiler && cargo build --release")
     jobs = []
     if not o.values: jobs += [(f"seed {s}", Gen(s).program()) for s in range(o.seed, o.seed + o.programs)]
-    if o.values or "--programs" not in sys.argv: jobs += list(value_programs())
+    if o.values or "--programs" not in sys.argv: jobs += list(one_liners()) + list(value_programs())
     ran = full = stopped = unbuilt = wide = differ = crashed = 0
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         folder = pathlib.Path(folder)
+        (folder / "d").mkdir()
+        for name, data in {"bom.csv": b"\xef\xbb\xbfa,b\n1,2\n", "bad.txt": b"a\xff\xfeb", "bad.png": b"\x89PNG broken",
+                           "bad.wav": b"RIFFxx", "bad.json": b'{"a":'}.items(): (folder / name).write_bytes(data)
         said = pool.map(lambda j: compiled(folder, j[0], j[1][1], o.native and j[1][0].startswith("seed")), enumerate(jobs))
         for (what, text), results in zip(jobs, said):
             if o.keep: print(f"--- {what} ---\n{text}")

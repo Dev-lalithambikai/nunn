@@ -1,0 +1,16 @@
+// taking entries out of a large map, first and last and in the middle, and adding again
+// (compiled code indexed the whole map again each time: 22 s for this one)
+var m = {}
+for i in 1..30000 { m[i] = i * i }
+for i in 1..30000 { if i % 3 != 0 { remove(m, i) } }
+print(len(m), m[3], has(m, 4), keys(m)[0], keys(m)[-1])
+m[4] = "again"
+remove(m, 30000)
+m[30000] = "last"
+print(m[4], m[29997], keys(m)[-1], keys(m)[-2], len(m))
+var t = {}
+for i in 1..20 { t["k" + i] = i }
+for i in 1..15 { remove(t, "k" + i) }
+t["k3"] = 3
+for i in 21..30 { t["k" + i] = i }
+print(t, t["k3"], has(t, "k15"))

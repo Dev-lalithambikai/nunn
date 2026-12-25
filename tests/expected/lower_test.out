@@ -120,9 +120,10 @@ b0:
     global @0 = %1
     %2 = global @0
     %3 = call %2()
-    %4 = global @0
-    %5 = call %4()
-    %6 = call print(%3, %5)
+    %4 = own %3
+    %5 = global @0
+    %6 = call %5()
+    %7 = call print(%4, %6)
     ret
 }
 

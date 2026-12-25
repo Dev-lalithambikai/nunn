@@ -27,6 +27,10 @@ pub fn map_mut(m: &RefCell<Rc<MapData>>) -> std::cell::RefMut<'_, MapData> {
 #[derive(Clone, Debug, Default)]
 pub struct MapData {
     items: Vec<(Value, Value)>,
+    /// Each entry's number, counting up in the order they were added, and which entry a key
+    /// has: taking an entry out moves the others, but their numbers stay (both are empty in a
+    /// small map).
+    ids: Vec<usize>,
     index: std::collections::HashMap<MapKey, usize>,
 }
 
@@ -54,15 +58,17 @@ fn map_key(k: &Value) -> Option<MapKey> {
 
 impl MapData {
     pub fn new(items: Vec<(Value, Value)>) -> MapData {
-        let mut m = MapData { items, index: Default::default() };
+        let mut m = MapData { items, ..Default::default() };
         m.reindex();
         m
     }
     fn reindex(&mut self) {
         self.index.clear();
+        self.ids.clear();
         if self.items.len() <= SMALL_MAP {
             return;
         }
+        self.ids.extend(0..self.items.len());
         for (i, (k, _)) in self.items.iter().enumerate() {
             if let Some(key) = map_key(k) {
                 self.index.entry(key).or_insert(i);   // the first of equal keys, as a search finds
@@ -78,7 +84,7 @@ impl MapData {
             return self.items.iter().position(|(x, _)| x == k);
         }
         match map_key(k) {
-            Some(key) => self.index.get(&key).copied().filter(|p| self.items[*p].0 == *k),
+            Some(key) => self.index.get(&key).and_then(|id| self.ids.binary_search(id).ok()).filter(|p| self.items[*p].0 == *k),
             None => self.items.iter().position(|(x, _)| x == k),
         }
     }
@@ -100,17 +106,24 @@ impl MapData {
                 if self.items.len() == SMALL_MAP + 1 {
                     self.reindex();
                 } else if self.items.len() > SMALL_MAP + 1 {
-                    let (k, _) = self.items.last().unwrap();
-                    if let Some(key) = map_key(k) {
-                        self.index.insert(key, self.items.len() - 1);
+                    let id = self.ids.last().unwrap() + 1;
+                    self.ids.push(id);
+                    if let Some(key) = map_key(&self.items.last().unwrap().0) {
+                        self.index.insert(key, id);
                     }
                 }
             }
         }
     }
     pub fn remove_at(&mut self, p: usize) {
-        self.items.remove(p);
-        self.reindex();
+        let (k, _) = self.items.remove(p);
+        if self.items.len() <= SMALL_MAP {
+            return self.reindex();
+        }
+        self.ids.remove(p);
+        if let Some(key) = map_key(&k) {
+            self.index.remove(&key);
+        }
     }
 }
 
@@ -1657,7 +1670,7 @@ fn read_sealed(p: &Value, path: &std::path::Path, ext: &str, key: &[u8; 32], qua
     if path.is_dir() {
         return Err(err(format!("read(): {} is a folder", show(p)), line));
     }
-    let data = std::fs::read(path).map_err(|e| err(format!("read() could not use those values ({})", e), line))?;
+    let data = std::fs::read(path).map_err(|e| err(format!("read() could not use those values ({})", why(&e)), line))?;
     let plain = match crate::aead::open(&file_name(path), key, &data) {
         Ok(b) => b,
         Err(crate::aead::OpenError::NotSealed) => return Err(err("read(): this file is not sealed", line)
@@ -1867,7 +1880,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                     match l.accept() {
                         Ok(c) => break c,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(err(format!("accept() could not use those values ({})", e), line)),
+                        Err(e) => return Err(err(format!("accept() could not use those values ({})", why(&e)), line)),
                     }
                 }
             };
@@ -2154,7 +2167,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             let want_files = name == "files";
             let mut names: Vec<String> = std::fs::read_dir(&path)
-                .map_err(|e| err(format!("{}() could not use those values ({})", name, e), line))?
+                .map_err(|e| err(format!("{}() could not use those values ({})", name, why(&e)), line))?
                 .filter_map(|e| e.ok())
                 // symbolic links are left out, so a program walking a folder is never led
                 // outside it (tests/attack/fuzz_service.py)
@@ -2179,7 +2192,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                     .hint("paths start from the program's folder"));
             }
             std::fs::remove_file(&path)
-                .map_err(|e| err(format!("delete() could not use those values ({})", e), line))?;
+                .map_err(|e| err(format!("delete() could not use those values ({})", why(&e)), line))?;
             Value::None
         }
         "bits" => match one()? {
@@ -2224,7 +2237,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             let digest = std::fs::File::open(&path)
                 .and_then(|mut f| crate::sha512::of_reader(&mut f))
-                .map_err(|e| err(format!("file_sha512() could not use those values ({})", e), line))?;
+                .map_err(|e| err(format!("file_sha512() could not use those values ({})", why(&e)), line))?;
             Value::text(&digest.iter().map(|b| format!("{:02x}", b)).collect::<String>())
         }
         "execute" => {
@@ -2264,7 +2277,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             let mut stdin = child.stdin.take().unwrap();
             let feeder = std::thread::spawn(move || { let _ = stdin.write_all(input.as_bytes()); });
             let o = child.wait_with_output()
-                .map_err(|e| err(format!("execute() could not use those values ({})", e), line))?;
+                .map_err(|e| err(format!("execute() could not use those values ({})", why(&e)), line))?;
             let _ = feeder.join();
             const CAP: usize = 1 << 20;
             let mut bytes = o.stdout[..o.stdout.len().min(CAP)].to_vec();
@@ -2281,7 +2294,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 let mut b = vec![0u8; *n as usize];
                 std::fs::File::open("/dev/urandom")
                     .and_then(|mut f| f.read_exact(&mut b))
-                    .map_err(|e| err(format!("random_bytes() could not use those values ({})", e), line))?;
+                    .map_err(|e| err(format!("random_bytes() could not use those values ({})", why(&e)), line))?;
                 Value::list(b.into_iter().map(|x| Value::Int(x as i64)).collect())
             }
             Value::Int(_) => return Err(err("random_bytes(): this needs 0 to 1048576 bytes", line)),
@@ -2326,6 +2339,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
+            if path.is_dir() {
+                return Err(err(format!("write(): {} is a folder", show(p)), line));
+            }
+            if show(p).contains('\0') {
+                return Err(err("write(): a file's name cannot hold char(0)", line));
+            }
             let fail = |e: crate::media::MErr| terr((format!("write(): {}", e.0), e.1), line);
             // the file's bytes are made in memory, so a sealed file's plain bytes never
             // reach the disk
@@ -2343,19 +2362,19 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             };
             if let Some(key) = key {
                 let mut nonce = [0u8; 12];
-                urandom(&mut nonce).map_err(|e| err(format!("write() could not use those values ({})", e), line))?;
+                urandom(&mut nonce).map_err(|e| err(format!("write() could not use those values ({})", why(&e)), line))?;
                 data = crate::aead::seal(&file_name(&path), &key, &nonce, &data);
             }
             // written whole to a new file next to it, then renamed over the old one: never
             // through a symbolic link planted at the name, and readers never see half a file
-            let tmp = fresh_temp(&path).map_err(|e| err(format!("write() could not use those values ({})", e), line))?;
+            let tmp = fresh_temp(&path).map_err(|e| err(format!("write() could not use those values ({})", why(&e)), line))?;
             if let Err(e) = std::fs::write(&tmp, &data) {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(err(format!("write(): cannot write this file ({})", e), line));
+                return Err(err(format!("write(): cannot write this file ({})", why(&e)), line));
             }
             std::fs::rename(&tmp, &path).map_err(|e| {
                 let _ = std::fs::remove_file(&tmp);
-                err(format!("write() could not use those values ({})", e), line)
+                err(format!("write() could not use those values ({})", why(&e)), line)
             })?;
             Value::None
         }
@@ -2436,7 +2455,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 if path.is_dir() {
                     return Err(err(format!("read(): {} is a folder", show(p)), line));
                 }
-                let data = std::fs::read(&path).map_err(|e| err(format!("read() could not use those values ({})", e), line))?;
+                let data = std::fs::read(&path).map_err(|e| err(format!("read() could not use those values ({})", why(&e)), line))?;
                 let mut h = crate::sha512::Hasher::default();
                 h.update(&data);
                 if h.finish() != want {
@@ -2462,7 +2481,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             // broken file cannot stop a program that reads files it did not write
             match std::fs::read(&path) {
                 Ok(b) => Value::text(&String::from_utf8_lossy(&b)),
-                Err(e) => return Err(err(format!("read() could not use those values ({})", e), line)),
+                Err(e) => return Err(err(format!("read() could not use those values ({})", why(&e)), line)),
             }
         }
         "split" | "lines" | "replace" | "find" | "trim" => {
@@ -2673,8 +2692,15 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 _ => return Err(err("join(): join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")", line)),
             }
         }
+        _ if BUILTINS.contains(&name) => return Err(bad()),
         _ => return Err(err(format!("{}() is not in the compiler yet", name), line)),
     })
+}
+
+/// The system's reason, without Rust's "(os error 13)".
+fn why(e: &std::io::Error) -> String {
+    let all = e.to_string();
+    all.split(" (os error").next().unwrap_or(&all).to_string()
 }
 
 /// A mistake of the built-in `inner`, told as one of `name`.
