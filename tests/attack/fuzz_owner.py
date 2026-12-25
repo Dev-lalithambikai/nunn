@@ -13,7 +13,7 @@ digit runs, and sending stops while the gate is still asking the owner.
 
     python3 tests/attack/fuzz_owner.py
 """
-import base64, hashlib, hmac, os, pathlib, re, socket, struct, subprocess, sys, tempfile, threading, time
+import base64, hashlib, hmac, os, pathlib, pty, re, select, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
@@ -53,6 +53,43 @@ def main():
         before = state.read_text()
         check("a second enrolment never writes over the first", owner(["enroll", str(state)]).startswith("refused")
               and state.read_text() == before)
+
+        def consoles(n, lines):
+            """The same five codes typed at n consoles (aios-gates) at the same moment."""
+            terms = []
+            for _ in range(n):
+                pid, fd = pty.fork()
+                if pid == 0:
+                    os.environ["AIOS_OWNER"] = str(exe)
+                    os.execvp("sh", ["sh", str(ROOT / "aios" / "lotus" / "aios-gates"), str(state), "--", "/bin/sh", "-c", f"echo x >> {marker}"])
+                terms.append((pid, fd))
+            out = {fd: b"" for _, fd in terms}
+            def wait_for(what, count):
+                t = time.time()
+                while time.time() - t < 60 and any(o.count(what) < count for o in out.values()):
+                    for fd in select.select(list(out), [], [], 0.5)[0]:
+                        try:
+                            out[fd] += os.read(fd, 4096)
+                        except OSError:
+                            out[fd] += what * count     # (the console ended)
+            for i, line in enumerate(lines):
+                wait_for(b"code: ", i + 1)
+                time.sleep(0.1)                         # (the echo is off a moment after)
+                for fd in out:
+                    os.write(fd, line.split()[0].encode() + b"\n")
+            for pid, _ in terms:
+                os.waitpid(pid, 0)
+            for fd in out:
+                try:
+                    while True:
+                        got = os.read(fd, 4096)
+                        if not got:
+                            break
+                        out[fd] += got
+                except OSError:
+                    pass
+                os.close(fd)
+            return [o.decode("utf-8", "replace") for o in out.values()]
 
         def codes(wrong_at=None, n=5, at=None):
             # each code with the second it was "typed", as aios-gates gives them
@@ -167,6 +204,23 @@ def main():
         out = owner(args)
         check("an alert is never sent twice", out.strip() == "sent 0" and len(heard) == 4, out)
         ls.close()
+        # decision 252: the same codes at two consoles at the same moment (somebody watched
+        # them being typed); and a clock set back to 1970 by a dead battery
+        for i in range(4):
+            state.write_text(good)
+            unlock()
+            next_step()
+            marker.unlink(missing_ok=True)
+            c, _ = codes()
+            outs = consoles(3, c.splitlines())
+            ran = len(marker.read_text().split()) if marker.exists() else 0
+            if ran != 1:
+                break
+        check("the same codes at three consoles at once open the gates once", ran == 1, (ran, outs))
+        state.write_text(re.sub(r"locked_until \d+", "locked_until 9999999999", good))
+        out = owner(["run", str(state), "--", "/usr/bin/touch", str(tmp / "no")], c)
+        n = re.match(r"locked: (\d+) s", out)
+        check("a clock set back leaves a lock of an hour at most", n is not None and int(n.group(1)) <= 3600, out)
     print(f"{len(failures)} findings" if failures else "0 findings")
     return 1 if failures else 0
 

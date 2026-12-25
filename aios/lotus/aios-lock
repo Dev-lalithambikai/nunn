@@ -10,6 +10,9 @@
 # wrong one. The owner's PIN also opens the agents' memory key (aios/ai/aios-key.nn,
 # decision 222) from the disk into RAM, where the AI service looks for it; the first time
 # it makes that key, and lists both files in KEYS for the duress PIN. Five wrong PINs in a row make every PIN wait 30 s, doubling to 1 h.
+# Tries are taken one at a time, whatever the number of consoles (flock on STATE.lock), and
+# the disk is written (sync) before an answer is shown, so that pulling the plug takes back
+# neither a wrong PIN nor a duress PIN (decision 252).
 umask 077
 PIN=${AIOS_PIN:-aios-pin}
 KEY=${AIOS_KEY:-aios-key}
@@ -23,23 +26,32 @@ ask() {   # ask PROMPT: one line from the console without echo
     printf '\n' >&2
     printf '%s\n' "$line"
 }
+one() {   # one STATE PROGRAM ARGS...: one try at a time (the lock is not passed on)
+    s=$1; shift
+    # (the exit keeps this shell, which holds the lock: dash would become the program)
+    ( flock 9 || exit 1; "$@" 9>&-; exit $? ) 9> "$s.lock"
+}
 if [ "${1:-}" = --set ]; then
+    command -v flock > /dev/null || { echo "aios-lock needs flock (util-linux or busybox)"; exit 1; }
     STATE=${2:-/etc/aios/pins}
     KEYS=${3:-/etc/aios/key-files}
     old=
     if [ -e "$STATE" ]; then
         # (a duress PIN typed here does what it does everywhere)
         old=$(ask "Current PIN: ")
-        got=$(printf '%s\n' "$old" | "$PIN" check "$STATE" "$KEYS")
+        got=$(printf '%s\n' "$old" | one "$STATE" "$PIN" check "$STATE" "$KEYS")
+        sync
         [ "$got" = owner ] || { echo "$got"; exit 1; }
     fi
     new=$(ask "New PIN: ")
     duress=$(ask "Duress PIN (empty for none): ")
-    got=$({ [ -z "$old" ] || printf '%s\n' "$old"; printf '%s\n%s\n' "$new" "$duress"; } | "$PIN" set "$STATE")
+    got=$({ [ -z "$old" ] || printf '%s\n' "$old"; printf '%s\n%s\n' "$new" "$duress"; } | one "$STATE" "$PIN" set "$STATE")
+    sync
     echo "$got"
     [ "$got" = set ] || exit 1
     if [ -e "$LOCKED" ]; then
         got=$(printf '%s\n%s\n' "$old" "$new" | "$KEY" change "$LOCKED")
+        sync
         [ "$got" = changed ] || { echo "The agents' memory still opens with the old PIN: $got"; exit 1; }
     fi
     exit 0
@@ -49,7 +61,10 @@ KEYS=${2:-/etc/aios/key-files}
 trap '' INT TSTP QUIT
 while :; do
     typed=$(ask "PIN: ")
-    got=$(printf '%s\n' "$typed" | "$PIN" check "$STATE" "$KEYS")
+    # nothing typed (Enter, or a terminal that went away) is not a try
+    [ -n "$typed" ] || { sleep 1; continue; }
+    got=$(printf '%s\n' "$typed" | one "$STATE" "$PIN" check "$STATE" "$KEYS")
+    sync
     case $got in
         owner)
             if command -v "$KEY" > /dev/null; then
@@ -60,6 +75,7 @@ while :; do
                     grep -qxF "$f" "$KEYS" 2> /dev/null || printf '%s\n' "$f" >> "$KEYS"
                 done
                 got=$(printf '%s\n' "$typed" | "$KEY" open "$LOCKED" "$OPENED")
+                sync
                 case $got in open | new) ;; *) echo "The agents' memory stays shut: $got" ;; esac
             fi
             echo "Unlocked."; exit 0 ;;

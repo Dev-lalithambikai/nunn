@@ -62,6 +62,8 @@ fn same(a: list, b: list) -> bool {
 // nothing away either.
 fn check(p: Pins, pin: text, now: int) -> list {
     var s = p
+    // (a clock set back, by a dead battery say, must not make an hour's wait one of years)
+    s.wait_until = min(s.wait_until, now + 3600)
     if now < s.wait_until { return [s, "wait: " + text(s.wait_until - now) + " s"] }
     let t = tag(s, pin)
     let is_owner = same(t, s.owner)
@@ -76,15 +78,43 @@ fn check(p: Pins, pin: text, now: int) -> list {
     return [s, "wrong"]
 }
 
-// Destroys keys: each file in `key_files` is deleted; each function in `holders` is
-// called (it forgets the keys it holds). Gives how many files and holders were wiped.
+// What write() leaves beside a file when the power goes in the middle: copies named
+// ".NAME.*.tmp", which hold the same key.
+fn copies(path: text) -> list {
+    let parts = split(path, "/")
+    let name = parts[len(parts) - 1]
+    var folder = ""
+    for i in 0..len(parts) - 2 { folder = folder + parts[i] + "/" }
+    var out = []
+    if folder == "" or not exists(folder) { return out }
+    for f in files(folder) {
+        let end = split(f, ".")
+        if find(f, "." + name + ".") == 0 and end[len(end) - 1] == "tmp" { push(out, folder + f) }
+    }
+    return out
+}
+
+// Destroys keys: each file in `key_files` is deleted, with the copies of it that a power
+// cut left; each function in `holders` is called (it forgets the keys it holds). Gives how
+// many files and holders were wiped. rm does it where there is one: a file that cannot be
+// deleted ends a Nunn program at delete(), and would save the keys after it.
 fn wipe(key_files: list, holders: list) -> int {
-    var n = 0
+    var all = []
     for f in key_files {
-        if exists(f) and not exists(f + "/.") {
-            delete(f)
-            n = n + 1
-        }
+        if exists(f) and not exists(f + "/.") { push(all, f) }
+        for c in copies(f) { push(all, c) }
+    }
+    // (started with nothing to delete too, so that the time taken says nothing)
+    let rm = exists("/bin/rm")
+    var argv = ["/bin/rm", "-f", "--"]
+    for f in all {
+        if find(f, "/") == 0 { push(argv, f) }
+    }
+    if rm { execute(argv) }
+    var n = 0
+    for f in all {
+        if not rm or find(f, "/") != 0 { delete(f) }
+        if not exists(f) { n = n + 1 }
     }
     for h in holders {
         h()
