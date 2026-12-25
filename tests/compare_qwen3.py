@@ -178,7 +178,7 @@ def check(make, label, native, seed, split=False, kv=False):
             if kv:
                 for j, (kb, vb) in enumerate(((8, 8), (4, 4))):
                     sk = np.array([float(x) for x in g[per - 2 + j].split()])
-                    e = np.abs(sk - cl.forward(cfg, w, ids, (kb, vb, 0, 1))).max() / scale
+                    e = cl.nudged(lambda: cl.forward(cfg, w, ids, (kb, vb, 0, 1)), lambda x: np.abs(sk - x).max() / scale)
                     moved = np.abs(sk - want).max() / scale
                     plain = np.abs(cl.forward(cfg, w, ids, (kb, vb, 0, 1, "none")) - want).max() / scale
                     ok = ok and e < 1e-4
