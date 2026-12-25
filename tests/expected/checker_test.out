@@ -10,8 +10,8 @@ Error on line 2: 'x' was declared with let, so it cannot change
 Error on line 2: 'x' is already declared here
   Hint: use x = ... to change it (declare it with var)
 --
-Error on line 2: 'n' was declared with let, so it cannot change
-  Hint: declare it with var n = ... if it should change
+Error on line 2: 'n' is given by the function or loop around it, so it cannot change
+  Hint: change a copy: var copy = n
 --
 ok
 --
@@ -32,8 +32,8 @@ Error on line 2: remove() takes a map and a key
 Error on line 2: 's' was declared with let, so it cannot change
   Hint: declare it with var s = ... if it should change
 --
-Error on line 1: 'i' was declared with let, so it cannot change
-  Hint: declare it with var i = ... if it should change
+Error on line 1: 'i' is given by the function or loop around it, so it cannot change
+  Hint: change a copy: var copy = i
 --
 Error on line 1: 'i' has not been declared
   Hint: ∑ adds only what comes right after its brackets: write ∑(i in ...) (i * 2)
