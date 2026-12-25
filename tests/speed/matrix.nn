@@ -1,0 +1,30 @@
+// a matrix product by hand, lists of lists
+fn make(n: int, k: int) -> list<list<f64>> {
+    var m = []
+    for i in 0..n - 1 {
+        var row = []
+        for j in 0..n - 1 { push(row, ((i * k + j) % 10) * 0.5) }
+        push(m, row)
+    }
+    return m
+}
+fn mul(a: list<list<f64>>, b: list<list<f64>>, n: int) -> list<list<f64>> {
+    var c = []
+    for i in 0..n - 1 {
+        var row = []
+        for j in 0..n - 1 {
+            var s = 0.0
+            for k in 0..n - 1 { s = s + a[i][k] * b[k][j] }
+            push(row, s)
+        }
+        push(c, row)
+    }
+    return c
+}
+let n = 200
+let c = mul(make(n, 3), make(n, 7), n)
+var t = 0.0
+for row in c {
+    for x in row { t = t + x }
+}
+print(t, c[10][20])
