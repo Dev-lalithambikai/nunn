@@ -422,7 +422,8 @@ def reduce(name, t):
         if A.dtype.kind == "i":
             return int(fits(sum(A.ravel().tolist()), "i64"))
         return wrap(A.sum())
-    if name == "mean": return wrap(A.mean())
+    if name == "mean":      # whole numbers are added exactly: decimals lose the small ones
+        return float(sum(A.ravel().tolist())) / A.size if A.dtype.kind == "i" else wrap(A.mean())
     if name == "max": return wrap(A.max())
     if name == "min": return wrap(A.min())
     if name == "norm":

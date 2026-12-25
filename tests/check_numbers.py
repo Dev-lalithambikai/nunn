@@ -523,6 +523,11 @@ def tensors():
     chk('ints(tensor([2, -2, 1, -1, 0, 3], "i64") ^ tensor([62, 63, 1000000001, 1000000001, 5, 39], "i64"))', " " + words([2**62, -2**63, 1, -1, 0, 3**39]))
     chk('tensor([-128, 127, 1.9, -1.9], "i8")', "[-128, 127, 1, -1]")
     for x, r in ((65519.0, 65504), (65520.0, "inf"), (2049, 2048), (2051, 2052)): chk(f'tensor([{x}], "f16")[0]', r)
+    # whole numbers past 2^53 are not made decimals first
+    b = 2**53
+    chk(f'argmax(tensor([{b}, {b + 1}, {b + 1}], "i64"))', 1), chk(f'argmax(tensor([{-b - 1}, {-b}], "i64"))', 1)
+    chk(f'bits(mean(tensor([{2**62}, 1, {-2**62}], "i64")))', 1 / 3), chk('mean(tensor([100, 101], "i8"))', 100.5)
+    chk(f"argmax([1.0, {f(NAN)}, 3.0])", 1), chk(f"argmax(tensor([1.0, {f(NAN)}, 3.0]))", 1), chk("argmax([2, 7, 7])", 1)
     chk('sum(ones(100000, "f16"))', 100000), chk('ones(5000, "f16") · ones(5000, "f16")', 5000), chk('mean(ones(300, 300, "f16"))', 1)
     for e in ("[[0.0], [[1]]]", "[[[1]], [2]]", "[[1, 2], [3]]", "[1, [2]]"): chk(f"tensor({e})", Told("rows of a tensor"))
     # 8 and 4 bits: each value within half a step of its scale (and f32's rounding)
@@ -595,8 +600,13 @@ def main():
         value = [(l, w) for l, w in checks if not isinstance(w, Told)]
         told = [(l, w) for l, w in checks if isinstance(w, Told)]
         found = 0
-        for part in range(0, len(value), 400):
-            some = value[part:part + 400]
+        # at most 400 lines and 200 kB a program: the C library of ARMv7 cannot start one with
+        # 16 MB of machine code (docs/findings-n.md, 32)
+        parts, size = [[]], 0
+        for l, w in value:
+            if len(parts[-1]) == 400 or size + len(l) > 200_000: parts.append([]); size = 0
+            parts[-1].append((l, w)); size += len(l)
+        for some in parts:
             outs = {}
             for way, (out, err, rc) in ways(head + "\n".join(f"print({l})" for l, _ in some) + "\n", "p"):
                 lines = out.splitlines()

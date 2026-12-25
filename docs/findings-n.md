@@ -47,3 +47,7 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 29. cos(6381956970095103 * 2^797), the decimal nearest to a multiple of pi/2: the C library is 8 units in the last place away. The only such case found. No action.
 30. The same bits on every processor (tests/check_numbers.py in CI): i686 against the interpreter on x86-64: `+ - * / %`, sqrt, rounding, sums, units and tensors the same to the last bit; 11 of 2,145 results of sin, cos, tan, exp, log and `^` have another last digit (all within 1 unit in the last place; tan 2). The reason is the C library (14).
 31. `round(5 < 7, 2)` (a truth value counts as 1, as in arithmetic): the repair of 6 made it a mistake in vm/native; interp 1. Found by compare_run's changed programs. fixed
+32. A native ARMv7 program with 16 MB of machine code stops before its first line (illegal instruction). Not Nunn: a C program of that size (`.space 16 MB`, `arm-linux-gnueabihf-gcc -static`, GNU ld 2.46) stops at the same place, in the C library's start. Programs up to 15 MB are right. The check's programs were made smaller. No action.
+33. `argmax(tensor([9007199254740992, 9007199254740993], "i64"))` = 0 in vm/native (right: 1; interp 1): the whole numbers became decimals first. fixed
+34. `mean(tensor([2^62, 1, -2^62], "i64"))` = 0 in all three (right: 1/3), for the same reason. fixed
+35. `argmax([1.0, nan, 3.0])` = 2 and `argmax([nan, 3.0])` = 0 in all three: the place of not-a-number decided; tensors say where it is (1). fixed, as max() was (12)

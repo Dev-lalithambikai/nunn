@@ -923,6 +923,13 @@ def _need_tensor(fn):
         return fn(t, *a, **kw)
     return f
 
+def _argmax(xs):
+    """Where the first largest is; not-a-number counts as largest, as in max() and on tensors."""
+    best = max(range(len(xs)), key=lambda i: xs[i])
+    if all(isinstance(x, (int, float)) for x in xs):
+        return next((i for i, x in enumerate(xs) if x != x), best)
+    return best
+
 TENSOR_BUILTINS = {
     "tensor": lambda v, dtype=None: T.from_value(v, dtype),
     "zeros": _tensor_fn("zeros"), "ones": _tensor_fn("ones"), "eye": _tensor_fn("eye"),
@@ -934,7 +941,7 @@ TENSOR_BUILTINS = {
     "conv": _need_tensor(T.conv), "pool": _need_tensor(T.pool), "concat": T.concat,
     "permute": _need_tensor(T.permute), "take": _need_tensor(T.take),
     "relu": _tensor_aware("relu", None), "softmax": _tensor_aware("softmax", None),
-    "argmax": _tensor_aware("argmax", lambda xs: max(range(len(xs)), key=lambda i: xs[i])),
+    "argmax": _tensor_aware("argmax", _argmax),
 }
 for _n in ("sum", "mean", "max", "min", "norm", "sqrt", "exp", "log", "abs"):
     BUILTINS[_n] = _tensor_aware(_n, BUILTINS[_n])

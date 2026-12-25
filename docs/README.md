@@ -3475,7 +3475,8 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     [10^16, 1, -10^16] adds to 1. The interpreter did this only on Python 3.12 and later,
     and compiled code never. `∑` and `·` add plainly, in order, as a loop does.
     `norm` no longer overflows when only the squares do. Not-a-number in a list
-    makes `max` and `min` not-a-number wherever it stands, as on tensors.
+    makes `max` and `min` not-a-number wherever it stands, as on tensors, and `argmax` says
+    where. The `mean` of a whole-number tensor adds exactly, too.
 
 304. Comparing a whole number with a decimal is exact: 9007199254740993 is not 9007199254740992.0.
     Compiled code made the whole number a decimal first. It still does so for a whole number

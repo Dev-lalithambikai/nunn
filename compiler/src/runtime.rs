@@ -1357,6 +1357,10 @@ fn tensor_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                 if l.is_empty() {
                     return Err(bad());
                 }
+                // not-a-number counts as largest, as in max() and on tensors
+                if l.iter().all(|x| x.is_num() || matches!(x, Value::Bool(_))) {
+                    best = l.iter().position(|x| x.as_f64().is_nan()).unwrap_or(best);
+                }
                 Value::Int(best as i64)
             }
             _ => return Err(bad()),

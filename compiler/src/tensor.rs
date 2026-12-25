@@ -2039,9 +2039,12 @@ pub fn reduce(name: &str, t: &Tensor) -> TRes<Value> {
     if n == 0 && !matches!(name, "sum" | "norm") {
         return terr("this tensor is empty");
     }
+    let whole = |x: &Num| if let Num::I(i) = x { *i as i128 } else { 0 };
+    let total = || r.nums().iter().map(whole).sum::<i128>(); // whole numbers are added exactly
     Ok(match name {
         "sum" if dt.is_float() => Value::Float(pairwise(&v, false)),
-        "sum" => Value::Int(fits(I64, r.nums().iter().map(|x| if let Num::I(i) = x { *i as i128 } else { 0 }).sum())?),
+        "sum" => Value::Int(fits(I64, total())?),
+        "mean" if !dt.is_float() => Value::Float(total() as f64 / n as f64),
         "mean" => Value::Float(pairwise(&v, false) / n as f64),
         "max" | "min" => {
             let pick = |a: Num, b: Num| -> Num {
@@ -2068,6 +2071,11 @@ pub fn reduce(name: &str, t: &Tensor) -> TRes<Value> {
             }
         }
         "norm" => Value::Float(crate::runtime::root_of_squares(&v, pairwise_sum)),
+        _ if !dt.is_float() => {
+            // argmax, exactly: as decimals, neighbours past 2^53 would be equal
+            let nums: Vec<i128> = r.nums().iter().map(whole).collect();
+            Value::Int((1..n).fold(0, |best, i| if nums[i] > nums[best] { i } else { best }) as i64)
+        }
         _ => {
             // argmax: the first largest (a NaN counts as largest)
             let mut best = 0;
