@@ -152,8 +152,8 @@ fn without(xs: list, at: int) -> list {
 
 fn digit(c: int) -> bool { return c >= 48 and c <= 57 }
 
-let PART = 2000        // lines in one file of the log
-let REFUSED = 100      // lines an app gets for refused requests, each hour
+let PART = 2000    // lines in one file of the log
+let REFUSED = 100  // lines an app gets for refused requests, each hour
 
 // The log's files, oldest first: log.txt, log-2.txt, log-3.txt ...
 fn part_name(n: int) -> text {
@@ -162,8 +162,8 @@ fn part_name(n: int) -> text {
 }
 
 var lines = []
-var part = 1           // the file being written
-var from = 0           // the number of lines in the files before it
+var part = 1  // the file being written
+var from = 0  // the number of lines in the files before it
 while part == 1 or exists(part_name(part)) {
     from = len(lines)
     if exists(part_name(part)) {
