@@ -94,7 +94,8 @@ mkdir -p /root/files
 chmod 700 /root
 for k in my-files my-files.old; do
     if [ -d /run/aios/stick/$k ]; then
-        cp -r /run/aios/stick/$k/. /root/files/ && echo "your files from the stick are in /root/files"
+        cp -r /run/aios/stick/$k/. /root/files/ && echo "your files from the stick are in /root/files" ||
+            { : > /run/aios/partial; echo "NOT ALL your files fitted into memory. All are still on the stick, in $k, and aios-keep is off."; }
         break
     fi
 done

@@ -3441,6 +3441,7 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     true (decisions 110, 222): whoever has the disk can guess PINs without limit, reset the
     count, or put back an older state; deleting is not erasing on flash storage; and after a
     duress PIN the agents' memory is visibly empty.
+
 240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
     answers first, then time; the programs take turns; median and spread; every program
     starts with a clean environment, because this one held numpy to one thread and old
