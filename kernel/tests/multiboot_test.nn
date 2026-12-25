@@ -28,7 +28,7 @@ fn entry(from: int, length: int, kind: int) {
     entries = entries + 1
     put64(info + 44, 24 * entries + 4294967296 * map_at)
 }
-fn free(at: int) -> bool { return hw_peek8(page_map + page_of(at)) == 1 }
+fn free(at: int) -> bool { return page_kind(at) == FREE }
 
 // the usual one, with a hole and memory above 4 GiB
 fn usual(map_at: int) {

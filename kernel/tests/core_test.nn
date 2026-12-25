@@ -24,14 +24,14 @@ check(pages_free == 2 + 512, "removed twice")
 pages_add(5000, 5001)
 pages_remove(5000, 5000 - 4096)             // nothing
 check(pages_free == 2 + 512, "an empty part")
-check(not page_give(0) and not page_give(1048577) and not page_give(1048576), "gave what was not taken")
-check(not page_give(4194304) and not page_give(-4096), "gave what is not memory")
+check(not page_give(0, KERNEL) and not page_give(1048577, KERNEL) and not page_give(1048576, KERNEL), "gave what was not taken")
+check(not page_give(4194304, KERNEL) and not page_give(-4096, KERNEL), "gave what is not memory")
 
 // random taking and giving, against a map of what is out
 var out = {0: 0}
 for step in 1..6000 {
     if random(5) < 3 or len(out) == 1 {
-        let page = page_take()
+        let page = page_take(KERNEL)
         if len(out) - 1 == 514 {
             check(page == 0, "a page from nothing")
         } else {
@@ -44,21 +44,21 @@ for step in 1..6000 {
     } else {
         let page = keys(out)[1 + random(len(out) - 1)]
         check(hw_peek64(page) == out[page], "a page changed by someone else")
-        check(page_give(page) and not page_give(page), "giving back")
+        check(page_give(page, KERNEL) and not page_give(page, KERNEL), "giving back")
         remove(out, page)
     }
     check(pages_free == 514 - (len(out) - 1), "the count of free pages")
 }
-for page in keys(out) { if page != 0 { page_give(page) } }
+for page in keys(out) { if page != 0 { page_give(page, KERNEL) } }
 check(pages_free == 514, "all pages back")
 print("core: pages ok")
 
 // --- spaces against a map of address -> page ---
-let kernel = page_take()
+let kernel = page_take(KERNEL)
 hw_poke64(kernel, 4096 + TABLE_ENTRY)       // stands for the kernel's own part
 let before = pages_free
 for round in 1..6 {
-    let space = space_new(kernel)
+    let space = space_new(kernel, round)
     var shown = {0: 0}
     for step in 1..60 {
         // near each other and far apart, some outside a program's part
@@ -66,17 +66,14 @@ for round in 1..6 {
         if random(3) == 0 { at = SPACE_FROM + 1073741824 * random(520) }
         if random(9) == 0 { at = 4096 * random(100000) }
         if random(9) == 0 { at = at + 1 + random(4095) }
-        let page = page_take()
-        check(page != 0, "enough memory for this test")
         let allowed = at >= SPACE_FROM and at < SPACE_END and at % 4096 == 0 and not has(shown, at)
-        let done = space_map(space, at, page, entry_flags(random(2) == 0, false))
-        check(done == allowed, "what may be shown where")
-        if done {
+        let page = space_add(space, at, random(2) == 0, false)
+        check((page != 0) == allowed, "what may be shown where")
+        if page != 0 {
+            check(page_kind(page) == own(round), "it is this petal's own")
             shown[at] = page
             hw_poke8(page + 77, step)
             check(space_byte(space, at + 77) == step, "a byte through the space")
-        } else {
-            page_give(page)
         }
     }
     for at in keys(shown) {
@@ -84,15 +81,18 @@ for round in 1..6 {
     }
     check(space_byte(space, 4096) == -1 and space_byte(space, -1) == -1, "the kernel's part is closed")
     check(space_byte(space, SPACE_END) == -1 and space_byte(space, SPACE_END - 1) == -1, "nothing there")
+    check(space_add(space, SPACE_FROM + 4096 * 50, true, true) == 0, "nothing to change and run")
     check(space_give(space) and pages_free == before, "a space gives all its pages back")
 }
+check(space_new(kernel, 0) == 0 and space_new(kernel, 16) == 0 and space_new(kernel, -1) == 0, "no such petal")
+check(space_add(kernel, SPACE_FROM, true, false) == 0 and not space_give(kernel), "the kernel's space is nobody's")
 print("core: spaces ok")
 
 // --- a page two spaces share ---
 fn flags_at(space: int) -> int { return bit_and(space_entry(space, SHARED_AT), bit_not(ADDRESS)) }
 for first in 0..1 {
-    let two = [space_new(kernel), space_new(kernel)]
-    let other = space_new(kernel)
+    let two = [space_new(kernel, 1), space_new(kernel, 2)]
+    let other = space_new(kernel, 3)
     check(space_share(two[0], two[1]), "shared")
     check(bit_and(bit_xor(space_entry(two[0], SHARED_AT), space_entry(two[1], SHARED_AT)), ADDRESS) == 0, "one page")
     check(flags_at(two[0]) == entry_flags(true, false) and flags_at(two[1]) == entry_flags(false, false), "one way")
@@ -103,36 +103,50 @@ for first in 0..1 {
     check(space_give(two[first]) and space_byte(two[1 - first], SHARED_AT + 9) == 42, "it outlives the first to end")
     var out = [0]
     for i in 1..200 {
-        let new = page_take()
+        let new = page_take(KERNEL)
         check(new != page, "not given to another while it is held")
         push(out, new)
     }
-    for i in 1..200 { page_give(out[i]) }
+    for i in 1..200 { page_give(out[i], KERNEL) }
     check(space_give(two[1 - first]) and space_give(other) and pages_free == before, "and comes back once")
-    check(not page_give(page) and not page_share(page), "nobody holds it now")
+    check(not page_give(page, own(1)) and not page_give(page, own(2)) and not page_share(page, 1, 2), "nobody holds it now")
 }
-let held_page = page_take()
-for i in 2..254 { check(page_share(held_page), "many holders") }
-check(not page_share(held_page), "but no more than a byte can count")
-for i in 1..254 { check(pages_free == before - 1 and page_give(held_page), "each gives it back") }
-check(pages_free == before and not page_give(held_page), "free after the last")
-check(not page_share(held_page + 1) and not page_share(-4096) and not page_share(1099511627776), "no such page")
+// every two petals can hold a page, no third one can, and each gives it back once
+for a in 1..15 {
+    for b in 1..15 {
+        let held_page = page_take(own(a))
+        check(page_share(held_page, a, b) == (a != b), "a second holder")
+        if a != b {
+            for c in 0..16 {
+                check(not page_share(held_page, a, c) and not page_share(held_page, b, c), "but no third")
+                if c != a and c != b { check(not page_give(held_page, own(c)), "not theirs to give back") }
+            }
+            check(page_give(held_page, own(a)) and not page_give(held_page, own(a)), "one gives it back, once")
+            check(pages_free == before - 1, "the other still has it")
+        }
+        check(page_give(held_page, own(b)) and not page_give(held_page, own(b)), "and then the other")
+        check(pages_free == before, "free after the last")
+    }
+}
+let held_page = page_take(own(1))
+check(not page_share(held_page + 1, 1, 2) and not page_share(-4096, 1, 2) and not page_share(1099511627776, 1, 2), "no such page")
+page_give(held_page, own(1))
 // too little memory at every step: refused, and nothing is lost
 var kept = [0]
-while pages_free > 10 { push(kept, page_take()) }
+while pages_free > 10 { push(kept, page_take(KERNEL)) }
 for left in 0..8 {
-    let a = space_new(kernel)
-    let b = space_new(kernel)
+    let a = space_new(kernel, 1)
+    let b = space_new(kernel, 2)
     var aside = [0]
-    while pages_free > left { push(aside, page_take()) }
+    while pages_free > left { push(aside, page_take(KERNEL)) }
     // the page, and three tables for each of the two
     check(space_share(a, b) == (left >= 7), "seven pages are needed")
     space_give(a)
     space_give(b)
-    for i in 1..len(aside) - 1 { page_give(aside[i]) }
+    for i in 1..len(aside) - 1 { page_give(aside[i], KERNEL) }
     check(pages_free == 10, "nothing lost when memory ran out")
 }
-for i in 1..len(kept) - 1 { page_give(kept[i]) }
+for i in 1..len(kept) - 1 { page_give(kept[i], KERNEL) }
 check(pages_free == before, "all back")
 print("core: shared pages ok")
 
@@ -164,7 +178,7 @@ fn good_image() {
 }
 fn try_load() -> bool {
     let free = pages_free
-    let space = space_new(kernel)
+    let space = space_new(kernel, 15)
     let start = program_load(IMAGE, IMAGE_SIZE, space)
     if start != 0 {
         check(entry_runs(space_entry(space, start)), "it starts where it may run")
@@ -179,7 +193,7 @@ fn try_load() -> bool {
 }
 readable = IMAGE + IMAGE_SIZE + 4            // reading past the file ends the test
 good_image()
-let space = space_new(kernel)
+let space = space_new(kernel, 1)
 check(program_load(IMAGE, IMAGE_SIZE, space) == CODE_AT + 8, "a good program is loaded")
 check(space_byte(space, CODE_AT + 9) == 195 and space_byte(space, CODE_AT + 4096 + 99) == 42, "its bytes")
 check(space_byte(space, CODE_AT + 4096 + 100) == 0 and space_byte(space, CODE_AT + 4096 + 8191) == 0, "zeros after them")
@@ -233,21 +247,21 @@ good_image()
 let plenty = pages_free
 var held = 0
 while pages_free > 0 {
-    let page = page_take()
+    let page = page_take(KERNEL)
     hw_poke64(page, held)
     held = page
 }
 var enough = false
 for free in 0..40 {
     if pages_free > 0 {
-        let space = space_new(kernel)
+        let space = space_new(kernel, 1)
         let have = pages_free
         let start = program_load(IMAGE, IMAGE_SIZE, space)
         if start != 0 { enough = true }
         check(space_give(space) and pages_free == free, "pages back when memory ran out")
     }
     let next = hw_peek64(held)
-    page_give(held)
+    page_give(held, KERNEL)
     held = next
 }
 check(enough, "forty pages are enough")

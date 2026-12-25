@@ -27,27 +27,35 @@ var turn_began = 0
 fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 128 + field) }
 fn task_set(id: int, field: int, value: int) { hw_poke64(task_table + id * 128 + field, value) }
 
-// Starts a task; `start` is a program's address in `space`, or a kernel function when
-// space is the kernel's own. Gives its number, or 0 when all 16 places are taken.
-fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -> int {
+// The first place no task has, or 0 when all 15 are taken. A program needs it before its
+// first page: every page it gets carries this number.
+fn task_place() -> int {
     for id in 1..TASKS - 1 {
-        if task_get(id, T_STATE) == 0 {
-            let bottom = hw_stacks() + id * STACK_SIZE
-            hw_poke64(bottom, STACK_MARK)
-            task_set(id, T_FRAME, frame_new(bottom + STACK_SIZE, start, space != kernel_space))
-            task_set(id, T_SPACE, space)
-            task_set(id, T_RIGHTS, rights)
-            task_set(id, T_TIME, 0)
-            task_set(id, T_MOST, most_ticks * tick_time)
-            task_set(id, T_NUMBER, number)
-            task_set(id, T_CODE, 0)
-            task_set(id, T_BOX_FROM, 0)
-            task_set(id, T_FROM, 0)
-            task_set(id, T_STATE, 1)
-            return id
-        }
+        if task_get(id, T_STATE) == 0 { return id }
     }
     return 0
+}
+
+// Starts a task; `start` is a program's address in `space`, or a kernel function when
+// space is the kernel's own. A program gets the place its space was made for. Gives its
+// number, or 0 when there is no place.
+fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -> int {
+    var id = space_owner(space)
+    if space == kernel_space { id = task_place() }
+    if id == 0 or task_get(id, T_STATE) != 0 { return 0 }
+    let bottom = hw_stacks() + id * STACK_SIZE
+    hw_poke64(bottom, STACK_MARK)
+    task_set(id, T_FRAME, frame_new(bottom + STACK_SIZE, start, space != kernel_space))
+    task_set(id, T_SPACE, space)
+    task_set(id, T_RIGHTS, rights)
+    task_set(id, T_TIME, 0)
+    task_set(id, T_MOST, most_ticks * tick_time)
+    task_set(id, T_NUMBER, number)
+    task_set(id, T_CODE, 0)
+    task_set(id, T_BOX_FROM, 0)
+    task_set(id, T_FROM, 0)
+    task_set(id, T_STATE, 1)
+    return id
 }
 
 fn tasks_ready() -> int {

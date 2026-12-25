@@ -18,16 +18,12 @@ fn program_part(image: int, size: int, header: int, space: int) -> bool {
     if offset < 0 or offset > size or in_file > size - offset { return false }
     if at < SPACE_FROM or at >= SPACE_END or hw_and(at, 4095) != 0 { return false }
     for i in 0..page_of(in_memory + 4095) - 1 {
-        let page = page_take()
-        if page == 0 { return false }
         let start = i * 4096
+        let page = space_add(space, at + start, can_write, can_run)
+        if page == 0 { return false }
         var count = in_file - start
         if count > 4096 { count = 4096 }
         if count > 0 { hw_copy(page, image + offset + start, count) }
-        if not space_map(space, at + start, page, entry_flags(can_write, can_run)) {
-            page_give(page)
-            return false
-        }
     }
     return true
 }
@@ -52,12 +48,7 @@ fn program_load(image: int, size: int, space: int) -> int {
         }
     }
     for i in 0..page_of(PROGRAM_STACK_SIZE) - 1 {
-        let page = page_take()
-        if page == 0 { return 0 }
-        if not space_map(space, PROGRAM_STACK + i * 4096, page, entry_flags(true, false)) {
-            page_give(page)
-            return 0
-        }
+        if space_add(space, PROGRAM_STACK + i * 4096, true, false) == 0 { return 0 }
     }
     if not entry_runs(space_entry(space, start)) { return 0 }
     return start

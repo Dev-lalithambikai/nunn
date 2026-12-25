@@ -137,13 +137,13 @@ fn serial_start() {
 // fixed, everything else never run, and address 0 to 4095 nothing, so that following an
 // address that was never set is a fault.
 fn kernel_tables() -> int {
-    let top = page_take()
-    let second = page_take()
-    let first = page_take()
+    let top = page_take(KERNEL)
+    let second = page_take(KERNEL)
+    let first = page_take(KERNEL)
     if top == 0 or second == 0 or first == 0 { return 0 }
     hw_poke64(top, second + PRESENT + WRITE)
     for g in 0..3 {
-        let third = page_take()
+        let third = page_take(KERNEL)
         if third == 0 { return 0 }
         hw_poke64(second + 8 * g, third + PRESENT + WRITE)
         for i in 0..511 {

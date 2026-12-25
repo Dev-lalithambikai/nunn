@@ -10,7 +10,7 @@ if not memory_start() {
     hw_halt()
 }
 kernel_space = kernel_tables()
-task_table = page_take()
+task_table = page_take(KERNEL)
 if kernel_space == 0 or task_table == 0 {
     print("kernel: not enough memory, stopping")
     hw_halt()
@@ -33,21 +33,21 @@ let all_pages = pages_free
 fn check_pages() {
     var last = 0
     for i in 1..all_pages {
-        let page = page_take()
+        let page = page_take(KERNEL)
         check(page != 0 and hw_peek64(page) == 0 and hw_peek64(page + 4088) == 0, 1)
         hw_poke64(page, last)
         hw_poke64(page + 4088, page)
         last = page
     }
-    check(page_take() == 0 and pages_free == 0, 2)
+    check(page_take(KERNEL) == 0 and pages_free == 0, 2)
     for i in 1..all_pages {
         check(hw_peek64(last + 4088) == last, 3)
         let before = hw_peek64(last)
-        check(page_give(last), 4)
+        check(page_give(last, KERNEL), 4)
         last = before
     }
     check(last == 0 and pages_free == all_pages, 5)
-    check(not page_give(LARGE_PAGE) and not page_give(all_pages * 4096 * 4096), 6)
+    check(not page_give(LARGE_PAGE, KERNEL) and not page_give(all_pages * 4096 * 4096, KERNEL), 6)
 }
 check_pages()
 print("memory: every page taken and given back")
@@ -106,7 +106,7 @@ forget_tasks()
 
 // Programs, each in a petal of its own.
 fn start_program(image: int, end: int, rights: int, most_ticks: int, number: int) -> int {
-    let space = space_new(kernel_space)
+    let space = space_new(kernel_space, task_place())
     if space == 0 { return 0 }
     let start = program_load(image, end - image, space)
     var id = 0

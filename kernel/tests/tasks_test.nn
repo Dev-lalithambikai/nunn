@@ -15,6 +15,7 @@ fn trap_stack(top: int) { }
 var answers = {0: 0}                        // what the gate answered, by frame
 fn frame_answer(frame: int, value: int) { answers[frame] = value }
 fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
+fn space_owner(space: int) -> int { return round(space / 100000) }     // spaces here are 100000 * petal
 fn space_give(space: int) -> bool {
     check(tables == kernel_space, "a space given back while in use")
     given = given + 1
