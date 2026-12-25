@@ -3394,7 +3394,8 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     variable that began as a whole number and became a general value (`var t = n`, then
     `t = t + 0.5`), divided into a declared `f64`, was read as it was at the start. The answer
     was wrong, without a mistake shown; lazy_regs in x86.rs now leaves out what is worked out
-    from a variable.
+    from a variable. Also: max() and min() of values that cannot be compared
+    now say why, as the interpreter does.
 
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the
