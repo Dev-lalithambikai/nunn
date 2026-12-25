@@ -24,7 +24,7 @@ fn walk(table: int, level: int, who: int, path: int) -> int {
         if level == 1 and i == 0 {
             rule(entry == hw_peek64(KERNEL_PAGE), 2, i)
         } else { if level < 4 {
-            rule(entry == hw_or(below, TABLE_ENTRY), 2, here)
+            rule(entry == hw_or(below, TABLE_ENTRY) and (level > 1 or i == 1), 2, here)
             var field = M_TOP
             if level == 2 { field = M_GIB + i }
             if level == 3 { field = M_LARGE + 8 * hw_and(path, 511) + i }

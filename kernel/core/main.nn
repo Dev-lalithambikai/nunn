@@ -54,7 +54,7 @@ check(not page_give(task_table, 1) and not page_give(kernel_space, own(1)), 7)
 check(page_take(FREE) == 0 and space_new(kernel_space, 0, 1) == 0 and not space_give(kernel_space), 7)
 print("memory: every page taken and given back")
 pages_ready()                               // the kernel has all it will ever have
-check(page_take(KERNEL) == 0 and pages_spare == all_pages, 9)
+check(page_take(KERNEL) == 0 and pages_spare == all_pages, 8)
 
 // What the kernel must notice about itself (tests/run.py asks for these one by one).
 if test == 1 { print("read address 8:", hw_peek64(8)) }
@@ -105,7 +105,7 @@ let a = task_new(hw_turns_a(), kernel_space, 0, 0, 0)
 let b = task_new(hw_turns_b(), kernel_space, 0, 0, 0)
 wait_for_tasks()
 print("tasks:", a, "and", b, "took turns:", turns_of_a, "and", turns_of_b)
-check(task_get(a, T_CODE) == 0 and task_get(b, T_CODE) == 0, 8)
+check(task_get(a, T_CODE) == 0 and task_get(b, T_CODE) == 0, 9)
 forget_tasks()
 
 // Programs, each in a petal of its own.

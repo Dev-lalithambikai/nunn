@@ -58,20 +58,24 @@ fn remember(before: int, move: int) {
     hw_poke64(TABLE + 8 * at, states)
 }
 
-// A step as a number: 256 * petal, and 1 to 3 start with that size, 4 end, 8 + q share with
-// petal q, or 16 + 4 * place + how. False: it makes no sense now.
+// A step as a number: 256 * petal, and 1 to 3 start with that size, 4 end, 5 to 7 promise it
+// that size instead, 8 + q share with petal q, or 16 + 4 * place + how. False: it makes no
+// sense now.
 fn take(move: int, only_ask: bool) -> bool {
     let p = hw_shr(move, 8)
     let what = hw_and(move, 255)
     if what == 0 or (m_get(p, M_SPACE) == 0) != (what < 4) { return false }
-    if what > 4 and what < 16 {
-        if what < 9 or what - 8 > petals or m_get(what - 8, M_SPACE) == 0 { return false }
+    if what > 7 and what < 16 {
+        if what == 8 or what - 8 > petals or m_get(what - 8, M_SPACE) == 0 { return false }
     }
     if only_ask { return true }
     if what == 1 { new_space(p, small) }
     if what == 2 { new_space(p, middle) }
     if what == 3 { new_space(p, large) }
     if what == 4 { give_space(p) }
+    if what == 5 { new_promise(p, small) }
+    if what == 6 { new_promise(p, middle) }
+    if what == 7 { new_promise(p, large) }
     if what > 8 and what < 16 { share_page(p, what - 8) }
     if what >= 16 {
         var a = hw_shr(what - 16, 2)

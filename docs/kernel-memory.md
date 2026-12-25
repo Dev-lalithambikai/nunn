@@ -52,7 +52,7 @@ What must be true after every single step, whoever does what in whatever order. 
 a number, and the tests name it.
 
 1. A page is exactly one of these: not ours, free, waiting to be cleaned, the kernel's, a
-   table of one petal, one petal's own, or shared with a known number of holders.
+   table of one petal, one petal's own, or shared by two petals (step 1 says why two).
 2. Only a petal's own pages (to their owner) and shared pages are ever shown to a petal.
 3. A shared page has at most one petal that may write it.
 4. No page can be changed by anyone and run by anyone, at any address.
@@ -203,9 +203,9 @@ with exactly the 65,732 it needs while so many are left to promise; the neighbou
 is refused (table above).
 
 *Tested, both steps together:* every state tiny machines can reach (2 and 3 petals, 12 to 18
-pages, three limits: 36,476 states, 1,297,814 steps, and in each state every call that must
+pages, three limits: 48,423 states, 2,051,739 steps, and in each state every call that must
 be refused). States that differ only in which page is which count as one there; on a machine
-of 6 pages they do not (7,495 states; once by hand also 7 and 8 pages, 352,823 states). Then
+of 6 pages they do not (18,883 states; once by hand also of 7 pages, 218,352 states). Then
 1.2 million random steps of 15 petals on up to 900 pages (seeds 20261225, 310, 1618033) and
 300,000 steps of whole lives, from file to end (seed 20261225); every promise with small
 numbers (30,800); 48 planted mistakes, all caught (`tests/mistakes.py`); the 960-byte file in

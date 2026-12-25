@@ -54,7 +54,8 @@ fn run(with: int, pages: int, many: int, ends: int) {    // `ends` of 100 steps 
                 if m_get(q, M_SPACE) != 0 { share_page(p, q) }
             }
             if what >= 20 and what < 20 + ends { give_space(p) }
-            if what >= 20 + ends { add_page(p, random_place(), random(2) == 0, random(4) == 0) }
+            if what >= 20 + ends and what < 97 { add_page(p, random_place(), random(2) == 0, random(4) == 0) }
+            if what >= 97 { new_promise(p, random(2 + hw_shr(pages, 3))) }
         }
         rule(pages_free == m_free and pages_spare == m_spare, 8, pages_free)
         if i % 8 == 0 { all_rules() }

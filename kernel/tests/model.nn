@@ -1,7 +1,8 @@
 // A small machine and a simple model of its memory, for the tests of tests/fast.sh. Each step
-// (new_space, add_page, share_page, give_space) is first worked out in the model, then done
-// by the kernel's own code; the answers must agree, and what it cost is counted and must
-// stay within its formula. tests/rules.nn then compares the two and checks every rule.
+// (new_space, new_promise, add_page, share_page, give_space) is first worked out in the
+// model, then done by the kernel's own code; the answers must agree, and what it cost is
+// counted and must stay within its formula. tests/rules.nn then compares the two and checks
+// every rule.
 fn hw_looks() -> int { return 0 }           // counted in count.s
 fn hw_words() -> int { return 0 }
 fn hw_cleared() -> int { return 0 }
@@ -117,6 +118,19 @@ fn new_space(p: int, most: int) {
     cost_end(1, 0, 8)
     rule((space != 0) == want, 0, p)
     m_set(p, M_SPACE, space)
+}
+
+fn new_promise(p: int, most: int) {         // to a petal that has one already
+    step = step + 1
+    let want = most >= m_get(p, M_HELD) and most - m_get(p, M_MOST) <= m_spare
+    if want {
+        m_spare = m_spare - most + m_get(p, M_MOST)
+        m_set(p, M_MOST, most)
+    }
+    cost_begin()
+    let done = pages_promise(p, most)
+    cost_end(0, 0, 3)
+    rule(done == want, 0, p)
 }
 
 fn add_page(p: int, a: int, can_write: bool, can_run: bool) {
