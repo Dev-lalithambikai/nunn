@@ -275,8 +275,22 @@ impl Checker {
     }
 
     fn let_error(&mut self, name: &str, line: usize) {
-        let given = self.scopes.iter().rev().find_map(|s| s.get(name)).is_some_and(|v| v.given);
-        self.err(if given {
+        let var = self.scopes.iter().rev().find_map(|s| s.get(name));
+        let given = var.is_some_and(|v| v.given);
+        let what = match var.map(|v| &v.ty) {
+            _ if given => "",
+            Some(Ty::Module(..)) => "module",
+            Some(Ty::Fn(f)) if f.name == name => "function",
+            Some(Ty::RecType(r)) if r.name == name => "record",
+            None if matches!(builtin_ty(name), Ty::Builtin(..)) => "function",
+            _ => "",
+        };
+        self.err(if what == "module" {
+            NunnError::new(format!("'{}' is another file: only its own functions change its variables", name), line)
+                .hint("write a function there that changes them, and call it")
+        } else if !what.is_empty() {
+            NunnError::new(format!("'{}' is a {}, so it cannot change", name, what), line).hint("give the variable another name")
+        } else if given {
             NunnError::new(format!("'{}' is given by the function or loop around it, so it cannot change", name), line)
                 .hint(format!("change a copy: var copy = {}", name))
         } else {

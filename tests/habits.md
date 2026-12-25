@@ -1066,3 +1066,36 @@ Error on line 1: 'total' has not been declared
     1 | let total = total + 1
   Hint: declare it first: let total = ...
 ```
+
+```nunn
+fn total(xs) { return sum(xs) }
+total = total([1, 2])
+```
+
+```output
+Error on line 2: 'total' is a function, so it cannot change
+    2 | total = total([1, 2])
+  Hint: give the variable another name
+```
+
+```nunn
+import statistics
+statistics.mean = 5
+```
+
+```output
+Error on line 2: 'statistics' is another file: only its own functions change its variables
+    2 | statistics.mean = 5
+  Hint: write a function there that changes them, and call it
+```
+
+```nunn
+record Box { size: int }
+Box.size = 5
+```
+
+```output
+Error on line 2: 'Box' is a record, so it cannot change
+    2 | Box.size = 5
+  Hint: give the variable another name
+```

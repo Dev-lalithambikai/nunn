@@ -928,7 +928,22 @@ fn declared_type(e: list) -> text {
 fn let_error(name: text, line: int) {
     var k = depth - 1
     while k >= 0 and not has(SC[k][0], name) { k = k - 1 }
-    if k >= 0 and len(SC[k][0][name]) == 4 {
+    let given = k >= 0 and len(SC[k][0][name]) == 4
+    var ty = ["none"]
+    if k >= 0 { ty = SC[k][0][name][0] } else { ty = builtin_ty(name) }
+    if ty[0] == "module" and not given {
+        fail("'" + name + "' is another file: only its own functions change its variables", line,
+             "write a function there that changes them, and call it")
+        return
+    }
+    var what = ""
+    if ty[0] == "fn" and FNS[ty[1]][0] == name or k < 0 and ty[0] == "builtin" { what = "function" }
+    if ty[0] == "rectype" and RECS[ty[1]][0] == name { what = "record" }
+    if what != "" and not given {
+        fail("'" + name + "' is a " + what + ", so it cannot change", line, "give the variable another name")
+        return
+    }
+    if given {
         fail("'" + name + "' is given by the function or loop around it, so it cannot change", line,
              "change a copy: var copy = " + name)
         return

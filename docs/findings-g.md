@@ -85,6 +85,8 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 78 | Interpreted, every text made and every list copied was measured for a memory budget that no task had set | fixed: joining a text 200,000 times 2.5 s -> 1.5 s |
 | 79 | round(84.525, 2) (a bill with 5% tax): 84.53 interpreted, 84.52 compiled | agent N has fixed it (its finding 6) |
 | 80 | `fn all() { return g }  for v in all() { push(g, v) }`: ran for ever interpreted, since the loop went through g itself | fixed: what a function gives back is a copy (lent_values.nn) |
+| 81 | `total = total([1, 2])`, `statistics.mean = 5`, `print = 3`: "was declared with let ... declare it with var" of a function, a file, a built-in | fixed: "is a function", "is another file" (tests/habits.md) |
+| 82 | search(s, vector: v) without a text: "search() could not use those values" | open, minor: write search(s, "", vector: v) |
 
 The compiler written in Nunn against the Rust one, on 4,449 programs of tests/compare_random.py
 (1,650 random, all one-liners, 2,500 of the value programs): the same optimised IR for every one.

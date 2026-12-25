@@ -44,8 +44,8 @@ Error on line 1: 'y' has not been declared
 Error on line 1: cannot find module 'lib.geometry'
   Hint: looked for lib/geometry.nn next to the program and in the folder above it
 --
-Error on line 1: 'print' was declared with let, so it cannot change
-  Hint: declare it with var print = ... if it should change
+Error on line 1: 'print' is a function, so it cannot change
+  Hint: give the variable another name
 --
 Error on line 1: 'undefined_thing' has not been declared
   Hint: declare it first: var undefined_thing = ...

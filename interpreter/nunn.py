@@ -188,8 +188,16 @@ def recursion_message(err):
     return ("Error: lists, maps or records are too deep inside each other to interpret\n"
             "  Hint: keep them in one list instead, or build the program with nunnc")
 
-def let_error(name, mut, line):
-    if mut is None:     # Env.mut: False for let, None for a parameter or a loop's variable
+def let_error(name, owner, line):
+    v = owner.vars[name]
+    if isinstance(v, Module):
+        return NunnError(f"'{name}' is another file: only its own functions change its variables", line,
+                         "write a function there that changes them, and call it")
+    if owner.mut[name] is not None and (isinstance(v, (Function, RecordType)) and v.name == name
+                                        or owner.parent is None and not isinstance(v, float)):
+        return NunnError(f"'{name}' is a {'record' if isinstance(v, RecordType) else 'function'}, so it cannot change", line,
+                         "give the variable another name")
+    if owner.mut[name] is None:     # Env.mut: False for let, None for a parameter or a loop's variable
         return NunnError(f"'{name}' is given by the function or loop around it, so it cannot change", line,
                          f"change a copy: var copy = {name}")
     return NunnError(f"'{name}' was declared with let, so it cannot change", line,
@@ -1734,7 +1742,7 @@ class Interpreter:
             raise NunnError(f"{what} needs a variable to change", line)
         owner = env.find(root[2])
         if owner and not owner.mut[root[2]]:
-            raise let_error(root[2], owner.mut[root[2]], line)
+            raise let_error(root[2], owner, line)
 
     def run(self, prog):
         last, self.globals.body = None, prog
@@ -1771,7 +1779,7 @@ class Interpreter:
                     raise NunnError(f"'{name}' has not been declared", line,
                                      f"declare it first: var {name} = ...")
                 if not owner.mut[name]:
-                    raise let_error(name, owner.mut[name], line)
+                    raise let_error(name, owner, line)
                 owner.vars[name] = self.check_type(val, owner.types.get(name), name, line, place=True)
             elif target[0] == "field":
                 self.check_mutable(target, env, line, "changing a field")
