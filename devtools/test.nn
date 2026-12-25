@@ -1,0 +1,248 @@
+// devtools/test.nn - runs the tests of Nunn programs (docs/tools.md).
+//
+//     python3 interpreter/nunn.py devtools/test.nn [FILE-OR-FOLDER ...] [--only WORD] [--with "COMMAND"]
+//
+// Tests stand in files named ..._test.nn beside the code, as functions named test_...; in
+// such a file a line that is only a value is a check, and false is a failure:
+//
+//     import area as a
+//     fn test_circle() { round(a.circle(2), 3) == 12.566 }
+//
+// They run with whatever runs this program (the interpreter, or `nunnc run`), or with the
+// command given. A test that stops with a mistake fails, and the ones after it still run.
+import devtools.source as sr
+import devtools.checks as ch
+import selfhost.parser as ps
+
+var ONLY = ""
+var ENGINE = []  // the words that run a program: ["/usr/bin/env", "python3", "nunn.py"]
+var LINES = []   // the test file being run, and its tests as checks.nn gives them
+var TESTS = []
+var LINE = 0
+var PASSED = 0
+var FAILED = 0
+
+// This program's own command line up to its name says how Nunn programs run here.
+fn engine() -> list {
+    var out = ["/usr/bin/env"]
+    if exists("/proc/self/cmdline") {
+        for w in split(read("/proc/self/cmdline"), char(0)) {
+            if sr.ends_with(w, ".nn") { return out }
+            push(out, w)
+        }
+    }
+    return []
+}
+
+fn unlisted(shown: text) -> text {  // "[5]" -> "5"
+    return replace(replace(char(0) + shown + char(0), char(0) + "[", ""), "]" + char(0), "")
+}
+
+fn show_check(words: list) {
+    let line = int(words[1])
+    print("        line " + words[1] + ": " + trim(LINES[line - 1]))
+    if len(words) < 4 { return }
+    let left = unlisted(words[2])
+    let right = unlisted(words[3])
+    print("          left:  " + left)
+    print("          right: " + right)
+    if left == right { print("          (decimals are shown to 10 digits, so these differ after that; try abs(a - b) < 0.000001)") }
+}
+
+// The mistake a program stopped with, in lines, those of the programmer's file; LINE is where.
+fn mistake(output: text) -> list {
+    var out = []
+    LINE = 0
+    for l in lines(output) {
+        if find(l, "Error on line ") == 0 or find(l, "Error in ") == 0 or find(l, "Error: ") == 0 { out = [] }
+        push(out, l)
+    }
+    if len(out) < 2 or find(out[0], "Error on line ") != 0 { return out }
+    let number = split(split(out[0], ":")[0], " ")[3]
+    let head = "Error on line " + number
+    LINE = int(number) - ch.OFFSET
+    if LINE < 1 {
+        out[0] = replace(out[0], head, head + " of a file it imports")
+        out[1] = ""
+    } else {
+        out[0] = replace(out[0], head, "Error on line " + text(LINE))
+        if LINE <= len(LINES) { out[1] = "    " + text(LINE) + " | " + trim(LINES[LINE - 1]) }
+    }
+    return out
+}
+
+fn run_file(path: text) {
+    let source = read(path)
+    LINES = split(source, "\n")
+    TESTS = []
+    let all = ch.tests(source)
+    for t in all { if find(t[0], ONLY) >= 0 { push(TESTS, t) } }
+    if len(TESTS) == 0 { return }
+    print(sr.shown(path))
+    ps.parse_program(source)
+    if ps.ERR != "" {
+        print("  FAIL  Error on line " + text(ps.ERR_LINE) + ": " + ps.ERR)
+        if ps.HINT != "" { print("        Hint: " + ps.HINT) }
+        FAILED = FAILED + len(TESTS)
+        return
+    }
+    let parts = split(path, "/")
+    let temporary = replace(path + "\n", parts[len(parts) - 1] + "\n", ".nunn_" + parts[len(parts) - 1])
+    var key = ""
+    for b in random_bytes(16) { key = key + char(97 + b % 26) }
+    var command = ENGINE
+    push(command, temporary)
+    var skip = {}
+    var from = 0
+    while from < len(TESTS) {
+        write(temporary, ch.rewrite(source, TESTS, skip, from, key))
+        let result = execute(command)
+        delete(temporary)
+        let said = split(result[1], key)
+        if from == 0 and len(said) == 1 {
+            // nothing ran: nunnc sees some mistakes before it starts, and names the first
+            let why = mistake(said[0])
+            var others = []
+            var found = []
+            for t in all { if LINE >= t[2] and LINE <= t[3] { found = t } }
+            for t in TESTS { if t != found { push(others, t) } }
+            if len(found) > 0 {
+                skip[found[0]] = true
+                if has(TESTS, found) { stopped(found, why, [], result[0]) }
+                TESTS = others
+                continue
+            }
+        }
+        from = report(said, result[0], from)
+    }
+}
+
+// Says how each test went; gives the number of the test to go on with after one that
+// stopped the program.
+fn report(said: list, status: int, from: int) -> int {
+    var now = from - 1  // the test that is running
+    var running = false
+    var checks = 0
+    var bad = []
+    var printed = ""  // what the test itself printed
+    var i = 0
+    while i < len(said) {
+        if i % 2 == 0 {
+            // the newline after what was said is not the test's
+            printed = printed + replace(replace(char(0) + said[i], char(0) + "\n", ""), char(0), "")
+            i = i + 1
+            continue
+        }
+        let words = split(said[i], char(31))
+        if words[0] == "begin" {
+            now = int(words[1])
+            running = true
+            checks = 0
+            bad = []
+            printed = ""
+        } else if words[0] == "good" {
+            checks = checks + 1
+        } else if words[0] == "bad" {
+            checks = checks + 1
+            push(bad, words)
+        } else {
+            running = false
+            let t = TESTS[now]
+            if t[1] != "" {
+                verdict(t[0], ["        this should have stopped with: " + t[1]], [], printed)
+            } else if checks == 0 {
+                verdict(t[0] + "  (no line in it is a check)", [], [], printed)
+            } else {
+                verdict(t[0], [], bad, printed)
+            }
+        }
+        i = i + 1
+    }
+    if running {
+        stopped(TESTS[now], mistake(printed), bad, status)
+        return now + 1
+    }
+    if now < len(TESTS) - 1 {
+        print("  FAIL  the file itself stops, so its tests cannot run")
+        for l in mistake(printed) { print("        " + l) }
+        FAILED = FAILED + len(TESTS) - now - 1
+    }
+    return len(TESTS)
+}
+
+// a test that stopped the program: right when it says so itself
+fn stopped(t: list, why: list, bad: list, status: int) {
+    var rows = []
+    if len(why) == 0 or find(why[0], "Error") != 0 {
+        rows = ["        the program ended with status " + text(status) + " and no mistake"]
+    } else if t[1] == "" or find(why[0], t[1]) < 0 {
+        for l in why { if l != "" { push(rows, "        " + l) } }
+        if t[1] != "" { push(rows, "        (this should have stopped with: " + t[1] + ")") }
+    }
+    verdict(t[0], rows, bad, "")
+}
+
+fn verdict(name: text, rows: list, bad: list, printed: text) {
+    if len(rows) == 0 and len(bad) == 0 {
+        PASSED = PASSED + 1
+        print("  ok    " + name)
+        return
+    }
+    FAILED = FAILED + 1
+    print("  FAIL  " + name)
+    for k in 0..min(len(bad), 10) - 1 { show_check(bad[k]) }
+    if len(bad) > 10 { print("        and " + text(len(bad) - 10) + " more") }
+    for r in rows { print(r) }
+    if printed != "" {
+        print("        it printed:")
+        for l in split(replace(printed + char(0), "\n" + char(0), ""), "\n") { print("          " + replace(l, char(0), "")) }
+    }
+}
+
+fn main(words: list) {
+    var places = []
+    ENGINE = engine()
+    var i = 0
+    while i < len(words) {
+        if (words[i] == "--only" or words[i] == "--with") and i + 1 < len(words) {
+            if words[i] == "--only" { ONLY = words[i + 1] }
+            else {
+                ENGINE = ["/usr/bin/env"]
+                for w in split(words[i + 1], " ") { push(ENGINE, w) }
+            }
+            i = i + 1
+        } else { push(places, words[i]) }
+        i = i + 1
+    }
+    if len(ENGINE) == 0 {
+        print("say how Nunn programs run here, e.g. --with \"python3 interpreter/nunn.py\"")
+        return
+    }
+    if len(places) == 0 { places = ["."] }
+    for place in places {
+        if sr.ends_with(place, ".nn") {
+            if exists(sr.from_here(place)) { run_file(sr.from_here(place)) }
+            else {
+                print(place + ": there is no such file")
+                FAILED = FAILED + 1
+            }
+        } else {
+            for path in sr.find_files(sr.from_here(place), "_test.nn") { run_file(path) }
+        }
+    }
+    print("")
+    if PASSED + FAILED == 0 { print("no tests here: write functions named test_... in files named ..._test.nn") }
+    else { print(text(PASSED) + " passed, " + text(FAILED) + " failed") }
+}
+
+// Scripts look at a program's status, and only a mistake gives another one than 0 (there is
+// no exit() yet, docs/findings-l.md), so a failed run ends in one.
+record Passed {}
+record Failed {}
+fn outcome() {
+    if FAILED > 0 { return Failed() }
+    return Passed()
+}
+
+main(args())
+let tests: Passed = outcome()

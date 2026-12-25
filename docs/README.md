@@ -3283,3 +3283,52 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     differences, nothing here depends on them): abs() of a list says why in the interpreter
     and only "could not use those values" compiled; round() of a boolean is 1 or 0 in the
     interpreter and a mistake compiled.
+
+280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
+    selfhost/'s lexer, parser and checker instead of having their own, so they follow the
+    language when it changes. devtools/source.nn adds what the compiler throws away:
+    comments, columns and each word as it was typed. docs/tools.md is their manual. Run by
+    the interpreter they are slow (a few seconds for some hundred lines), so each can be
+    built with nunnc. While writing them: `len(xs)` in the interpreter copied the list,
+    which made loops over a list take time squared; `len`, `has` and `type` no longer copy
+    outside a task (in one, copies still count against its memory).
+
+281. Tests are plain Nunn (devtools/test.nn). Options: a library with check(a, b), new
+    syntax, or what is there already. In a file ..._test.nn a line that is only a value is a
+    check: `area(2) == 12`. Such a line has no other use in Nunn, needs no import, and lets
+    the runner show both sides. The runner writes a changed copy beside the file (a dot
+    file, so that imports and data are found), with each check wrapped where it stands: the
+    comparison is still the programmer's own and lines keep their numbers. A line that gives
+    false fails even when it is a call, so a check cannot be forgotten by leaving out
+    `== true`. A test that stops the program fails and the run goes on after it.
+    `// stops: words` says that a test must end in that mistake: a comment, since Nunn has
+    no way to catch one. Limits: no time limit for a test; nunnc finds some mistakes before
+    running, so those tests are reported first.
+
+282. The formatter keeps each word on its line (devtools/fmt.nn). It sets spaces,
+    indentation and empty lines, and no more: newlines have a meaning in Nunn (grammar.md
+    section 4), and what stays on its line cannot change it. Before writing, it compares the
+    lexer's tokens before and after, with what starts a line, and the comments; the parser
+    sees nothing else, so the program is the same. tests/check_format.py also compares the
+    Rust parser's trees on every .nn file, those files with other spaces, and random
+    programs. The layout is what most of the repository does: 207 of its 258 files that
+    parse would not change. The choices where files differed: no spaces around `^`, two
+    before a comment after code, lines inside a bracket under its first item (or 4 spaces in
+    when the bracket ends its line). **For the founder:** whether to format the repository
+    (51 files, 1200 lines of differences, most of them the space before a comment), and
+    whether CI should then hold files to it.
+
+283. The language server connects to the editor, not the other way round
+    (devtools/lsp.nn). Servers usually talk over standard input, which a Nunn program cannot
+    read (decision 173). So the extension listens on a socket in a folder only the user can
+    open and gives its path; on Windows, a port of the computer itself that takes one
+    connection. The checker is selfhost/checker.nn, the same as `nunnc check`, mistake for
+    mistake. The extension (editor/vscode/extension.js) is plain JavaScript without packages
+    and runs only the Nunn it is part of, or one named in the user's own settings: never a
+    program from the folder that happens to be open. Its colours are written for it, and
+    tests/check_vscode.js compares them with Nunn's lexer on every file, and runs the
+    extension against a stand-in for VS Code. It has not been tried in VS Code itself here.
+
+284. The prompt is its own file (interpreter/prompt.py): history, lines that go on, Ctrl-C,
+    Tab, `:v` and `:s`. It is in Python, because reading what is typed is not in Nunn. A
+    name can be declared again there, and only there: at a prompt one corrects oneself.

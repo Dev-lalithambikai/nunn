@@ -1,0 +1,68 @@
+// devtools/fmt.nn - puts Nunn files in the standard layout (docs/tools.md).
+//
+//     python3 interpreter/nunn.py devtools/fmt.nn FILE-OR-FOLDER ...           writes the files
+//     python3 interpreter/nunn.py devtools/fmt.nn --check FILE-OR-FOLDER ...   only names those that would change
+//     python3 interpreter/nunn.py devtools/fmt.nn --show FILE                  prints the layout, writes nothing
+//
+// (Or compiled, about a hundred times faster: nunnc build devtools/fmt.nn -o nunn-fmt.)
+import devtools.source as sr
+import devtools.format as fm
+
+var NOT_RIGHT = false  // --check found a file to format, or a file has a mistake
+
+fn main(words: list) {
+    var mode = ""
+    var places = []
+    for w in words {
+        if w == "--check" or w == "--show" { mode = w }
+        else { push(places, w) }
+    }
+    if len(places) == 0 {
+        print("usage: fmt.nn [--check | --show] FILE-OR-FOLDER ...")
+        return
+    }
+    var changed = 0
+    var wrong = 0
+    var all = 0
+    for place in places {
+        var found = [sr.from_here(place)]
+        if not sr.ends_with(place, ".nn") { found = sr.find_files(found[0], ".nn") }
+        for path in found {
+            let name = sr.shown(path)
+            if not exists(path) {
+                print(name + ": there is no such file")
+                wrong = wrong + 1
+                continue
+            }
+            all = all + 1
+            let before = read(path)
+            let after = fm.format(before)
+            if fm.PROBLEM != "" {
+                print(name + ": " + fm.PROBLEM)
+                wrong = wrong + 1
+            } else if mode == "--show" {
+                print(replace(after + char(0), "\n" + char(0), ""))
+            } else if after != before {
+                changed = changed + 1
+                if mode == "" { write(path, after) }
+                print(name)
+            }
+        }
+    }
+    if mode == "--show" { return }
+    var what = " formatted, "
+    if mode == "--check" { what = " to format, " }
+    print(text(changed) + what + text(all - changed - wrong) + " already right, " + text(wrong) + " with mistakes")
+    NOT_RIGHT = wrong > 0 or mode == "--check" and changed > 0
+}
+
+// a status other than 0 for scripts, as in test.nn
+record Right {}
+record Wrong {}
+fn outcome() {
+    if NOT_RIGHT { return Wrong() }
+    return Right()
+}
+
+main(args())
+let files: Right = outcome()

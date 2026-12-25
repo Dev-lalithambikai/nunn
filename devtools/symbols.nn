@@ -1,0 +1,318 @@
+// devtools/symbols.nn - where the names in a Nunn file are declared and what an editor can
+// say about them. It works on the pieces of the text (source.nn), so it answers about a
+// program that is half typed; which name is meant follows the blocks.
+import devtools.source as sr
+import devtools.builtins as bi
+import selfhost.parser as ps
+
+record Name {
+    name: text
+    kind: text  // "fn", "task", "record", "let", "var", "for", "parameter", "field" or "import"
+    at: int     // its place in the file's pieces
+    from: int   // where the piece of code that declares it starts, and ends
+    to: int
+    depth: int  // how many brackets are open around it
+    end: int    // the piece after which it is not known any more, -1: the end of the file
+    path: text  // the module, for "import": "lib.geometry"
+}
+
+record File {
+    path: text
+    lines: list
+    p: list      // its pieces, without comments
+    names: list  // of Name
+}
+
+let NONE = Name("", "", 0, 0, 0, 0, 0, "")
+
+fn read_file(path: text, source: text) -> File {
+    var p = []
+    for c in sr.pieces(source) { if c.kind != "Comment" { push(p, c) } }
+    return File(path, split(replace(source, "\r\n", "\n"), "\n"), p, names_in(p))
+}
+
+fn names_in(p: list) -> list {
+    var out = []
+    var depth = 0
+    var i = 0
+    var fields = -1  // the depth inside the record being read
+    var params = -1  // the depth inside a function's ( )
+    let n = len(p)
+    while i < n {
+        let c = p[i]
+        let nx = min(i + 1, n - 1)
+        if c.kind == "Kw" and p[nx].kind == "Id" and nx > i {
+            if has(["let", "var"], c.raw) {
+                push(out, Name(p[nx].raw, c.raw, nx, i, line_end(p, i), depth, -1, ""))
+            } else if c.raw == "for" {
+                push(out, Name(p[nx].raw, "for", nx, i, line_end(p, i), depth + 1, -1, ""))
+            } else if has(["fn", "task", "record"], c.raw) {
+                var to = i
+                while to + 1 < n and p[to + 1].raw != "{" { to = to + 1 }
+                if c.raw == "record" {
+                    while to + 1 < n and p[to].raw != "}" { to = to + 1 }
+                    fields = depth + 1
+                } else {
+                    params = depth + 1
+                }
+                push(out, Name(p[nx].raw, c.raw, nx, i, to, depth, -1, ""))
+            } else if c.raw == "import" {
+                var k = nx
+                while k + 2 < n and p[k + 1].raw == "." and p[k + 2].kind == "Id" { k = k + 2 }
+                var path = ""
+                for j in nx..k { path = path + p[j].raw }
+                if k + 2 < n and p[k + 1].raw == "as" and p[k + 2].kind == "Id" and not p[k + 1].nl { k = k + 2 }
+                push(out, Name(p[k].raw, "import", k, i, k, depth, -1, path))
+                i = k + 1
+                continue
+            }
+        }
+        if c.kind == "Id" and nx > i {
+            let first = i > 0 and p[i - 1].kind == "Op" and has(["(", ",", "{"], p[i - 1].raw) or c.nl or i > 0 and fields == depth
+            if fields == depth and first and p[nx].raw == ":" {
+                push(out, Name(c.raw, "field", i, i, line_end(p, i), depth, -1, ""))
+            } else if params == depth and first and has([":", ",", ")"], p[nx].raw) and p[nx].kind == "Op" {
+                var to = i
+                if p[nx].raw == ":" { to = min(i + 2, n - 1) }
+                push(out, Name(c.raw, "parameter", i, i, to, depth, -1, ""))
+            } else if i > 1 and p[i - 1].raw == "(" and p[i - 2].raw == "∑" {
+                push(out, Name(c.raw, "for", i, i - 2, line_end(p, i), depth, line_end(p, i), ""))
+            }
+        }
+        if c.kind == "Op" and has(["(", "[", "{"], c.raw) { depth = depth + 1 }
+        if c.kind == "Op" and has([")", "]", "}"], c.raw) and depth > 0 {
+            // a function's parameters and its body are at the same depth: they end with the body
+            if c.raw == "}" {
+                var k = len(out) - 1
+                while k >= 0 and (out[k].end >= 0 or out[k].depth >= depth) {
+                    if out[k].end < 0 { out[k].end = i }
+                    k = k - 1
+                }
+                if fields == depth { fields = -1 }
+            } else if params == depth and c.raw == ")" {
+                params = -1
+            }
+            depth = depth - 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// the last piece on the line of piece i
+fn line_end(p: list, i: int) -> int {
+    var k = i
+    while k + 1 < len(p) and p[k + 1].line == p[i].line { k = k + 1 }
+    return k
+}
+
+// The piece at a place, or the one that ends there: -1 when there is none.
+fn piece_at(f: File, line: int, col: int) -> int {
+    var best = -1
+    var i = 0
+    for c in f.p {
+        if c.line > line { return best }
+        if c.line == line and c.col <= col and col <= c.col + len(c.raw) and (best < 0 or c.kind == "Id" or c.col + len(c.raw) > col) { best = i }
+        i = i + 1
+    }
+    return best
+}
+
+// What piece i's name means there: the nearest declaration around it, NONE for a built-in.
+fn meaning(f: File, i: int) -> Name {
+    let word = f.p[i].raw
+    var best = NONE
+    var anywhere = NONE
+    for d in f.names {
+        if d.name == word and d.kind != "field" {
+            if d.at == i { return d }
+            if (d.end < 0 or i <= d.end) and i >= d.from { best = d }
+            // a function's body may use what the file declares below it
+            if anywhere.kind == "" and d.depth == 0 { anywhere = d }
+        }
+    }
+    if best.kind == "" { return anywhere }
+    return best
+}
+
+fn top_name(f: File, word: text) -> Name {
+    var found = NONE
+    for d in f.names { if d.name == word and d.depth == 0 and d.kind != "import" { found = d } }
+    return found
+}
+
+// The declaration of the name at piece i: [file, Name], or [] when there is none to show.
+// open_files maps the paths of files open in the editor to their text.
+fn definition(f: File, i: int, open_files: map) -> list {
+    if i < 0 or f.p[i].kind != "Id" { return [] }
+    if i > 1 and f.p[i - 1].raw == "." and f.p[i - 2].kind == "Id" {
+        let owner = meaning(f, i - 2)
+        if owner.kind == "import" {
+            let other = module(f, owner, open_files)
+            if other.path == "" { return [] }
+            let d = top_name(other, f.p[i].raw)
+            if d.kind == "" { return [] }
+            return [other, d]
+        }
+        return field(f, f.p[i].raw)
+    }
+    if i > 0 and f.p[i - 1].raw == "." { return field(f, f.p[i].raw) }
+    let d = meaning(f, i)
+    if d.kind == "" { return [] }
+    if d.kind == "import" {
+        let other = module(f, d, open_files)
+        if other.path == "" { return [f, d] }
+        return [other, NONE]
+    }
+    return [f, d]
+}
+
+// which record p is in p.x is not worked out: the first record here with a field x
+fn field(f: File, word: text) -> list {
+    for d in f.names { if d.kind == "field" and d.name == word { return [f, d] } }
+    return []
+}
+
+fn module(f: File, d: Name, open_files: map) -> File {
+    let here = ps.folder_of(f.path)
+    let path = ps.find_module(here, here, replace(d.path, ".", "/") + ".nn")
+    if has(open_files, path) { return read_file(path, open_files[path]) }
+    if not exists(path) { return File("", [], [], []) }
+    return read_file(path, read(path))
+}
+
+// The text from piece a to piece b as it stands in the file.
+fn between(f: File, a: int, b: int) -> text {
+    let first = f.p[a]
+    let last = f.p[b]
+    if first.line == last.line { return cut(f.lines[first.line - 1], first.col, last.col + len(last.raw)) }
+    var out = [cut(f.lines[first.line - 1], first.col, len(f.lines[first.line - 1]))]
+    for k in first.line + 1..last.line - 1 { push(out, f.lines[k - 1]) }
+    push(out, cut(f.lines[last.line - 1], 0, last.col + len(last.raw)))
+    return join(out, "\n")
+}
+
+fn cut(s: text, from: int, to: int) -> text {
+    var out = ""
+    var k = 0
+    for c in s {
+        if k >= from and k < to { out = out + c }
+        k = k + 1
+    }
+    return out
+}
+
+// What to show about a declaration: [its line or signature, the comment above it].
+fn about(f: File, d: Name) -> list {
+    var notes = ""
+    var line = f.p[d.from].line - 1  // the line above, counted from 1
+    var words = between(f, d.from, d.to)
+    if d.kind == "field" or d.kind == "parameter" { words = d.kind + " " + words }
+    else {
+        while line > 0 and find(trim(f.lines[line - 1]), "//") == 0 {
+            notes = trim(replace(trim(f.lines[line - 1]), "//", "")) + "\n" + notes
+            line = line - 1
+        }
+    }
+    return [words, trim(notes)]
+}
+
+fn builtin(word: text) -> list {
+    for l in bi.LINES {
+        if find(l, word + "(") == 0 {
+            var depth = 0
+            var close = 0
+            var k = 0
+            for c in l {
+                if c == "(" { depth = depth + 1 }
+                if c == ")" {
+                    depth = depth - 1
+                    if depth == 0 and close == 0 { close = k }
+                }
+                k = k + 1
+            }
+            let end = close + find(cut(l, close, len(l)), ": ")
+            return [cut(l, 0, end), cut(l, end + 2, len(l))]
+        }
+    }
+    return []
+}
+
+// What to show about the name at piece i: [signature, notes], or [].
+fn hover(f: File, i: int, open_files: map) -> list {
+    if i < 0 or f.p[i].kind != "Id" { return [] }
+    let d = definition(f, i, open_files)
+    if len(d) == 2 {
+        if d[1].kind == "" { return ["module " + sr.shown(d[0].path), first_comment(d[0])] }
+        return about(d[0], d[1])
+    }
+    if i > 0 and f.p[i - 1].raw == "." { return [] }
+    return builtin(f.p[i].raw)
+}
+
+fn first_comment(f: File) -> text {
+    if len(f.lines) > 0 and find(f.lines[0], "//") == 0 { return trim(replace(f.lines[0], "//", "")) }
+    return ""
+}
+
+// The call a place is inside of: [the piece that names the function, commas before the place].
+fn call_at(f: File, line: int, col: int) -> list {
+    var i = len(f.p) - 1
+    while i >= 0 and (f.p[i].line > line or f.p[i].line == line and f.p[i].col >= col) { i = i - 1 }
+    var depth = 0
+    var commas = 0
+    while i > 0 {
+        let c = f.p[i]
+        if c.kind == "Op" {
+            if has([")", "]", "}"], c.raw) { depth = depth + 1 }
+            else if has(["(", "[", "{"], c.raw) {
+                if depth == 0 {
+                    if c.raw == "{" { return [] }
+                    if c.raw == "(" and f.p[i - 1].kind == "Id" and not c.nl { return [i - 1, commas] }
+                    commas = 0
+                } else { depth = depth - 1 }
+            } else if c.raw == "," and depth == 0 { commas = commas + 1 }
+        }
+        i = i - 1
+    }
+    return []
+}
+
+// The names an editor offers at a place: [name, kind, signature].
+fn offers(f: File, line: int, col: int, open_files: map) -> list {
+    var out = []
+    var i = len(f.p) - 1
+    while i >= 0 and (f.p[i].line > line or f.p[i].line == line and f.p[i].col >= col) { i = i - 1 }
+    // past the word being typed
+    var before = i
+    if i >= 0 and (f.p[i].kind == "Id" or f.p[i].kind == "Kw") and f.p[i].line == line and f.p[i].col + len(f.p[i].raw) >= col { before = i - 1 }
+    if before >= 0 and f.p[before].raw == "." and f.p[before].line == line {
+        if before == 0 or f.p[before - 1].kind != "Id" { return [] }
+        let owner = meaning(f, before - 1)
+        if owner.kind == "import" {
+            let m = module(f, owner, open_files)
+            for d in m.names {
+                if d.depth == 0 and d.kind != "import" and find(d.name, "_") != 0 { push(out, [d.name, d.kind, about(m, d)[0]]) }
+            }
+        } else {
+            var seen = {}
+            for d in f.names {
+                if d.kind == "field" and not has(seen, d.name) { push(out, [d.name, d.kind, about(f, d)[0]]) }
+                seen[d.name] = true
+            }
+        }
+        return out
+    }
+    var seen = {}
+    for d in f.names {
+        if d.kind != "field" and not has(seen, d.name) and (d.depth == 0 or d.from <= i and (d.end < 0 or i <= d.end)) {
+            seen[d.name] = true
+            push(out, [d.name, d.kind, about(f, d)[0]])
+        }
+    }
+    for l in bi.LINES {
+        let word = split(l, "(")[0]
+        if not has(seen, word) { push(out, [word, "fn", builtin(word)[0]]) }
+    }
+    return out
+}
