@@ -7,7 +7,7 @@ computer.
 
     cd compiler && cargo build --release && cd ..
     sh kernel/tests/core.sh          # its core as an ordinary program
-    sh kernel/tests/fast.sh          # its memory: every state of tiny machines, random steps
+    sh kernel/tests/fast.sh          # its memory: every state of tiny machines, random steps; its trap entry
     python3 kernel/tests/mistakes.py # mistakes planted in it: the tests must catch each
     sh kernel/build.sh               # kernel/out/kernel.elf
     python3 kernel/tests/run.py      # started in QEMU, its serial output checked
@@ -30,7 +30,7 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 
 | Part | Where | How |
 | --- | --- | --- |
-| Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode |
+| Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode; what a loader left in the processor counts for nothing |
 | Memory | `core/pages.nn` | 4 KiB pages; one byte each says what the page is and names who has it; a page that comes back is cleaned before anyone else gets it, at the clock's ticks or when the kernel has nothing else to do |
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs; a page may be shared, one way |
 | Programs | `core/program.nn` | loads ELF files, trusting no number in them, up to the petal's limit on memory; no page can be both changed and run |
@@ -90,7 +90,9 @@ as the wall:
   page when memory is given back; the kernel notices and stops.
 - **One gate.** The only way out is one trap instruction with a number and two values.
   Programs have no access to device ports, other processor tables or the
-  processor's time counter (a fine clock helps attacks through the caches).
+  processor's time counter (a fine clock helps attacks through the caches). The processor's
+  other ways into a kernel (`syscall`, `sysenter`, call gates in a local table) are switched
+  off, and the kernel works with flags of its own, whatever a program has set.
 - **Rights are given at the start.** Each task has one bit for each call it may make. A
   petal without the right to print is refused, whatever it runs.
 - **Petals talk only where the kernel allowed it.** A right to send names one petal and
@@ -116,17 +118,21 @@ as the wall:
 - **Nothing is left behind.** When a petal ends, its pages and page tables are given to nobody
   until the kernel has cleaned them. It does that whenever it has nothing else to do, and a
   slice at every tick of the clock when it is never idle, so there is a time after which nothing
-  of the petal is in memory any more: for a machine of N pages with D to clean, (N + 64 D) /
-  32,768 ticks of 10 ms. The petal's registers are gone from the kernel's stack at the next
-  tick, the last message sent to it at once. No petal pays for this time with its own. A page
-  it shared stays as long as the other petal lives.
+  of the petal is in memory any more: for a machine of N pages, (N + 64 D) / 32,768 ticks of
+  10 ms, where D counts the pages to clean, those that other petals leave meanwhile too. Whatever
+  they do it is 65 N / 32,768 ticks at most: 0.65 s for 128 MiB, 21 s for 4 GiB. The petal's
+  registers are gone from the kernel's stack at the next tick, the last message sent to it at
+  once. No petal pays for this time with its own. A page it shared stays as long as the other
+  petal lives.
 - What a program prints carries its petal's number, and control characters are replaced.
 
 `programs/attack.nn` tries 22 ways out, to send and receive without the right, to write to a
 page it may only read, to find pages that are not its own, to leave marks for the next petal in
-registers the kernel might forget, and ends with a secret in its memory, its registers and a
+registers the kernel might forget, to make the kernel work with its flags, to read low memory
+through a table of the processor, and ends with a secret in its memory, its registers and a
 message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file
-of 960 bytes that asks for 257 MiB. Not covered: a petal can tell from how long a tick takes
+of 960 bytes that asks for 257 MiB. Not covered: a line that is printed holds the clock, on a real
+serial port for 22 ms with 256 characters; a petal can tell from how long a tick takes
 that another has ended; attacks through the processor's caches and guessing (Meltdown,
 Spectre and their kind; the kernel's memory is in every petal's tables, which an old Intel
 processor would leak), devices that write to memory by themselves (needs the IOMMU), and

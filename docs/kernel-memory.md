@@ -20,7 +20,7 @@ code (`sh kernel/tests/fast.sh cost`, a 2.3 GHz Xeon shared with others, 4 GiB o
 | Fifteen of them | 985,980 of 1,047,551 pages | Nothing is left for anyone else | the others have all they were promised |
 | Clearing 256 MiB | 32 to 42 ms (0.5 to 0.6 microseconds a page) | Cannot be done in one go | in slices of at most 505 pages, 0.24 to 0.31 ms, at each tick and when the kernel has nothing else to do |
 | Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal | 3.5 to 6 ms: every page is checked and counted; 64 pages take 0.01 to 0.02 ms |
-| After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it | gone after 1.6 s at most (256 MiB of 4 GiB, on a machine that is never idle), after about 45 ms on an idle one |
+| After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it | 256 MiB of 4 GiB are gone after 1.6 s on a machine that is never idle, if no other petal ends meanwhile; after 21 s at most, whatever others do; after about 45 ms on an idle one |
 | A page table shown to a program, by a mistake of the kernel | accepted | The bookkeeping does not know what a page is **for** | cannot be asked for |
 
 Also missing: a petal cannot ask for memory while it runs (so no lists, maps or text);
@@ -102,6 +102,7 @@ cleans 200 MiB a second. Finding them costs looks as well: with N pages of memor
 clean, and 32,768 looks or their worth at a tick (a page cleaned counts for 64 more), all are
 clean after (N + 64 D) / 32,768 ticks. What a petal of 256 MiB leaves in 4 GiB is gone in 32 +
 128 = 160 ticks on a machine that is never idle, 1.6 seconds, and in about 45 ms on an idle one.
+D counts what others leave meanwhile too, and at worst that is all memory: 65 N / 32,768 ticks.
 
 **What tests can say.** If n random runs find nothing, the chance that the next one fails is
 below 3/n, with 95% certainty: a million runs, three in a million. That is not a proof. On a
@@ -165,8 +166,8 @@ and 8 made the kernel follow addresses that were none. Now all 44 are noticed, a
 that lead to a dirty page, and nothing of others is given away.
 
 *Tested* with the kernel's own machine code (`sh kernel/tests/fast.sh`): every byte with every
-call (1.4 million; 451 ways to give back, 210 to share and 31 to take a page are allowed, all
-others refused); every state tiny machines can reach, random steps and planted mistakes (numbers
+call (1.4 million; 451 ways to give back, 210 to share and 62 to take a page are allowed, a free
+one or since step 3 a dirty one, all others refused); every state tiny machines can reach, random steps and planted mistakes (numbers
 under step 2, whose limits are part of the state); a hostile program in QEMU that asks the
 gate to read 1,520 places that are not its own.
 
@@ -237,21 +238,28 @@ clearing at most, as every petal did for every page before.
 *When it is gone.* The cleaner goes round the byte map, on from where it stopped. A look is 1, a
 page cleaned 64 more, and a slice ends at 32,768. The kernel does a slice at each tick, and one
 after another when it has nothing else to do, letting the clock tick after each. N pages in the
-map, D of them to clean, those counted that others make dirty in front of the cleaner
-meanwhile: whatever is dirty now is clean after at most
+map, D of them to clean, **those counted that others make dirty in front of the cleaner
+meanwhile**: whatever is dirty now is clean after at most
 
     (N + 64 D) / 32,768 ticks, rounded up
 
 for each page is looked at once a round, and nobody can make the cleaner come by one page twice
-before it has come by all others. D is at most all memory, so there is an end also when a petal
-comes, dirties more than a slice cleans, and ends, at every single tick. (A tick is 10 ms, unless
-the kernel itself holds it up: loading or ending a petal of 256 MiB does, until step 4.)
+before it has come by all others. When a petal ends nobody knows D yet: a large one may end just
+after it. What holds whatever the others do, also when a petal comes, dirties more than a slice
+cleans, and ends, at every single tick, is the time to clean all memory, D = N:
+
+    65 N / 32,768 ticks, rounded up
+
+(A tick is 10 ms, unless the kernel itself holds it up: loading or ending a petal of 256 MiB
+does, until step 4.)
 
 | Memory | What has ended | Ticks at most | On an idle machine |
 | --- | --- | --- | --- |
-| 128 MiB | a petal of 256 KiB | 2 (20 ms) | 0.3 ms |
-| 4 GiB | a petal of 256 MiB | 160 (1.6 s) | about 45 ms |
-| 4 GiB | everything, and again at every tick | 2,080 (21 s) | |
+| 128 MiB | a petal of 256 KiB, and nothing else meanwhile | 2 (20 ms) | 0.3 ms |
+| 4 GiB | a petal of 256 MiB, and nothing else meanwhile | 160 (1.6 s) | about 45 ms |
+| 4 GiB | a petal of 256 KiB, and one of 256 MiB just after it | 161 (1.6 s) | about 45 ms |
+| 128 MiB | whatever others do | 65 (0.65 s) | |
+| 4 GiB | whatever others do | 2,080 (21 s) | |
 
 | Way | Gone after | The clock waits | Price |
 | --- | --- | --- | --- |
@@ -273,7 +281,7 @@ volume 3, 4.10.4.1), so it cannot write its marks into a page that is clean alre
 *What else a petal left behind,* not in its pages: (a) its registers, on the stack the kernel
 has for each petal: they stayed until another petal came to the same place, most of them
 longer. Now that stack is cleaned at the next tick, and before anyone else has the place.
-(b) The last message it was sent: now gone when it ends. (c) Found by reading `trap.s`: four
+(b) The last message it was sent: now gone when it ends, or when it takes it. (c) Found by reading `trap.s`: four
 registers that 64-bit programs do not use (the segment registers DS, ES, FS and GS) were neither
 kept nor cleared, so one petal could leave a mark there for the next. Now every trap clears them.
 
@@ -285,6 +293,8 @@ taken yet; and a shared page while the other petal lives, whose page it is then.
 *The plan corrected:* it said 512 pages at a tick and 1.3 seconds for 256 MiB, and forgot what it
 costs to find them. It is 505 pages, and 1.6 seconds in 4 GiB, until step 4 finds them sooner.
 Its shape stays: the counts will let the cleaner pass over blocks with nothing to clean.
+And this text, until a review on the same day, promised (N + 64 D) / 32,768 ticks "whatever others
+do" with D as what the petal itself had left. That is wrong when a larger one ends just after it.
 
 | Call | Looks | Words | Pages cleared |
 | --- | --- | --- | --- |
@@ -296,7 +306,10 @@ Its shape stays: the counts will let the cleaner pass over blocks with nothing t
 registers and a message, and ends, beside a neighbour that never gives way. Before, the test
 found all of it, however long it waited: 33 million words, the registers, the message, and
 the page tables that say where it was. Now it finds nothing after the ticks above, not even
-with a hostile petal that comes, dirties 600 pages and ends at every tick (1 GiB, 392 ticks).
+with a hostile petal that comes, dirties 600 pages and ends at every tick (1 GiB, 392 ticks), or
+with a petal of 256 MiB that ends a tick after one of 24 KiB with the secret: 9 ticks would do for
+the small one alone, and then its secret is still in 1,024 words; after 137 it is gone. The
+cleaner has just passed by its pages in each case, which is the worst place.
 
 *Tested:* every state of the machines of step 2 again, how many of the pages nobody has are
 clean now a part of it, and cleaning one page a step like any other: 234,538 states, 9,571,843
@@ -321,7 +334,24 @@ where the plain way takes 0.21; tried once by hand on this Xeon). But a page tha
 to be used at once is then 3.5 times slower, so there would be two ways to clean; and the
 emulator shows no difference. So not now.
 
-*Not covered:* how long a tick takes tells a careful neighbour that some petal has ended, and
+*After a review* (25 Dec 2026) by a helper that had not seen the code before. It planted 17
+mistakes of its own, of which 14 went unnoticed, and three things were wrong. The time above. A message stayed in the kernel's
+table after it was taken, until the next one came or the petal ended. And where the loader calls
+one address both memory and not memory, the page map could lie there: now it goes behind whatever
+is in the way, or the start is refused. Each has a test now, and 21 more mistakes are planted
+(93 in all, all caught). New tests run the kernel's own `trap.s` as a Linux program
+(`tests/trap.nn`: without two lines in it, a petal that has set the direction flag makes the
+kernel clean backwards, over a neighbour's page) and petals above 1 GiB (`tests/above.nn`). `boot.s` now sets the processor up
+whole, whatever a loader left: no `syscall`, no `sysenter`, no breakpoints, and no local
+descriptor table. After a reset that table is said to be all memory from 0 to 64 KiB, so a
+program could ask the processor (`lar`, `lsl`, `verr`) what is there; the manual could not be
+opened from the build machine to read it again, and loading none is right either way.
+
+*Not covered:* a line a petal prints holds the clock while it goes out (rule 10): 256 characters
+take about 22 ms on a real serial port (115,200 bits a second, 10 for each), more
+than two ticks, and whoever may print can do it again and again, though it pays with its own
+time. The emulator takes them at once. This waits for a serial port that is written to at the
+ticks, or by a petal of its own. How long a tick takes tells a careful neighbour that some petal has ended, and
 roughly how large it was. The stack for hardware errors (non-maskable interrupts) is not
 cleaned; none comes in the emulator. The HawkEye paper could not be opened from the build
 machine; only its idea is used, and every number here is our own.

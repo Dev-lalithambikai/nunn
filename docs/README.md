@@ -3453,14 +3453,18 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     petal had written stayed until then, perhaps for ever. Now a page that comes back is dirty,
     and given to nobody until the kernel has cleaned it: when it has nothing else to do, and at
     every tick, at most 505 pages or 32,768 looks for them (0.3 ms). It goes round the map of all
-    pages, so with N pages in the machine and D to clean, all is clean after (N + 64 D) / 32,768
-    ticks, whatever others do meanwhile: 1.6 s at most for a petal of 256 MiB in 4 GiB, 45 ms on
-    an idle machine. Chosen over clearing at the end of a petal, which stops the clock for 40 ms,
-    and over a list inside the dirty pages, which attackers change first. A clean page is trusted
-    and not cleared twice; the tests look into every free page after every step. No petal pays
-    for the cleaning with its own time. Also left behind, and now not: a petal's registers on the
-    kernel's stack for it (gone at the next tick), the last message it was sent (gone when it
-    ends), and a mark in four registers that nothing uses, by which one petal could tell the
-    next something (cleared at each trap). Tested as in decision 310: 445,231 states of tiny
-    machines, 24 more planted mistakes, and in QEMU the kernel looks for a petal's secret in all
-    of its memory. Not hidden: how long a tick takes tells that some petal has ended.
+    pages, so with N pages in the machine and D to clean, those counted that others leave
+    meanwhile, all is clean after (N + 64 D) / 32,768 ticks: 1.6 s for a petal of 256 MiB in
+    4 GiB, 45 ms on an idle machine. Whatever others do it is 65 N / 32,768 ticks at most, 21 s
+    for 4 GiB (corrected the same day: this said 1.6 s whatever others do, and a larger petal
+    that ends just after makes that wrong). Chosen over clearing at the end of a petal, which
+    stops the clock for 40 ms, and over a list inside the dirty pages, which attackers change
+    first. A clean page is trusted and not cleared twice; the tests look into every free page
+    after every step. No petal pays for the cleaning with its own time. Also left behind, and now
+    not: a petal's registers on the kernel's stack for it (gone at the next tick), the last
+    message it was sent (gone when it takes it or ends), and a mark in four registers that
+    nothing uses, by which one petal could tell the next something (cleared at each trap).
+    Tested as in decision 310: 445,231 states of tiny machines, 24 more planted mistakes, and in
+    QEMU the kernel looks for a petal's secret in all of its memory. A review the same day
+    planted 17 mistakes of its own; 14 went unnoticed. They and seven more are among the 93 that
+    kernel/tests/mistakes.py plants now, and the kernel's own trap entry is tested as well. Not hidden: how long a tick takes tells that some petal has ended.

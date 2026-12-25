@@ -3,8 +3,7 @@
 // the kernel clean backwards: an ended petal's secret stays in a page that is called clean, and
 // its neighbour's page is wiped. The flag for alignment checks would open programs' pages to it.
 fn hw_interrupt(stub: int) { }
-fn hw_set_flags(flags: int) { }
-fn hw_flags() -> int { return 0 }
+fn hw_plain_flags() { }
 fn hw_flags_inside() -> int { return 0 }
 fn hw_tables() -> int { return 0 }
 let ALL_FLAGS = 2362581                     // carry, parity, adjust, zero, sign, direction, overflow,
@@ -38,9 +37,10 @@ switch_to(id)
 rule(hw_peek64(hw_tss() + 4) == hw_stacks() + 3 * STACK_SIZE and hw_tables() == stays, 9, id)
 for tick in 1..3 {
     hw_marks()                              // a mark in the segment registers too
-    hw_set_flags(ALL_FLAGS)
+    hw_flags(ALL_FLAGS)
     hw_interrupt(hw_stubs() + 16 * 32)
-    let back = hw_flags()
+    let back = hw_flags(0)
+    hw_plain_flags()
     rule(hw_and(back, KEEPS_FLAGS) == KEEPS_FLAGS, 0, back)                 // its flags are its own
     rule(hw_and(hw_flags_inside(), KEEPS_FLAGS) == 0, 0, hw_flags_inside()) // and not the kernel's
     rule(hw_marks() == 0, 6, tick)

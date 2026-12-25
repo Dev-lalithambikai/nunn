@@ -1,7 +1,7 @@
 # What the processor does around a trap, for tests/trap.nn: the kernel's own x86-64/trap.s runs
 # as a Linux program (tests/fast.sh). Source: Intel SDM volume 3, 6.14 (interrupts in 64-bit mode).
     .text
-    .globl hw_interrupt, hw_set_flags, hw_flags, hw_flags_inside, __wrap_hw_out8
+    .globl hw_interrupt, hw_plain_flags, hw_flags_inside, __wrap_hw_out8
 hw_interrupt:                                   # (stub): a program is interrupted: the stack is
     movq %rsp, %rax                             # the one in the task state segment, and SS, RSP,
     pushfq                                      # RFLAGS, CS and RIP are on it
@@ -17,13 +17,7 @@ hw_interrupt:                                   # (stub): a program is interrupt
     pushq %rdx
     jmp *%rdi
 1:  ret                                         # iretq of trap.s comes back here
-hw_set_flags:
-    pushq %rdi
-    popfq
-    ret
-hw_flags:                                       # the flags there are, and plain ones from now on
-    pushfq
-    popq %rax
+hw_plain_flags:                                 # for the test's own code after that
     pushq $2
     popfq
     ret
