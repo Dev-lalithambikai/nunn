@@ -27,6 +27,11 @@ Each was seen with the interpreter and nunnc of commit 1fe57cc; the library work
 4. `sort(list)`: lib/lists.nn has one, written in Nunn; a built-in would be far faster.
 5. `<` between two texts ("'<' needs numbers, but got text"), so names cannot be put in
    order without going through their characters' numbers.
+6. Hints for Python's names of what lib/ has now (interpreter/habits.txt): `import datetime`
+   -> `import dates`, `xs.sort()` and `sorted(xs)` -> `import lists`, `f"{x:.2f}"` ->
+   `texts.decimals(x, 2)`.
+7. A record's fields need a type, so a field that is a number or a quantity cannot be
+   written (statistics.line() gives a map instead).
 
 ## For agent M (installing Nunn)
 
