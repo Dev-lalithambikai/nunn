@@ -35,16 +35,27 @@ const SMALL_MAP: usize = 8;
 
 /// A key as the index knows it: equal keys (as Python's == sees them: 1, 1.0 and true
 /// are one key) give the same MapKey.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum MapKey {
     Text(Rc<str>),
     Int(i64),
     Float(u64),
 }
 
+impl std::hash::Hash for MapKey {
+    /// One write for each key (the derived way hashes the kind and an end mark too).
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        match self {
+            MapKey::Text(t) => h.write(t.as_bytes()),
+            MapKey::Int(i) => h.write_i64(*i),
+            MapKey::Float(f) => h.write_u64(*f),
+        }
+    }
+}
+
 fn map_key(k: &Value) -> Option<MapKey> {
     match k {
-        Value::Text(t) => Some(MapKey::Text(Rc::from(&**t))),
+        Value::Text(t) => Some(MapKey::Text(t.clone())),
         Value::Int(i) => Some(MapKey::Int(*i)),
         Value::Bool(b) => Some(MapKey::Int(*b as i64)),
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.2e18 => Some(MapKey::Int(*f as i64)),
@@ -502,13 +513,14 @@ pub fn field(v: &Value, name: &str, line: usize) -> RtResult<Value> {
 }
 
 pub fn set_field(v: &Value, name: &str, x: Value, line: usize) -> RtResult<()> {
-    field(v, name, line)?;
     if let Value::Rec(r) = v {
-        if let Some(slot) = fields_mut(r).iter_mut().find(|(k, _)| &**k == name) {
-            slot.1 = x;
+        let place = r.fields.borrow().iter().position(|(k, _)| &**k == name);
+        if let Some(i) = place {
+            fields_mut(r)[i].1 = x;
+            return Ok(());
         }
     }
-    Ok(())
+    field(v, name, line).map(|_| ())
 }
 
 /// The number as shown, in the quantity's own unit.
@@ -629,8 +641,74 @@ pub fn float_op(op: &str, a: f64, b: f64, line: usize) -> RtResult<f64> {
     })
 }
 
+/// Two texts as one, made in one piece.
+pub fn join_texts(a: &str, b: &str) -> Value {
+    let mut both = Rc::<[u8]>::new_uninit_slice(a.len() + b.len());
+    let room = Rc::get_mut(&mut both).expect("nobody else has it yet").as_mut_ptr() as *mut u8;
+    // both parts are written, a.len() + b.len() bytes, and texts one after the other are UTF-8
+    unsafe {
+        std::ptr::copy_nonoverlapping(a.as_ptr(), room, a.len());
+        std::ptr::copy_nonoverlapping(b.as_ptr(), room.add(a.len()), b.len());
+        Value::Text(Rc::from_raw(Rc::into_raw(both.assume_init()) as *const str))
+    }
+}
+
+/// The operators on two plain numbers or two texts, when nothing can go wrong; `op` is
+/// the operator's first two bytes (the second is 0 in "+"). None: ask binop().
+#[inline]
+pub fn quick_binop(op: [u8; 2], a: &Value, b: &Value) -> Option<Value> {
+    let (x, y) = match (a, b) {
+        (Value::Int(x), Value::Int(y)) => {
+            let (x, y) = (*x, *y);
+            return Some(match &op {
+                b"+\0" => Value::Int(x.checked_add(y)?),
+                b"-\0" => Value::Int(x.checked_sub(y)?),
+                b"*\0" => Value::Int(x.checked_mul(y)?),
+                b"%\0" if y > 0 => Value::Int(x.rem_euclid(y)),
+                b"/\0" if y > 0 => if x % y == 0 { Value::Int(x / y) } else { Value::Float(x as f64 / y as f64) },
+                b"<\0" => Value::Bool(x < y),
+                b"<=" => Value::Bool(x <= y),
+                b">\0" => Value::Bool(x > y),
+                b">=" => Value::Bool(x >= y),
+                b"==" => Value::Bool(x == y),
+                b"!=" => Value::Bool(x != y),
+                _ => return None,
+            });
+        }
+        (Value::Float(x), Value::Float(y)) => (*x, *y),
+        (Value::Int(x), Value::Float(y)) => (*x as f64, *y),
+        (Value::Float(x), Value::Int(y)) => (*x, *y as f64),
+        (Value::Text(x), Value::Text(y)) => {
+            return match &op {
+                b"+\0" => Some(join_texts(x, y)),
+                b"==" => Some(Value::Bool(x == y)),
+                b"!=" => Some(Value::Bool(x != y)),
+                _ => None,
+            }
+        }
+        _ => return None,
+    };
+    Some(match &op {
+        b"+\0" => Value::Float(x + y),
+        b"-\0" => Value::Float(x - y),
+        b"*\0" => Value::Float(x * y),
+        b"/\0" if y != 0.0 => Value::Float(x / y),
+        b"<\0" => Value::Bool(x < y),
+        b"<=" => Value::Bool(x <= y),
+        b">\0" => Value::Bool(x > y),
+        b">=" => Value::Bool(x >= y),
+        b"==" => Value::Bool(x == y),
+        b"!=" => Value::Bool(x != y),
+        _ => return None,
+    })
+}
+
 /// The interpreter's binop() for the values the compiler supports.
 pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
+    let c = op.as_bytes();
+    if let Some(v) = quick_binop([c[0], c.get(1).copied().unwrap_or(0)], a, b) {
+        return Ok(v);
+    }
     if op == "==" {
         return Ok(Value::Bool(a == b));
     }
@@ -921,7 +999,7 @@ pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
         }
         Value::Text(s) => {
             // ASCII text (most programs) is indexed by byte; other text by character
-            if s.is_ascii() {
+            if one_byte_chars(s) {
                 let i = check_index(s.len(), idx, line)?;
                 return Ok(char_text(s.as_bytes()[i] as char));
             }
@@ -1080,9 +1158,63 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
     check_conv(v, typ, name, line, who).map(|_| ())
 }
 
+/// Whether v surely passes the check for a declared type, without the words a message
+/// would need. False means: look closer (check_conv).
+pub fn fits(v: &Value, typ: &str) -> bool {
+    match (v, typ) {
+        (Value::Int(_), "int" | "f64" | "f32") | (Value::Float(_), "f64" | "f32") | (Value::Text(_), "text")
+        | (Value::Bool(_), "bool") | (Value::List(_), "list") | (Value::Map(_), "map") => true,
+        (Value::Map(m), _) => map_types(typ).is_some_and(|(kt, vt)| m.borrow().iter().all(|(k, x)| fits(k, kt) && fits(x, vt))),
+        (Value::List(l), _) => item_type(typ).is_some_and(|t| l.borrow().iter().all(|x| fits(x, t))),
+        (Value::Rec(r), _) => {
+            &*r.name == typ && crate::types::kind_dims(typ).is_none() && !["Tensor", "Matrix", "Vector"].contains(&typ)
+        }
+        _ => false,
+    }
+}
+
+/// The type of a list type's items: list<map<text,int>> -> map<text,int>.
+pub fn item_type(typ: &str) -> Option<&str> {
+    typ.strip_prefix("list<")?.strip_suffix('>')
+}
+
+/// The types of a map type's keys and values: map<text,list<int>> -> text, list<int>.
+/// (A key is text or a number, so its type has no comma.)
+pub fn map_types(typ: &str) -> Option<(&str, &str)> {
+    let (k, v) = typ.strip_prefix("map<")?.strip_suffix('>')?.split_once(',')?;
+    (!k.contains('<')).then_some((k, v))
+}
+
+thread_local! {
+    /// The last long text found to have only ASCII characters. Being kept here, no other
+    /// text can take its place in memory, so its address says that it is this one.
+    static LAST_ASCII: RefCell<Rc<str>> = RefCell::new(Rc::from(""));
+}
+
+/// Whether every character of the text is one byte. A program going through a long text
+/// by position asks for every character: the last text is remembered.
+fn one_byte_chars(s: &Rc<str>) -> bool {
+    if s.len() < 64 {
+        return s.is_ascii();
+    }
+    LAST_ASCII.with(|last| {
+        if Rc::ptr_eq(s, &last.borrow()) {
+            return true;
+        }
+        let ascii = s.is_ascii();
+        if ascii {
+            *last.borrow_mut() = s.clone();
+        }
+        ascii
+    })
+}
+
 /// check_type, giving back the value as it is stored when that differs: a tensor
 /// declared Matrix<f32, ...> is stored as f32.
 pub fn check_conv(v: &Value, typ: &str, name: &str, line: usize, who: Option<String>) -> RtResult<Option<Value>> {
+    if fits(v, typ) {
+        return Ok(None);
+    }
     let decl = who.is_none();
     let who = who.unwrap_or_else(|| format!("'{}'", name));
     let (base, args) = crate::types::split_type(typ);
@@ -1963,6 +2095,15 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
 }
 
 pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -> RtResult<Value> {
+    // the ones programs call most, before asking tensors, stores, sockets and media
+    match (name, args) {
+        ("len", [Value::List(l)]) => return Ok(Value::Int(l.borrow().len() as i64)),
+        ("len", [Value::Text(s)]) if one_byte_chars(s) => return Ok(Value::Int(s.len() as i64)),
+        ("has", [Value::Map(m), k]) => return Ok(Value::Bool(m.borrow().contains(k))),
+        ("text", [Value::Text(_)]) => return Ok(args[0].clone()),
+        ("text", [Value::Int(i)]) => return Ok(Value::text(&i.to_string())),
+        _ => {}
+    }
     match (name, args) {
         ("index_mut", [obj, idx]) => return index_mut(obj, idx, line),
         ("field_mut", [obj, Value::Text(f)]) => return field_mut(obj, f, line),
