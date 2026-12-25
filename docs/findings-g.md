@@ -68,3 +68,11 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 61 | `fn f(x, x)`: accepted by all three, the first value was lost without a word | fixed: "parameter 'x' appears twice in f()" (tests/habits.md) |
 | 62 | `fn f(a: bank.Account)`: "unknown type 'bank', did you mean 'bool'?" | fixed: the hint says to write Account (tests/habits.md, guide section 14) |
 | 63 | "not a int", "a int is not a function" | open, minor: the word before int, image and audio |
+| 64 | A function that calls itself fewer than 899 times, with blocks and brackets around the call: "called itself too many times" interpreted (Python's own limit came first), right compiled | fixed (tests/cases/deep_calls.nn) |
+| 65 | Lists 5,000 deep inside each other: "a function called itself too many times" interpreted, in a program without a function; compiled code manages 100,000 | fixed: a message of its own; the depth itself stays Python's |
+| 66 | `fn f(xs) { push(xs, 1) }`, `for i in ... { i = i + 1 }`: "'xs' was declared with let ... declare it with var", which nobody can do | fixed: "is given by the function or loop around it", hint var copy = xs (tests/habits.md) |
+| 67 | `let f = fn(x) ...`, `let k = if ...`, `assert(...)`: no hint, or "did you mean 'sqrt'?" | fixed: 9 hints (tests/habits.md) |
+| 68 | A long linked list (h = Node(i, [h])) is copied whole at each step interpreted: 50,000 take more than a minute, compiled an instant | open: as the interpreter is made |
+
+The compiler written in Nunn against the Rust one, on 4,449 programs of tests/compare_random.py
+(1,650 random, all one-liners, 2,500 of the value programs): the same optimised IR for every one.

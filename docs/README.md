@@ -3525,6 +3525,10 @@ in which they were missed:
         bell curve, which nobody who writes a game expects; the guide has a dice to copy.
     17. A field or variable that may be empty: `next: Node or none`. Today a record that points
         to another of its kind (a linked list, a tree) needs a list of at most one.
+    18. stop("the marks are missing"): a program cannot end itself with a message of its own,
+        nor with an exit status; people reach for assert, exit or raise.
+    19. Longer programs of several files: a record of another file is made as bank.Account(...)
+        but its type is written Account; bank.Account as a type too would be what people try.
 
 240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
     answers first, then time; the programs take turns; median and spread; every program

@@ -1005,3 +1005,43 @@ Error on line 1: 'i' is given by the function or loop around it, so it cannot ch
     1 | for i in 1..10 { i = i + 1 }
   Hint: change a copy: var copy = i
 ```
+
+```nunn
+let double = fn(x) { return x * 2 }
+```
+
+```output
+Error on line 1: expected a value but found 'fn'
+    1 | let double = fn(x) { return x * 2 }
+  Hint: a function needs a name: write fn double(x) { return x * 2 } on its own line and use the name double
+```
+
+```nunn
+let kind = if 5 > 3 { "big" } else { "small" }
+```
+
+```output
+Error on line 1: expected a value but found 'if'
+    1 | let kind = if 5 > 3 { "big" } else { "small" }
+  Hint: if gives no value: write var x = 0 first and set it inside the if
+```
+
+```nunn
+fn kind(n) { return if n > 3 { "big" } else { "small" } }
+```
+
+```output
+Error on line 1: expected a value but found 'if'
+    1 | fn kind(n) { return if n > 3 { "big" } else { "small" } }
+  Hint: write if ... { return a } else { return b }
+```
+
+```nunn
+assert(1 + 1 == 2)
+```
+
+```output
+Error on line 1: 'assert' has not been declared
+    1 | assert(1 + 1 == 2)
+  Hint: write if not (a == b) { print("what is wrong") }
+```
