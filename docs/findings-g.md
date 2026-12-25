@@ -36,3 +36,7 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 29 | sort, sorted, pop, reverse...: the hint was "did you mean 'sqrt'?" and the like | fixed: 14 hints, and section 3 of the guide |
 | 30 | A function declared inside an `if` or a loop of the program itself that uses the program's variables, records or functions: the compiler refused it ("a variable declared after it") | fixed (tests/cases/fn_in_block.nn) |
 | 31 | A nested function that uses a variable or function declared further on in the block it is in (two that call each other): the interpreter runs it, the compiler refuses it and says so | open |
+| 32 | `for x in xs { push(xs, x) }`: the interpreter went on for ever, compiled code goes through the list as it was | fixed: as compiled (tests/cases/loop_while_changing.nn) |
+| 33 | `print(g, grow())` where grow() changes g: compiled code printed the changed g for the first value (every built-in with a later argument that runs a function) | fixed (loop_while_changing.nn) |
+| 34 | A list that holds a "not a number" was equal to itself interpreted, not compiled | fixed (loop_while_changing.nn) |
+| 35 | `var x: list<f64> = [1]` and a field `x: f64` keep a whole number as int; a variable or parameter `x: f64` turns it into f64. The same everywhere | open, for the founder |
