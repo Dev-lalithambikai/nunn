@@ -30,8 +30,8 @@ read it first.)
 
 ### From a file
 
-1. Have `nunn-windows-x86-64.zip` on your computer. Right-click it, *Extract All*, *Extract*. (Opening the .zip without extracting
-   it is not enough.)
+1. Have `nunn-windows-x86-64.zip` on your computer. Right-click it, *Extract All*,
+   *Extract*. (Opening the .zip without extracting it is not enough.)
 2. In the new folder, open the folder `nunn` and double-click `install.cmd`.
 3. Close the window it opened, open PowerShell and type `nunn --version`.
 
@@ -51,10 +51,10 @@ on, make sure that you have the real file. In PowerShell, in the folder with the
     Get-FileHash nunn-windows-x86-64.zip
 
 The long number must be the one beside `nunn-windows-x86-64.zip` in `SHA256SUMS`, from the
-same page (big and small letters do not matter). If it is another one, delete the file. If it is the
-same, you have the file this project made; whether you trust the project is your decision.
-To go on, press *Run*, or in the blue box *More info*, then *Run anyway*. The one-line install compares the number for you.
-
+same page (big and small letters do not matter). If it is another one, delete
+the file. If it is the same, you have the file this project made; whether you trust the project is your decision.
+To go on, press *Run*, or in the blue box *More info*, then *Run anyway*. The one-line install compares
+the number for you.
 
 - **There is no "Run anyway"**: the computer belongs to a school or a company, or Windows
   11's *Smart App Control* is on. It blocks unsigned programs with no exception for one
