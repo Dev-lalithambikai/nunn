@@ -22,7 +22,7 @@ NAME_OF = {v: k for k, v in DTYPES.items() if k != "int"}
 def nested(text, deepest=900):
     """Whether the lists and objects of a JSON text are nested deeper than that."""
     depth = 0
-    for m in re.finditer(r'"(?:[^"\\]|\\.)*"|[\[{]|[\]}]', text, re.S):
+    for m in re.finditer(r'"(?:[^"\\]|\\.)*(?:"|$|\\$)|[\[{]|[\]}]', text, re.S):
         c = m.group()[0]
         depth += (c in "[{") - (c in "]}")
         if depth > deepest:

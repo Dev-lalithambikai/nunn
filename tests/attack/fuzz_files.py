@@ -212,6 +212,7 @@ def by_hand(add):
     add("json: 100,000 names", "json", json.dumps({f"k{i}": i for i in range(100000)}).encode())
     add("json: a number of 100,000 digits", "json", b"9" * 100000)
     add("json: 1e999999999", "json", b"[1e999999999, -1e999999999, 1e-999999999]")
+    add("json: a text of 300,000 escapes that does not end", "json", b'"' + b'\\"' * 300000)
     for t in (b"", b"[", b'"', b'"\\u', b'"\\ud800\\u', b"-", b"1.", b"\xff", b"nul", b"[1,]", b"\0", b"{\"a\"", b"\xef\xbb\xbf{}"):
         add(f"json: {t!r}", "json", t)
 
