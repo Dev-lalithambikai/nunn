@@ -94,7 +94,9 @@ and section 14 splits a program into files.
 | `# note` | `// note` |
 | `b = a` shares a list | `var b = a` is a copy |
 | `[1] + [2, 3]` is a longer list | `+` adds lists item by item: see section 3 |
-| `xs[1:3]`, `sorted(xs)` | a loop: see section 3 |
+| `sorted(xs)`, `reversed(xs)` | `import lists`, then `lists.sorted(xs)`, `lists.reversed(xs)` |
+| `xs[1:3]` | a loop: see section 3; for text `import texts`, then `texts.part(t, 1, 3)` |
+| `import csv`, `datetime`, `statistics` | `import csv`, `dates`, `statistics`: [the library](library.md) |
 | `1e5` | `100000.0` or `10.0^5` |
 | `try` / `except` | test first: `if has(d, key) { ... }`, `if exists(path) { ... }` |
 | `input()` | not yet: `args()` gives the words after the program's name |
@@ -190,10 +192,12 @@ print(a, b)
 ```
 
 Between lists, `+ - * /` work item by item, like vectors: `[1, 2] + [3, 4]` is `[4, 6]`, not
-a longer list. To put lists together, copy a part or sort, write a loop; these are short
-enough to copy:
+a longer list. To put lists together or copy a part, write a loop; these are short enough
+to copy. Sorting is in Nunn's own library ([docs/library.md](library.md), with dates, CSV files,
+statistics and more on text):
 
 ```nunn
+import lists
 fn joined(a: list, b: list) -> list {
     var out = a
     for x in b { push(out, x) }
@@ -204,21 +208,8 @@ fn part(xs: list, first: int, last: int) -> list {
     for i in first..last { push(out, xs[i]) }
     return out
 }
-fn sort(xs: list) -> list {
-    var out = xs
-    for i in 1..len(out) - 1 {
-        let x = out[i]
-        var j = i
-        while j > 0 and min(x, out[j - 1]) == x and x != out[j - 1] {
-            out[j] = out[j - 1]
-            j = j - 1
-        }
-        out[j] = x
-    }
-    return out
-}
 print(joined([1, 2], [3]), part([10, 20, 30, 40], 1, 2))
-print(sort([3, 1, 2]), sort(["pear", "fig", "apple"]))
+print(lists.sorted([3, 1, 2]), lists.sorted(["pear", "fig", "apple"]))
 print([1, 2] + [3, 4], [1, 2] * 10, [5, 6, 7][-1])
 ```
 

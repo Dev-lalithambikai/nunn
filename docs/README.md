@@ -3556,7 +3556,7 @@ in which they were missed:
        Proposal: a mistake ("g is a unit here and also your variable: write 70 kg * (g)") when
        a variable of that name is in sight and the sign is `*` or `·`; `/` stays, since 100
        km/h is written everywhere. The guide warns of it meanwhile.
-    1. sort(xs) (and by a function): both reports needed it and wrote their own loop.
+    1. sort(xs) by a function. (Sorting itself is in the library since 25 Dec: lists.sorted.)
     2. A part of a list or text: xs[1..3], which is a mistake today, so nothing would change.
     3. Reading the keyboard: input() or read_line(). Without it no program can ask anything.
     4. `<` between texts, in the order min() and max() already have.
@@ -3567,8 +3567,8 @@ in which they were missed:
        Python, and ["a"] + ["b"] gives ["ab"] without a word. "marks: " + [1, 2] is a list of two texts.
     8. to_json(value), the way back from from_json().
     9. 1e5 and 1.6e-19 as numbers: science writes them so.
-    10. Aligned output: pad(text, width) and a fixed number of decimals (2.50).
-    11. for i, x in xs, default values for parameters, today's date.
+    10. (Done in the library: texts.left, texts.right, texts.decimals.)
+    11. for i, x in xs, default values for parameters.
     12. `7 // 2` is silently 7. nunnc check could warn of a comment that begins with a number
         directly after a value.
     13. "\u0b95" and "\x41" silently lose their backslash: a mistake would be better.
