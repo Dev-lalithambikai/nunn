@@ -1,0 +1,7 @@
+// a long list that no longer has the declared items when it is given again
+fn first(xs: list<int>) -> int { return xs[0] }
+var xs = []
+for i in 0..99 { push(xs, i) }
+print(first(xs))
+xs[70] = 2.5
+print(first(xs))

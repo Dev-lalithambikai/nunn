@@ -1,0 +1,3 @@
+0
+Error on line 7: item 70 of 'xs' in first() should be int but got f64
+    7 | print(first(xs))

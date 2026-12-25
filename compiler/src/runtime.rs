@@ -9,8 +9,67 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Set once the program makes a vector store: from then on `owned` copies at once.
+/// Set once the program makes a vector store: from then on `owned` copies values that
+/// hold one at once.
 pub static STORES_MADE: AtomicBool = AtomicBool::new(false);
+
+/// What all the items of a list are. Each kind but Other says that nothing in the list can
+/// change without the list itself changing.
+#[derive(Clone, Copy, PartialEq)]
+enum Items {
+    Ints,
+    Numbers,
+    Texts,
+    /// numbers, texts, true, false and none, mixed
+    Plain,
+    Other,
+}
+
+thread_local! {
+    /// The kinds of the last long lists looked at. list_mut() moves the items of a list
+    /// that has a Weak somewhere else before it changes them, so what a Weak still points
+    /// to is what was looked at.
+    static LOOKED_AT: RefCell<[(std::rc::Weak<Vec<Value>>, Items); 64]> =
+        const { RefCell::new([const { (std::rc::Weak::new(), Items::Other) }; 64]) };
+}
+
+/// What kind of items a list has. Going through a long list each time it is given to a
+/// function would cost as much as the work done with it: the answer is remembered.
+fn items_kind(l: &Rc<Vec<Value>>) -> Items {
+    let look = || {
+        let kind = |v: &Value| match v {
+            Value::Int(_) => Items::Ints,
+            Value::Float(_) => Items::Numbers,
+            Value::Text(_) => Items::Texts,
+            Value::Bool(_) | Value::None => Items::Plain,
+            _ => Items::Other,
+        };
+        let mut all = l.first().map_or(Items::Plain, kind);
+        for v in l.iter() {
+            all = match (all, kind(v)) {
+                (_, Items::Other) | (Items::Other, _) => return Items::Other,
+                (a, b) if a == b => a,
+                (Items::Ints | Items::Numbers, Items::Ints | Items::Numbers) => Items::Numbers,
+                _ => Items::Plain,
+            };
+        }
+        all
+    };
+    if l.len() < 64 {
+        return look();
+    }
+    LOOKED_AT.with(|known| {
+        let place = &mut known.borrow_mut()[Rc::as_ptr(l) as usize / 16 % 64];
+        if place.0.strong_count() == 0 || !std::ptr::eq(place.0.as_ptr(), Rc::as_ptr(l)) {
+            let kind = look();
+            if kind == Items::Other {
+                return kind;
+            }
+            *place = (Rc::downgrade(l), kind);
+        }
+        place.1
+    })
+}
 
 /// The items of a list, ready to change: copied first if another list shares them.
 pub fn list_mut(l: &RefCell<Rc<Vec<Value>>>) -> std::cell::RefMut<'_, Vec<Value>> {
@@ -238,7 +297,7 @@ impl Value {
 
     /// A copy that shares nothing with the original: binding a value never aliases.
     pub fn owned(&self) -> Value {
-        if STORES_MADE.load(Ordering::Relaxed) {
+        if STORES_MADE.load(Ordering::Relaxed) && self.holds_store() {
             return self.deep_copy();
         }
         // copy on write: a new list, map or record that shares its items until one of
@@ -257,7 +316,18 @@ impl Value {
         }
     }
 
-    /// A copy made at once, all the way down. Used once a vector store exists: copying a
+    /// Whether there is a vector store in this value, however deep.
+    fn holds_store(&self) -> bool {
+        match self {
+            Value::Store(_) => true,
+            Value::List(l) => items_kind(&l.borrow()) == Items::Other && l.borrow().iter().any(|v| v.holds_store()),
+            Value::Map(m) => m.borrow().iter().any(|(_, v)| v.holds_store()),
+            Value::Rec(r) => r.fields.borrow().iter().any(|(_, v)| v.holds_store()),
+            _ => false,
+        }
+    }
+
+    /// A copy made at once, all the way down. Used when it holds a vector store: copying a
     /// store reseeds its graph, so the copy must be made when the value is bound, on the
     /// side that is bound, never later on whichever side changes first.
     pub fn deep_copy(&self) -> Value {
@@ -1165,7 +1235,12 @@ pub fn fits(v: &Value, typ: &str) -> bool {
         (Value::Int(_), "int" | "f64" | "f32") | (Value::Float(_), "f64" | "f32") | (Value::Text(_), "text")
         | (Value::Bool(_), "bool") | (Value::List(_), "list") | (Value::Map(_), "map") => true,
         (Value::Map(m), _) => map_types(typ).is_some_and(|(kt, vt)| m.borrow().iter().all(|(k, x)| fits(k, kt) && fits(x, vt))),
-        (Value::List(l), _) => item_type(typ).is_some_and(|t| l.borrow().iter().all(|x| fits(x, t))),
+        (Value::List(l), _) => item_type(typ).is_some_and(|t| match (items_kind(&l.borrow()), t) {
+            _ if l.borrow().is_empty() => true,
+            (Items::Ints, "int" | "f64" | "f32") | (Items::Numbers, "f64" | "f32") | (Items::Texts, "text") => true,
+            (Items::Ints | Items::Numbers | Items::Texts, _) => false,
+            _ => l.borrow().iter().all(|x| fits(x, t)),
+        }),
         (Value::Rec(r), _) => {
             &*r.name == typ && crate::types::kind_dims(typ).is_none() && !["Tensor", "Matrix", "Vector"].contains(&typ)
         }
