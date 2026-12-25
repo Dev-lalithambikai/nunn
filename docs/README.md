@@ -3359,7 +3359,7 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     tried without looking up names or preparing the words of a mistake; only when that does
     not succeed does the old code run, with its messages. A list given to a function with a
     declared type (`list<int>`) was gone through at every call, an expensive step for each
-    item: 100,000 calls with a list of 100,000 took minutes, now 0.016 s. The kinds of the
+    item: 100,000 calls with a list of 100,000 took more than 25 s (stopped there), now 0.016 s. The kinds of the
     last 64 long lists (64 items or more) are remembered by a Weak reference: Rust moves a
     list with one somewhere else before changing it, so a remembered list is an unchanged
     one. The same answers the question of decision 221: only values that hold a vector store
@@ -3378,8 +3378,8 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     are now found together, so the compiler lowers its own source 4 times instead of 24.
     Everything is the same in the Nunn compiler, to the letter.
 
-263. Tested by random programs (tests/compare_lists.py), which are a third of the reason to
-    trust 262. Found on the way, in native code since decimals were first divided there: a
+263. Lists of numbers are tested by random programs (tests/compare_lists.py): interpreted,
+    compiled and native must agree. Found on the way, an old mistake in native code: a
     variable that began as a whole number and became a general value (`var t = n`, then
     `t = t + 0.5`), divided into a declared `f64`, was read as it was at the start. The answer
     was wrong, without a mistake shown; lazy_regs in x86.rs now leaves out what is worked out
