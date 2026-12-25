@@ -17,7 +17,7 @@ the characters on the screen (the kernel's own copy, /dev/vcs1, sent out through
 serial port by a typed command) and saves pictures of it, screen-NAME-*.png. In every one
 of them a disk with data stands beside the stick, and must be byte for byte the same after.
 """
-import hashlib, json, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time
+import hashlib, json, mmap, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time
 
 OVMF = pathlib.Path("/usr/share/OVMF")
 KVM = os.access("/dev/kvm", os.W_OK)
@@ -91,6 +91,10 @@ class Machine:
         """What was read from and written to each disk: {name: (reads, bytes, writes)}."""
         return {b["device"]: (b["stats"]["rd_operations"], b["stats"]["rd_bytes"], b["stats"]["wr_operations"]) for b in self.qmp("query-blockstats")}
 
+    def failed(self):
+        """How many reads of the stick gave an error."""
+        return next(b["stats"]["failed_rd_operations"] for b in self.qmp("query-blockstats") if b["device"] == "stick")
+
     def over(self, seconds=0):
         try:
             self.p.wait(seconds)
@@ -129,6 +133,19 @@ def sha(p):
 def stick(controller, *boot):
     return ["-device", {"xhci": "qemu-xhci,id=usb", "ehci": "usb-ehci,id=usb"}[controller],
             "-drive", f"if=none,id=stick,format=raw,readonly=on,file={OUT / 'aios-usb.img'}", "-device", ",".join(["usb-storage,bus=usb.0,drive=stick", *boot])]
+
+
+def bad_stick(times):
+    """The options of stick() for one that gives an error in the middle of the initramfs, this
+    many times (0: always). GRUB and the BIOS ask 28 times before they give up a read."""
+    initramfs = (OUT / "aios.cpio.gz").read_bytes()
+    with open(OUT / "aios-usb.img", "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+        sector = image.find(initramfs[len(initramfs) // 2 & ~4095:][:4096]) // 512
+    assert sector > 2048
+    rules = "".join(f",file.inject-error.{i}.event=read_aio,file.inject-error.{i}.errno=5,file.inject-error.{i}.sector={sector}"
+                    f",file.inject-error.{i}.once={'on' if times else 'off'}" for i in range(times or 1))
+    drive = f"if=none,id=stick,format=raw,readonly=on,file.driver=blkdebug,file.image.driver=file,file.image.filename={OUT / 'aios-usb.img'}{rules}"
+    return ["-device", "usb-ehci,id=usb", "-drive", drive, "-device", "usb-storage,bus=usb.0,drive=stick,bootindex=0"]
 
 
 def disk(kind, name="laptop", path=None):
@@ -216,7 +233,12 @@ SCREENS = {
     # the menu's other lines, for a computer the first one does not work on
     "bios-line3": ("bios", "pc", "ehci", "ps2", "ide", [r"stick: not used"]),
     "uefi-line2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"screen +(?!VGA text)\w+"]),
+    "bios-line4": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
     "uefi-line3": ("uefi", "q35", "xhci", "ps2", "nvme", [r"stick: not used"]),
+    # a stick that cannot be read at first: the menu says so, and Esc starts again (decision 216)
+    "bios-badread": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
+    # one that gives nothing for 20 seconds: the BIOS gives up after 5, and finds it only at a new start
+    "bios-stall": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
 }
 
 
@@ -252,34 +274,61 @@ def start_by_screen(name):
     tmp = pathlib.Path(tempfile.mkdtemp())
     accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
     options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
-    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *stick(usb, "bootindex=0"),
+    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(40) if name == "bios-badread" else stick(usb, "bootindex=0")),
                 *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
     try:
         # the second screen is open long before the model is loaded: read the first from there
         # (no key before GRUB has read the kernel and the initramfs: one would stop its countdown)
+        # (a BIOS start that says the stick could not be read: Esc, as it says, and once more, at most twice)
+        m.qmp("set-action", reboot="reset")
         begun, files = time.time(), sum((OUT / f).stat().st_size for f in ("vmlinuz", "aios.cpio.gz"))
+        stall, again, before = name == "bios-stall", 0, 0
         down, patience = int(name[-1]) - 1 if "-line" in name else 0, 300
         if down == 2:
             # and the models: a BIOS reads USB 2 slowly (150 s, or 370 MB in 300 s, on two runners)
             files, patience = (OUT / "aios-usb.img").stat().st_size * 85 // 100, 1500
-        while m.reads()["stick"][1] < files and time.time() - begun < patience and "ExceptionData" not in m.text():
-            time.sleep(1)
-            if "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
+        line = down
+
+        def unread():
+            """Whether GRUB said the stick could not be read; then Esc was pressed."""
+            shown = m.vga_text() if fw == "bios" and again < 2 else ""
+            if "could not be read from the stick" not in shown:
+                return False
+            print(f"        {name}: after {time.time() - begun:.0f} s and {m.reads()['stick'][1] - before} bytes:", *re.findall(r"error: [^\0]{1,60}", shown), flush=True)
+            m.picture(f"screen-{name}-unread.png")
+            m.key("esc")
+            time.sleep(2)
+            return True
+        loaded, load_time = False, 0
+        while "second-screen-2" not in m.text() and time.time() - begun < (load_time + 456 if loaded else patience) and "ExceptionData" not in m.text():
+            time.sleep(5 if loaded else 1)
+            if unread():
+                again, before, begun, down, loaded = again + 1, m.reads()["stick"][1], time.time(), line, False
+            if stall and m.reads()["stick"][1] > files // 2:
+                stall = False
+                for rate in (512, 0):
+                    m.qmp("block_set_io_throttle", device="stick", bps=0, bps_rd=rate, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
+                    time.sleep(20 if rate else 0)
+            if loaded:
+                m.key("alt", "f2")
+                m.type("echo second-screen-$((1+1)) >/dev/ttyS0\n")
+            elif "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
                 m.picture(f"screen-{name}-menu.png")
                 for k in ["down"] * down + ["ret"] * (down > 0):
                     m.key(k)
                 down = 0
-        loaded = m.reads()["stick"][1] >= files
-        load_time = time.time() - begun
-        while loaded and "second-screen-2" not in m.text() and time.time() - begun < load_time + 456:
-            time.sleep(5)
-            m.key("alt", "f2")
-            m.type("echo second-screen-$((1+1)) >/dev/ttyS0\n")
+            if not loaded and m.reads()["stick"][1] - before >= files:
+                loaded, load_time = True, time.time() - begun
         if "second-screen-2" not in m.text():
             m.picture(f"screen-{name}-stopped.png")
             print(f"        {name}: read {m.reads()['stick'][1]} bytes of the stick; the firmware's last words: {m.text()[-600:]!r}", flush=True)
+            if fw == "bios":
+                shown = m.vga_text()   # rows of 80, the scrolled ones too
+                print("        on the screen:", *[r for r in (shown[i:i + 80].rstrip(" \0") for i in range(0, len(shown), 80)) if r], sep="\n        | ", flush=True)
             return None
         print(f"        {name}: the second screen answers after {time.time() - begun:.0f} s", flush=True)
+        if name in ("bios-badread", "bios-stall"):
+            check(f"{name}: the menu said the stick could not be read, and Esc started again", again > 0, f"{m.failed()} reads failed")
         at_start = m.reads()["laptop"]
         while "=== AIOS: ready" not in m.text() and time.time() - begun < load_time + 1800:
             time.sleep(10)
@@ -294,10 +343,13 @@ def start_by_screen(name):
         check(f"{name}: the picture of the screen shows writing", writing(f"screen-{name}-report.png"))
         report = m.text().split("======== AIOS report")[-1]
         print("        " + report.replace("\r", "").replace("\n", "\n        "), flush=True)
-        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: " + ("not used" if name.endswith("line3") else "/dev/sda1"), r"model +chose Ternary", r"speed +first answer: \d+ words in \d+ s: .*Paris"]:
+        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: " + ("not used" if name.endswith("line3") else "/dev/sda1"), r"model +chose " + ("SmolLM2" if name.endswith("line4") else "Ternary"), r"speed +first answer: \d+ words in \d+ s: .*Paris"]:
             check(f"{name}: aios-report says {w!r}", re.search(w, report), report)
         lines = report.replace("\r", "").split("==================================================================")[0].count("\n") + 1
         check(f"{name}: the report fits a screen of 25 lines ({lines})", lines <= 24, report)
+        m.type("echo any-keyboard-$(cat /sys/module/hid/parameters/ignore_special_drivers) >/dev/ttyS0\n")
+        time.sleep(1)
+        check(f"{name}: the plain driver takes every USB keyboard", "any-keyboard-1" in m.text(), m.text())
         m.type("nunnc run /usr/share/aios/examples/hello.nn >/dev/ttyS0\nsleep 1000\n")
         time.sleep(4)
         m.key("ctrl", "c")
@@ -341,6 +393,20 @@ def screens(names):
         m.picture("screen-32bit.png")
         m.end()
         check("a 32-bit processor is told so in plain words", "its processor is a 32-bit one" in said and "Nothing on this computer was changed" in said, said)
+    if "bios-badread" in names:
+        # a stick that stays unreadable: plain words, and no kernel without its initramfs
+        m = Machine("bad-stick", *(["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]), "-m", 4096, "-vga", "std", *bad_stick(0))
+        said, begun = "", time.time()
+        while "could not be read from the stick" not in said and "panic" not in said and time.time() - begun < 300:
+            time.sleep(2)
+            said = m.vga_text()
+        time.sleep(15)   # and it stays so
+        print(f"        {m.failed()} reads failed", flush=True)
+        said = m.vga_text()
+        m.picture("screen-bad-stick.png")
+        m.end()
+        check("a stick that cannot be read: said in plain words, and nothing is started",
+              "could not be read from the stick" in said and "Nothing on this computer was changed" in said and "Linux version" not in said and "panic" not in said, said)
     check("the laptop's disk is byte for byte the same", sha(laptop_disk()) == before)
 
 
