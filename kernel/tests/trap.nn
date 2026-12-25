@@ -32,7 +32,7 @@ let first = task_get(id, T_FRAME)
 rule(hw_peek64(first + F_CODE) == 27 and hw_peek64(first + F_DATA) == 35 and hw_peek64(first + F_FLAGS) == 514, 0, 1)
 rule(hw_next(first, 0) == 19 and hw_peek64(first + F_AT) == 1, 6, 1)        // no register has anything in it
 
-space_give(gone)                            // petal 1 has ended: its pages wait to be cleaned
+space_back(gone)                            // petal 1 has ended: its pages wait to be cleaned
 switch_to(id)
 rule(hw_peek64(hw_tss() + 4) == hw_stacks() + 3 * STACK_SIZE and hw_tables() == stays, 9, id)
 for tick in 1..3 {

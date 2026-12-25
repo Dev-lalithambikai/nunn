@@ -54,7 +54,7 @@ fn attack(limit: int, may_load: bool) {
     print("limit", limit, "- files loaded:", loaded, "stopped at their limit:", refused, "- pages the neighbour got:", got)
     for p in 1..15 {
         let space = m_space(p)
-        if space != 0 { rule(space_give(space), 8, p) }
+        if space != 0 { rule(space_back(space), 8, p) }
     }
     rule(pages_left() == all and pages_spare == all, 8, pages_left())
 }

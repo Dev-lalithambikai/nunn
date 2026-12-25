@@ -1,5 +1,5 @@
 // The calls of the memory code as steps (new_space, new_promise, add_page, share_page,
-// give_space, clean_some): each is first worked out in the model (model.nn), then done by the
+// give_space, give_on, clean_some): each is first worked out in the model (model.nn), then done by the
 // kernel's own code; the answers must agree, and what it cost is counted and must stay within
 // its formula. tests/rules.nn then checks every rule.
 fn new_space(p: int, most: int) {
@@ -90,10 +90,82 @@ fn give_space(p: int) {
     }
     hw_fill(model + 1024 * p, 0, 1024)
     cost_begin()
-    let good = space_give(space)
+    let good = space_back(space)
     cost_end(0, 1 + tables + 2 * held, 512 * tables + 2 * held + 3)
     rule(good, 0, p)
     spoil()
+}
+
+// A petal that ended gives back one slice of what it has: pages in the order of their addresses,
+// each table after all it leads to. The model does as many as the kernel did, one by one; then
+// tests/rules.nn finds exactly the others in the petal's tables, and in no other place.
+fn m_give_next(p: int) {
+    m_set(p, M_HELD, m_get(p, M_HELD) - 1)
+    for g in 0..7 {
+        if m_byte(p, M_GIB + g) == 0 { continue }
+        for m in 8 * g..8 * g + 7 {
+            if m_byte(p, M_LARGE + m) == 0 { continue }
+            for a in 8 * m..8 * m + 7 {
+                let shown = m_byte(p, M_SHOWN + a)
+                if shown == 0 { continue }
+                m_put(p, M_SHOWN + a, 0)
+                if shown < 4 { m_back(1) } else { m_put(hw_and(shown, 15), M_SHOWN + 64, 3 - hw_shr(shown, 4)) }
+                return
+            }
+            m_put(p, M_LARGE + m, 0)
+            m_table_back(p)
+            return
+        }
+        m_put(p, M_GIB + g, 0)
+        m_table_back(p)
+        return
+    }
+    m_put(p, M_TOP, 0)                      // the one table all else hung on, then the top one
+    m_table_back(p)
+}
+fn m_table_back(p: int) {
+    m_set(p, M_TABLES, m_get(p, M_TABLES) - 1)
+    m_back(1)
+}
+// What one more page costs from the top on: 1 a look at an entry, up to that page.
+fn next_page(p: int) -> int {
+    var table = m_get(p, M_SPACE)
+    var n = 2
+    var slot = 1
+    for level in 2..4 {
+        let entry = hw_peek64(table + 8 * slot)
+        if entry == 0 { return n - 1 - slot + 512 }         // it is empty: looked through, it goes itself
+        table = hw_and(entry, ADDRESS)
+        slot = hw_next(table, 0)
+        if slot == 512 { return n + 512 }
+        n = n + slot + 1
+    }
+    return n
+}
+fn give_on(p: int, work: int) -> bool {     // true: it has nothing left
+    step = step + 1
+    let space = m_get(p, M_SPACE)
+    let first = next_page(p)
+    cost_begin()
+    give_left = work
+    let done = space_give(space)
+    let read = hw_words() - words
+    let given = m_get(p, M_HELD) - page_held(p)
+    var entries = read - 2 * given          // two words for each page: the counts; and
+    if done == 1 { entries = entries - 3 }  // three to end the promise
+    rule(done >= 0 and (done == 1 or give_left <= 0), 10, done)             // it does all its work
+    rule(entries <= work + 1 and entries + 8 * given <= work + 9, 10, entries)      // and no more
+    rule(hw_looks() - looks <= 3 * given + 4 and hw_cleared() == cleared, 10, hw_looks() - looks)
+    rule(given > 0 or work < first, 10, first)              // a slice that can reach a page does
+    for i in 1..given { m_give_next(p) }
+    rule((done == 1) == (m_get(p, M_HELD) == 0), 0, p)
+    if done == 1 {
+        m_spare = m_spare + m_get(p, M_MOST)
+        rule(hw_next(model + 1024 * p + M_TOP, 0) >= 120, 0, p)             // the model has none left either
+        hw_fill(model + 1024 * p, 0, 1024)
+    }
+    spoil()
+    return done == 1
 }
 
 // The kernel cleans for a while. It goes on where it stopped, cleans each dirty page it comes by

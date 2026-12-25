@@ -36,7 +36,7 @@ fn attack(level: int, page: int, name: int) {
     hw_poke64(table + 40, entry)
 
     hw_copy(SEEN, MACHINE, page_count)      // what every page is now
-    let answer = space_give(m_get(1, M_SPACE))
+    let answer = space_back(m_get(1, M_SPACE))
     rule(not answer, 1, 100 * level + name)
     var free = 0
     for n in 0..page_count - 1 {
@@ -48,7 +48,7 @@ fn attack(level: int, page: int, name: int) {
     }
     rule(free == pages_left(), 8, free)
     // and the others still have all of theirs
-    for p in 2..4 { rule(space_give(m_get(p, M_SPACE)), 1, p) }
+    for p in 2..4 { rule(space_back(m_get(p, M_SPACE)), 1, p) }
     rule(pages_left() == 40, 8, pages_free)
     tried = tried + 1
 }

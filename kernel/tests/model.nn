@@ -62,6 +62,7 @@ let M_SPACE = 0                             // its top table, or 0
 let M_HELD = 8                              // pages counted for it, tables too
 let M_TABLES = 16                           // how many of them are tables
 let M_MOST = 24                             // and how many it was promised
+let M_ENDS = 32                             // 1: it has ended, and gives back what it has
 let M_TOP = 64                              // a byte for each table it can have: one for all,
 let M_GIB = 72                              // one for each GiB
 let M_LARGE = 128                           // and one for each 2 MiB

@@ -49,7 +49,7 @@ fn try_load() -> bool {
             if entry_runs(entry) { check(bit_and(entry, WRITE) == 0, "a page to change and run") }
         }
     }
-    check(space_give(space) and pages_left() == free, "all pages back after loading")
+    check(space_back(space) and pages_left() == free, "all pages back after loading")
     return start != 0
 }
 readable = IMAGE + IMAGE_SIZE + 4            // reading past the file ends the test
@@ -60,7 +60,7 @@ check(space_byte(space, CODE_AT + 9) == 195 and space_byte(space, CODE_AT + 4096
 check(space_byte(space, CODE_AT + 4096 + 100) == 0 and space_byte(space, CODE_AT + 4096 + 8191) == 0, "zeros after them")
 check(space_byte(space, CODE_AT + 4096 + 8192) == -1, "nothing after its memory")
 check(space_byte(space, PROGRAM_STACK) == 0 and space_byte(space, PROGRAM_STACK - 1) == -1, "a stack, nothing below")
-space_give(space)
+space_back(space)
 
 // one thing wrong at a time: each is refused
 fn wrong(at: int, value: int, what: text) {
@@ -117,7 +117,7 @@ for most in 1..40 {
     let start = program_load(IMAGE, IMAGE_SIZE, space)
     check(page_held(1) <= most, "never more than its limit")
     if start != 0 { enough = enough + 1 } else { check(page_held(1) == most, "refused only at its limit") }
-    check(space_give(space) and pages_left() == free, "pages back when the limit was reached")
+    check(space_back(space) and pages_left() == free, "pages back when the limit was reached")
 }
 // one page of code, two of data, 16 of stack and five tables
 check(enough == 40 - 23, "24 pages are enough")

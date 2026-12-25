@@ -51,7 +51,7 @@ fn check_pages() {
 check_pages()
 // nobody can give back what is not theirs, or have a page as what it is not
 check(not page_give(task_table, 1) and not page_give(kernel_space, own(1)), 7)
-check(page_take(FREE) == 0 and space_new(kernel_space, 0, 1) == 0 and not space_give(kernel_space), 7)
+check(page_take(FREE) == 0 and space_new(kernel_space, 0, 1) == 0 and space_give(kernel_space) == -1, 7)
 print("memory: every page taken and given back")
 pages_ready()                               // the kernel has all it will ever have
 check(page_take(KERNEL) == 0 and pages_spare == all_pages, 8)
@@ -110,6 +110,7 @@ fn turns_b() {
 fn wait_for_tasks() {
     while tasks_ready() > 0 { idle() }
     tasks_stop_waiting()
+    while ending != 0 { idle() }            // and until all of them have given back what they had
 }
 fn forget_tasks() {
     for id in 1..TASKS - 1 { task_set(id, T_STATE, 0) }

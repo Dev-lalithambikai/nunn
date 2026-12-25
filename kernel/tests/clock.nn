@@ -2,7 +2,8 @@
 // is a few functions here, and the clock is a number the test moves on.
 var time = 1000
 var tables = 0                              // which page tables are in use
-var given = 0                               // spaces given back
+var given = 0                               // spaces given back, and whose they were, in order
+var order = [0]
 var halted = 0
 fn hw_time() -> int { return time }
 fn hw_stacks() -> int { return 1048576 }
@@ -28,24 +29,38 @@ fn frame_new(top: int, start: int, is_program: bool) -> int {
     return top - 208
 }
 fn space_owner(space: int) -> int { return round(space / 100000) }     // spaces here are 100000 * petal
-var promised = 0                            // the petal that still has pages
-fn page_most(who: int) -> int { if who == promised { return 9 } else { return 0 } }
+var has_pages = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]          // what each was promised
+fn page_most(who: int) -> int { return has_pages[who] }
 fn space_new(kernel: int, who: int, most: int) -> int {
     if who == 0 or most == 0 { return 0 }
+    has_pages[who] = most
     return 100000 * who
 }
 fn program_load(image: int, size: int, space: int) -> int { return image }       // 0: refused
 var damaged = false                         // something in the next space is not its petal's
-fn space_give(space: int) -> bool {
-    check(tables == kernel_space, "a space given back while in use")
+var give_left = 0
+var slices = 1                              // how many it takes to give the next space back
+fn space_give(space: int) -> int {
+    check(space != kernel_space and tables != space, "a space given back while in use")
+    if damaged { return -1 }
+    if slices > 1 {
+        slices = slices - 1
+        give_left = 0
+        return 0
+    }
+    give_left = give_left - 1000
     given = given + 1
-    return not damaged
+    push(order, space_owner(space))
+    has_pages[space_owner(space)] = 0
+    return 1
 }
 fn begin() {
     hw_fill(task_table, 0, 4096)
     task_now = 0
     turn_began = time
     tables = kernel_space
+    ending = 0
+    for i in 0..15 { has_pages[i] = 0 }
     task_set(0, T_STATE, 1)
     task_set(0, T_SPACE, kernel_space)
 }

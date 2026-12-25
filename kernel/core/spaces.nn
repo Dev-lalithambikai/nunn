@@ -98,29 +98,48 @@ fn space_share(writer: int, reader: int) -> bool {
     return true
 }
 
-fn table_give(table: int, level: int, who: int) -> bool {
-    if page_kind(table) != who { return false }     // not this petal's table: read nothing in it
-    var good = true
+// What a petal had goes back in slices, so that the clock never waits long for it. This much of
+// a slice is left: an entry looked at is 1, a page given back 8 more.
+var give_left = 0
+var give_good = true                        // false: something there was not the petal's
+
+// Gives back all that a table leads to, a table after what it leads to itself, and takes each
+// entry away with its page: so what is still to do is what the tables still say, and the next
+// slice begins at the top again. False: the slice is over and the table not empty yet.
+fn table_empty(table: int, level: int, who: int) -> bool {
     for i in 0..511 {
+        if give_left <= 0 { return false }
+        give_left = give_left - 1
         let entry = hw_peek64(table + 8 * i)
         // entry 0 of the top table is the kernel's
-        if entry != 0 and (level > 1 or i > 0) {
-            let below = hw_and(entry, ADDRESS)
-            if level < 4 {
-                if not table_give(below, level + 1, who) { good = false }
-            } else {
-                if not page_give(below, own(who)) { good = false }
-            }
+        if entry == 0 or level == 1 and i == 0 { continue }
+        let below = hw_and(entry, ADDRESS)
+        var kind = own(who)
+        if level < 4 {
+            kind = who                      // not this petal's table: read nothing in it
+            if page_kind(below) == who and not table_empty(below, level + 1, who) { return false }
         }
+        if not page_give(below, kind) { give_good = false }
+        hw_poke64(table + 8 * i, 0)
+        give_left = give_left - 8
     }
-    if not page_give(table, who) { good = false }
-    return good
+    return true
 }
 
-// Gives back every page of a space, tables included, and with the last one the promise, so
-// the petal's place can be another's. It must not be in use. False: something in it was not
-// this petal's (that is left as it is) or something of it is lost: a mistake in the kernel.
-fn space_give(space: int) -> bool {
+// Goes on giving back a space that nobody uses any more, for what is left of the slice. 0: there
+// is more to do. 1: every page of it is back, tables included, and with the last one the
+// promise, so the petal's place can be another's. -1: something in it was not this petal's (that
+// is left as it is) or something of it is lost: a mistake in the kernel. A petal with t tables
+// and h other pages takes 520 t + 8 h in all, and at most 1,540 more in each slice, for what
+// three tables no longer have.
+fn space_give(space: int) -> int {
     let who = space_owner(space)
-    return who != 0 and table_give(space, 1, who) and pages_promise(who, 0)
+    if who == 0 { return -1 }
+    give_good = true
+    let empty = table_empty(space, 1, who)
+    if not give_good { return -1 }
+    if not empty { return 0 }
+    give_left = give_left - 8
+    if page_give(space, who) and pages_promise(who, 0) { return 1 }
+    return -1
 }

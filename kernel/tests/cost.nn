@@ -113,9 +113,18 @@ fn load(limit: int) {
     let loaded = program_load(hw_greedy(), 960, space) != 0
     let t1 = hw_time()
     print("one file of 960 bytes, limit", limit, "- loaded:", loaded, "pages:", all - pages_left(), "beats:", t1 - t0)
+    var slices = 0                          // as ends.nn does it, GIVE_WORK in each
+    var longest = 0
     let t2 = hw_time()
-    let back = space_give(space)
-    print("  it gives its memory back:", back, "beats:", hw_time() - t2)
+    var done = 0
+    while done == 0 {
+        give_left = 9732
+        let t3 = hw_time()
+        done = space_give(space)
+        if hw_time() - t3 > longest { longest = hw_time() - t3 }
+        slices = slices + 1
+    }
+    print("  it gives its memory back:", done == 1, "beats:", hw_time() - t2, "in", slices, "slices, the longest", longest)
 }
 load(all)
 load(all)
@@ -123,7 +132,7 @@ load(64)
 let first = space_new(kernel, 1, 64)
 let secret = space_add(first, SPACE_FROM, true, false)
 hw_poke64(secret, 20261225)
-space_give(first)
+space_back(first)
 print("a petal's secret is still in memory after it:", hw_peek64(secret) == 20261225)
 while pages_dirty > 0 { pages_clean(32768) }
 print("and when the kernel has cleaned:", hw_peek64(secret) == 20261225)

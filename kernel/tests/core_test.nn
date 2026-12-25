@@ -80,10 +80,10 @@ for round in 1..6 {
     check(space_byte(space, 4096) == -1 and space_byte(space, -1) == -1, "the kernel's part is closed")
     check(space_byte(space, SPACE_END) == -1 and space_byte(space, SPACE_END - 1) == -1, "nothing there")
     check(space_add(space, SPACE_FROM + 4096 * 50, true, true) == 0, "nothing to change and run")
-    check(space_give(space) and pages_left() == before, "a space gives all its pages back")
+    check(space_back(space) and pages_left() == before, "a space gives all its pages back")
 }
 for who in [0, -1, 16, 17, 34, KERNEL, 255] { check(space_new(kernel, who, 9) == 0, "no such petal") }
-check(space_add(kernel, SPACE_FROM, true, false) == 0 and not space_give(kernel), "the kernel's space is nobody's")
+check(space_add(kernel, SPACE_FROM, true, false) == 0 and not space_back(kernel), "the kernel's space is nobody's")
 print("core: spaces ok")
 
 // --- a page two spaces share ---
@@ -105,7 +105,7 @@ for first in 0..1 {
     let page = bit_and(space_entry(two[0], SHARED_AT), ADDRESS)
     hw_poke8(page + 9, 42)
     check(not space_share(two[0], other) and not space_share(other, two[1]), "a place taken, on either side")
-    check(space_give(two[first]) and space_byte(two[1 - first], SHARED_AT + 9) == 42, "it outlives the first to end")
+    check(space_back(two[first]) and space_byte(two[1 - first], SHARED_AT + 9) == 42, "it outlives the first to end")
     var out = [0]
     for i in 1..200 {
         let new = page_take(own(4))
@@ -114,7 +114,7 @@ for first in 0..1 {
     }
     for i in 1..200 { page_give(out[i], own(4)) }
     check(pages_promise(4, 0), "all back")
-    check(space_give(two[1 - first]) and space_give(other) and pages_left() == before, "and comes back once")
+    check(space_back(two[1 - first]) and space_back(other) and pages_left() == before, "and comes back once")
     check(not page_give(page, own(1)) and not page_give(page, own(2)) and not page_share(page, 1, 2), "nobody holds it now")
 }
 // every two petals can hold a page, no third one can, and each gives it back once
@@ -147,7 +147,7 @@ for first in 1..7 {
         // the top table, three tables and the page, counted for each of the two
         check(space_share(a, b) == (first >= 5 and second >= 5), "five pages for each")
         check(page_held(1) <= first and page_held(2) <= second, "never more than its limit")
-        check(space_give(a) and space_give(b), "all given back")
+        check(space_back(a) and space_back(b), "all given back")
         check(pages_left() == before and pages_spare == before, "nothing lost at a limit")
     }
 }

@@ -14,9 +14,9 @@ for name in ${*:-trap above bytes promises damage limit cleaning search states s
     count="out/fast_count.o --wrap=hw_peek8 --wrap=hw_peek64 --wrap=hw_fill --wrap=hw_use_tables"
     way_in=
     case $name in
-    petals | secrets) help="core/tasks.nn $help" ;;
+    petals | secrets) help="core/tasks.nn core/ends.nn $help" ;;
     trap)                                       # with the kernel's own trap.s and all it calls
-        help="$m/places.nn core/tasks.nn core/messages.nn $m/machine.nn core/gate.nn tests/model.nn"
+        help="$m/places.nn core/tasks.nn core/ends.nn core/messages.nn $m/machine.nn core/gate.nn tests/model.nn"
         mkdir -p out/none
         for p in hello attack talk; do : > "out/none/$p.elf"; done
         cc -c -Wa,-Iout/none $m/trap.s -o out/fast_way_in.o
@@ -24,7 +24,7 @@ for name in ${*:-trap above bytes promises damage limit cleaning search states s
         way_in="--wrap=hw_out8 -z muldefs out/fast_trap.o out/fast_way_in.o" ;;     # linux.s and count.s come first
     esac
     [ "$name" != cost ] || help= count=
-    cat $m/cpu.nn $m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn $help "tests/$name.nn" > "out/$name.nn"
+    cat $m/cpu.nn $m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn tests/whole.nn $help "tests/$name.nn" > "out/$name.nn"
     "$nunnc" check "out/$name.nn" > /dev/null
     "$nunnc" asm "out/$name.nn" > "out/$name.linux.s"
     python3 bare.py < "out/$name.linux.s" > "out/$name.s"

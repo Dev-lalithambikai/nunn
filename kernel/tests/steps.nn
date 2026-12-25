@@ -10,6 +10,7 @@ fn random(n: int) -> int {                  // 0 to n - 1 (Lehmer's generator)
 var tried = 0
 var refusals = 0
 var slices = 0
+var given = 0
 
 fn random_place() -> int {
     if random(2) == 0 { return random(8) }                  // near each other
@@ -33,7 +34,7 @@ fn nonsense() {
         refusals = refusals + 1
     }
     if kind == 0 or kind > 15 {
-        rule(space_add(at, place(random(512)), true, false) == 0 and not space_give(at), 2, at)
+        rule(space_add(at, place(random(512)), true, false) == 0 and not space_back(at), 2, at)
         refusals = refusals + 2
     }
 }
@@ -47,17 +48,22 @@ fn run(with: int, pages: int, many: int, ends: int) {    // `ends` of 100 steps 
         let p = 1 + random(15)
         if m_get(p, M_SPACE) == 0 {
             new_space(p, random(2 + hw_shr(pages, 3)))      // sometimes more than is left
+        } else { if m_get(p, M_ENDS) == 1 {
+            give_on(p, 1 + random(hw_shl(1, 1 + random(13))))              // a slice of any size
+            given = given + 1
         } else {
             let what = random(100)
             if what < 10 { nonsense() }
             if what >= 10 and what < 20 {
                 let q = 1 + random(15)
-                if m_get(q, M_SPACE) != 0 { share_page(p, q) }
+                if m_get(q, M_SPACE) != 0 and m_get(q, M_ENDS) == 0 { share_page(p, q) }
             }
-            if what >= 20 and what < 20 + ends { give_space(p) }
+            if what >= 20 and what < 20 + ends {            // at once, or slice by slice from now on
+                if random(2) == 0 { give_space(p) } else { m_set(p, M_ENDS, 1) }
+            }
             if what >= 20 + ends and what < 97 { add_page(p, random_place(), random(2) == 0, random(4) == 0) }
             if what >= 97 { new_promise(p, random(2 + hw_shr(pages, 3))) }
-        }
+        } }
         // in a slice of any size the kernel cleans now and then
         if random(16) == 0 {
             clean_some(1 + random(hw_shl(1, 1 + random(16))))
@@ -72,7 +78,10 @@ fn run(with: int, pages: int, many: int, ends: int) {    // `ends` of 100 steps 
     rule(pages_left() == pages, 8, pages_free)
     print("steps: seed", with, "pages", pages, "steps", many, "births", births)
 }
+block_bits = 2                              // blocks of 4 pages, of 16, and those of the kernel
 run(20261225, 60, 600000, 20)
+block_bits = 4
 run(310, 200, 400000, 6)
+block_bits = 9
 run(1618033, 900, 200000, 2)
-print("steps:", tried, "random steps,", slices, "slices of cleaning,", refusals, "calls that make no sense refused, all rules hold")
+print("steps:", tried, "random steps,", slices, "slices of cleaning,", given, "of giving back,", refusals, "calls that make no sense refused, all rules hold")

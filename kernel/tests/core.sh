@@ -9,10 +9,10 @@ mkdir -p out
 m=x86-64
 for name in ${*:-core_test loader_test tasks_test messages_test multiboot_test}; do
     case $name in                               # the Nunn files read before tests/NAME.nn
-    core_test) files="$m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn" ;;
-    loader_test) files="$m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn" ;;
-    tasks_test) files="core/tasks.nn tests/clock.nn" ;;
-    messages_test) files="core/tasks.nn core/messages.nn tests/clock.nn" ;;
+    core_test) files="$m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn tests/whole.nn" ;;
+    loader_test) files="$m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn tests/whole.nn" ;;
+    tasks_test) files="core/tasks.nn core/ends.nn tests/clock.nn" ;;
+    messages_test) files="core/tasks.nn core/ends.nn core/messages.nn tests/clock.nn" ;;
     multiboot_test) files="$m/tables.nn core/pages.nn core/blocks.nn $m/multiboot.nn" ;;
     esac
     cat tests/sim.nn $files "tests/$name.nn" > "out/$name.nn"

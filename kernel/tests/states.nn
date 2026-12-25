@@ -38,8 +38,8 @@ fn key() -> int {
         if m_get(p, M_MOST) == small { size = 1 }           // with it
         if m_get(p, M_MOST) == middle { size = 2 }
         if m_get(p, M_MOST) == large { size = 3 }
-        k = 8 * k + 2 * size + m_byte(p, M_GIB)
-        k = 8 * k + 4 * m_byte(p, M_GIB + 1) + 2 * m_byte(p, M_LARGE) + m_byte(p, M_LARGE + 8)
+        k = 16 * k + 8 * m_get(p, M_ENDS) + 2 * size + m_byte(p, M_GIB)
+        k = 16 * k + 8 * m_byte(p, M_TOP) + 4 * m_byte(p, M_GIB + 1) + 2 * m_byte(p, M_LARGE) + m_byte(p, M_LARGE + 8)
         k = 1024 * k + 16 * m_byte(p, M_SHOWN + 64) + 4 * m_byte(p, M_SHOWN) + m_byte(p, M_SHOWN + 1)
     }
     return k
@@ -66,7 +66,9 @@ fn remember(before: int, move: int) {
 
 // A step as a number: 256 * petal, and 1 to 3 start with that size, 4 end, 5 to 7 promise it
 // that size instead, 8 + q share with petal q, or 16 + 4 * place + how; 256 + 28: the kernel
-// cleans one page. False: it makes no sense now.
+// cleans one page. With `sliced` a petal that ends does not give all back at once: it only
+// ends, and then each step 4 gives one page back. False: it makes no sense now.
+var sliced = false
 fn take(move: int, only_ask: bool) -> bool {
     let p = hw_shr(move, 8)
     let what = hw_and(move, 255)
@@ -77,14 +79,19 @@ fn take(move: int, only_ask: bool) -> bool {
         return true
     }
     if what == 0 or (m_get(p, M_SPACE) == 0) != (what < 4) { return false }
+    if m_get(p, M_ENDS) == 1 {              // no more for it but its end
+        if what != 4 { return false }
+        if not only_ask { give_on(p, next_page(p)) }
+        return true
+    }
     if what > 7 and what < 16 {
-        if what == 8 or what - 8 > petals or m_get(what - 8, M_SPACE) == 0 { return false }
+        if what == 8 or what - 8 > petals or m_get(what - 8, M_SPACE) == 0 or m_get(what - 8, M_ENDS) == 1 { return false }
     }
     if only_ask { return true }
     if what == 1 { new_space(p, small) }
     if what == 2 { new_space(p, middle) }
     if what == 3 { new_space(p, large) }
-    if what == 4 { give_space(p) }
+    if what == 4 { if sliced { m_set(p, M_ENDS, 1) } else { give_space(p) } }
     if what == 5 { new_promise(p, small) }
     if what == 6 { new_promise(p, middle) }
     if what == 7 { new_promise(p, large) }
@@ -178,6 +185,9 @@ fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
 }
 block_bits = 2                              // blocks of 4 pages, so a petal gets some of its own
 explore(2, 12, 5, 7, 12)
+sliced = true
+explore(2, 12, 5, 7, 12)
+sliced = false
 block_bits = 9
 explore(2, 18, 6, 9, 12)
 block_bits = 1

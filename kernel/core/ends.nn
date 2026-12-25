@@ -1,0 +1,95 @@
+// The end of a task and what it leaves behind: its pages and tables go back, then they and the
+// kernel's stack for it are cleaned. Each in slices, at every tick of the clock and when the
+// kernel has nothing else to do, so nobody waits long however much there is.
+let CLEAN_WORK = 32768                      // of cleaning at each tick: 497 pages, or looks for them
+let GIVE_WORK = 9732                        // of giving back: 8,192 and what a slice repeats
+// The petals whose memory is not all back yet, a number of 4 bits each, who ended first lowest.
+// Until then a petal has its place and its promise, so nobody else gets either.
+var ending = 0
+
+// Ends a task: the one whose turn it is, or any from the kernel. It has no more turns, nobody
+// uses its tables any more, and its memory goes back from the next tick on.
+fn task_stop(id: int, code: int) {
+    let space = task_get(id, T_SPACE)
+    task_set(id, T_STATE, 2)
+    task_set(id, T_CODE, code)
+    task_set(id, T_BOX, 0)                  // what it was sent goes with it
+    if space != kernel_space {
+        hw_use_tables(kernel_space)
+        task_set(id, T_SPACE, kernel_space)
+        space_end(id, space)
+    }
+}
+
+// Ends the task whose turn it is, and gives the next one's frame.
+fn task_end(frame: int, code: int) -> int {
+    task_stop(task_now, code)
+    return next_turn(frame)
+}
+
+// Petal `id` has ended or was refused: its memory goes back when that of all before it is back.
+fn space_end(id: int, space: int) {
+    task_set(id, T_LEFT, space)
+    var at = 0
+    while hw_and(hw_shr(ending, at), 15) != 0 { at = at + 4 }
+    ending = hw_or(ending, hw_shl(id, at))
+}
+
+// A slice of giving back, for one petal after another. If something in a petal's tables is not
+// its own, or some of its pages are gone, a mistake in the kernel could let another petal see
+// them, so the kernel stops.
+fn give_back(work: int) {
+    give_left = work
+    while ending != 0 and give_left > 0 {
+        let id = hw_and(ending, 15)
+        let done = space_give(task_get(id, T_LEFT))
+        if done == 0 { return }
+        ending = hw_shr(ending, 4)
+        if done < 0 {
+            print("kernel: the memory of task", id, "was damaged")
+            hw_halt()
+        }
+    }
+}
+
+// The kernel's stack for a task that ended holds what was in its registers. In use it has its
+// mark at the end, cleaned it has nothing there. 16 KiB, as much work as four pages.
+fn stack_clean(id: int) {
+    let bottom = hw_stacks() + id * STACK_SIZE
+    if hw_peek64(bottom) != 0 { hw_fill(bottom, 0, STACK_SIZE) }
+}
+
+// Does away with what ended tasks left behind: their stacks (none of them can be the one the
+// kernel is on now), a slice of giving back and one of cleaning. Called at each tick, and by a
+// kernel with nothing else to do. Nobody pays for this time: whose turn it is did not leave it.
+fn clean_up() {
+    let began = hw_time()
+    for id in 1..TASKS - 1 {
+        let state = task_get(id, T_STATE)
+        if state == 0 or state == 2 { stack_clean(id) }
+    }
+    give_back(GIVE_WORK)
+    pages_clean(CLEAN_WORK)
+    turn_began = turn_began + hw_time() - began
+}
+
+fn all_clean() -> bool { return ending == 0 and pages_dirty == 0 }
+
+// The kernel has nothing else to do: it cleans up, and lets the clock tick after each slice; it
+// sleeps until an interrupt when nothing is left of anyone.
+fn idle() {
+    if all_clean() { hw_wait() } else {
+        clean_up()
+        hw_let_in()
+    }
+}
+
+// When no task is ready, nobody is left to send what the others wait for.
+fn tasks_stop_waiting() {
+    for id in 1..TASKS - 1 {
+        if task_get(id, T_STATE) == WAITS {
+            print("kernel: stopped petal", id, "- it waits for a message nobody can send")
+            task_stop(id, KILLED)
+        }
+    }
+}

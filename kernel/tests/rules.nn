@@ -134,7 +134,7 @@ fn refuse_all(size: int) {
             }
         }
         if kind == 0 or kind > 15 {         // no petal's table: it is nobody's space
-            rule(space_add(at, SPACE_FROM + 8192, true, false) == 0 and not space_give(at), 2, n)
+            rule(space_add(at, SPACE_FROM + 8192, true, false) == 0 and not space_back(at), 2, n)
             rule(not space_share(at, other), 2, n)
         }
     }

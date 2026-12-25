@@ -43,7 +43,7 @@ for g in 1..3 {
     }
     rule(hw_and(page_kind(border - 4096), 15) != 0 and (hw_and(page_kind(border), 15) != 0 or g == 3), 0, g)
     rule(kinds_low() == 1, 1, g)
-    rule(space_give(one) and space_give(two) and kinds_low() == 1 and pages_left() == all, 8, g)
+    rule(space_back(one) and space_back(two) and kinds_low() == 1 and pages_left() == all, 8, g)
     pages_clean(page_count * 65)
     rule(pages_free == all, 6, pages_free)
     for n in 262144..page_count - 1 {

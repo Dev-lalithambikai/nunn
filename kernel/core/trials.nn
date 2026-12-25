@@ -73,7 +73,10 @@ forget_tasks()
 // A file of 960 bytes that wants 257 MiB, again and again, beside a petal that must get all its pages.
 let neighbour = start_program(hw_hello(), hw_hello_end(), everything, 500, 10)
 var greedy = 0
-for i in 1..30 { if start_program(hw_greedy(), hw_greedy_end(), everything, 50, 0) != 0 { greedy = greedy + 1 } }
+for i in 1..30 {
+    if start_program(hw_greedy(), hw_greedy_end(), everything, 50, 0) != 0 { greedy = greedy + 1 }
+    while ending != 0 { clean_up() }        // its place too must be free for the next
+}
 check(neighbour != 0 and space_new(kernel_space, task_place(), pages_spare + 1) == 0, 17)
 while space_add(task_get(neighbour, T_SPACE), SPACE_FROM + 4096 * page_held(neighbour), true, false) != 0 { }
 print("memory limits: too large and started:", greedy, "- pages of their neighbour:", page_held(neighbour))
@@ -117,17 +120,18 @@ let keeps = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
 check(keeps != 0, 22)
 while tasks_ready() > 0 { hw_wait() }
 let left_behind = secrets()
-while pages_dirty > 0 { idle() }
+while not all_clean() { idle() }
 print("secrets: when their petal ends, in words:", left_behind, "- after a rest:", secrets())
 forget_tasks()
 // The same beside a petal that never gives way and has set every flag it may: the kernel cleans
-// at the ticks only, with flags of its own. The time it promises is one round of looks, at the
-// count of each block and at the pages of blocks with something to clean, and 65 more for each
-// page that others leave as well.
+// at the ticks only, with flags of its own. The time it promises is that to give back all of both,
+// a table 520 and a page 8 of 8,192 at a tick; then one round of looks, at the count of each block
+// and the pages of blocks with something to clean, and 65 more for each of their pages.
 let keeps_too = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
 var in_blocks = 512 * 2 * PAGES             // at worst each of their pages has a block of its own
 if in_blocks > page_count { in_blocks = page_count }
-let promised = hw_shr(blocks_in(page_count) + in_blocks + 65 * 2 * PAGES, 15) + 2
+let to_give = hw_shr(520 * 2 * PAGES, 13) + 1
+let promised = to_give + hw_shr(blocks_in(page_count) + in_blocks + 65 * 2 * PAGES, 15) + 2
 let busy = start_program(hw_attack(), hw_attack_end(), everything, promised, 30)
 check(keeps_too != 0 and busy != 0, 23)
 messages_allow(keeps_too, busy)
@@ -136,7 +140,7 @@ while tasks_ready() > 0 or clock_ticks - began < promised { hw_wait() }
 print("secrets: beside a busy petal, after", promised, "ticks:", secrets())
 forget_tasks()
 
-while pages_dirty > 0 { idle() }
+while not all_clean() { idle() }
 print("memory: all of it came back:", pages_free == all_pages)
 print("memory: nothing is left in it:", clean_pages() == all_pages)
 print("kernel: done")

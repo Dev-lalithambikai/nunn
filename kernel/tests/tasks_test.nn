@@ -9,10 +9,13 @@ for id in [1, 2, 3, 1, 2, 3, 1] {
 }
 time = time + 1
 task_end(0, 5)
-check(task_now == 2 and task_get(1, T_CODE) == 5 and task_get(1, T_STATE) == 2 and given == 1, "an end")
+check(task_now == 2 and task_get(1, T_CODE) == 5 and task_get(1, T_STATE) == 2 and given == 0, "an end")
+clean_up()
+check(given == 1, "its memory goes back at the next tick")
 check(task_get(1, T_TIME) == 7 * 2 + 1 and task_get(2, T_TIME) == 14, "time paid by who had it")
 task_end(0, 0)
 task_end(0, 0)
+clean_up()
 check(task_now == 0 and tasks_ready() == 0 and given == 3, "back to the kernel")
 turn(1000)
 check(task_now == 0, "nobody but the kernel")
@@ -25,6 +28,7 @@ turn(500)                                   // the kernel's own time is not the 
 turn(299)
 check(task_now == 1 and task_get(1, T_TIME) == 299, "not yet")
 turn(1)
+clean_up()
 check(task_now == 0 and task_get(1, T_CODE) == KILLED and given == 1, "stopped at its limit")
 
 // one that always gives way just before the tick, beside one that never does
@@ -104,9 +108,11 @@ check(task_get(4, T_TIME) == 0 and task_get(4, T_CODE) == 0, "it pays for its ow
 check(task_get(4, T_BOX_FROM) == 0 and task_get(4, T_FROM) == 0, "nobody wrote to it yet")
 check(task_get(4, T_RIGHTS) == 5 and task_get(4, T_MOST) == 300 and task_get(4, T_NUMBER) == 9, "what it was given")
 task_stop(4, 0)
-check(given == 1 and task_get(4, T_SPACE) == kernel_space, "its space is forgotten when it was given back")
+check(task_get(4, T_SPACE) == kernel_space and ending == 4, "nobody finds its space any more but who gives it back")
 task_stop(4, 0)
-check(given == 1, "and not given back twice")
+check(ending == 4, "and not twice")
+clean_up()
+check(given == 1 and ending == 0, "once")
 
 // memory that was damaged: the kernel stops, at whatever moment it finds out
 begin()
@@ -115,9 +121,12 @@ task_new(1, 100000, 0, 0, 0)
 check(halted == 0, "nothing is wrong yet")
 damaged = true
 task_stop(1, 0)
+clean_up()
 check(halted == 1, "a petal's memory was damaged: the kernel stops")
 begin()
-check(petal_start(0, 1, 5, 3, 24, 9) == 0 and halted == 2, "also when a start is refused")
+check(petal_start(0, 1, 5, 3, 24, 9) == 0, "a start is refused")
+clean_up()
+check(halted == 2, "also then")
 damaged = false
 
 // a program has the place its space was made for, and only when nobody has it
@@ -131,16 +140,56 @@ for state in 1..3 {
 }
 
 begin()
-promised = 1
+has_pages[1] = 9
 check(task_place() == 2, "a place is free when the last page of the one before is back")
-promised = 0
+
+// large petals end: one slice of giving back at a tick, who ended first is first, and until its last
+// page is back nobody gets its place; the kernel does not sleep before that
+begin()
+given = 0
+order = [0]
+pages_dirty = 0
+for id in 1..15 { check(petal_start(77, 1, 5, 0, 24, 9) == id, "15 petals") }
+for id in [3, 1, 15, 2] {
+    task_stop(id, 0)
+    task_set(id, T_STATE, 0)                // forgotten at once
+}
+slices = 3
+for i in 1..2 {
+    clean_up()
+    check(given == 0 and task_place() == 0, "none of the four places is free yet")
+    check(petal_start(77, 1, 5, 0, 24, 9) == 0, "nobody can start")
+}
+let slept_then = slept
+idle()
+check(slept == slept_then and given == 4 and ending == 0, "then all of them in one slice, that was enough")
+check(order[1] == 3 and order[2] == 1 and order[3] == 15 and order[4] == 2, "in the order they ended")
+check(task_place() == 1 and petal_start(77, 1, 5, 0, 24, 9) == 1 and task_place() == 2, "the places are free")
+idle()
+check(slept == slept_then + 1, "nothing to do")
+for id in 1..15 { if task_get(id, T_STATE) == 1 { task_stop(id, 0) } }
+var in_queue = 0
+var rest = ending
+while rest != 0 {
+    in_queue = in_queue + 1
+    rest = hw_shr(rest, 4)
+}
+check(in_queue == 12 and ending > 0, "all that lived wait")
+begin()
+for id in 1..15 { petal_start(77, 1, 5, 0, 24, 9) }
+for id in 1..15 { task_stop(16 - id, 0) }
+clean_up()
+check(given == 4 + 15 and order[5] == 15 and order[19] == 1, "15 at once: a number for each has room")
+begin()
 
 // a program file: a place, a space with its limit, then the program; or nothing at all
 given = 0
 check(petal_start(77, 1, 5, 3, 24, 9) == 1 and task_get(1, T_SPACE) == 100000, "started")
 check(task_get(1, T_RIGHTS) == 5 and task_get(1, T_MOST) == 300 and task_get(1, T_NUMBER) == 9, "with what it may")
-check(petal_start(0, 1, 5, 3, 24, 9) == 0 and given == 1 and task_place() == 2, "a bad file leaves nothing")
+check(petal_start(0, 1, 5, 3, 24, 9) == 0 and given == 0 and task_place() == 3, "a bad file")
+clean_up()
+check(given == 1 and task_place() == 2, "leaves nothing")
 check(petal_start(77, 1, 5, 3, 0, 9) == 0 and given == 1 and task_place() == 2, "nor one without memory")
-for id in 2..15 { check(petal_start(77, 1, 5, 3, 24, 9) == id, "15 petals") }
+for id in 2..15 { check(petal_start(77, 1, 5, 3, 24, 9) == id, "one at each place") }
 check(petal_start(77, 1, 5, 3, 24, 9) == 0 and given == 1, "no 16th petal")
 print("tasks: ok")

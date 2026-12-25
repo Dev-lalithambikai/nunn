@@ -20,6 +20,7 @@ hw_poke64(GOOD + 64 + 40, 4096)
 hw_poke64(GOOD + 64 + 56 + 40, 5 * 4096)
 let NEEDS = 30                              // with 16 of stack and eight tables
 
+block_bits = 5                              // blocks of 32 pages
 machine_start(PAGES)
 kernel_space = KERNEL_PAGE
 task_table = 135266304
@@ -29,6 +30,10 @@ task_set(0, T_SPACE, kernel_space)
 hw_use_tables(kernel_space)
 
 fn living(id: int) -> bool { return task_get(id, T_STATE) == 1 }
+fn goes(id: int) -> bool {                  // it has ended and not all of its memory is back
+    for i in 0..14 { if hw_and(hw_shr(ending, 4 * i), 15) == id { return true } }
+    return false
+}
 let NAMES = 136314880                       // for each petal, how many bytes name it
 fn all_books() {
     hw_fill(NAMES, 0, 128)
@@ -51,8 +56,10 @@ fn all_books() {
     rule(free == pages_free and dirty == pages_dirty and page_held(0) == 1, 8, free)
     for id in 1..15 {
         rule(page_held(id) == hw_peek64(NAMES + 8 * id) and page_held(id) <= page_most(id), 5, id)
-        // only one that runs has pages, and its space is its own
-        if living(id) { rule(page_kind(task_get(id, T_SPACE)) == id, 1, id) } else { rule(page_most(id) == 0, 8, id) }
+        // only one that runs, or has not given all back yet, has pages, and its space is its own
+        if living(id) {
+            rule(page_kind(task_get(id, T_SPACE)) == id and not goes(id), 1, id)
+        } else { rule((page_most(id) != 0) == goes(id) and (not goes(id) or page_kind(task_get(id, T_LEFT)) == id), 8, id) }
     }
     rule(hw_tables() == task_get(task_now, T_SPACE), 9, task_now)
     rule(hw_tables() == kernel_space or page_kind(hw_tables()) == task_now, 9, task_now)
@@ -64,7 +71,9 @@ fn tick() {
     let now = task_now
     cost_begin()
     clean_up()
-    rule(hw_cleared() - cleared <= 497 + 60 and hw_looks() - looks <= CLEAN_WORK + 497, 10, hw_cleared() - cleared)
+    // looks at bytes and at words: of cleaning, of giving back, and a page back is 8 there
+    rule(hw_cleared() - cleared <= 497 + 60 and hw_looks() - looks + hw_words() - words <= CLEAN_WORK + GIVE_WORK + 2 * 497 + 100, 10, hw_cleared() - cleared)
+    rule(ending == 0 or hw_words() - words >= hw_shr(GIVE_WORK, 1), 10, ending)      // no slice ends early
     rule(task_now == now, 0, now)
     for id in 1..15 {
         let at = stack_of(id)
@@ -77,13 +86,14 @@ fn tick() {
     next_turn(5000000)                      // may end the one whose time is over
 }
 fn first_place() -> int {
-    for id in 1..15 { if task_get(id, T_STATE) == 0 { return id } }
+    for id in 1..15 { if task_get(id, T_STATE) == 0 and not goes(id) { return id } }
     return 0
 }
 
 var started = 0
 var refused = 0
 var ended = 0
+var slices = 0
 for i in 1..300000 {
     step = i
     let id = 1 + random(15)
@@ -106,7 +116,9 @@ for i in 1..300000 {
             task_set(got, T_BOX, got)
             started = started + 1
         } else {
-            rule(got == 0 and pages_left() == free and pages_spare == spare, 5, got)
+            // whatever it had goes back as if it had ended
+            rule(got == 0 and (goes(place) or place == 0 or pages_left() == free and pages_spare == spare), 5, got)
+            rule(place == 0 or not goes(place) or page_most(place) == limit and pages_spare == spare - limit, 5, place)
             refused = refused + 1
         }
     }
@@ -119,11 +131,15 @@ for i in 1..300000 {
         let other = 1 + random(15)
         if living(other) { space_share(task_get(id, T_SPACE), task_get(other, T_SPACE)) }
     }
-    if what >= 65 and what < 90 { tick() }                  // the clock ticks
+    if what >= 65 and what < 75 { tick() }                  // the clock ticks
+    if what >= 75 and what < 90 {           // or a slice of giving back of any size
+        give_back(1 + random(3000))
+        slices = slices + 1
+    }
     if what >= 90 and task_now != 0 {       // the one whose turn it is ends
         let now = task_now
         task_end(5000000, 7)
-        rule(page_held(now) == 0 and page_most(now) == 0 and task_now != now, 8, now)
+        rule(goes(now) and page_most(now) != 0 and hw_tables() != task_get(now, T_LEFT) and task_now != now, 8, now)
         ended = ended + 1
     }
     if what >= 85 and task_get(id, T_STATE) == 2 { task_set(id, T_STATE, 0) }       // forgotten
@@ -133,6 +149,7 @@ while tasks_ready() > 0 {
     next_turn(5000000)
     task_end(5000000, 0)
 }
+while ending != 0 { clean_up() }
 all_books()
 rule(pages_left() == PAGES and pages_spare == PAGES, 8, pages_free)
-print("petals:", step, "steps, started", started, "refused", refused, "ended", ended, "- every page came back")
+print("petals:", step, "steps, started", started, "refused", refused, "ended", ended, "and", slices, "slices of giving back - every page came back")
