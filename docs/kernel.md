@@ -103,10 +103,10 @@ as the wall:
   counter, so giving way just before the clock ticks saves nothing.
 - What a program prints carries its petal's number, and control characters are replaced.
 
-`programs/attack.nn` tries 22 ways out, to send and receive without the
-right, and to write to a page it may only read. Not covered: attacks through the processor's
-caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every
-petal's tables, which an old Intel processor would leak), devices that write to memory by
+`programs/attack.nn` tries 22 ways out, to send and receive without the right, and to
+write to a page it may only read. Not covered: attacks through the processor's caches
+and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every petal's
+tables, which an old Intel processor would leak), devices that write to memory by
 themselves (needs the IOMMU), and random placement of the kernel.
 
 ## From Linux to this, step by step
