@@ -1,0 +1,10 @@
+// C = A · B with the built-in product: matmul IN.safetensors [OUT.safetensors]
+// Prints the seconds of one product: the mean of ten, after one that warms up.
+let m = read(args()[0])
+let warm = m["a"] · m["b"]
+let t0 = clock()
+var c = m["a"] · m["b"]
+for i in 2..10 { c = m["a"] · m["b"] }
+let t1 = clock()
+print("seconds", value(t1 - t0) / 10)
+if len(args()) > 1 { write(args()[1], {"c": c}) }

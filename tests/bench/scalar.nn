@@ -1,0 +1,12 @@
+// One falling body, plain numbers and no lists: scalar STEPS
+fn fall(n: int) -> f64 {
+    var x: f64 = 1.0
+    var v: f64 = 0.0
+    for i in 1..n {
+        let r2: f64 = x * x + 0.1
+        v = v - x / (r2 * sqrt(r2)) * 0.001
+        x = x + v * 0.001
+    }
+    return x
+}
+print(fall(int(args()[0])))
