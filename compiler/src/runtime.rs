@@ -2254,8 +2254,8 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 }
                 let quantities = matches!(x, Value::Qty(_)) || matches!(best, Value::Qty(_));
                 if !quantities && (!x.is_num() || !best.is_num()) {
-                    let plain = |v: &Value| v.is_num() || matches!(v, Value::Text(_) | Value::None);
-                    if plain(x) && plain(&best) {
+                    let plain = |v: &Value| v.is_num() || matches!(v, Value::Text(_) | Value::None | Value::List(_) | Value::Map(_));
+                    if plain(x) && plain(&best) && !matches!((x, &best), (Value::List(_), Value::List(_))) {
                         // Python's words, which the interpreter shows
                         let op = if name == "min" { "<" } else { ">" };
                         return Err(err(format!("{}() could not use those values ('{}' not supported between instances of '{}' and '{}')",
