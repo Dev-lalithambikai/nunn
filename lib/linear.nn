@@ -42,9 +42,9 @@ fn _right(b, n: int) -> list {
     return out
 }
 
-// The rows of an answer in the form its right side had.
+// The rows of an answer, each a tensor, in the form its right side had.
 fn _like(b, x: list) {
-    var out = x
+    var out = _rows(x)
     if not has(["list", "tensor"], type(b[0])) {
         out = []
         for row in x { push(out, row[0]) }
@@ -53,91 +53,84 @@ fn _like(b, x: list) {
     return out
 }
 
-// x with U x = c for the upper triangle U in the first rows of u; c is changed on the way.
-fn _back(u: list, c: list, n: int) -> list {
+// From here on a row is a tensor, so that rows are added and scaled at machine speed.
+
+// Where column k is largest in the rows from k down.
+fn _pivot(m: list, k: int) -> int {
+    var at = k
+    var i = k + 1
+    while i < len(m) {
+        if abs(m[i][k]) > abs(m[at][k]) { at = i }
+        i = i + 1
+    }
+    return at
+}
+
+fn _made_up(k: int) -> text { return "column " + (k + 1) + " is made up of the columns before it" }
+
+// x with U x = c for the upper triangle U, the rows of both as tensors.
+fn _back(u: list, c: list) -> list {
     var x = c
+    let n = len(u)
     for k in 1..n {
         let i = n - k
-        for col in 0..len(c[0]) - 1 {
-            var s = x[i][col]
-            var j = i + 1
-            while j < n {
-                s = s - u[i][j] * x[j][col]
-                j = j + 1
-            }
-            x[i][col] = s / u[i][i]
+        var row = x[i]
+        var j = i + 1
+        while j < n {
+            row = row - x[j] * u[i][j]
+            j = j + 1
         }
+        x[i] = row / u[i][i]
     }
     return x
 }
 
 // The x with a · x = b. b is one column or a matrix. (Elimination with the largest pivot.)
 fn solve(a, b) {
-    var m = _square(a)
-    let n = len(m)
-    var c = _right(b, n)
-    let wide = len(c[0])
-    // rows of one size, so that a row in other units is not taken for a small one
+    let rows = _square(a)
+    let n = len(rows)
+    let right = _right(b, n)
+    var m = []
+    var c = []
     for i in 0..n - 1 {
-        var size = 0.0
-        for v in m[i] { size = max(size, abs(v)) }
-        if size > 0 {
-            for j in 0..n - 1 { m[i][j] = m[i][j] / size }
-            for j in 0..wide - 1 { c[i][j] = c[i][j] / size }
-        }
+        // rows of one size, so that a row in other units is not taken for a small one
+        var size = max(max(rows[i]), -min(rows[i])) * 1.0
+        if size == 0 { size = 1.0 }
+        push(m, tensor(rows[i]) / size)
+        push(c, tensor(right[i]) / size)
     }
     for k in 0..n - 1 {
-        // what is left of column k after rounding, if the columns before it make it up
         var column = 0.0
-        var at = k
-        for i in 0..n - 1 { column = max(column, abs(m[i][k])) }
+        for row in m { column = max(column, abs(row[k])) }
+        let at = _pivot(m, k)
+        // rounding leaves about this much of a column that the ones before it make up
+        if not (abs(m[at][k]) > column * n * 0.0000000000000002) {
+            mistake.stop("this matrix has no inverse: " + _made_up(k) + ", so there is no single answer")
+        }
+        let top = m[at]
+        let answer = c[at]
+        m[at] = m[k]
+        c[at] = c[k]
+        m[k] = top
+        c[k] = answer
         var i = k + 1
         while i < n {
-            if abs(m[i][k]) > abs(m[at][k]) { at = i }
-            i = i + 1
-        }
-        if not (abs(m[at][k]) > column * n * 0.0000000000000002) {
-            mistake.stop("this matrix has no inverse: column " + (k + 1) + " is made up of the columns before it, so there is no single answer")
-        }
-        if at != k {
-            let row = m[k]
-            m[k] = m[at]
-            m[at] = row
-            let right = c[k]
-            c[k] = c[at]
-            c[at] = right
-        }
-        i = k + 1
-        while i < n {
-            let f = m[i][k] / m[k][k]
+            let f = m[i][k] / top[k]
             if f != 0 {
-                var j = k + 1
-                while j < n {
-                    m[i][j] = m[i][j] - f * m[k][j]
-                    j = j + 1
-                }
-                for col in 0..wide - 1 { c[i][col] = c[i][col] - f * c[k][col] }
+                m[i] = m[i] - top * f
+                c[i] = c[i] - answer * f
             }
             i = i + 1
         }
     }
-    return _like(b, _back(m, c, n))
+    return _like(b, _back(m, c))
 }
 
 // The matrix that undoes a: inverse(a) · a is eye(n). To solve equations, solve() is better.
 fn inverse(a) {
-    let n = len(a)
-    var one = []
-    for i in 0..n - 1 {
-        var row = []
-        for j in 0..n - 1 {
-            if i == j { push(row, 1.0) } else { push(row, 0.0) }
-        }
-        push(one, row)
-    }
-    let x = solve(a, one)
-    if type(a) == "tensor" { return tensor(x) }
-    return x
+    let x = solve(a, eye(len(a)))
+    if type(a) == "tensor" { return x }
+    return _rows(x)
 }
 
 // How much a makes areas or volumes larger; 0 when it has no inverse. Exact for a matrix of
@@ -156,92 +149,94 @@ fn determinant(a) {
         bound = bound * max(1.0, √squares)
     }
     whole = whole and bound < 2000000000
-    var sign = 1
+    if not whole {
+        for i in 0..n - 1 { m[i] = tensor(m[i]) * 1.0 }
+    }
     var before = 1  // Bareiss: every division by the last pivot comes out even
     var product = 1.0
     for k in 0..n - 1 {
-        var at = k
+        let at = _pivot(m, k)
+        let top = m[at]
+        let pivot = top[k]
+        if pivot == 0 { return 0 }
+        if at != k {
+            // each exchange of rows turns the sign
+            if whole {
+                for j in 0..n - 1 { m[at][j] = -m[k][j] }
+            } else { m[at] = m[k] * -1 }
+            m[k] = top
+        }
         var i = k + 1
         while i < n {
-            if abs(m[i][k]) > abs(m[at][k]) { at = i }
-            i = i + 1
-        }
-        if m[at][k] == 0 { return 0 }
-        if at != k {
-            let row = m[k]
-            m[k] = m[at]
-            m[at] = row
-            sign = -sign
-        }
-        let pivot = m[k][k]
-        i = k + 1
-        while i < n {
             let f = m[i][k]
-            var j = k + 1
-            while j < n {
-                if whole {
-                    m[i][j] = int(round((m[i][j] * pivot - f * m[k][j]) / before))
-                } else { m[i][j] = m[i][j] - f / pivot * m[k][j] }
-                j = j + 1
-            }
+            if whole {
+                var j = k
+                while j < n {
+                    m[i][j] = int(round((m[i][j] * pivot - f * top[j]) / before))
+                    j = j + 1
+                }
+            } else if f != 0 { m[i] = m[i] - top * (f / pivot) }
             i = i + 1
         }
         before = pivot
         product = product * pivot
     }
-    if whole { return sign * before }
-    return sign * product
+    if whole { return before }
+    return product
+}
+
+fn _columns(rows: list) -> list {
+    var out = []
+    for j in 0..len(rows[0]) - 1 {
+        var column = []
+        for row in rows { push(column, row[j]) }
+        push(out, tensor(column) * 1.0)
+    }
+    return out
 }
 
 // The x that brings a · x closest to b (the smallest sum of squares), for more equations
 // than unknowns: a has a row for each measurement. (Householder reflections.)
 fn least_squares(a, b) {
-    var m = _rows(a)
-    let n = len(m)
-    let wide = len(m[0])
+    let rows = _rows(a)
+    let n = len(rows)
+    let wide = len(rows[0])
     if n < wide { mistake.stop(text(wide) + " unknowns need at least " + wide + " rows, not " + n) }
-    var c = _right(b, n)
+    var m = _columns(rows)
+    var c = _columns(_right(b, n))
     for k in 0..wide - 1 {
-        var all = 0.0
-        for i in 0..n - 1 { all = max(all, abs(m[i][k])) }
-        var below = 0.0
-        var i = k
-        while i < n {
-            if all > 0 { below = below + (m[i][k] / all) * (m[i][k] / all) }
-            i = i + 1
+        let all = max(max(m[k]), -min(m[k]))
+        var v = zeros(n)
+        if all > 0 {
+            var i = k
+            while i < n {
+                v[i] = m[k][i] / all
+                i = i + 1
+            }
         }
-        var length = √below * all
-        if not (length > all * n * 0.0000000000000002) {
-            mistake.stop("column " + (k + 1) + " is made up of the columns before it, so many answers are equally close")
-        }
-        if m[k][k] > 0 { length = -length }
+        var length = √(v · v)
+        if not (length > n * 0.0000000000000002) { mistake.stop(_made_up(k) + ", so many answers are equally close") }
         // the reflection that turns column k into (length, 0, 0...) goes by v
-        var v = []
-        i = k
-        while i < n {
-            push(v, m[i][k] / all)
-            i = i + 1
-        }
-        v[0] = v[0] - length / all
-        var size = 0.0
-        for x in v { size = size + x * x }
+        if v[k] > 0 { length = -length }
+        v[k] = v[k] - length
+        let size = v · v
         var j = k + 1
         while j < wide {
-            var s = 0.0
-            for r in 0..n - k - 1 { s = s + v[r] * m[k + r][j] }
-            s = 2 * s / size
-            for r in 0..n - k - 1 { m[k + r][j] = m[k + r][j] - s * v[r] }
+            m[j] = m[j] - v * (2 * (v · m[j]) / size)
             j = j + 1
         }
-        for col in 0..len(c[0]) - 1 {
-            var s = 0.0
-            for r in 0..n - k - 1 { s = s + v[r] * c[k + r][col] }
-            s = 2 * s / size
-            for r in 0..n - k - 1 { c[k + r][col] = c[k + r][col] - s * v[r] }
-        }
-        m[k][k] = length
+        for j in 0..len(c) - 1 { c[j] = c[j] - v * (2 * (v · c[j]) / size) }
+        m[k][k] = length * all
     }
-    var top = []
-    for i in 0..wide - 1 { push(top, c[i]) }
-    return _like(b, _back(m, top, wide))
+    var u = []
+    var right = []
+    for i in 0..wide - 1 {
+        var row = []
+        for column in m { push(row, column[i]) }
+        push(u, row)
+        row = []
+        for column in c { push(row, column[i]) }
+        push(right, tensor(row))
+    }
+    return _like(b, _back(u, right))
 }
