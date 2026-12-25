@@ -1,0 +1,9 @@
+// 899 calls may be inside each other, however deep the blocks and brackets around each one
+fn down(n: int) -> int {
+    if n == 0 { return 0 } else { for i in 1..1 { while true { if n > 0 { for k in 1..1 { if true {
+        return (0 + max(0, abs([0 + (1 * (down(n - 1) + 1) + 0)][0]))) - max(0, 0)
+    } } } } } }
+    return -1
+}
+print(down(897))
+print(down(1000))

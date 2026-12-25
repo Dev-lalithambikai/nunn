@@ -177,6 +177,14 @@ def lex(src):
 MAX_NEST = 256   # how deeply code may be nested (Parser.deeper)
 MAX_CALLS = 899  # how many calls may be inside each other
 
+class TooManyCalls(RecursionError): pass
+
+def recursion_message(err):
+    if isinstance(err, TooManyCalls):
+        return "Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case"
+    return ("Error: lists, maps or records are too deep inside each other to interpret\n"
+            "  Hint: keep them in one list instead, or build the program with nunnc")
+
 class Parser:
     def __init__(self, toks):
         self.t, self.p = toks, 0
@@ -2185,7 +2193,7 @@ class Interpreter:
         self.calls = getattr(self, "calls", 0) + 1
         try:
             if self.calls > MAX_CALLS:
-                raise RecursionError
+                raise TooManyCalls
             return self._call_function(f, args, line)
         finally:
             self.calls -= 1
@@ -2381,9 +2389,8 @@ def run_source(src, interp=None, path=None):
     except NunnError as e:
         print(e.pretty(lines), file=sys.stderr)
         return NunnError
-    except RecursionError:
-        print("Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case",
-              file=sys.stderr)
+    except RecursionError as e:
+        print(recursion_message(e), file=sys.stderr)
         return NunnError
     except MemoryError:
         print("Error: the computer has no memory left for this program", file=sys.stderr)
@@ -2429,7 +2436,7 @@ if __name__ == "__main__":
     # Code may be nested MAX_NEST levels deep, which takes more than Python's usual stack;
     # run on a thread with room for it, and pass its exit status on.
     import threading
-    sys.setrecursionlimit(20000)
+    sys.setrecursionlimit(100000)   # MAX_CALLS calls must fit, however deep the blocks around each
     if hasattr(sys, "set_int_max_str_digits"): sys.set_int_max_str_digits(0)   # whole numbers have no limit
     threading.stack_size(512 * 1024 * 1024)
     if len(sys.argv) == 1:      # no program: the prompt, which gives each entry such a thread

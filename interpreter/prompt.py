@@ -54,8 +54,8 @@ class Prompt:
             self.good.append(text)
         except N.NunnError as err:
             print(err.pretty(self.lines))
-        except RecursionError:
-            print("Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case")
+        except RecursionError as err:
+            print(N.recursion_message(err))
         except KeyboardInterrupt:
             print("stopped")
         finally:
