@@ -102,9 +102,9 @@ def caught_by(mistake):
             except subprocess.TimeoutExpired:
                 return test + ": it never ended"
             if run.returncode != 0:
-                if not any((copy / "out").glob("*%s*" % ("core_test" if test == "core.sh" else test + ".o"))):
-                    raise ValueError("it does not build: " + (run.stderr or run.stdout)[-300:])
                 said = re.findall(r"^FAILED.*|^stopped at line.*", run.stdout, re.M)
+                if not said and "Error on line" in run.stdout + run.stderr:
+                    raise ValueError("it does not build: " + (run.stdout + run.stderr)[-300:])
                 return "%s: %s" % (test, said[0] if said else "it crashed")
     return None
 

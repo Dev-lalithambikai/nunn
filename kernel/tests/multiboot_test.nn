@@ -3,9 +3,6 @@ var info = 0
 fn hw_boot_info() -> int { return info }
 fn hw_boot_magic() -> int { return 732803074 }
 fn hw_kernel_end() -> int { return 4194304 + 100 }
-fn check(good: bool, what: text) {
-    if not good { mistake(what) }
-}
 let MIB = 1048576
 var entries = 0
 fn put64(at: int, value: int) {
