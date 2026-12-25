@@ -91,12 +91,14 @@ def from_value(v, dtype=None):
     def check(x, level):
         if isinstance(x, list):
             lens = {len(y) if isinstance(y, list) else -1 for y in x}
-            if len(lens) > 1:
+            shapes = set() if len(lens) > 1 else {check(y, level + 1) for y in x}
+            if len(lens) > 1 or len(shapes) > 1:
                 raise TensorError("rows of a tensor must all be the same length",
                                   "e.g. tensor([[1, 2], [3, 4]])")
-            for y in x: check(y, level + 1)
+            return (len(x), *shapes.pop()) if shapes else (0,)
         elif isinstance(x, bool) or not isinstance(x, (int, float)):
             raise TensorError(f"a tensor can only hold numbers")
+        return ()
     if not isinstance(v, list):
         raise TensorError("tensor() needs a list of numbers, e.g. tensor([[1, 2], [3, 4]])")
     check(v, 0)

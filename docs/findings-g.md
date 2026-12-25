@@ -53,3 +53,4 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 46 | `fn two() { let tick = counter()  return tick() }`, or `let up = module.up`, then `up(3)`: nunnc refused a right program ("'n' has not been declared"): the checker looked for the function's variables where it was called | fixed (tests/cases/fn_from_fn.nn) |
 | 47 | A mistake inside a module's function was told with the module's line number but the program's name and text, in all three | fixed (tests/cases/error_module_fn.nn, error_called_back.nn, error_module_result.nn) |
 | 48 | A module or a record type as a value (`print(c)`, `type(Box)`): the compiler refuses it and says so | open (as 14) |
+| 49 | `tensor([[0.0], [[1]], [1.0]])` (one item nested deeper than the others): compiled code read it as if it were flat; the interpreter only said "could not use those values" | fixed (one_liners.txt) |
