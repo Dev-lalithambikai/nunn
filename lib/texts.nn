@@ -54,7 +54,7 @@ fn _is_consonant(c: int) -> bool {
 
 // Is it a picture, which a joiner makes one with the next (a family)?
 fn _is_picture(c: int) -> bool {
-    return c == 169 or c == 174 or c >= 8252 and c <= 12953 and not (c >= 11264 and c < 12336) or c >= 126976 and c < 127995 and not _is_flag(c) or c > 127999 and c < 130048
+    return c == 169 or c == 174 or c >= 8252 and c <= 12953 and not (c >= 8400 and c < 8448 or c >= 11264 and c < 12336) or c >= 126976 and c < 127995 and not _is_flag(c) or c > 127999 and c < 130048
 }
 
 fn _is_flag(c: int) -> bool { return c >= 127462 and c <= 127487 }
@@ -85,7 +85,7 @@ fn letters(t: text) -> list<text> {
         if c >= 768 {
             if _is_flag(c) { flags = flags + 1 }
             // a joiner keeps the consonants together; its opposite, 8204, and vowels do not
-            linked = c % 128 == 77 and _conjuncts(c) and (_is_consonant(last) or last % 128 == 60 and _conjuncts(last)) or linked and c == 8205
+            linked = c % 128 == 77 and _conjuncts(c) and (_is_consonant(last) or last % 128 == 60 and _conjuncts(last)) or linked and (c == 8205 or c >= 127995 and c <= 127999)
         }
         last = c
     }
