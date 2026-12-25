@@ -5,6 +5,7 @@ let KERNEL_CODE = 2097152
 let KERNEL_DATA = 4194304
 let MY_CODE = 549760008192
 let MY_STACK = 549757911040
+let SHARED = 550829555712
 
 fn deeper(n: int) -> int { return deeper(n + 1) + 1 }
 
@@ -61,4 +62,17 @@ if what == 23 {                             // petal 1, without the right to sen
     refused(7, hw_call(8, 0, 0))
 }
 if what == 24 { print("BROKEN: a message came:", hw_call(7, 0, 0)) }
+if what == 25 {                             // petal 1 fills the page, tells petal 2 and ends
+    for i in 0..511 { hw_poke64(SHARED + 8 * i, i * i) }
+    hw_call(6, 2, 512)
+}
+if what == 26 {                             // petal 2 reads it, and must not change it
+    let count = hw_call(7, 0, 0)
+    for i in 1..3 { hw_call(1, 0, 0) }      // petal 1 has ended by now
+    var sum = 0
+    for i in 0..count - 1 { sum = sum + hw_peek64(SHARED + 8 * i) }
+    print("read", count, "shared numbers, their sum is", sum)
+    hw_poke64(SHARED, 1)
+    print("BROKEN: changed what it may only read")
+}
 if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }
