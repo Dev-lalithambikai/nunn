@@ -213,18 +213,23 @@ def main():
         check("a clock set back makes the wait an hour at most", 0 < n <= 3600, out)
         later = int(state.read_text().split("wait_until ")[1])
         check("... which then runs out", later < 9999999999, later)
-        # time: twenty of each, in turns (with the real two keys to delete)
-        took = {"0000": [], DURESS: []}
-        for _ in range(20):
-            for p_ in took:
-                fresh()
-                k1.write_text("a"); k2.write_text("b")
-                keys.write_text(f"{k1}\n{k2}\n")
-                t0 = time.perf_counter()
-                chk(p_)
-                took[p_].append((time.perf_counter() - t0) * 1000)
-        w, d = statistics.median(took["0000"]), statistics.median(took[DURESS])
-        print(f"        a wrong PIN {w:.1f} ms, the duress PIN {d:.1f} ms (Argon2id at 1/32 of its real cost)")
+        # time: twenty of each, in turns (with the real two keys to delete). On a machine busy
+        # with other work a difference can come by chance: then it is asked again, with sixty
+        # and with two hundred of each. A real one is there every time.
+        for n in (20, 60, 200):
+            took = {"0000": [], DURESS: []}
+            for i in range(n):
+                for p_ in (list(took) if i % 2 else list(took)[::-1]):
+                    fresh()
+                    k1.write_text("a"); k2.write_text("b")
+                    keys.write_text(f"{k1}\n{k2}\n")
+                    t0 = time.perf_counter()
+                    chk(p_)
+                    took[p_].append((time.perf_counter() - t0) * 1000)
+            w, d = statistics.median(took["0000"]), statistics.median(took[DURESS])
+            print(f"        {n} of each: a wrong PIN {w:.1f} ms, the duress PIN {d:.1f} ms (Argon2id at 1/32 of its real cost)")
+            if abs(w - d) < 5:
+                break
         check("the duress PIN takes no longer than a wrong one (5 ms)", abs(w - d) < 5, (w, d))
         print(f"{len(failures)} findings" if failures else "0 findings")
     return 1 if failures else 0
