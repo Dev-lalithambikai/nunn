@@ -16,7 +16,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: cd compiler && cargo build --release
       - run: sh kernel/tests/core.sh
-      # the kernel's own machine code for memory: every state of tiny machines, random steps
+      # the kernel's own machine code as a program: its way in, its memory in every state of tiny
+      # machines, random steps
       - run: sh kernel/tests/fast.sh
       # and mistakes planted in it, each of which one of these tests must catch
       - run: python3 kernel/tests/mistakes.py
