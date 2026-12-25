@@ -169,6 +169,15 @@ wait_for_tasks()
 print("messages: without rights ended with", task_get(pushes, T_CODE), "and", task_get(waits, T_CODE))
 forget_tasks()
 
+// A page one petal may write and another only read, still there when the writer is gone.
+let writes = start_program(hw_attack(), hw_attack_end(), everything, 50, 25)
+let reads = start_program(hw_attack(), hw_attack_end(), everything, 50, 26)
+check(writes != 0 and reads != 0 and space_share(task_get(writes, T_SPACE), task_get(reads, T_SPACE)), 15)
+messages_allow(writes, reads)
+wait_for_tasks()
+print("shared memory: ended with", task_get(writes, T_CODE), "and", task_get(reads, T_CODE))
+forget_tasks()
+
 print("memory: all of it came back:", pages_free == all_pages)
 print("kernel: done")
 hw_halt()
