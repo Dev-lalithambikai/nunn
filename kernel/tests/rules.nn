@@ -1,6 +1,7 @@
 // The rules of docs/kernel-memory.md as code. all_rules() goes through every petal's tables
 // and every page's byte, whatever led there, and compares them with the model (model.nn):
-// each thing found is in the model, and there are as many as the model has.
+// each thing found is in the model, and there are as many as the model has. refuse_all() makes
+// every call that must be refused.
 let SEEN = 134217728                        // a byte a page: the petal whose walk came by last
 let NAMED = 135266304                       // for each petal, how many bytes name it
 var petals = 15                             // no test has a petal above this one
@@ -112,4 +113,44 @@ fn all_rules() {
     rule(dirty == pages_dirty and dirty == m_dirty, 6, dirty)
     // every promise can be kept: a shared page was paid for twice
     rule(pages_spare == m_spare and free + dirty == pages_spare + promised + shared, 5, free)
+}
+
+// Every way to ask for what is not allowed now; nothing may change by it.
+fn refuse_all(size: int) {
+    let other = m_get(1, M_SPACE)
+    for n in 15..page_count {
+        let at = 4096 * n
+        let kind = page_kind(at)
+        let a = hw_shr(kind, 4)
+        let b = hw_and(kind, 15)
+        if kind != KERNEL { rule(not page_give(at, KERNEL), 1, n) }
+        rule(not page_give(at + 8, kind) and not page_give(at, FREE) and not page_give(at, DIRTY) and not page_give(at, 0), 1, n)
+        for p in 1..petals + 1 {
+            if kind != p { rule(not page_give(at, p), 1, n) }
+            if a == 0 or b == 0 or (a != p and b != p) { rule(not page_give(at, own(p)), 1, n) }
+            for q in 0..petals + 1 {
+                if kind != own(p) or q == p or q == 0 { rule(not page_share(at, p, q), 2, n) }
+            }
+        }
+        if kind == 0 or kind > 15 {         // no petal's table: it is nobody's space
+            rule(space_add(at, SPACE_FROM + 8192, true, false) == 0 and not space_give(at), 2, n)
+            rule(not space_share(at, other), 2, n)
+        }
+    }
+    for who in -300..300 {                  // there is no such petal
+        if who < 1 or who > 15 { rule(space_new(KERNEL_PAGE, who, 1) == 0 and not pages_promise(who, 0), 2, who) }
+    }
+    for p in 1..petals {
+        let space = m_get(p, M_SPACE)
+        rule(not pages_promise(p, m_get(p, M_MOST) + m_spare + 1), 5, p)        // more than there is
+        rule(not pages_promise(p, m_get(p, M_HELD) - 1), 5, p)                  // less than it has
+        rule(space_new(KERNEL_PAGE, p, -1) == 0, 5, p)
+        if space != 0 {                     // its place is taken; outside its part; not a page
+            rule(space_new(KERNEL_PAGE, p, 1) == 0 and space_new(KERNEL_PAGE, p, size) == 0, 5, p)
+            rule(space_add(space, SPACE_FROM - 4096, true, false) == 0, 2, p)
+            rule(space_add(space, SPACE_END, true, false) == 0, 2, p)
+            rule(space_add(space, SPACE_FROM + 8, true, false) == 0, 2, p)
+            rule(space_add(space, 0, true, false) == 0 and space_add(space, -4096, true, false) == 0, 2, p)
+        }
+    }
 }
