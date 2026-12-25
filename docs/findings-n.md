@@ -18,3 +18,26 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 9. `exp(710)`, `10.0 ^ 400`, `mean([])`, `sin(infinity)`: Python errors come out of interp. vm/native `inf`, `inf`, a proper mistake, `nan`. open
 10. `-6.0 % 3.0` is -0.0 in vm/native, 0.0 in interp (Python's sign rule). open
 11. `norm([10.0^200, 10.0^200])` = inf (right: 1.414e200), `norm([3e-200, 4e-200])` = 0 (right: 5e-200), all three. open
+12. `max([1.0, nan, 3.0])` = 3 but `min([nan, 3.0])` = nan: with "not a number" in a list the answer depends on the order (tensors always give nan). `max(9007199254740992.0, 9007199254740993)` picks the smaller in vm/native. open
+
+## 2. sin, cos, tan, exp, log, power
+
+13. The C library's functions are good: worst error found against 1400-bit arithmetic over the whole range: sin, cos 0.51 units in the last place, tan 0.68, exp and log 0.503. No action.
+14. The last digit depends on the processor: with and without FMA (the same x86 machine, `GLIBC_TUNABLES`) sin, cos, tan, exp, pow differ in about 1 answer in 1000, log 1 in 6000. The comment in interpreter/tensors.py ("the same answer on every machine") is not true for f64. taste (proposal)
+
+## 3. Units
+
+15. All 43 units have their published values. No action.
+16. `value(7 cm) == 7` is false (7.000000000000001), `floor(value(29 cm))` = 28: 7 cm is stored as 7 * 0.01 m and divided again. All three. open
+17. `value(1 g/mL to kg/L) == 1` is false: the scale of a compound unit is rounded at every step. All three. open
+18. `0.1 m + 0.2 m == 0.3 m` is true (== on quantities allows 1e-12) and `0.1 m + 0.2 m > 0.3 m` is true too. All three. open
+19. `mean([1 km, 5 m])`: 0.5025 km in interp, a mistake in vm/native. open
+
+## 4. Tensors
+
+20. Whole-number tensors overflow without a word, all three: `tensor([100, 100], "i8") · tensor([100, 100], "i8")` = 32 (right: 20000), `tensor([100], "i8") * 2` = -56, `sum(tensor([9223372036854775807, 1], "i64"))` = -9223372036854775808, `2 ^ tensor([100], "i64")` = 0, `abs(tensor([-128], "i8"))` = -128. Plain whole numbers are told ("too big for 64 bits"). open
+21. Changing the type wraps silently: `tensor(tensor([300.7]), "i8")` = 44, `t[0] = 300` on an i8 tensor = 44 in vm/native (a Python crash in interp), `let t: Vector<i8, 2> = tensor([300, 1.5])` = [44, 1]; `tensor([10.0^19], "i64")` is told by interp and is 9223372036854775807 in vm/native; `tensor(tensor([10.0^10]), "i32")` differs between interp and compiled. open
+22. `sum(ones(100000, "f16"))` = inf, `sum(ones(300, 300, "f16"))` = inf (right: 100000, 90000): a sum is a plain number but was rounded to the tensor's type. f32 sums keep 7 digits of a 16-digit answer. All three. open
+23. `sqrt(tensor([2], "i8"))` = 1.4140625 and `exp(tensor([12], "i8"))` = inf (right: 162754.79): i8 tensors were worked out in f16. All three. open
+24. `max(tensor([]))`: none, `argmax(tensor([]))`: 0 in vm/native; a mistake in interp. `quantize(tensor([]), 8)`, `softmax(tensor([]))`: a Python message in interp. open
+25. `0 / tensor([0.0])` = nan silently (`1 / tensor([0.0])` is a mistake); `tensor([-8.0]) ^ 0.5` = nan silently (sqrt is a mistake). All three. open
