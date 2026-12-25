@@ -270,12 +270,69 @@ pub unsafe extern "C" fn gn_v_index(a: V, i: V, line: i64) -> V {
     }
     new(ok(runtime::index(get(a), get(i), line as usize)))
 }
-/// list[i] where i is a machine whole number (for loops)
+/// What `f` makes of a[i], where i is a machine whole number.
+#[inline]
+unsafe fn at<T>(a: V, i: i64, line: i64, f: impl Fn(&Value) -> T) -> T {
+    if let Value::List(l) = get(a) {
+        if let Some(x) = l.borrow().get(i as usize) {
+            return f(x);
+        }
+    }
+    f(&ok(runtime::index(get(a), &Value::Int(i), line as usize)))
+}
 #[no_mangle]
-pub unsafe extern "C" fn gn_v_item(a: V, i: i64) -> V {
-    match get(a) {
-        Value::List(l) => new(l.borrow()[i as usize].clone()),
-        _ => gn_v_none(),
+pub unsafe extern "C" fn gn_v_at(a: V, i: i64, line: i64) -> V {
+    at(a, i, line, |x| new(x.clone()))
+}
+/// ... an item the compiler knows to be a whole number, or true or false.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_at_i64(a: V, i: i64, line: i64) -> i64 {
+    at(a, i, line, |x| match x {
+        Value::Int(x) => *x,
+        Value::Bool(b) => *b as i64,
+        other => fail(NunnError::new(format!("this item should be int but is {}", other.type_name()), line as usize)),
+    })
+}
+/// ... a number, as a decimal. Decimals come and go as their bits, so that every machine
+/// passes them the same way.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_at_f64(a: V, i: i64, line: i64) -> i64 {
+    at(a, i, line, |x| match x {
+        Value::Float(_) | Value::Int(_) => x.as_f64().to_bits() as i64,
+        other => fail(NunnError::new(format!("this item should be a number but is {}", other.type_name()), line as usize)),
+    })
+}
+
+unsafe fn set_at(a: V, i: i64, v: Value, line: i64) {
+    if let Value::List(l) = get(a) {
+        if (0..l.borrow().len() as i64).contains(&i) {
+            runtime::list_mut(l)[i as usize] = v;
+            return;
+        }
+    }
+    ok(runtime::set_index(get(a), &Value::Int(i), v, line as usize));
+}
+/// a[i] = v, both machine numbers, where no declared type can refuse v.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_set_i64(a: V, i: i64, v: i64, line: i64) {
+    set_at(a, i, Value::Int(v), line);
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_set_f64(a: V, i: i64, bits: i64, line: i64) {
+    set_at(a, i, Value::Float(f64::from_bits(bits as u64)), line);
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_push_i64(l: V, v: i64, line: i64) {
+    push(get(l), Value::Int(v), line as usize);
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_push_f64(l: V, bits: i64, line: i64) {
+    push(get(l), Value::Float(f64::from_bits(bits as u64)), line as usize);
+}
+fn push(list: &Value, v: Value, line: usize) {
+    match list {
+        Value::List(items) => runtime::list_mut(items).push(v),
+        _ => fail(NunnError::new(format!("push() needs a list, not a {}", list.type_name()), line)),
     }
 }
 

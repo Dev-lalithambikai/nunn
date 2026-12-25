@@ -19,7 +19,7 @@
 use crate::error::NunnError;
 use crate::ir::*;
 use crate::runtime::Value;
-use crate::x86::{data_section_eabi, fusable, intern, lazy_regs, reachable, unsupported, writes, Origin};
+use crate::x86::{data_section_eabi, fusable, intern, lazy_regs, reachable, typed, unsupported, writes, Origin};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -788,6 +788,22 @@ impl<'a> Gen<'a> {
             Len(d, s) => {
                 self.call("gn_v_len", &[A::P(*s)]);
                 self.store_r0_r1(lo(*d));
+            }
+            Index(d, a, i, line) if ty(*i) == IrTy::I64 => {
+                let args = [A::P(*a), A::W(*i), A::Imm64(*line as i64)];
+                let func = typed("gn_v_at", ty(*d));
+                if ty(*d) == IrTy::Val {
+                    self.call_set(*d, &func, &args);
+                } else {
+                    self.call(&func, &args);
+                    self.store_r0_r1(lo(*d));
+                }
+            }
+            SetIndex(a, i, v, _, line) if ty(*v) != IrTy::Val => {
+                self.call(&typed("gn_v_set", ty(*v)), &[A::P(*a), A::W(*i), A::W(*v), A::Imm64(*line as i64)]);
+            }
+            Push(l, v, _, line) if ty(*v) != IrTy::Val => {
+                self.call(&typed("gn_v_push", ty(*v)), &[A::P(*l), A::W(*v), A::Imm64(*line as i64)]);
             }
             Index(d, a, i, line) => self.call_set(*d, "gn_v_index", &[A::P(*a), A::P(*i), A::Imm64(*line as i64)]),
             SetIndex(a, i, v, c, line) => {

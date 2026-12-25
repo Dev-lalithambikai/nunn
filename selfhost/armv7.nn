@@ -744,6 +744,18 @@ fn gen_inst(i: list) -> text {
     } else if k == "len" {
         call("gn_v_len", [["p", i[2]]])
         store_r0_r1(lo(i[1]))
+    } else if k == "index" and F_REGS[i[3]] == "i64" {
+        let func = xg.typed("gn_v_at", F_REGS[i[1]])
+        if F_REGS[i[1]] == "val" {
+            call_set(i[1], func, [["p", i[2]], ["w", i[3]], ["imm64", i[4]]])
+        } else {
+            call(func, [["p", i[2]], ["w", i[3]], ["imm64", i[4]]])
+            store_r0_r1(lo(i[1]))
+        }
+    } else if k == "setindex" and F_REGS[i[3]] != "val" {
+        call(xg.typed("gn_v_set", F_REGS[i[3]]), [["p", i[1]], ["w", i[2]], ["w", i[3]], ["imm64", i[5]]])
+    } else if k == "push" and F_REGS[i[2]] != "val" {
+        call(xg.typed("gn_v_push", F_REGS[i[2]]), [["p", i[1]], ["w", i[2]], ["imm64", i[4]]])
     } else if k == "index" {
         call_set(i[1], "gn_v_index", [["p", i[2]], ["p", i[3]], ["imm64", i[4]]])
     } else if k == "setindex" {

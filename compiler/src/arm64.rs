@@ -16,7 +16,7 @@
 use crate::error::NunnError;
 use crate::ir::*;
 use crate::runtime::Value;
-use crate::x86::{allocate, data_section, fusable, intern, lazy_regs, reachable, unsupported, writes, Origin};
+use crate::x86::{allocate, data_section, fusable, intern, lazy_regs, reachable, typed, unsupported, writes, Origin};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -440,6 +440,15 @@ impl<'a> Gen<'a> {
         self.set_val(d);
     }
 
+    /// Calls a runtime function with registers as they are (a decimal as its bits) and the line.
+    fn call_words(&mut self, func: &str, args: &[Reg], line: usize) {
+        for (i, a) in args.iter().enumerate() {
+            self.ld(*a, &format!("x{}", i));
+        }
+        self.mov_imm(&format!("x{}", args.len()), line as i64);
+        self.call(func);
+    }
+
     fn check(&mut self, s: Reg, c: &TypeCheck, line: usize) {
         self.ld(s, "x0");
         self.lea_str(&c.typ, "x1");
@@ -713,6 +722,21 @@ impl<'a> Gen<'a> {
                 self.ld(*s, "x0");
                 self.call("gn_v_len");
                 self.st("x0", *d);
+            }
+            Index(d, a, i, line) if ty(*i) == IrTy::I64 => {
+                let func = typed("gn_v_at", ty(*d));
+                if ty(*d) == IrTy::Val {
+                    self.call_val(*d, &func, &[*a, *i], Some(*line));
+                } else {
+                    self.call_words(&func, &[*a, *i], *line);
+                    self.st("x0", *d);
+                }
+            }
+            SetIndex(a, i, v, _, line) if ty(*v) != IrTy::Val => {
+                self.call_words(&typed("gn_v_set", ty(*v)), &[*a, *i, *v], *line);
+            }
+            Push(l, v, _, line) if ty(*v) != IrTy::Val => {
+                self.call_words(&typed("gn_v_push", ty(*v)), &[*l, *v], *line);
             }
             Index(d, a, i, line) => self.call_val(*d, "gn_v_index", &[*a, *i], Some(*line)),
             SetIndex(a, i, v, c, line) => {

@@ -426,6 +426,17 @@ fn call_val(d: int, func: text, args: list, line: int) {
     set_val(d)
 }
 
+// Calls a runtime function with registers as they are (a decimal as its bits) and the line.
+fn call_words(func: text, args: list, line: int) {
+    var i = 0
+    for a in args {
+        ld(a, "x" + text(i))
+        i = i + 1
+    }
+    mov_imm("x" + text(len(args)), line)
+    call(func)
+}
+
 fn check(s: int, c: list, line: int) {
     ld(s, "x0")
     lea_str(c[0], "x1")
@@ -652,6 +663,18 @@ fn gen_inst(i: list) {
         ld(i[2], "x0")
         call("gn_v_len")
         st("x0", i[1])
+    } else if k == "index" and F_REGS[i[3]] == "i64" {
+        let func = xg.typed("gn_v_at", F_REGS[i[1]])
+        if F_REGS[i[1]] == "val" {
+            call_val(i[1], func, [i[2], i[3]], i[4])
+        } else {
+            call_words(func, [i[2], i[3]], i[4])
+            st("x0", i[1])
+        }
+    } else if k == "setindex" and F_REGS[i[3]] != "val" {
+        call_words(xg.typed("gn_v_set", F_REGS[i[3]]), [i[1], i[2], i[3]], i[5])
+    } else if k == "push" and F_REGS[i[2]] != "val" {
+        call_words(xg.typed("gn_v_push", F_REGS[i[2]]), [i[1], i[2]], i[4])
     } else if k == "index" {
         call_val(i[1], "gn_v_index", [i[2], i[3]], i[4])
     } else if k == "setindex" {

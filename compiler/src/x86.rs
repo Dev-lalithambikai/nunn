@@ -413,6 +413,15 @@ pub(crate) fn writes(i: &Inst) -> Vec<Reg> {
     }
 }
 
+/// The runtime's function for items that are machine numbers: gn_v_at, gn_v_at_i64, gn_v_at_f64.
+pub(crate) fn typed(func: &str, t: IrTy) -> String {
+    match t {
+        IrTy::Val => func.to_string(),
+        IrTy::F64 => format!("{}_f64", func),
+        _ => format!("{}_i64", func),
+    }
+}
+
 /// Which `val` registers never need to exist as boxed values: written once, and only
 /// printed, passed to a maths built-in, divided as whole numbers or unboxed again.
 pub(crate) fn lazy_regs(f: &Func, live: &[bool]) -> HashMap<Reg, Origin> {
@@ -1031,6 +1040,21 @@ impl<'a> Gen<'a> {
                 self.emit("call gn_v_len");
                 self.emit(&format!("movq %rax, {}", slot(*d)));
             }
+            Index(d, a, i, line) if ty(*i) == IrTy::I64 => {
+                let func = typed("gn_v_at", ty(*d));
+                if ty(*d) == IrTy::Val {
+                    self.call_val(*d, &func, &[*a, *i], Some(*line));
+                } else {
+                    self.call_words(&func, &[*a, *i], *line);
+                    self.emit(&format!("movq %rax, {}", slot(*d)));
+                }
+            }
+            SetIndex(a, i, v, _, line) if ty(*v) != IrTy::Val => {
+                self.call_words(&typed("gn_v_set", ty(*v)), &[*a, *i, *v], *line);
+            }
+            Push(l, v, _, line) if ty(*v) != IrTy::Val => {
+                self.call_words(&typed("gn_v_push", ty(*v)), &[*l, *v], *line);
+            }
             Index(d, a, i, line) => self.call_val(*d, "gn_v_index", &[*a, *i], Some(*line)),
             SetIndex(a, i, v, c, line) => {
                 self.container_type(c, "%rcx");
@@ -1408,6 +1432,15 @@ impl<'a> Gen<'a> {
         }
         self.emit(&format!("call {}", func));
         self.set_val(d);
+    }
+
+    /// Calls a runtime function with registers as they are (a decimal as its bits) and the line.
+    fn call_words(&mut self, func: &str, args: &[Reg], line: usize) {
+        for (i, a) in args.iter().enumerate() {
+            self.emit(&format!("movq {}, {}", slot(*a), INT_ARGS[i]));
+        }
+        self.emit(&format!("movq ${}, {}", line, INT_ARGS[args.len()]));
+        self.emit(&format!("call {}", func));
     }
 
     fn check(&mut self, s: Reg, c: &TypeCheck, line: usize) {

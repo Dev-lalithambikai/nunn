@@ -90,7 +90,7 @@ impl<'a> Vm<'a> {
         loop {
             let block = &func.blocks[b];
             for inst in &block.insts {
-                self.step(inst, regs, call_line)?;
+                self.step(inst, regs, &func.regs, call_line)?;
             }
             match &block.term {
                 Term::Jmp(t) => b = *t,
@@ -101,7 +101,7 @@ impl<'a> Vm<'a> {
         }
     }
 
-    fn step(&mut self, inst: &Inst, regs: &mut [R], call_line: usize) -> RtResult<()> {
+    fn step(&mut self, inst: &Inst, regs: &mut [R], types: &[IrTy], call_line: usize) -> RtResult<()> {
         use Inst::*;
         match inst {
             ConstI(d, v) => regs[*d] = R::I(*v),
@@ -165,7 +165,8 @@ impl<'a> Vm<'a> {
                 })
             }
             Index(d, a, i, line) => {
-                regs[*d] = R::V(runtime::index(&Self::val(regs, *a), &Self::val(regs, *i), *line)?)
+                let v = runtime::index(&Self::val(regs, *a), &Self::val(regs, *i), *line)?;
+                regs[*d] = if types[*d] == IrTy::Val { R::V(v) } else { Self::unbox(&v, &None, *line)? };
             }
             SetIndex(a, i, v, item, line) => {
                 let (obj, idx, value) = (Self::val(regs, *a), Self::val(regs, *i), Self::val(regs, *v));
