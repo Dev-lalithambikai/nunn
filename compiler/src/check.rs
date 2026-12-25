@@ -27,6 +27,8 @@ struct Var {
     ty: Ty,
     mutable: bool,
     declared: Option<String>,
+    /// A parameter or a loop's variable: no `var` could make it change.
+    given: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -257,7 +259,23 @@ impl Checker {
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, declared: Option<String>) {
-        self.scopes.last_mut().unwrap().set(name, Var { ty, mutable, declared });
+        self.scopes.last_mut().unwrap().set(name, Var { ty, mutable, declared, given: false });
+    }
+
+    /// A parameter or a loop's variable.
+    fn declare_given(&mut self, name: &str, ty: Ty, declared: Option<String>) {
+        self.scopes.last_mut().unwrap().set(name, Var { ty, mutable: false, declared, given: true });
+    }
+
+    fn let_error(&mut self, name: &str, line: usize) {
+        let given = self.scopes.iter().rev().find_map(|s| s.get(name)).is_some_and(|v| v.given);
+        self.err(if given {
+            NunnError::new(format!("'{}' is given by the function or loop around it, so it cannot change", name), line)
+                .hint(format!("change a copy: var copy = {}", name))
+        } else {
+            NunnError::new(format!("'{}' was declared with let, so it cannot change", name), line)
+                .hint(format!("declare it with var {} = ... if it should change", name))
+        });
     }
 
     /// Finds a name: Some((type, mutable, declared type)), None when it does not exist.
@@ -510,8 +528,8 @@ impl Checker {
             return false;
         };
         if let Some((_, false, _)) = self.lookup(root) {
-            self.err(NunnError::new(format!("'{}' was declared with let, so it cannot change", root), line)
-                .hint(format!("declare it with var {} = ... if it should change", root)));
+            let root = root.to_string();
+            self.let_error(&root, line);
             return false;
         }
         true
@@ -716,7 +734,7 @@ impl Checker {
                 };
                 self.check_loop(&mut |c: &mut Checker| {
                     c.push_scope(body, false);
-                    c.declare(var, item.clone(), false, None);
+                    c.declare_given(var, item.clone(), None);
                     c.block(body);
                     c.scopes.pop();
                 });
@@ -761,7 +779,7 @@ impl Checker {
         self.push_scope(body, true);
         for p in params {
             let t = p.ty.as_deref().map(|t| self.place_ty(t)).unwrap_or(Ty::Unknown);
-            self.declare(&p.name, t, false, p.ty.clone());
+            self.declare_given(&p.name, t, p.ty.clone());
         }
         self.fns.push(FnCtx { name: name.to_string(), ret: ret.clone(), returns: vec![] });
         self.block(body);
@@ -779,8 +797,7 @@ impl Checker {
                     return;
                 };
                 if !mutable {
-                    self.err(NunnError::new(format!("'{}' was declared with let, so it cannot change", name), line)
-                        .hint(format!("declare it with var {} = ... if it should change", name)));
+                    self.let_error(name, line);
                     return;
                 }
                 if let Some(d) = &declared {
@@ -1197,7 +1214,7 @@ impl Checker {
                     _ => Ty::Unknown,
                 };
                 self.scopes.push(Scope::default());
-                self.declare(var, item, false, None);
+                self.declare_given(var, item, None);
                 let bt = self.expr(body);
                 self.scopes.pop();
                 self.sums.insert((var.clone(), *line));
@@ -1633,7 +1650,7 @@ impl Checker {
                 Some(d) => self.place_ty(d),
                 None => t.clone(),
             };
-            self.declare(p, t, false, typ.clone());
+            self.declare_given(p, t, typ.clone());
         }
         self.fns.push(FnCtx { name: f.name.clone(), ret: f.ret.clone(), returns: vec![] });
         self.block(&f.body);

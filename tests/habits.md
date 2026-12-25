@@ -981,3 +981,27 @@ fn add(a, a) { return a + a }
 Error on line 1: parameter 'a' appears twice in add()
     1 | fn add(a, a) { return a + a }
 ```
+
+```nunn
+fn with_total(xs) {
+    push(xs, sum(xs))
+    return xs
+}
+print(with_total([1, 2]))
+```
+
+```output
+Error on line 2: 'xs' is given by the function or loop around it, so it cannot change
+    2 | push(xs, sum(xs))
+  Hint: change a copy: var copy = xs
+```
+
+```nunn
+for i in 1..10 { i = i + 1 }
+```
+
+```output
+Error on line 1: 'i' is given by the function or loop around it, so it cannot change
+    1 | for i in 1..10 { i = i + 1 }
+  Hint: change a copy: var copy = i
+```

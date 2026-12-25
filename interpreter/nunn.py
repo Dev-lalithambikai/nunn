@@ -185,6 +185,13 @@ def recursion_message(err):
     return ("Error: lists, maps or records are too deep inside each other to interpret\n"
             "  Hint: keep them in one list instead, or build the program with nunnc")
 
+def let_error(name, mut, line):
+    if mut is None:     # Env.mut: False for let, None for a parameter or a loop's variable
+        return NunnError(f"'{name}' is given by the function or loop around it, so it cannot change", line,
+                         f"change a copy: var copy = {name}")
+    return NunnError(f"'{name}' was declared with let, so it cannot change", line,
+                     f"declare it with var {name} = ... if it should change")
+
 class Parser:
     def __init__(self, toks):
         self.t, self.p = toks, 0
@@ -1630,8 +1637,7 @@ class Interpreter:
             raise NunnError(f"{what} needs a variable to change", line)
         owner = env.find(root[2])
         if owner and not owner.mut[root[2]]:
-            raise NunnError(f"'{root[2]}' was declared with let, so it cannot change", line,
-                             f"declare it with var {root[2]} = ... if it should change")
+            raise let_error(root[2], owner.mut[root[2]], line)
 
     def run(self, prog):
         last = None
@@ -1665,8 +1671,7 @@ class Interpreter:
                     raise NunnError(f"'{name}' has not been declared", line,
                                      f"declare it first: var {name} = ...")
                 if not owner.mut[name]:
-                    raise NunnError(f"'{name}' was declared with let, so it cannot change", line,
-                                     f"declare it with var {name} = ... if it should change")
+                    raise let_error(name, owner.mut[name], line)
                 owner.vars[name] = self.check_type(val, owner.types.get(name), name, line, place=True)
             elif target[0] == "field":
                 self.check_mutable(target, env, line, "changing a field")
@@ -1743,7 +1748,7 @@ class Interpreter:
             return None
         if kind == "for":
             for item in self.loop_items(st[3], env, line, st[4]):
-                inner = Env(env); inner.vars[st[2]], inner.mut[st[2]] = item, False
+                inner = Env(env); inner.vars[st[2]], inner.mut[st[2]] = item, None
                 try: self.exec_block(st[4], inner)
                 except BreakSignal: break
                 except ContinueSignal: continue
@@ -1950,7 +1955,7 @@ class Interpreter:
         if kind == "sum":
             total = 0
             for item in self.loop_items(e[3], env, line, e[4]):
-                inner = Env(env); inner.vars[e[2]], inner.mut[e[2]] = item, False
+                inner = Env(env); inner.vars[e[2]], inner.mut[e[2]] = item, None
                 total = self.binop("+", total, self.eval(e[4], inner), line)
             self.sums.add((e[2], line))
             return total
@@ -2202,7 +2207,7 @@ class Interpreter:
         inner = Env(f.closure)
         for p, typ, a in zip(f.params, f.ptypes, args):
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()", place=True)
-            inner.vars[p], inner.mut[p] = a, False
+            inner.vars[p], inner.mut[p] = a, None
             if typ: inner.types[p] = typ
         result, rline = None, None
         try:
