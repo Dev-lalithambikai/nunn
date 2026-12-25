@@ -451,6 +451,13 @@ impl Lowerer {
         let blocks: Vec<Stmt> = prog.iter()
             .filter(|s| matches!(s, Stmt::If { .. } | Stmt::While { .. } | Stmt::For { .. })).cloned().collect();
         self.fn_decls = vec![declared_names(&blocks, &[])];
+        if file.is_some() {
+            // which file the module's number stands for, before anything can go wrong in it
+            let id = self.ns.id as i64 + 1;
+            let (r, t) = self.konst(IrTy::I64, |d| Inst::ConstI(d, id));
+            let v = self.boxed(r, t, 0);
+            self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "module_file", vec![v], 0));
+        }
         self.block(prog)?;
         self.b.term(Term::Ret(None));
         self.finish_func(init, vec![], &file);
@@ -661,15 +668,17 @@ impl Lowerer {
                 let src = crate::package::read_module(&full, &self.root, line, false).map_err(LErr::Fail)?.ok_or_else(|| {
                     LErr::Fail(NunnError::new(format!("cannot find module '{}'", path), line))
                 })?;
-                let prog = crate::parser::parse(&src).map_err(LErr::Fail)?;
+                // the module's number: modules it imports get the next ones
+                let id = self.modules.len();
+                let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let named = (file, src);
+                let in_file = |e: NunnError| e.in_file(|m| (m == id + 1).then(|| named.clone()));
+                let prog = crate::parser::parse_module(&named.1, id + 1).map_err(|e| LErr::Fail(in_file(e)))?;
                 let init = self.funcs.len();
                 self.funcs.push(None);
                 self.sigs.push(None);
-                let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                // reserve the module's number now: modules it imports get the next ones
-                let id = self.modules.len();
                 self.modules.push(Ns::default());
-                let outer = std::mem::replace(&mut self.ns, Ns { id, file: Some((file, src)), ..Default::default() });
+                let outer = std::mem::replace(&mut self.ns, Ns { id, file: Some(named.clone()), ..Default::default() });
                 let outer_b = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false));
                 let outer_decls = std::mem::take(&mut self.fn_decls);
                 self.dirs.push(key.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| self.root.clone()));
@@ -678,7 +687,10 @@ impl Lowerer {
                 self.b = outer_b;
                 self.fn_decls = outer_decls;
                 let done = std::mem::replace(&mut self.ns, outer);
-                r?;
+                r.map_err(|e| match e {
+                    LErr::Fail(e) => LErr::Fail(in_file(e)),
+                    restart => restart,
+                })?;
                 self.modules[id] = done;
                 self.module_paths.insert(key, (id, init));
                 (id, init)

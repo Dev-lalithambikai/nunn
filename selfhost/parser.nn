@@ -175,6 +175,14 @@ fn ident(what: text) -> text {
 
 // ------------------------------------------------------------ statements
 
+// The program of the module with this number (1, 2, ...): its lines say so.
+fn parse_module(src: text, number: int) -> list {
+    lx.lines_before(number * 1048576)
+    let body = parse_program(src)
+    lx.lines_before(0)
+    return body
+}
+
 fn parse_program(src: text) -> list {
     toks = lx.lex(src)
     pos = 0

@@ -14,6 +14,7 @@ pub type V = *mut Value;
 
 extern "C" {
     fn gn_fail(line: i64, msg: *const c_char, hint: *const c_char) -> !;
+    fn gn_module_file(number: i64);
     fn gn_print_text(s: *const c_char);
     fn gn_print_bytes(s: *const c_char, n: i64);
 }
@@ -332,6 +333,10 @@ pub unsafe extern "C" fn gn_v_builtin_call(name: *const c_char, n: i64, args: *c
     let a: Vec<Value> = (0..n as usize).map(|i| get(*args.add(i)).clone()).collect();
     let mut out = String::new();
     let name = static_text(name);
+    if let ("module_file", [Value::Int(m)]) = (&*name, a.as_slice()) {
+        gn_module_file(*m);
+        return new(Value::None);
+    }
     let r = runtime::call_builtin(&name, &a, line as usize, &mut out);
     emit(&out);
     new(ok(r))

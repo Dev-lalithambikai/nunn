@@ -69,13 +69,18 @@ fn starts_with(i: int, s: text) -> bool {
     return true
 }
 
+// Line n of the module with number m is m * 1048576 + n, so a mistake says which file it is
+// in, also when another file called the function (compiler/src/error.rs, MODULE_LINES).
+var BEFORE = 0
+fn lines_before(n: int) { BEFORE = n }
+
 fn lex(source: text) -> list {
     HINT = ""
     SRC = []
     for ch in source { push(SRC, ch) }
     var toks = []
     var i = 0
-    var line = 1
+    var line = BEFORE + 1
     var nl = true
     let n = len(SRC)
     while i < n {

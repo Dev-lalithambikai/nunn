@@ -86,6 +86,7 @@ let ZERO = [0, 0, 0, 0, 0, 0, 0, 0]
 var L_ERR = ""
 var L_MSG = ""
 var L_LINE = 0
+var L_FILES = []         // the modules' file names, in the order of their numbers (1, 2, ...)
 var L_HINT = ""
 var RESTART_KEY = ""
 
@@ -444,7 +445,9 @@ fn lower_program(prog: list, root: text) -> text {
         program(prog)
         if L_ERR == "" { return "ok" }
         if L_ERR == "fail" {
-            var out = "Error on line " + text(L_LINE) + ": " + L_MSG
+            var place = ""
+            if L_LINE > 1048576 { place = " in " + L_FILES[floor(L_LINE / 1048576) - 1] }    // a module's line (lexer.nn)
+            var out = "Error" + place + " on line " + text(L_LINE % 1048576) + ": " + L_MSG
             if L_HINT != "" { out = out + "\n  Hint: " + L_HINT }
             return out
         }
@@ -458,6 +461,7 @@ fn reset(root: text) {
     L_ERR = ""
     L_MSG = ""
     L_LINE = 0
+    L_FILES = []
     L_HINT = ""
     RESTART_KEY = ""
     FUNCS = [none]
@@ -556,6 +560,12 @@ fn lower_file(prog: list, init: int) {
     var blocks = []
     for s in prog { if s[0] == "if" or s[0] == "while" or s[0] == "for" { push(blocks, s) } }
     FN_DECLS = [declared_names(blocks, [])]
+    if len(file) > 0 {
+        // which file the module's number stands for, before anything can go wrong in it
+        let rt = konst("i64", ["consti", 0, NS_ID + 1])
+        let v = boxed(rt[0], rt[1], 0)
+        konst("val", ["callb", 0, "module_file", [v], 0])
+    }
     block(prog)
     if not ok() { return }
     term(["ret", -1])
@@ -818,14 +828,15 @@ fn import_module(line: int, path: text, alias: text) {
             return
         }
         let src = read(key)
-        let prog = ps.parse_program(src)
+        // the module's number: modules it imports get the next ones
+        let id = len(MODULES)
+        push(L_FILES, file_name(key))
+        let prog = ps.parse_module(src, id + 1)
         if ps.ERR != "" {
             fail_with(ps.ERR, ps.ERR_LINE)
             return
         }
         let init = new_function()
-        // reserve the module's number now: modules it imports get the next ones
-        let id = len(MODULES)
         push(MODULES, none)
         let outer = save_ns()
         NS_ID = id

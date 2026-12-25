@@ -65,6 +65,8 @@ pub struct Checker {
     /// > 0 while trying a loop body to find the types its variables settle on.
     silent: usize,
     errors: Vec<NunnError>,
+    /// each module's file name and text, in the order of their numbers (1, 2, ...)
+    files: Vec<(String, String)>,
     /// Untyped `var`s changed inside some function: their type depends on calls.
     fn_assigned: HashSet<String>,
     root: PathBuf,
@@ -84,6 +86,7 @@ pub fn check_program(prog: &[Stmt], root: &Path) -> Result<(), NunnError> {
         fns: vec![],
         silent: 0,
         errors: vec![],
+        files: vec![],
         fn_assigned: HashSet::new(),
         root: root.to_path_buf(),
         instances: vec![],
@@ -235,7 +238,7 @@ impl Checker {
     // -------------------------------------------------------------- errors
     fn err(&mut self, e: NunnError) -> Ty {
         if self.silent == 0 {
-            self.errors.push(e);
+            self.errors.push(e.in_file(|m| self.files.get(m - 1).cloned()));
         }
         Ty::Unknown
     }
@@ -881,16 +884,10 @@ impl Checker {
             Err(e) => return self.err(e),
         };
         let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let in_module = |mut e: NunnError| {
-            if e.file.is_none() {
-                e.file = Some((file.clone(), src.clone()));
-            }
-            e
-        };
-        let prog = match crate::parser::parse(&src) {
+        self.files.push((file.clone(), src.clone()));
+        let prog = match crate::parser::parse_module(&src, self.files.len()) {
             Ok(p) => p,
             Err(e) => {
-                let e = in_module(e);
                 self.silent_saved(|c| c.err(e));
                 return Ty::Unknown;
             }
@@ -900,7 +897,6 @@ impl Checker {
         let saved_fns = std::mem::take(&mut self.fns);
         let saved_silent = std::mem::replace(&mut self.silent, 0);
         let saved_assigned = std::mem::replace(&mut self.fn_assigned, assigned_in_functions(&prog));
-        let before = self.errors.len();
         self.loading.push(key.clone());
         self.push_scope(&prog, false);
         self.block(&prog);
@@ -918,11 +914,6 @@ impl Checker {
                 (n.clone(), t)
             })
             .collect();
-        for e in self.errors[before..].iter_mut() {
-            if e.file.is_none() {
-                e.file = Some((file.clone(), src.clone()));
-            }
-        }
         self.scopes = saved_scopes;
         self.fns = saved_fns;
         self.silent = saved_silent;

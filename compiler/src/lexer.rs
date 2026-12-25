@@ -97,9 +97,14 @@ fn is_name_char(c: char) -> bool {
 }
 
 pub fn lex(src: &str) -> Result<Vec<Tok>> {
+    lex_after(src, 0)
+}
+
+/// The tokens of a text whose lines are counted from `before` + 1 (error.rs, MODULE_LINES).
+pub fn lex_after(src: &str, before: usize) -> Result<Vec<Tok>> {
     let chars: Vec<char> = src.chars().collect();
     let mut toks = Vec::new();
-    let (mut i, mut line, mut nl) = (0usize, 1usize, true);
+    let (mut i, mut line, mut nl) = (0usize, before + 1, true);
     let starts_with = |i: usize, s: &str| -> bool {
         let mut k = i;
         for c in s.chars() {

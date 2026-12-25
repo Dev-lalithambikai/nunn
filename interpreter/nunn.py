@@ -1566,6 +1566,7 @@ class Interpreter:
         base.vars["add"], base.mut["add"] = "add", False
         self.base = base
         self.modules = {}        # path -> Module, so each file runs once
+        self.sources = {}        # a module's names (id of its Env) -> its file's name and lines
         self.loading = []        # import chain, to catch circular imports
         self.root = "."          # folder of the main program; module paths start here
         self.changing = {}       # which loops may change what they go through (may_change)
@@ -2039,7 +2040,10 @@ class Interpreter:
             elif fname in kw:
                 v = kw[fname]
             elif default is not None:
-                v = self.eval(default, rt.env)
+                try: v = self.eval(default, rt.env)
+                except NunnError as err:
+                    self.say_where(err, rt.env)
+                    raise
             else:
                 raise NunnError(f"{rt.name} needs a value for '{fname}'", line,
                                  f"e.g. {rt.name}({', '.join(f'{n}: ...' for n in names)})")
@@ -2144,13 +2148,13 @@ class Interpreter:
         except UnicodeDecodeError:
             raise NunnError(f"module '{name.split('.')[-1]}' is not UTF-8 text", line, "save the file as UTF-8")
         env = Env(self.base)
+        self.sources[id(env)] = os.path.basename(path), source_lines(src)
         self.loading.append(path)
         try:
             for st in Parser(lex(src)).program():
                 self.exec(st, env)
         except NunnError as err:
-            if err.file is None:
-                err.file, err.src = os.path.basename(path), source_lines(src)
+            self.say_where(err, env)
             raise
         finally:
             self.loading.pop()
@@ -2177,17 +2181,29 @@ class Interpreter:
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()", place=True)
             inner.vars[p], inner.mut[p] = a, False
             if typ: inner.types[p] = typ
-        result, rline = None, line
+        result, rline = None, None
         try:
             self.exec_block(f.body, inner)
         except ReturnSignal as r:
             result, rline = r.value, r.line   # a wrong result is reported at its return
+        except NunnError as err:
+            self.say_where(err, f.closure)
+            raise
         if f.ret:
             if result is None:
                 raise NunnError(f"{f.name}() should give back {type_text(f.ret)} but ended without a result", line,
                                  f"end every path through {f.name}() with return ...")
-            result = self.check_type(result, f.ret, f.name, rline, f"the result of {f.name}()", place=True)
+            try: result = self.check_type(result, f.ret, f.name, rline, f"the result of {f.name}()", place=True)
+            except NunnError as err:
+                self.say_where(err, f.closure)
+                raise
         return result
+
+    def say_where(self, err, env):
+        """A mistake while code of the file with these names ran: its line is one of that file."""
+        if err.file is not None: return
+        while env.parent is not self.base: env = env.parent
+        err.file, err.src = self.sources.get(id(env), ("", None))    # "" is the program itself
 
     def call_task(self, t, args, line):
         budget = latency = None

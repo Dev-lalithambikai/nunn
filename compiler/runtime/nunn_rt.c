@@ -22,6 +22,10 @@ long long gn_call_line;                /* line of the call being made, for "ende
 /* A module whose top level is running: mistakes name its file and show its lines. */
 struct gn_file { const char *name; const char **lines; long long count; };
 const struct gn_file *gn_cur_file;
+/* Line n of the module with number m is m * GN_MODULE_LINES + n (compiler/src/error.rs). */
+#define GN_MODULE_LINES 1048576
+static const struct gn_file **gn_files;
+static long long gn_n_files;
 long long gn_depth;                    /* how deep the calls are */
 
 void gn_print_i64(long long v) { printf("%lld", v); }
@@ -51,9 +55,24 @@ static void source_line(long long line) {
     fprintf(stderr, "    %lld | %.*s\n", line, (int)n, s);
 }
 
+/* A module starts: its number stands for the file that is running now. */
+void gn_module_file(long long number) {
+    if (number >= gn_n_files) {
+        gn_files = realloc(gn_files, (size_t)(number + 1) * sizeof *gn_files);
+        if (!gn_files) abort();
+        while (gn_n_files <= number) gn_files[gn_n_files++] = NULL;
+    }
+    gn_files[number] = gn_cur_file;
+}
+
 /* A run-time mistake: the interpreter's message, the line, and a hint. */
 void gn_fail(long long line, const char *msg, const char *hint) {
     fflush(stdout);
+    if (line > 0) {
+        long long m = line / GN_MODULE_LINES;
+        gn_cur_file = m > 0 && m < gn_n_files ? gn_files[m] : NULL;
+        line %= GN_MODULE_LINES;
+    }
     if (line > 0 && gn_cur_file) {
         fprintf(stderr, "Error in %s on line %lld: %s\n", gn_cur_file->name, line, msg);
         source_line(line);

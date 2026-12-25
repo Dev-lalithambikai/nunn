@@ -54,14 +54,15 @@ var LOADING = []       // modules being checked, for circular imports
 var RECS = []          // record types: [name, fields], a field is [name, declared type, default's type or none]
 var FNS = []           // functions: [name, params, result type or "_", body, depth]; a param is [name, type or "_"]
 var MODS = []          // modules: [name, vars]
+var FILES = []         // the modules' file names, in the order of their numbers (1, 2, ...)
 
 fn fail(msg: text, line: int, hint: text) -> list {
     if ERR == "" and QUIET == 0 {
         ERR = msg
-        ERR_LINE = line
+        ERR_LINE = line % 1048576
         HINT = hint
         ERR_FILE = ""
-        if len(LOADING) > 0 { ERR_FILE = file_name(LOADING[len(LOADING) - 1]) }
+        if line > 1048576 { ERR_FILE = FILES[floor(line / 1048576) - 1] }    // a module's line (lexer.nn)
     }
     return UNKNOWN
 }
@@ -1258,11 +1259,12 @@ fn load_module(path: text, line: int) -> list {
     if len(bad) > 0 { return fail(bad[0], line, bad[1]) }
     let src = read(full)
     let file = file_name(key)
-    let prog = ps.parse_program(src)
+    push(FILES, file)
+    let prog = ps.parse_module(src, len(FILES))
     if ps.ERR != "" {
         if ERR == "" {
             ERR = ps.ERR
-            ERR_LINE = ps.ERR_LINE
+            ERR_LINE = ps.ERR_LINE % 1048576
             HINT = ps.HINT
             ERR_FILE = file
         }
@@ -2493,6 +2495,7 @@ fn reset(root: text) {
     RECS = []
     FNS = []
     MODS = []
+    FILES = []
 }
 
 // "ok", or the first mistake as `nunnc check` shows it (without the source line):

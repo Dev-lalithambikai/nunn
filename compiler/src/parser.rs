@@ -752,6 +752,10 @@ impl Parser {
 }
 
 pub fn parse(src: &str) -> Result<Vec<Stmt>> {
-    let toks = crate::lexer::lex(src)?;
-    Parser::new(toks).program()
+    Parser::new(crate::lexer::lex(src)?).program()
+}
+
+/// The program of the module with this number (1, 2, ...): its lines say so.
+pub fn parse_module(src: &str, number: usize) -> Result<Vec<Stmt>> {
+    Parser::new(crate::lexer::lex_after(src, number * crate::error::MODULE_LINES)?).program()
 }

@@ -9,7 +9,20 @@ pub struct NunnError {
     pub file: Option<(String, String)>,
 }
 
+/// Line n of the module with number m is m * MODULE_LINES + n wherever a line is passed on,
+/// so a mistake says which file it is in, also when another file called the function.
+pub const MODULE_LINES: usize = 1 << 20;
+
 impl NunnError {
+    /// Tells a line of a module from one of the program: `file` gives the module's name and text.
+    pub fn in_file(mut self, file: impl Fn(usize) -> Option<(String, String)>) -> Self {
+        if self.line >= MODULE_LINES {
+            self.file = file(self.line / MODULE_LINES);
+            self.line %= MODULE_LINES;
+        }
+        self
+    }
+
     pub fn new(msg: impl Into<String>, line: usize) -> Self {
         NunnError { msg: msg.into(), line, hint: None, file: None }
     }
