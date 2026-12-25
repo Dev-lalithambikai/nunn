@@ -16,10 +16,10 @@ code (`sh kernel/tests/fast.sh cost`, a 2.3 GHz Xeon shared with others, 4 GiB o
 | What | Before the plan | Why it matters | Since steps 1 and 2 |
 | --- | --- | --- | --- |
 | The worst search for one free page | 1,048,576 looks, 6 to 10 ms | A clock tick is 10 ms, and the clock stands still meanwhile | the same |
-| A program file of 960 bytes | takes 65,732 pages (257 MiB), 55 to 72 ms with the clock stopped | There is a limit on time, **none on memory** | stopped at its limit: with 64 pages after 0.09 ms |
+| A program file of 960 bytes | takes 65,732 pages (257 MiB), 55 to 72 ms with the clock stopped | There is a limit on time, **none on memory** | stopped at its limit: with 64 pages after 0.05 to 0.09 ms |
 | Fifteen of them | 985,980 of 1,047,551 pages | Nothing is left for anyone else | the others have all they were promised |
 | Clearing 256 MiB | 32 to 42 ms (0.5 to 0.6 microseconds a page) | Cannot be done in one go | the same |
-| Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal | 3.5 ms: every page is checked; 64 pages take 0.01 ms |
+| Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal | 3.5 to 6 ms: every page is checked and counted; 64 pages take 0.01 to 0.02 ms |
 | After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it | the same |
 | A page table shown to a program, by a mistake of the kernel | accepted | The bookkeeping does not know what a page is **for** | cannot be asked for |
 
@@ -204,13 +204,14 @@ is refused (table above).
 
 *Tested, both steps together:* every state tiny machines can reach (2 and 3 petals, 12 to 18
 pages, three limits: 36,476 states, 1,297,814 steps, and in each state every call that must
-be refused). There states that differ only in which page is which count as one; on machines
-of 6 pages they do not (7,495 states), and once by hand on EXACT. Then 1.2 million random
-steps of 15 petals on up to 900 pages (seeds 20261225, 310, 1618033) and 300,000 steps of
-whole lives, from file to end (seed 20261225); every promise with small numbers (30,800); 48
-planted mistakes, all caught (`tests/mistakes.py`); the 960-byte file in QEMU. Rules 1 to 5, 7 and 8 are checked after each step, 9 in
-`tests/petals.nn` and `tests/tasks_test.nn`; 6 so far says only that a page is cleared when it
-is taken, and 10 only that the costs are the ones in the table: steps 3 and 4.
+be refused). States that differ only in which page is which count as one there; on a machine
+of 6 pages they do not (7,495 states; once by hand also 7 and 8 pages, 352,823 states). Then
+1.2 million random steps of 15 petals on up to 900 pages (seeds 20261225, 310, 1618033) and
+300,000 steps of whole lives, from file to end (seed 20261225); every promise with small
+numbers (30,800); 48 planted mistakes, all caught (`tests/mistakes.py`); the 960-byte file in
+QEMU. Rules 1 to 5, 7 and 8 are checked after each step, rule 9 in `tests/petals.nn` and
+`tests/tasks_test.nn`. Rule 6 so far says only that a page is cleared when it is taken, and
+rule 10 only that the costs are those in the table: steps 3 and 4.
 
 **3. Nothing left behind** (rule 6). A page that comes back waits until it is cleaned; the
 kernel cleans when it has nothing else to do, and at most 512 pages at a tick when it is
