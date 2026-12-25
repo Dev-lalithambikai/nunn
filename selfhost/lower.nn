@@ -1594,7 +1594,8 @@ fn binary(line: int, op: text, a: list, b: list) -> list {
         // always true or false
         return konst("bool", ["unbox", 0, r, [], line])
     }
-    if not cmp { charge(["result", r], -1, line) }
+    // (whole numbers only get here for / and ^, whose result is a number: free)
+    if not cmp and not (ta == "i64" and tb == "i64") { charge(["result", r], -1, line) }
     return [r, "val"]
 }
 
@@ -1640,6 +1641,30 @@ fn sum(line: int, var_name: text, iter: list, body: list) -> list {
     return [total, "val"]
 }
 
+let WORD_OPS = ["bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "wrap_add", "wrap_mul"]
+
+// A built-in that is one operation on two machine whole numbers: bit_and(a, b), and
+// floor(a / b) or int(a / b), whose division was just emitted on boxed values. -1: it is not.
+fn whole_op(name: text, args: list, line: int) -> int {
+    if len(args) == 2 and has(WORD_OPS, name) {
+        if args[0][1] != "i64" or args[1][1] != "i64" { return -1 }
+        return konst("i64", ["bini", 0, name, args[0][0], args[1][0], line])[0]
+    }
+    if len(args) != 1 or (name != "floor" and name != "int") { return -1 }
+    let last = len(B_BLOCKS[B_CUR][0]) - 3
+    if args[0][1] != "val" or last < 0 { return -1 }
+    let ba = B_BLOCKS[B_CUR][0][last]
+    let bb = B_BLOCKS[B_CUR][0][last + 1]
+    let q = B_BLOCKS[B_CUR][0][last + 2]
+    if ba[0] != "box" or bb[0] != "box" or q[0] != "binv" { return -1 }
+    if q[2] != "/" or q[1] != args[0][0] or q[3] != ba[1] or q[4] != bb[1] { return -1 }
+    if B_REGS[ba[2]] != "i64" or B_REGS[bb[2]] != "i64" { return -1 }
+    let r = reg("i64")
+    B_BLOCKS[B_CUR][0][last + 2] = ["bini", r, "int_div", ba[2], bb[2], q[5]]
+    if name == "floor" { B_BLOCKS[B_CUR][0][last + 2] = ["bini", r, "floor_div", ba[2], bb[2], q[5]] }
+    return r
+}
+
 fn call(line: int, f: list, args: list, named: list) -> list {
     if f[0] == "field" {
         let m = member(f[2], f[3])
@@ -1668,6 +1693,7 @@ fn call(line: int, f: list, args: list, named: list) -> list {
             if has(BUILTINS, n) {
                 var regs = []
                 var numeric = true
+                var typed = []
                 var all = []
                 for a in args { push(all, a) }
                 for p in named { push(all, p[1]) }
@@ -1675,11 +1701,16 @@ fn call(line: int, f: list, args: list, named: list) -> list {
                     let rt = expr(a)
                     if not ok() { return NONE_RT }
                     numeric = numeric and (rt[1] == "i64" or rt[1] == "f64")
+                    push(typed, rt)
                     if rt[1] == "val" and not fresh(a) and not made_by_call(a) {
                         // the interpreter hands built-ins a copy; count it without making one
                         charge(["owned", rt[0]], -1, line)
                     }
                     push(regs, boxed(rt[0], rt[1], line))
+                }
+                if len(named) == 0 {
+                    let whole = whole_op(n, typed, line)
+                    if whole >= 0 { return [whole, "i64"] }
                 }
                 if len(named) > 0 {
                     // named options go to their places; the ones left out take their defaults
@@ -1694,10 +1725,17 @@ fn call(line: int, f: list, args: list, named: list) -> list {
                 // results whose type is sure (a quantity's square root is a quantity)
                 var known = ""
                 if nregs == 1 {
-                    if n == "len" { known = "i64" }
-                    if (n == "floor" or n == "ceil" or n == "round") and numeric { known = "i64" }
+                    if has(["len", "floor", "ceil", "round", "int", "code", "bits", "bit_not"], n) { known = "i64" }
+                    if n == "exists" { known = "bool" }
+                    if n == "float" or n == "from_bits" { known = "f64" }
+                    if n == "abs" and numeric { known = typed[0][1] }
                     if has(["sqrt", "sin", "cos", "tan", "log", "exp"], n) and numeric { known = "f64" }
                     if n == "mean" or n == "norm" { known = "f64" }
+                }
+                if nregs == 2 {
+                    if n == "find" or has(WORD_OPS, n) { known = "i64" }
+                    if n == "has" { known = "bool" }
+                    if (n == "min" or n == "max") and numeric and typed[0][1] == typed[1][1] { known = typed[0][1] }
                 }
                 if known != "" { return konst(known, ["unbox", 0, r, [], line]) }
                 return [r, "val"]

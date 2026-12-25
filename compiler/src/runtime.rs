@@ -570,8 +570,41 @@ pub fn int_op(op: &str, a: i64, b: i64, line: usize) -> RtResult<i64> {
             }
             Ok(a.rem_euclid(b) + if b < 0 && a.rem_euclid(b) != 0 { b } else { 0 })
         }
-        _ => unreachable!("int_op {}", op),
+        "floor_div" | "int_div" => whole_div(op == "floor_div", a, b, line),
+        _ => bit_op(op, a, b, line),
     }
+}
+
+/// floor(a / b), or int(a / b), of two whole numbers.
+#[inline]
+pub fn whole_div(floor: bool, a: i64, b: i64, line: usize) -> RtResult<i64> {
+    const EXACT: std::ops::Range<i64> = -(1 << 53) + 1..1 << 53;
+    if b != 0 && EXACT.contains(&a) && EXACT.contains(&b) {
+        // both are decimals exactly, and a quotient that is not whole is further from the
+        // next whole number than a decimal's rounding: the machine's division gives the same
+        return Ok(a / b - (floor && a % b != 0 && (a ^ b) < 0) as i64);
+    }
+    // what the operator and the built-in say one after the other
+    let q = binop("/", &Value::Int(a), &Value::Int(b), line)?;
+    match call_builtin(if floor { "floor" } else { "int" }, &[q], line, &mut String::new())? {
+        Value::Int(i) => Ok(i),
+        _ => unreachable!("floor() and int() give whole numbers"),
+    }
+}
+
+/// The bit built-ins with two values, on machine words.
+#[inline]
+pub fn bit_op(name: &str, a: i64, b: i64, line: usize) -> RtResult<i64> {
+    Ok(match name {
+        "bit_and" => a & b,
+        "bit_or" => a | b,
+        "bit_xor" => a ^ b,
+        "shift_left" => ((a as u64) << shift(name, &Value::Int(b), line)?) as i64,
+        "shift_right" => ((a as u64) >> shift(name, &Value::Int(b), line)?) as i64,
+        "wrap_add" => a.wrapping_add(b),
+        "wrap_mul" => a.wrapping_mul(b),
+        _ => unreachable!("bit_op {}", name),
+    })
 }
 
 pub fn float_op(op: &str, a: f64, b: f64, line: usize) -> RtResult<f64> {
@@ -685,6 +718,9 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
                 return Err(zero_div(line));
             }
             // whole when it divides exactly, as in the interpreter
+            if *y == -1 {
+                return x.checked_neg().map(Value::Int).ok_or_else(|| too_big(line));
+            }
             if x % y == 0 { Ok(Value::Int(x / y)) } else { Ok(Value::Float(*x as f64 / *y as f64)) }
         }
         (Value::Int(x), Value::Int(y), "^") => {
@@ -2095,15 +2131,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             [a, b] => {
                 let a = word(name, a, line)?;
                 let b = if name.starts_with("shift") { shift(name, b, line)? } else { word(name, b, line)? };
-                Value::Int(match name {
-                    "bit_and" => a & b,
-                    "bit_or" => a | b,
-                    "bit_xor" => a ^ b,
-                    "shift_left" => ((a as u64) << b) as i64,
-                    "shift_right" => ((a as u64) >> b) as i64,
-                    "wrap_add" => a.wrapping_add(b),
-                    _ => a.wrapping_mul(b),
-                })
+                Value::Int(bit_op(name, a, b, line)?)
             }
             _ => return Err(bad()),
         },

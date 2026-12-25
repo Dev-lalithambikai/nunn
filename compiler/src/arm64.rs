@@ -613,7 +613,19 @@ impl<'a> Gen<'a> {
                         self.emit(&format!("add x10, x10, {}", xb));
                         self.here(&done);
                     }
-                    other => return Err(unsupported(format!("the whole-number operator {}", other))),
+                    "bit_and" | "bit_or" | "bit_xor" | "wrap_add" | "wrap_mul" => {
+                        let ins = match *op {
+                            "bit_and" => "and", "bit_or" => "orr", "bit_xor" => "eor", "wrap_add" => "add", _ => "mul",
+                        };
+                        self.emit(&format!("{} x10, {}, {}", ins, xa, xb));
+                    }
+                    func => {
+                        self.emit(&format!("mov x0, {}", xa));
+                        self.emit(&format!("mov x1, {}", xb));
+                        self.mov_imm("x2", *line as i64);
+                        self.call(&format!("gn_{}", func));
+                        self.emit("mov x10, x0");
+                    }
                 }
                 self.st("x10", *d);
             }

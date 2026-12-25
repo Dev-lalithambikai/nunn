@@ -179,6 +179,26 @@ pub unsafe extern "C" fn gn_v_drop(v: V) {
 pub unsafe extern "C" fn gn_v_binop(op: *const c_char, a: V, b: V, line: i64) -> V {
     new(ok(runtime::binop(text(op), get(a), get(b), line as usize)))
 }
+/// The whole-number operators a call does (BinI in ir.rs, named after the function).
+macro_rules! whole_ops {
+    ($($func:ident $op:expr;)*) => { $(
+        #[no_mangle]
+        pub extern "C" fn $func(a: i64, b: i64, line: i64) -> i64 {
+            ok($op(a, b, line as usize))
+        }
+    )* };
+}
+whole_ops! {
+    gn_floor_div |a, b, line| runtime::whole_div(true, a, b, line);
+    gn_int_div |a, b, line| runtime::whole_div(false, a, b, line);
+    gn_shift_left |a, b, line| runtime::bit_op("shift_left", a, b, line);
+    gn_shift_right |a, b, line| runtime::bit_op("shift_right", a, b, line);
+    gn_bit_and |a, b, line| runtime::bit_op("bit_and", a, b, line);
+    gn_bit_or |a, b, line| runtime::bit_op("bit_or", a, b, line);
+    gn_bit_xor |a, b, line| runtime::bit_op("bit_xor", a, b, line);
+    gn_wrap_add |a, b, line| runtime::bit_op("wrap_add", a, b, line);
+    gn_wrap_mul |a, b, line| runtime::bit_op("wrap_mul", a, b, line);
+}
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_neg(a: V, line: i64) -> V {
     new(ok(runtime::negate(get(a), line as usize)))

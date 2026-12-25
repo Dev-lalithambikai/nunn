@@ -525,7 +525,10 @@ impl<'a> Gen<'a> {
                     self.call(func, &[A::W(*a), A::W(*b), A::Imm64(*line as i64)]);
                     self.store_eax_edx(lo(*d));
                 }
-                other => return Err(unsupported(format!("the whole-number operator {}", other))),
+                func => {
+                    self.call(&format!("gn_{}", func), &[A::W(*a), A::W(*b), A::Imm64(*line as i64)]);
+                    self.store_eax_edx(lo(*d));
+                }
             },
             BinF(d, op, a, b, line) => {
                 match *op {

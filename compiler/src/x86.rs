@@ -906,7 +906,18 @@ impl<'a> Gen<'a> {
                         self.here(&done);
                         self.emit("movq %rdx, %rax");
                     }
-                    other => return Err(unsupported(format!("the whole-number operator {}", other))),
+                    "bit_and" | "bit_or" | "bit_xor" | "wrap_add" | "wrap_mul" => {
+                        let ins = match *op {
+                            "bit_and" => "andq", "bit_or" => "orq", "bit_xor" => "xorq", "wrap_add" => "addq", _ => "imulq",
+                        };
+                        self.emit(&format!("{} {}, %rax", ins, slot(*b)));
+                    }
+                    func => {
+                        self.emit("movq %rax, %rdi");
+                        self.emit(&format!("movq {}, %rsi", slot(*b)));
+                        self.emit(&format!("movq ${}, %rdx", line));
+                        self.emit(&format!("call gn_{}", func));
+                    }
                 }
                 self.emit(&format!("movq %rax, {}", slot(*d)));
             }

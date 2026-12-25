@@ -78,7 +78,9 @@ pub enum Inst {
     /// val -> typed; the runtime checks the value really has that type
     Unbox(Reg, Reg, Option<TypeCheck>, usize),
     IntToF64(Reg, Reg),
-    /// + - * % on i64, overflow and division by zero checked
+    /// + - * % on i64, overflow and division by zero checked; also the built-ins that take
+    /// two whole numbers (bit_and, shift_left, wrap_add, ...) and floor_div, int_div:
+    /// floor(a / b), int(a / b)
     BinI(Reg, &'static str, Reg, Reg, usize),
     /// + - * / % ^ on f64
     BinF(Reg, &'static str, Reg, Reg, usize),

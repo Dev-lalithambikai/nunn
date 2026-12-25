@@ -39,6 +39,9 @@ var C_SCRATCH = 0
 var C_DIMS = 0
 var BIAS = 0            // added to every sp offset while sp is lowered for a call's stack arguments
 
+// the bit built-ins that are one instruction
+let PLAIN_WORD = {"bit_and": "and", "bit_or": "or", "bit_xor": "xor", "wrap_add": "add", "wrap_mul": "mul"}
+
 fn emit(s: text) { xg.emit(s) }
 fn here(label: text) { xg.here(label) }
 fn unsupported(what: text) { xg.x_unsupported(what) }
@@ -572,9 +575,14 @@ fn gen_inst(i: list) {
             emit("bgez t2, " + done)
             emit("add t1, t1, " + xb)
             here(done)
+        } else if has(PLAIN_WORD, op) {
+            emit(PLAIN_WORD[op] + " t1, " + xa + ", " + xb)
         } else {
-            unsupported("the whole-number operator " + op)
-            return
+            emit("mv a0, " + xa)
+            emit("mv a1, " + xb)
+            li("a2", i[5])
+            call("gn_" + op)
+            emit("mv t1, a0")
         }
         st("t1", i[1])
     } else if k == "binf" {

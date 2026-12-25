@@ -1422,7 +1422,8 @@ impl Lowerer {
             // always true or false
             return Ok(self.konst(IrTy::Bool, |d| Inst::Unbox(d, r, None, line)));
         }
-        if !cmp {
+        if !cmp && !(ta == IrTy::I64 && tb == IrTy::I64) {
+            // (whole numbers only get here for / and ^, whose result is a number: free)
             self.charge(ChargeKind::Result(r), None, line);
         }
         Ok((r, IrTy::Val))
@@ -1505,6 +1506,7 @@ impl Lowerer {
                 if let Some(b) = BUILTINS.iter().find(|b| **b == n.as_str()) {
                     let mut regs = vec![];
                     let mut numeric = true;
+                    let mut typed = vec![];
                     let all: Vec<&Expr> = args.iter().chain(named.iter().map(|(_, e)| e)).collect();
                     for a in all {
                         let (r, t) = self.expr(a)?;
@@ -1513,7 +1515,13 @@ impl Lowerer {
                             // the interpreter hands built-ins a copy; count it without making one
                             self.charge(ChargeKind::Owned(r), None, line);
                         }
+                        typed.push((r, t));
                         regs.push(self.boxed(r, t, line));
+                    }
+                    if named.is_empty() {
+                        if let Some(r) = self.whole_op(b, &typed, line) {
+                            return Ok((r, IrTy::I64));
+                        }
                     }
                     if !named.is_empty() {
                         // named options go to their places; the ones left out take their defaults
@@ -1527,8 +1535,13 @@ impl Lowerer {
                     }
                     // results whose type is sure (a quantity's square root is a quantity)
                     let known = match (*b, nregs) {
-                        ("len", 1) => Some(IrTy::I64),
-                        ("floor" | "ceil" | "round", 1) if numeric => Some(IrTy::I64),
+                        ("len" | "floor" | "ceil" | "round" | "int" | "code" | "bits" | "bit_not", 1) => Some(IrTy::I64),
+                        ("find" | "bit_and" | "bit_or" | "bit_xor" | "shift_left" | "shift_right" | "wrap_add"
+                            | "wrap_mul", 2) => Some(IrTy::I64),
+                        ("has", 2) | ("exists", 1) => Some(IrTy::Bool),
+                        ("float" | "from_bits", 1) => Some(IrTy::F64),
+                        ("abs", 1) if numeric => Some(typed[0].1),
+                        ("min" | "max", 2) if numeric && typed[0].1 == typed[1].1 => Some(typed[0].1),
                         ("sqrt" | "sin" | "cos" | "tan" | "log" | "exp", 1) if numeric => Some(IrTy::F64),
                         ("mean" | "norm", 1) => Some(IrTy::F64),
                         _ => None,
@@ -1555,6 +1568,35 @@ impl Lowerer {
             regs.push(self.boxed(r, t, line));
         }
         Ok(self.konst(IrTy::Val, |d| Inst::CallVal(d, vf, regs, line)))
+    }
+
+    /// A built-in that is one operation on two machine whole numbers: bit_and(a, b), and
+    /// floor(a / b) or int(a / b), whose division was just emitted on boxed values.
+    fn whole_op(&mut self, name: &str, args: &[(Reg, IrTy)], line: usize) -> Option<Reg> {
+        const OPS: [&str; 7] = ["bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "wrap_add", "wrap_mul"];
+        match (name, args) {
+            (_, [(a, IrTy::I64), (b, IrTy::I64)]) => {
+                let op = OPS.iter().find(|o| **o == name)?;
+                Some(self.konst(IrTy::I64, |d| Inst::BinI(d, op, *a, *b, line)).0)
+            }
+            ("floor" | "int", [(q, IrTy::Val)]) => {
+                let insts = &self.b.blocks[self.b.cur].insts;
+                let last = insts.len().checked_sub(3)?;
+                let [Inst::Box(va, a), Inst::Box(vb, b), Inst::BinV(d, op, x, y, l)] = &insts[last..] else {
+                    return None;
+                };
+                let whole = |r: Reg| self.b.regs[r] == IrTy::I64;
+                if op != "/" || d != q || (x, y) != (va, vb) || !whole(*a) || !whole(*b) {
+                    return None;
+                }
+                let (op, a, b, l) = (if name == "floor" { "floor_div" } else { "int_div" }, *a, *b, *l);
+                let r = self.b.reg(IrTy::I64);
+                let cur = self.b.cur;
+                self.b.blocks[cur].insts[last + 2] = Inst::BinI(r, op, a, b, l);
+                Some(r)
+            }
+            _ => None,
+        }
     }
 
     /// Point(1, y: 2): positional values first, then named; missing fields take their default.

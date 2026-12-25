@@ -1,0 +1,53 @@
+// built-ins with whole numbers, whose results stay whole numbers in machine registers
+fn trials(xs: list<int>, ys: list<int>) {
+    for i in 0..len(xs) - 1 {
+        for j in 0..len(ys) - 1 {
+            let a: int = xs[i]
+            let b: int = ys[j]
+            print(a, b, floor(a / b), int(a / b), ceil(a / b), min(a, b), max(a, b), bit_and(a, b), bit_or(a, b), bit_xor(a, b))
+        }
+    }
+}
+trials([0, 1, 7, -7, 9007199254740990, -9007199254740990, 9007199254740992, 4611686018427387904], [1, -1, 2, -2, 3, -3, 10, 4096])
+trials([9007199254740991, -9007199254740991, 9007199254740993], [9007199254740991, 9007199254740992, -2, 5, 7])
+
+// a variable that changes with them, in every kind of place
+var k = 1000003
+var steps = 0
+while k > 0 {
+    k = floor(k / 7)
+    steps = steps + 1
+}
+print(steps, k, type(k), type(steps))
+k = int("42")
+k = int(k + 0.9)
+k = round(k / 5)
+k = abs(k - 50)
+k = code("a") + find("banana", "nan") + bits(1.0) % 7 + bit_not(k)
+print(k, type(k), has("abc", "b"), has([1, 2], 3), exists("not here"))
+let there = has({"a": 1}, "a")
+print(there, type(there), not there, there == true, {"x": there})
+
+// words
+fn mix(h: int, x: int) -> int {
+    var w = bit_xor(h, x)
+    w = wrap_mul(w, 1099511628211)
+    w = bit_xor(w, shift_right(w, 29))
+    return wrap_add(shift_left(w, 5), x)
+}
+var h = 1469598103934665603
+for i in 0..20 { h = mix(h, i - 10) }
+print(h, shift_right(h, 0), shift_right(h, 63), shift_left(h, 63), shift_left(1, 62))
+print(wrap_add(9223372036854775807, 1), wrap_mul(4611686018427387904, 2), bit_and(-1, 255), bit_or(-256, 1))
+
+// quantities, text and mixed numbers still go the general way
+print(abs(0 km - 3 km), max(2, 2.5), min(1.5, 1), max(1.5, 2.5), max([3, 9, 4]), int(7.9), int("12"), int(true), float(3) / 2)
+let n = 7
+let half = n / 2
+print(half, floor(half), floor(n / 2.0), int((0 - n) / 2), floor((0 - n) / 2), type(n / 7), type(floor(n / 2)))
+
+// a different type later: the variable stays general
+var v = floor(9 / 2)
+print(v, type(v))
+v = "text " + text(v)
+print(v, type(v))
