@@ -1,0 +1,15 @@
+// The products of ideas.rs as Nunn does them today (run with NUNN_THREADS=1).
+fn seconds(name: text, A: Tensor, B: Tensor) {
+    var ts = []
+    for i in 1..7 {
+        let t0 = clock()
+        let c = A · B
+        push(ts, value(clock() - t0))
+    }
+    print(name + ": " + min(ts) + " to " + max(ts) + " s")
+}
+seconds("1024 x 1024 product", rand(1024, 1024, "f32"), rand(1024, 1024, "f32"))
+let W = rand(49152, 576, "f32")
+let x = rand(576, "f32")
+seconds("49152 x 576 by a vector, 8-bit", quantize(W, 8, per_row: true), x)
+seconds("49152 x 576 by a vector, f32", W, x)
