@@ -14,3 +14,30 @@ A serious hole that is not fixed yet is only named here (what part), never expla
 | 7 | Duress PIN | One key that could not be deleted saved those after it, and gave the PIN away | Medium | Fixed, decision 252 |
 | 8 | Lock screen, Owner Gates | A clock set back locked the owner out for years | Medium | Fixed, decision 252 |
 | 9 | App petals | An app can fill the disk through its own folder, and take the processor's time | Low | Open (needs quotas; a choice for the founder) |
+| 10 | Model settings and tokenizers | Absurd counts and an empty added token kept the model loader busy for ever | Low: models for the service are signed | Fixed, decision 250 |
+| 11 | USB stick, aios-keep | Ctrl+C left the stick writable; files that did not fit into memory could be lost at the next aios-keep | Medium: the owner's files | Fixed, decision 253 (aios/image/, a few lines) |
+| 12 | USB stick, UEFI | Ubuntu's loader may write a setting (SbatLevel) into the computer's firmware memory, though not its disk; an old Linux beside it may need an update to start with Secure Boot | Low | Open: for agent E, a line in docs/test-image.md |
+| 13 | USB stick | Whoever has the stick can change AIOS on it: only the loaders and the kernel are checked | Medium, and said on the first screen | Open: needs the owner's signed image (decision 192) |
+
+## Tried, and held
+
+- Petals: memory through memfd, /tmp, System V shared memory and socket buffers; processes; /proc's switches; other apps' files; the network.
+- Lock screen: the duress PIN and a wrong PIN take the same time (medians of 20 within 2 ms); twelve kinds of damaged state unlock nothing.
+- Owner Gates: replays, odd times, damaged states.
+- Cryptography: constant time when compiled (tests/attack/timing.py). The test itself gave two false alarms, from how a program starts; it now asks again with ten times the work.
+- The stick: only a USB disk with the image's own number is mounted, read-only; no drivers for the computer's own disks are in the image (read, not run here: this machine has no emulator; the workflow `laptop` runs it).
+- aios-report: no serial number, address or question.
+
+## What README.md says about security, and what is not yet true
+
+| README.md | What the code does |
+|---|---|
+| Cryptography "constant time" | When compiled, for the operations timing.py covers. Not in the interpreter, and not for RSA, ECDSA and X.509 (they only see public values) |
+| "The Data Gate ... carries what the owner allows" | True for apps in a petal. A program outside a petal can use the network itself, and device pooling (pool.nn) sends to the owner's other devices directly, sealed, not through the gate. The USB image has no network at all |
+| "app petals" | Every app must be started with aios-petal; nothing starts all apps in one by itself yet. No limit on disk space or processor share |
+| "the five Owner Gates" | They work, but only for actions somebody runs through aios-gates; installing, trusting a key or changing a setting as root without them is not prevented |
+| The lock screen, duress PIN and memory key | Work as programs; the USB image does not start a lock screen, and phones have none of ours. Without the hardware key core, whoever has the disk can guess PINs without limit |
+| "Signed" models | Checked only when a trusted key is installed; otherwise the service says that it is not checking |
+| Packages: "a changed, missing or added file is refused" | Protects against accidents, not against an attacker: nunn.json is not signed, so whoever changes a file can change its hash too |
+| "Secure Boot ... only the image signed with the owner's key starts" | True in the emulator for the owner's own image; the founder's stick uses Ubuntu's loaders and does not check AIOS itself |
+| Ring keys that rotate | Only the paging key does (every 15 minutes); the five rings' keys (owner.nn) are not used by anything yet |

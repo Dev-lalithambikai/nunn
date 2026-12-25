@@ -3408,7 +3408,10 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     lists in GGUF settings nest at most 32 deep and JSON 900 in both (the interpreter took
     more); a picture stops unpacking at its own size. The safetensors reader's own small JSON
     parser is gone (json.rs reads the header, so sizes and offsets must be whole numbers).
-    A crash of the interpreter itself now ends with status 1, not 0.
+    A crash of the interpreter itself now ends with status 1, not 0. Whole models
+    (tests/attack/fuzz_model.py): a config.json or GGUF setting of 2^40 heads or layers filled
+    tables for hours, and an added token without a character was found everywhere, for ever;
+    counts are now at most 65536 (no model has more), and such a token is left out.
 
 251. Two ways out of an app petal, closed (25 Dec 2026; tests/attack/fuzz_petal.py). An app
     started from the owner's terminal could type into it (ioctl TIOCSTI): the owner's shell
@@ -3441,6 +3444,21 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     true (decisions 110, 222): whoever has the disk can guess PINs without limit, reset the
     count, or put back an older state; deleting is not erasing on flash storage; and after a
     duress PIN the agents' memory is visibly empty.
+
+253. The stick before 4 January, looked at without an emulator (25 Dec 2026; decisions 210 to
+    215; tests/attack/fuzz_stick.py). Changed: Ctrl+C in the middle of aios-keep left the
+    stick writable; files that did not all fit into memory at the next start were brought
+    back in part without a word, and the next aios-keep would have put those few in the place
+    of all of them. Now the owner is told, and aios-keep refuses for that start. Read and
+    found right: only a disk on USB with this image's own number is mounted, read-only; no
+    drivers for the computer's own disks; nothing on the stick outside the image is run;
+    models are checked by signature; aios-report shows no serial number, address or question.
+    True, and worth knowing: whoever has the stick can change AIOS itself on it (with Secure
+    Boot only the loaders and the kernel are checked, as the first screen says). And with
+    UEFI, Ubuntu's loader (shim) may write one setting into the computer's firmware memory,
+    not its disk: the oldest loaders it still accepts (SbatLevel, shim's sbat.c). Windows is
+    not affected; an old Linux on the same computer may then refuse to start with Secure Boot
+    on until it is updated.
 
 240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
     answers first, then time; the programs take turns; median and spread; every program

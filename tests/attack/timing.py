@@ -55,8 +55,10 @@ let base = filled(4096, 7)
 var other = base
 if cls == 0 { other[0] = 8 }
 let msg = filled(64, 1)
-// Owner Gate codes and PIN tags: wrong in the first place, or right
-var code_given = "12345678"
+// Owner Gate codes: wrong in the first digit or in the last (a right one is told apart
+// anyway; what must not show is how much of a guess was right). PIN tags: wrong in the
+// first place, or right
+var code_given = "12345679"
 if cls == 0 { code_given = "92345678" }
 let tag = filled(32, 9)
 var tag_given = filled(32, 9)
@@ -115,16 +117,22 @@ def main():
         driver.unlink()
     rng = random.Random(1)
     bad = 0
-    for op, reps in OPS.items():
-        reps = max(1, int(reps * a.scale))
+    def measure(op, reps, runs):
         times = {0: [], 1: []}
-        order = [0, 1] * a.runs
+        order = [0, 1] * runs
         rng.shuffle(order)
         for cls in order:
             t0 = time.perf_counter_ns()
             subprocess.run([str(exe), op, str(cls), str(reps)], capture_output=True, check=True)
             times[cls].append(time.perf_counter_ns() - t0)
-        t, m0, m1 = welch(trimmed(times[0]), trimmed(times[1]))
+        return welch(trimmed(times[0]), trimmed(times[1]))
+    for op, reps in OPS.items():
+        reps = max(1, int(reps * a.scale))
+        t, m0, m1 = measure(op, reps, a.runs)
+        if abs(t) > a.limit and op != "leaky":
+            # the two classes also start a little differently, once a run: a real leak is in
+            # every repetition, so with ten times as many it shows more, and the start less
+            t, m0, m1 = measure(op, 10 * reps, a.runs)
         leak = abs(t) > a.limit
         want_leak = op == "leaky"
         verdict = ("found (as it must)" if leak else "NOT FOUND: measurement too noisy") if want_leak else \
