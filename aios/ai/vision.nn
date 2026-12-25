@@ -107,9 +107,10 @@ fn resizing(from: int, to: int) -> Tensor {
 // The picture as the encoder takes it: [3, size, size], each value from -1 to 1. A grey
 // picture's one channel is used three times; a fourth (alpha) channel is left out.
 // shortcut: Pillow rounds to whole levels (of 255) after each of its two passes; this does
-// not, so a value may differ by a level.
+// not, so a value may differ by a level. (img: a picture, or its pixels, picture.nn.)
 fn prepared(img) -> Tensor {
-    let P = pixels(img)
+    var P = img
+    if type(img) != "tensor" { P = pixels(img) }
     let h = P.shape[0]
     let w = P.shape[1]
     let c = P.shape[2]
@@ -194,14 +195,19 @@ fn vectors_of(img) -> Tensor {
     return transpose(PROJ[4] · transpose(Y)) + PROJ[5]
 }
 
+// How many squares a picture is cut into.
+fn squares() -> int {
+    let side = floor(E[0].size / E[0].patch)
+    return side * side
+}
+
 // ------------------------------------------------------------------ asking
 
 // The prompt's ids with the picture's place in them: a run of the mark, one a square.
 fn asked(question: text) -> list {
     let mark = llama.T[0].tokens[MARK[0]]
-    let side = floor(E[0].size / E[0].patch)
     var run = ""
-    for i in 1..side * side { run = run + mark }
+    for i in 1..squares() { run = run + mark }
     return llama.encode(llama.T[0], llama.chat_prompt("", run + "\n" + question))
 }
 

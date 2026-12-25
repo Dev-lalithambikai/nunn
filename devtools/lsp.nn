@@ -1,0 +1,440 @@
+// devtools/lsp.nn - the Nunn language server: what an editor asks while a program is typed
+// (the Language Server Protocol, JSON messages over a connection). It gives the checker's
+// mistakes and hints, goes to a definition, shows signatures, offers names, lists a file's
+// functions and formats it.
+//
+//     python3 interpreter/nunn.py devtools/lsp.nn SOCKET        SOCKET: a path, or tcp:127.0.0.1:PORT
+//
+// The editor listens at SOCKET and this program connects to it, since a Nunn program cannot
+// read its standard input (docs/findings-l.md). It reaches nothing else and starts nothing.
+import devtools.source as sr
+import devtools.format as fm
+import devtools.symbols as sy
+import selfhost.parser as ps
+import selfhost.checker as ck
+
+var CONNECTION = 0
+var OPEN = {}      // path -> the text in the editor
+var URIS = {}      // path -> the name the editor has for it
+var TO_CHECK = {}  // paths changed since they were last checked
+var FILE = sy.File("", [], [], [])
+var FILE_TEXT = ""
+
+// ------------------------------------------------------------ JSON and the messages
+
+let HEX = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+fn hex(n: int, digits: int) -> text {
+    var out = ""
+    var k = digits - 1
+    while k >= 0 {
+        out = out + HEX[bit_and(shift_right(n, 4 * k), 15)]
+        k = k - 1
+    }
+    return out
+}
+
+// Everything outside ASCII as \u...., so that a message has as many bytes as characters.
+fn json_text(s: text) -> text {
+    var out = "\""
+    for c in s {
+        let n = code(c)
+        if c == "\"" or c == "\\" { out = out + "\\" + c }
+        else if n >= 32 and n < 127 { out = out + c }
+        else if n < 65536 { out = out + "\\u" + hex(n, 4) }
+        else {
+            let m = n - 65536
+            out = out + "\\u" + hex(55296 + shift_right(m, 10), 4) + "\\u" + hex(56320 + bit_and(m, 1023), 4)
+        }
+    }
+    return out + "\""
+}
+
+fn to_json(v) -> text {
+    let t = type(v)
+    if t == "none" { return "null" }
+    if t == "text" { return json_text(v) }
+    if t == "list" {
+        var parts = []
+        for x in v { push(parts, to_json(x)) }
+        return "[" + join(parts, ",") + "]"
+    }
+    if t == "map" {
+        var parts = []
+        for k in v { push(parts, json_text(k) + ":" + to_json(v[k])) }
+        return "{" + join(parts, ",") + "}"
+    }
+    return text(v)
+}
+
+// UTF-8 bytes as text, as the checker's files are read
+fn from_utf8(b: list) -> text {
+    var out = []
+    var i = 0
+    let n = len(b)
+    while i < n {
+        let c = b[i]
+        var more = 0
+        var value = c
+        if c >= 240 {
+            more = 3
+            value = c - 240
+        } else if c >= 224 {
+            more = 2
+            value = c - 224
+        } else if c >= 192 {
+            more = 1
+            value = c - 192
+        }
+        while more > 0 and i + 1 < n {
+            i = i + 1
+            value = value * 64 + b[i] - 128
+            more = more - 1
+        }
+        push(out, char(value))
+        i = i + 1
+    }
+    return join(out, "")
+}
+
+fn say(message: map) {
+    var whole = message
+    whole["jsonrpc"] = "2.0"
+    let body = to_json(whole)
+    send(CONNECTION, "Content-Length: " + text(len(body)) + "\r")
+    send(CONNECTION, "\r")
+    send_bytes(CONNECTION, ascii(body))
+}
+
+fn ascii(s: text) -> list {
+    var out = []
+    for c in s { push(out, code(c)) }
+    return out
+}
+
+// The next message, or none once the editor has gone.
+fn hear() {
+    var size = -1
+    while true {
+        let line = receive(CONNECTION)
+        if line == "" { return none }
+        if line == "\r" { break }
+        if find(lower(line), "content-length:") == 0 { size = int(trim(split(line, ":")[1])) }
+    }
+    if size < 0 { return none }
+    var bytes = []
+    while len(bytes) < size {
+        let got = receive_bytes(CONNECTION, min(size - len(bytes), 1048576))
+        if len(got) == 0 { return none }
+        for b in got { push(bytes, b) }
+    }
+    return from_json(from_utf8(bytes))
+}
+
+// ------------------------------------------------------------ files and places
+
+fn hex_value(c: text) -> int {
+    for k in 0..15 { if HEX[k] == lower(c) { return k } }
+    return 0
+}
+
+// file:///home/me/a%20b.nn -> /home/me/a b.nn (and file:///c%3A/x.nn -> c:/x.nn)
+fn path_of(uri: text) -> text {
+    var bytes = []
+    let s = replace(uri, "file://", "")
+    var skip = 0
+    var k = 0
+    for c in s {
+        if skip > 0 { skip = skip - 1 }
+        else if c == "%" and k + 2 < len(s) {
+            push(bytes, hex_value(s[k + 1]) * 16 + hex_value(s[k + 2]))
+            skip = 2
+        } else { for b in utf8(c) { push(bytes, b) } }
+        k = k + 1
+    }
+    let path = from_utf8(bytes)
+    if len(path) > 2 and path[0] == "/" and path[2] == ":" { return sy.cut(path, 1, len(path)) }
+    return path
+}
+
+fn utf8(c: text) -> list {
+    let n = code(c)
+    if n < 128 { return [n] }
+    if n < 2048 { return [192 + shift_right(n, 6), 128 + bit_and(n, 63)] }
+    if n < 65536 { return [224 + shift_right(n, 12), 128 + bit_and(shift_right(n, 6), 63), 128 + bit_and(n, 63)] }
+    return [240 + shift_right(n, 18), 128 + bit_and(shift_right(n, 12), 63), 128 + bit_and(shift_right(n, 6), 63), 128 + bit_and(n, 63)]
+}
+
+fn uri_of(path: text) -> text {
+    if has(URIS, path) { return URIS[path] }
+    var out = "file://"
+    if path[0] != "/" { out = "file:///" }
+    for c in path {
+        if has("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-_.~", c) { out = out + c }
+        else { for b in utf8(c) { out = out + "%" + upper(hex(b, 2)) } }
+    }
+    return out
+}
+
+// The editor counts in UTF-16: a character past 65535 counts as two.
+fn units(line: text, col: int) -> int {
+    var out = 0
+    var k = 0
+    for c in line {
+        if k >= col { return out }
+        out = out + 1
+        if code(c) > 65535 { out = out + 1 }
+        k = k + 1
+    }
+    return out
+}
+
+fn column(line: text, units: int) -> int {
+    var k = 0
+    var seen = 0
+    for c in line {
+        if seen >= units { return k }
+        seen = seen + 1
+        if code(c) > 65535 { seen = seen + 1 }
+        k = k + 1
+    }
+    return k
+}
+
+// Lines count from 1 here and from 0 in the editor.
+fn range(f, line: int, from: int, to_line: int, to: int) -> map {
+    let a = {"line": line - 1, "character": units(f.lines[line - 1], from)}
+    let b = {"line": to_line - 1, "character": units(f.lines[to_line - 1], to)}
+    return {"start": a, "end": b}
+}
+
+fn piece_range(f, i: int) -> map {
+    let c = f.p[i]
+    return range(f, c.line, c.col, c.line, c.col + len(c.raw))
+}
+
+fn open_file(uri: text) {
+    let path = path_of(uri)
+    var source = ""
+    if has(OPEN, path) { source = OPEN[path] }
+    else if exists(path) { source = read(path) }
+    if FILE.path != path or FILE_TEXT != source {
+        FILE = sy.read_file(path, source)
+        FILE_TEXT = source
+    }
+}
+
+// The piece a request is about; FILE is its file. -1: none.
+fn place(params: map) -> int {
+    open_file(params["textDocument"]["uri"])
+    let at = params["position"]
+    let line = at["line"] + 1
+    if line > len(FILE.lines) { return -1 }
+    return sy.piece_at(FILE, line, column(FILE.lines[line - 1], at["character"]))
+}
+
+// ------------------------------------------------------------ answers
+
+fn check(path: text) {
+    let source = OPEN[path]
+    open_file(uri_of(path))
+    let verdict = ck.check_source(source, ps.folder_of(path))
+    var found = []
+    if verdict != "ok" {
+        var message = ps.ERR
+        var line = ps.ERR_LINE
+        var hint = ps.HINT
+        if message == "" {
+            message = ck.ERR
+            line = ck.ERR_LINE
+            hint = ck.HINT
+            if ck.ERR_FILE != "" {
+                message = "in " + ck.ERR_FILE + ", line " + text(line) + ": " + message
+                line = import_line(ck.ERR_FILE)
+            }
+        }
+        if hint != "" { message = message + "\nHint: " + hint }
+        push(found, {"range": mistake_range(max(1, min(line, len(FILE.lines))), message), "severity": 1, "source": "nunn", "message": message})
+    }
+    say({"method": "textDocument/publishDiagnostics", "params": {"uri": uri_of(path), "diagnostics": found}})
+}
+
+// the line that imports the module in a file of that name
+fn import_line(name: text) -> int {
+    for d in FILE.names {
+        if d.kind == "import" and sr.ends_with("/" + replace(d.path, ".", "/") + ".nn", "/" + name) { return FILE.p[d.from].line }
+    }
+    return 1
+}
+
+// The word the message quotes where the line has it, else the whole line.
+fn mistake_range(line: int, message: text) -> map {
+    let quoted = split(message, "'")
+    var first = -1
+    var last = -1
+    var i = 0
+    for c in FILE.p {
+        if c.line == line {
+            if len(quoted) > 2 and c.raw == quoted[1] { return piece_range(FILE, i) }
+            if first < 0 { first = i }
+            last = i
+        }
+        i = i + 1
+    }
+    if first < 0 { return range(FILE, line, 0, line, len(FILE.lines[line - 1])) }
+    return range(FILE, line, FILE.p[first].col, line, FILE.p[last].col + len(FILE.p[last].raw))
+}
+
+fn code_and_notes(signature: text, notes: text) -> map {
+    return {"kind": "markdown", "value": "```nunn\n" + signature + "\n```\n" + replace(notes, "\n", "  \n")}
+}
+
+fn hover(params: map) {
+    let i = place(params)
+    let h = sy.hover(FILE, i, OPEN)
+    if len(h) == 0 { return none }
+    return {"contents": code_and_notes(h[0], h[1]), "range": piece_range(FILE, i)}
+}
+
+fn definition(params: map) {
+    let i = place(params)
+    let d = sy.definition(FILE, i, OPEN)
+    if len(d) == 0 { return none }
+    let f = d[0]
+    if len(f.p) == 0 { return none }
+    if d[1].kind == "" { return {"uri": uri_of(f.path), "range": piece_range(f, 0)} }
+    return {"uri": uri_of(f.path), "range": piece_range(f, d[1].at)}
+}
+
+fn signature(params: map) {
+    open_file(params["textDocument"]["uri"])
+    let at = params["position"]
+    let line = min(at["line"] + 1, len(FILE.lines))
+    let call = sy.call_at(FILE, line, column(FILE.lines[line - 1], at["character"]))
+    if len(call) == 0 { return none }
+    let h = sy.hover(FILE, call[0], OPEN)
+    if len(h) == 0 or find(h[0], "(") < 0 and find(h[0], "record ") != 0 { return none }
+    var parts = []
+    for p in parameters(h[0]) { push(parts, {"label": p}) }
+    let one = {"label": h[0], "documentation": h[1], "parameters": parts}
+    return {"signatures": [one], "activeSignature": 0, "activeParameter": call[1]}
+}
+
+// "fn area(a: f64, b: map<text, int>) -> f64" -> ["a: f64", "b: map<text, int>"]
+fn parameters(words: text) -> list {
+    var out = []
+    var depth = 0
+    var part = ""
+    var done = false
+    for c in words {
+        if done { continue }
+        if depth == 1 and (c == "," or c == ")" or c == "}") {
+            if trim(part) != "" { push(out, trim(part)) }
+            part = ""
+            if c != "," { done = true }
+            continue
+        }
+        if depth > 0 { part = part + c }
+        if has("([{<", c) and (depth > 0 or c == "(" or c == "{") { depth = depth + 1 }
+        else if has(")]}>", c) and depth > 1 { depth = depth - 1 }
+    }
+    return out
+}
+
+let KINDS = {"fn": 3, "task": 3, "record": 22, "let": 21, "var": 6, "for": 6, "parameter": 6, "field": 5, "import": 9}
+
+fn completion(params: map) -> list {
+    open_file(params["textDocument"]["uri"])
+    let at = params["position"]
+    let line = min(at["line"] + 1, len(FILE.lines))
+    var out = []
+    for o in sy.offers(FILE, line, column(FILE.lines[line - 1], at["character"]), OPEN) {
+        push(out, {"label": o[0], "kind": KINDS[o[1]], "detail": o[2]})
+    }
+    return out
+}
+
+let SYMBOL_KINDS = {"fn": 12, "task": 12, "record": 23, "let": 14, "var": 13}
+
+fn symbols(params: map) -> list {
+    open_file(params["textDocument"]["uri"])
+    var out = []
+    for d in FILE.names {
+        if d.depth == 0 and has(SYMBOL_KINDS, d.kind) {
+            let r = piece_range(FILE, d.at)
+            push(out, {"name": d.name, "kind": SYMBOL_KINDS[d.kind], "range": r, "selectionRange": r})
+        }
+    }
+    return out
+}
+
+fn formatting(params: map) {
+    open_file(params["textDocument"]["uri"])
+    let out = fm.format(FILE_TEXT)
+    if fm.PROBLEM != "" or out == FILE_TEXT { return [] }
+    let n = len(FILE.lines)
+    return [{"range": range(FILE, 1, 0, n, len(FILE.lines[n - 1])), "newText": out}]
+}
+
+let ABILITIES = {"textDocumentSync": 1, "hoverProvider": true, "definitionProvider": true, "documentSymbolProvider": true,
+                 "documentFormattingProvider": true, "completionProvider": {"triggerCharacters": ["."]},
+                 "signatureHelpProvider": {"triggerCharacters": ["(", ","]}}
+
+fn answer(method: text, params) {
+    if method == "initialize" { return {"capabilities": ABILITIES, "serverInfo": {"name": "nunn"}} }
+    if method == "textDocument/hover" { return hover(params) }
+    if method == "textDocument/definition" { return definition(params) }
+    if method == "textDocument/signatureHelp" { return signature(params) }
+    if method == "textDocument/completion" { return completion(params) }
+    if method == "textDocument/documentSymbol" { return symbols(params) }
+    if method == "textDocument/formatting" { return formatting(params) }
+    return none
+}
+
+fn note(method: text, params) {
+    if method == "textDocument/didOpen" or method == "textDocument/didChange" {
+        let path = path_of(params["textDocument"]["uri"])
+        URIS[path] = params["textDocument"]["uri"]
+        if method == "textDocument/didOpen" { OPEN[path] = params["textDocument"]["text"] }
+        else { for c in params["contentChanges"] { OPEN[path] = c["text"] } }
+        TO_CHECK[path] = true
+    }
+    if method == "textDocument/didSave" {
+        for path in OPEN { TO_CHECK[path] = true }  // it may be a module of the others
+    }
+    if method == "textDocument/didClose" {
+        let path = path_of(params["textDocument"]["uri"])
+        if has(OPEN, path) { remove(OPEN, path) }
+        if has(TO_CHECK, path) { remove(TO_CHECK, path) }
+        say({"method": "textDocument/publishDiagnostics", "params": {"uri": params["textDocument"]["uri"], "diagnostics": []}})
+    }
+}
+
+fn serve() {
+    while true {
+        // check only once nothing more is waiting: someone types faster than this reads
+        while len(TO_CHECK) > 0 and not waiting(CONNECTION) {
+            let path = keys(TO_CHECK)[0]
+            remove(TO_CHECK, path)
+            check(path)
+        }
+        let m = hear()
+        if m == none { return }
+        if not has(m, "method") { continue }
+        let method = m["method"]
+        if method == "exit" { return }
+        var params = {}
+        if has(m, "params") { params = m["params"] }
+        if has(m, "id") { say({"id": m["id"], "result": answer(method, params)}) }
+        else { note(method, params) }
+    }
+}
+
+let words = args()
+if len(words) == 1 {
+    CONNECTION = connect(words[0])
+    serve()
+    close(CONNECTION)
+} else {
+    print("usage: lsp.nn SOCKET (the editor starts this; docs/tools.md)")
+}

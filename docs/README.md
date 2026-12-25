@@ -3182,3 +3182,166 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     do: two programs with the same uid are one app to the service (on a phone in Termux
     everything is); root sees everything; and an app can still notice that the service is
     busy, not with whose question or what.
+
+221. An app's picture goes to the AI service through the socket (24 Dec 2026; tracker row
+    40). A request is one line, `picture: <base64> question`; the service never opens a file
+    for an app. Options for the bytes: (a) raw bytes after a line that says how many: then
+    the service waits inside receive_bytes() for an app that stops half way, and everybody
+    with it; (b) a file the app leaves and the service reads: a name, a link, a file left
+    behind (decision 220); (c) one line of base64: waiting() already says when all of it has
+    come, a line is at most 1 MiB, and nothing new is needed in the language. (c), so a
+    picture may have 780 KB. aios-ask --picture photo.png (or base64 photo | aios-ask
+    --picture - for a picture on standard input) reads the picture with the app's own
+    rights and sends only its pixels, no side above 500, as a PPM: the model looks at
+    256 x 256. aios/ai/picture.nn turns the bytes into pixels in memory, in Nunn: PNG (its
+    own inflate), PPM, and JPEG since decision 223. The size a picture says it has is checked first (1,048,576 pixels
+    in the service); what it unpacks to is never held whole, only 32 KB to copy from and the
+    rows, a side above 1024 averaged on the way; it stops at the last row, so 300 MB packed
+    into 300 KB cost 1.3 s and 175 MiB in all; at most 8192 blocks with codes of
+    their own (45,000 empty ones would have taken 12 s). Metadata is stepped over: place,
+    time, camera and preview reach neither the model nor the log. A picture of one app is
+    never used for another: decoder and llama.nn forget it when it is answered, whatever
+    way it ends (the test found a palette left after a broken PNG; fixed), and no prefix
+    cache is made or used. Pictures take seconds, so each round answers the questions in
+    words first and then one picture, the apps in turn. aios-ai --vision ENCODER
+    --vision-model FOLDER, or both folders in the folder of models (used when they need at
+    most half of the memory there is). An encoder in that folder stopped the service before
+    (models.size wanted its vocabulary); now it is no language model.
+    Measured (two cores, random weights of MiniMind-3V's sizes): a 1000 x 750 PNG 8.1 s in
+    all, 256 x 256 6.5 s, of which the most is a 160-token answer (random weights never
+    stop early); a 4000 x 3000 PNG through aios-ask 8.5 s in all; the service 1.05 GB, 5 MB more
+    than before its first picture. The decoder alone: 4 to 5 s for a million colour pixels of
+    PNG (list items have no type for the compiler, so each sum is worked out by the runtime).
+    Found by a review before this reached main: a program that has made a vector store, as
+    the service has for its notes, copies every list it hands to a function, whole
+    (runtime.rs, Value::owned: deep_copy once STORES_MADE). The decoder handed the file to
+    small functions, and one picture of 744 KB, thousands of empty pieces, kept every other
+    app waiting for over 200 s. It now hands over places in the file, not the file; the
+    same picture takes under 2 s. The test's reader makes a store too, and three such
+    pictures are sent to the real service while another app asks (under 15 s, or it fails;
+    with the decoder as it was the test did not end in 8 minutes). For whoever owns the
+    runtime: copying only values that hold a store would make every program with one faster.
+    tests/attack/fuzz_picture.py: every PNG filter and way of packing against Python's,
+    1500 broken pictures, 30 hostile ones, and two apps at a real service.
+    What it does not do: another app can notice that a picture is being worked on (its own
+    answer is late, up to about 10 s); PNG checksums are not checked; no interlaced or
+    16-bit PNG; what is written in a picture can mislead the model, as any text can.
+
+222. The agents' memory survives a restart under the owner's PIN (24 Dec 2026; tracker row
+    46). The key of the sealed notes was a plain file, readable by whoever reads the disk,
+    or lived in memory only. Now it may be a random key kept in /etc/aios/memory.locked,
+    sealed (ChaCha20-Poly1305) under a key Argon2id makes from the PIN: aios-key (Nunn).
+    aios-lock, once aios-pin says the PIN is the owner's, has aios-key write the open key to
+    /run/aios/memory.key; aios-key refuses a place that is not a tmpfs. The AI service keeps
+    the memory open while that file is there, so a restart of the service needs no PIN, a
+    restart of the machine does, and the duress PIN (which deletes both files: aios-lock
+    lists them in key-files) shuts it: the service forgets the key and the apps' prefix
+    caches as soon as the request it is working on is done. Changing the PIN seals the same
+    key again. Options left: the notes' keys straight from the PIN (a changed PIN would mean
+    sealing every note again); the PIN given to the service itself (then it lives there).
+    What someone with the disk can still do, plainly: try PINs with no limit, since nothing
+    in this hardware counts them. One try costs 1 MiB and two passes; Nunn needs 1.7 s for
+    it, fast code perhaps 1 ms (an estimate, not measured), so a PIN of 4 digits falls in
+    seconds and one of 6 in under an hour on one processor core, in less on many. The file
+    of PINs (/etc/aios/pins) allows the same guessing. So a PIN keeps out a finder, not a
+    laboratory; a passphrase of five or six random words does keep it out, and the lock
+    screen takes one (up to 256 characters). They can also delete notes, put back an older
+    locked file with an older PIN, and see how many notes there are and how long. Someone
+    who is root while it is open reads everything. RAM that is swapped to a disk that is
+    not encrypted could hold the open key: use no swap, or zram. Only the hardware key core
+    ends the guessing.
+    Found on the way, on main: a note sealed with another key stopped the AI service for
+    every app, and did so again after every restart: read(key:) of a file that does not open
+    ends the program, and with a key in memory only every restart leaves such notes. Now the
+    notes of each master key are in a folder named after it (a name that says nothing about
+    the key), notes of an earlier memory-only key are deleted, and each note has a sum beside
+    it made with the app's key (HMAC-SHA-512), so one the disk damaged or somebody put there is
+    left out instead of opened. (Notes made with a --memory-key file before today lie
+    directly in the memory folder, stay there, and are not read; no installation of ours
+    used one.) Also found: aios-pin set answered "duress" when
+    the duress PIN was typed as the current PIN, and wiped nothing; aios-lock --set now
+    checks it as the lock screen does, and the answer is "wrong".
+    The review also found, and the test now holds: the duress PIN and then the owner's PIN
+    while the service was busy left it working with the lost key (now a file named after the
+    key lies beside the open one); a key-files list without an end of line ran into the next
+    name, so the duress PIN missed two keys; a changed locked file could ask for hours of
+    Argon2id (now at most four times ours, 7 s).
+    tests/attack/fuzz_memory_key.py: 85 checks, 0 findings. Not yet: aios-lock in the image
+    (nothing there outlives a restart), a locked key on phones (Termux has no lock screen of
+    ours), the open key wiped from the service's memory byte by byte (Nunn frees it, it does
+    not overwrite it).
+
+223. JPEG pictures (24 Dec 2026; tracker row 40). Phones write JPEG, which nothing in Nunn
+    read (decision 183). picture.nn now does, from the standard (ITU-T T.81): baseline, 8
+    bits, grey or three colours, colours at full or half size, restart marks. The Huffman
+    codes are read in Nunn; the rest (quantization, inverse cosine transform, averaging down
+    by 2, 4 or 8 when a side is above 1024) is one 64 x 64 matrix a colour, multiplied with
+    a whole row of blocks at once, so a 12-million-pixel photo is never held in full. From
+    the notes in the file one number is used, how the camera was held, and not kept: phones
+    save pictures lying on their side. Colours at half size are repeated, where most
+    programs smooth them (2 of 255 on average, at most 15 at an edge). Refused with the
+    reason: progressive (some web pictures), 12 bits, four colours, colours in scans of
+    their own. A broken file is refused at the first block that needs bits it does not have.
+    The service takes a JPEG up to 780 KB and 4,194,304 pixels; larger photos go through
+    aios-ask, by standard input, since Nunn has no way to read a file as bytes (asked of the
+    language: read(path) as bytes would let aios-ask take photo.jpg by its name).
+    Measured (two cores): 1000 x 750 0.6 s, 1600 x 1200 (320 KB) 1.0 s, 4000 x 3000 of 1.7
+    MB 6 s and of 3.9 MB 10 s with its base64, most of it the codes; memory 55 to 290 MiB
+    in the app that asks. Through the service, answer of 160 tokens included (random weights
+    of the real sizes): 1600 x 1200 7.0 s, a 4000 x 3000 JPEG by aios-ask 9.7 s; the service
+    1.05 GB. fuzz_picture.py: 73 JPEGs against Pillow's reading (within 2 of 255 where no
+    colour is at half size), broken ones among the 1500, 21 hostile ones: 1835 checks, 0
+    findings.
+    Found by the mutated copies of picture_test.nn, for whoever owns the language (old
+    differences, nothing here depends on them): abs() of a list says why in the interpreter
+    and only "could not use those values" compiled; round() of a boolean is 1 or 0 in the
+    interpreter and a mistake compiled.
+
+280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
+    selfhost/'s lexer, parser and checker instead of having their own, so they follow the
+    language when it changes. devtools/source.nn adds what the compiler throws away:
+    comments, columns and each word as it was typed. docs/tools.md is their manual. Run by
+    the interpreter they are slow (a few seconds for some hundred lines), so each can be
+    built with nunnc. While writing them: `len(xs)` in the interpreter copied the list,
+    which made loops over a list take time squared; `len`, `has` and `type` no longer copy
+    outside a task (in one, copies still count against its memory).
+
+281. Tests are plain Nunn (devtools/test.nn). Options: a library with check(a, b), new
+    syntax, or what is there already. In a file ..._test.nn a line that is only a value is a
+    check: `area(2) == 12`. Such a line has no other use in Nunn, needs no import, and lets
+    the runner show both sides. The runner writes a changed copy beside the file (a dot
+    file, so that imports and data are found), with each check wrapped where it stands: the
+    comparison is still the programmer's own and lines keep their numbers. A line that gives
+    false fails even when it is a call, so a check cannot be forgotten by leaving out
+    `== true`. A test that stops the program fails and the run goes on after it.
+    `// stops: words` says that a test must end in that mistake: a comment, since Nunn has
+    no way to catch one. Limits: no time limit for a test; nunnc finds some mistakes before
+    running, so those tests are reported first.
+
+282. The formatter keeps each word on its line (devtools/fmt.nn). It sets spaces,
+    indentation and empty lines, and no more: newlines have a meaning in Nunn (grammar.md
+    section 4), and what stays on its line cannot change it. Before writing, it compares the
+    lexer's tokens before and after, with what starts a line, and the comments; the parser
+    sees nothing else, so the program is the same. tests/check_format.py also compares the
+    Rust parser's trees on every .nn file, those files with other spaces, and random
+    programs. The layout is what most of the repository does: 207 of its 258 files that
+    parse would not change. The choices where files differed: no spaces around `^`, two
+    before a comment after code, lines inside a bracket under its first item (or 4 spaces in
+    when the bracket ends its line). **For the founder:** whether to format the repository
+    (51 files, 1200 lines of differences, most of them the space before a comment), and
+    whether CI should then hold files to it.
+
+283. The language server connects to the editor, not the other way round
+    (devtools/lsp.nn). Servers usually talk over standard input, which a Nunn program cannot
+    read (decision 173). So the extension listens on a socket in a folder only the user can
+    open and gives its path; on Windows, a port of the computer itself that takes one
+    connection. The checker is selfhost/checker.nn, the same as `nunnc check`, mistake for
+    mistake. The extension (editor/vscode/extension.js) is plain JavaScript without packages
+    and runs only the Nunn it is part of, or one named in the user's own settings: never a
+    program from the folder that happens to be open. Its colours are written for it, and
+    tests/check_vscode.js compares them with Nunn's lexer on every file, and runs the
+    extension against a stand-in for VS Code. It has not been tried in VS Code itself here.
+
+284. The prompt is its own file (interpreter/prompt.py): history, lines that go on, Ctrl-C,
+    Tab, `:v` and `:s`. It is in Python, because reading what is typed is not in Nunn. A
+    name can be declared again there, and only there: at a prompt one corrects oneself.

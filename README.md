@@ -14,7 +14,7 @@ quantum machines.
 | `interpreter/` | Nunn v0.1 interpreter (Python bootstrap, to be replaced by a Rust compiler, then a self-hosting Nunn compiler) |
 | `examples/` | Nunn programs (`.nn`) |
 | `aios/` | AIOS components: the hardware planner, in Python and in Nunn (`planner.nn`, `aios.nn`), and power modes in Nunn (`power.nn`, `aios-power.nn`) |
-| `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models (Llama 2 and 3, SmolLM, Qwen2, Phi-3 and its 128k long rope, Gemma 2 and 3, TinyLlama, Mistral...) from their published folders or llama.cpp's GGUF files (`llama.nn`; `read()` reads .safetensors and .gguf, K-quants included), pictures for a language model (MiniMind-3V: `vision.nn`, `aios-see.nn`), sentence embeddings from BERT-family models such as all-MiniLM-L6-v2 (`bert.nn`), answers from notes or a folder of documents (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket, e.g. with `aios-ask.nn`), which picks the largest installed model that fits the machine (`models.nn`), and training on the owner's own text on the device: the tiny model (`train.nn`, `aios-train.nn`) and LoRA adapters for Llama-family models (`tune.nn`, `aios-tune.nn`), and a model's layers split between the owner's devices (`pool.nn`, `aios-pool.nn`) |
+| `aios/ai/` | AI in Nunn: a transformer (`llm.nn`) and its tiny trained model, Llama-family models (Llama 2 and 3, SmolLM, Qwen2, Phi-3 and its 128k long rope, Gemma 2 and 3, TinyLlama, Mistral...) from their published folders or llama.cpp's GGUF files (`llama.nn`; `read()` reads .safetensors and .gguf, K-quants included), pictures for a language model (MiniMind-3V: `vision.nn`, `aios-see.nn`; apps send theirs with `aios-ask --picture`, PNG or JPEG, read by `picture.nn`), sentence embeddings from BERT-family models such as all-MiniLM-L6-v2 (`bert.nn`), answers from notes or a folder of documents (`rag.nn`) and the AI service every app shares (`service.nn`, `aios-ai.nn`; apps ask through its socket, e.g. with `aios-ask.nn`), which picks the largest installed model that fits the machine (`models.nn`), and training on the owner's own text on the device: the tiny model (`train.nn`, `aios-train.nn`) and LoRA adapters for Llama-family models (`tune.nn`, `aios-tune.nn`), and a model's layers split between the owner's devices (`pool.nn`, `aios-pool.nn`) |
 | `aios/lotus/` | The Lotus (தாமரை) security work: cryptography written in Nunn from the standards, constant time, checked against published test vectors: SHA-512/384, HMAC, HKDF (`sha2.nn`), SHA-3 and SHAKE (`sha3.nn`), AES-256-GCM (`aes.nn`), ChaCha20-Poly1305 (`chacha.nn`), X25519 (`x25519.nn`), ML-KEM-1024 (`mlkem.nn`) and the hybrid ML-KEM-1024 + X25519 key exchange (`kem.nn`); app petals (sandboxes: `aios-petal`, decision 109, with Landlock and seccomp from `aios-confine`, compiler/src/bin/aios-confine.rs, decision 140); the Data Gate (`gate.nn`, `aios-gate.nn`), which carries what the owner allows over its own TLS 1.3 client (`tls.nn`, with `x509.nn`, `rsa.nn`, `ecdsa.nn`, `bignum.nn` and SHA-256; decisions 153, 154); the five Owner Gates (`owner.nn`, `aios-owner.nn`, decision 152) |
 | `quantum/` | A quantum computer simulator written in Nunn, reading and writing OpenQASM 2.0 and 3, gate definitions, conditions and noise included (`quantum.nn`), and OpenQASM 3's classical code: variables, loops, arithmetic, if/else and while on measured bits (`qasm3.nn`) |
 | `aios/image/` | The bootable AIOS image's `/init` (`sh tools/make_image.sh` builds the image) |
@@ -22,6 +22,8 @@ quantum machines.
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
 | `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering, optimiser and code generation for every target the Rust compiler has: x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `opt.nn`, `x86.nn`, `arm64.nn`, `riscv64.nn`, `i386.nn`, `armv7.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
 | `tools/` | `bootstrap.sh`: the self-hosting check (the Nunn compiler builds itself twice; both programs must be identical); `make_image.sh` and `mkinitramfs.py`: the bootable AIOS image; `make_usb_image.sh`: the founder's USB test image for BIOS and UEFI laptops (`docs/test-image.md`); `termux-install.sh`: Nunn and the AI service on an Android phone in Termux (`docs/phone-test.md`) |
+| `devtools/` | Tools for programmers, in Nunn: the test runner (`test.nn`), the formatter (`fmt.nn`) and the language server (`lsp.nn`) that editors use: [docs/tools.md](docs/tools.md) |
+| `editor/vscode/` | Nunn in VS Code: colours, mistakes while typing, definitions, signatures |
 | `tests/` | Test suite: example programs and expected output. `tests/attack/` is the attack lab: fuzzers and attacks on Nunn's own compiler, runtime and cryptography |
 
 ## Try it
@@ -31,7 +33,9 @@ has no dependencies.
 
 ```sh
 python3 interpreter/nunn.py examples/hello.nn   # run a program
-python3 interpreter/nunn.py                     # interactive mode
+python3 interpreter/nunn.py                     # interactive mode (:h for help)
+python3 interpreter/nunn.py devtools/test.nn devtools   # run the tests in a folder (docs/tools.md)
+python3 interpreter/nunn.py devtools/fmt.nn --show examples/hello.nn   # a file in the standard layout
 python3 interpreter/nunn.py --debug examples/hello.nn   # stop at each line, look at the variables (--trace: show every line)
 python3 interpreter/nunn.py tools/package.nn shapes shapes 1.0.0 MIT   # pack the folder shapes as a package others can import
 python3 aios/aios_planner.py                     # see how AIOS would run an LLM on this machine
@@ -58,6 +62,11 @@ python3 tests/check_guide.py                     # every example in docs/guide.m
 python3 tests/check_habits.py                    # what people used to Python or Rust write first (tests/habits.md): the right hint from all three
 python3 tests/check_packages.py                  # packages: a changed, missing or added file is refused by all three
 python3 tests/check_debug.py                     # the debugger and --trace show what they should
+python3 tests/check_prompt.py                    # the prompt: a session to the letter, history, Tab, Ctrl-C
+python3 tests/check_test_runner.py               # devtools/test.nn says the right thing about tests that pass, fail and crash
+python3 tests/check_format.py                    # devtools/fmt.nn never changes what a program means
+python3 tests/check_lsp.py --native              # the language server's answers, and damaged programs
+node tests/check_vscode.js                       # the VS Code extension: its colours = the lexer's, on every program
 compiler/target/release/nunnc ir examples/hello.nn --ssa   # the IR in SSA form
 python3 tests/compare_opt.py --native            # random constant-and-branch programs: optimised = not = interpreted
 python3 tests/compare_selfhost.py --native       # the Nunn lexer and parser written in Nunn = the Rust ones, on every program
@@ -109,6 +118,7 @@ python3 tests/compare_pth.py                     # PyTorch .pth checkpoints read
 python3 tests/compare_minimind.py --native       # MiniMind's .pth checkpoints (both name layouts) run as models, against numpy
 sudo python3 tests/attack/service_privacy.py     # attack lab: one app cannot read, answer, change or hold up what another asks the AI service
 python3 tests/attack/fuzz_service.py             # attack lab: hostile requests, planted files and thousands of connections never stop the AI service
+sudo python3 tests/attack/fuzz_picture.py        # attack lab: pictures apps send to the AI service: broken and hostile files, two apps at once, nothing left behind
 python3 tests/attack/fuzz_tcp.py                 # attack lab: TCP sockets reach only this machine and the owner's own network
 python3 tests/attack/fuzz_gate.py                # attack lab: the Data Gate: apps cannot decide, hide data, reuse "once"; a changed log stops it; carried requests
 python3 tests/attack/fuzz_tls.py                 # attack lab: the TLS client against a server that lies: bad certificates, broken handshakes, endless answers
@@ -117,6 +127,7 @@ python3 tests/attack/fuzz_toolcall.py            # attack lab: malformed <tool_c
 python3 tests/check_image.py OUT screen          # the USB image on emulated old computers, by screen and keyboard (docs/test-image.md; CI too)
 sudo python3 tests/attack/fuzz_petal.py          # attack lab: app petals: a hostile app cannot write, read, reach the network or gain privilege outside its petal
 python3 tests/attack/fuzz_lock.py                # attack lab: the lock screen: duress answers as wrong and wipes keys; waits survive restarts; a damaged state unlocks nothing
+python3 tests/attack/fuzz_memory_key.py          # attack lab: the agents' memory key under the owner's PIN: changed files, wrong and duress PINs, restarts, damaged notes
 python3 tests/attack/fuzz_owner.py               # attack lab: Owner Gates: five TOTP codes open a privileged action once; replays, wrong codes, odd times and a damaged state open nothing
 python3 tests/attack/kernel_pin.py               # attack lab: images are built only from the pinned kernel; Secure Boot keys are never made in a repository
 python3 tests/attack/secure_boot.py OUT KEYS     # attack lab: Secure Boot in the emulator: only the image signed with the owner's key starts (docs/secure-boot.md)
@@ -124,7 +135,8 @@ sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -ini
 ```
 
 New to Nunn? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every
-example is checked by `python3 tests/check_guide.py`. Teaching models on your own
+example is checked by `python3 tests/check_guide.py`. Tests, the formatter, the
+prompt and VS Code: **[docs/tools.md](docs/tools.md)**. Teaching models on your own
 devices, and pooling devices for a bigger model: **[docs/on-device.md](docs/on-device.md)**.
 
 ## A taste of Nunn

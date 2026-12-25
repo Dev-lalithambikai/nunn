@@ -17,7 +17,7 @@ salary day -> Handbook > Money > Salary | ### Salary /  / Paid on the last worki
 quantum chromodynamics ->  | 
 ["work.md: - [warning] build: the ARM64 runner is slow on Mondays (source: CI log; personal data: none)"]
 uid-2 sees: 0
-["shared-uid_1-handbook.md"]
+["shared-uid_1-handbook.md", "shared-uid_1-handbook.md.sum"]
 after sharing: Handbook > Travel > Visas
 true true
 escape written: false

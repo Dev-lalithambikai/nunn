@@ -65,3 +65,12 @@ for b in [1.0, 0.2, 0.15, 0.12, 0.1, 0.08] {
         print("budget", b, "GB:", pick["name"], "in", pick["bits"], "bits, every expert,", models.gb(pick["bytes"]))
     }
 }
+// what sees pictures (decision 221): a vision encoder is no language model, and answers
+// about pictures only beside a model with a place for them
+if exists("out/models-see/mini/config.json") { delete("out/models-see/mini/config.json") }     // (from a run of a changed copy)
+write("out/models-see/enc/config.json", "{\"model_type\": \"siglip_vision_model\", \"hidden_size\": 768, \"num_hidden_layers\": 12, \"intermediate_size\": 3072}")
+print("only an encoder:", models.seeing("out/models-see"), len(models.installed("out/models-see")), "language models")
+write("out/models-sees/enc/config.json", read("out/models-see/enc/config.json"))
+write("out/models-sees/mini/config.json", "{\"image_ids\": [12], \"hidden_size\": 768, \"num_hidden_layers\": 8, \"num_attention_heads\": 8, \"num_key_value_heads\": 4, \"intermediate_size\": 2432, \"vocab_size\": 6400, \"tie_word_embeddings\": true}")
+let sees = models.seeing("out/models-sees")
+print("both:", sees[0], sees[1], models.gb(sees[2]), len(models.installed("out/models-sees")), "language model")
