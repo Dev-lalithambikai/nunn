@@ -73,7 +73,7 @@ fn letters(t: text) -> list<text> {
         let c = code(ch)
         var same = false
         if c < 768 { same = c == 10 and last == 13 } else if letter != "" and first >= 32 {
-            same = _joins(ch, c) or linked and _is_consonant(c) or last == 8205 and _is_picture(c) and _is_picture(first) or _is_flag(c) and flags == 1
+            same = _joins(ch, c) or linked and _is_consonant(c) or last == 8205 and _is_picture(c) and _is_picture(first) or _is_flag(c) and _is_flag(last) and flags == 1
         }
         if same { letter = letter + ch } else {
             if letter != "" { push(out, letter) }
@@ -289,6 +289,7 @@ fn split_last(t: text, separator: text) -> list<text> {
 fn split_any(t: text, separators: list) -> list<text> {
     var out = [t]
     for s in separators {
+        if s == "" { mistake.stop("text cannot be split at an empty separator") }
         var next = []
         for piece in out {
             for p in split(piece, s) { push(next, p) }

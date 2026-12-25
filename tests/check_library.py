@@ -364,6 +364,11 @@ def statistic(folder):
         ("statistics.histogram([1, 2], 0)", "a histogram needs at least 1 step, not 0"),
         ("statistics.normal_point(1, 0, 1)", "the part must be between 0 and 1, not 1"),
         ("statistics.normal_below(1, 0, 0)", "the deviation must be above 0, not 0"),
+        ('statistics.median([1, "a"])', "only a list of numbers or a list of text can be put in order, and this one has a int and a text"),
+    ])
+    mistakes(folder, "lists", [
+        ('lists.sorted(["a", 1])', "this one has a text and a int"),
+        ("lists.sorted([true, false])", "only a list of numbers or a list of text can be put in order"),
     ])
 
 
@@ -394,7 +399,7 @@ TEXTS = TEXTS.replace("""        let (t, n) = 0
 """)
 # letters as Unicode's rules part them, checked by hand
 KNOWN = [["த", "மி", "ழ்"], ["க்", "ஷ"], ["கொ", "டு"], ["हि", "न्दी"], ["क्ष", "त्रि", "य"], ["न", "म", "स्ते"], ["ক্ষ", "মা"], ["क्", "a"],
-         ["👩‍🌾", "a"], ["👨‍👩‍👧‍👦"], ["🇮🇳", "🇫🇷"], ["🇮🇳", "🇮"], ["👍🏽", "👍"], ["❤️", "❤"], ["1️⃣"], ["é", "é"], ["\r\n", "\n", "a"], ["한", "국"], ["ก", "ำ"][:1]]
+         ["👩‍🌾", "a"], ["👨‍👩‍👧‍👦"], ["🇮🇳", "🇫🇷"], ["🇮🇳", "🇮"], ["🇳🏽", "🇳"], ["👍🏽", "👍"], ["❤️", "❤"], ["1️⃣"], ["é", "é"], ["\r\n", "\n", "a"], ["한", "국"], ["ก", "ำ"][:1]]
 
 
 def texts(folder):
@@ -470,6 +475,7 @@ def texts(folder):
         ('texts.wrap("a", 1)', "lines of 1 columns are too short"),
         ('texts.positions("a", "")', "an empty piece is everywhere"),
         ('texts.split_last("a", "")', "text cannot be split at an empty separator"),
+        ('texts.split_any("a", [",", ""])', "text cannot be split at an empty separator"),
         ('texts.replace_all("a", {"": "b"})', "an empty piece cannot be replaced"),
         ('texts.decimals(1, 16)', "a number is written with 0 to 15 digits after the point, not 16"),
         ('texts.lakhs("12a4")', "'12a4' is not a number written in digits"),
@@ -567,6 +573,10 @@ def linear(folder):
         ("linear.determinant([[1, 2], [3]])", "row 2 of the matrix has 1 numbers, not as many as the first"),
         ("linear.determinant([1, 2])", "a matrix is a list of rows"),
         ("linear.determinant([])", "the matrix is empty"),
+        ("linear.solve(5, [1])", "a matrix is a list of rows, such as [[1, 2], [3, 4]], not 5"),
+        ("linear.solve([[1]], 5)", "the right side is a list or a tensor, not 5"),
+        ('linear.solve([["a", 2], [3, 4]], [1, 2])', "linear algebra needs plain numbers, not a"),
+        ('linear.solve([[1, 2], [3, 4]], [1, "b"])', "linear algebra needs plain numbers, not b"),
         ("linear.least_squares([[1, 2]], [1])", "2 unknowns need at least 2 rows, not 1"),
         ("linear.least_squares([[1, 2], [2, 4], [3, 6]], [1, 2, 3])", "column 2 is made up of the columns before it"),
     ])

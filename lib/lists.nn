@@ -2,6 +2,7 @@
 //
 //     import lists
 //     print(lists.sorted([3, 1, 2]), lists.sorted_by(csv.load("marks.csv"), "name"))
+import mistake
 
 // Does the text a come before b, by the Unicode numbers of their characters? (< is for numbers.)
 fn _before(a: text, b: text) -> bool {
@@ -19,6 +20,12 @@ fn _before(a: text, b: text) -> bool {
 fn order(xs: list) -> list<int> {
     let n = len(xs)
     let words = n > 0 and type(xs[0]) == "text"
+    for x in xs {
+        let kind = type(x)
+        if words != (kind == "text") or has(["bool", "none", "list", "map"], kind) {
+            mistake.stop("only a list of numbers or a list of text can be put in order, and this one has a " + type(xs[0]) + " and a " + kind)
+        }
+    }
     var from = 0..n - 1
     var width = 1
     while width < n {
