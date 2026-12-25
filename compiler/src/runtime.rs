@@ -781,7 +781,9 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
         }
         (Value::Int(x), Value::Int(y), "^") => {
             if *y >= 0 {
-                let e = u32::try_from(*y).map_err(|_| too_big(line))?;
+                // the powers of 1, -1 and 0 fit whatever the exponent: only odd or even counts
+                let y = if (-1..=1).contains(x) { (*y).min(2 + y % 2) } else { *y };
+                let e = u32::try_from(y).map_err(|_| too_big(line))?;
                 x.checked_pow(e).map(Value::Int).ok_or_else(|| too_big(line))
             } else {
                 Ok(Value::Float(power(*x as f64, *y as f64, line)?))

@@ -208,6 +208,8 @@ def rounding():
     for x, n in digits:
         if n:
             chk(f"bits(round({f(x)}, {n}))", bits(math.copysign(nearest(half_even(Fr(x) * Fr(10) ** n) / Fr(10) ** n), x)))
+    for a, n, r in ((1, 10**12, 1), (-1, 10**12 + 1, -1), (-1, 10**12, 1), (0, 10**12, 0), (-1, TOP - 1, -1)):
+        chk(f"powi({i(a)}, {n})", r), chk(f"{i(a)} ^ {n}", r)
     chk("round(5 < 7, 2)", 1), chk("round(7 < 5, 2)", 0), chk("round(5 < 7, -1)", 0), chk("round(5 < 7)", 1)
     for _ in range(100):
         a, n = whole_number(), rng.randint(-19, 4)
