@@ -3080,6 +3080,35 @@ Key decisions so far:
     needs a passphrase or the key core of ring 1. A command, not a background save, so that
     pulling the stick out at any other time can lose nothing on it.
 
+215. What an emulator cannot show (25 Dec 2026; tracker row 38). (a) Linux's plain USB
+    keyboard driver leaves a list of keyboards (many Microsoft ones, Cherry CyMotion, some
+    Logitech receivers, Lenovo, Chicony, Apple) to drivers of their own, which the image
+    does not have, so they would have been dead at the prompt. /init now loads `hid` with
+    ignore_special_drivers=1: the plain driver takes them all (extra keys may do nothing).
+    QEMU has no such keyboard, so the test checks only that the option is on. (b) The kernel's
+    messages no longer write over what is typed (dmesg -n 1); aios-report and the menu's
+    second line still show them. (c) An answer from Bonsai takes 70 to 90 s on a server's two
+    cores, so minutes on an old laptop: a dot every ten seconds while waiting, and a fourth
+    menu line that offers only the smallest model (aios.small). (d) aios/image/modules names
+    the drivers for the processor's speed and cooling, so a kernel without them stops the
+    build; aios-report shows the speed. Not tried: any real keyboard.
+
+216. A stick that is not read whole (25 Dec 2026; tracker rows 28 and 38). (a) The third menu
+    line failed on a BIOS in about one start of eight on GitHub, also on main (24 Dec), and was
+    taken for slowness. It was not: when the stick gives nothing for more than about 5 seconds,
+    the emulator's BIOS gives up and every later read fails; GRUB then starts the kernel
+    without the rest of AIOS, which stops with "Unable to mount root fs". Any menu line can
+    meet it; the third reads twenty times as much. (b) The menu now starts nothing that was not
+    read whole. It says in plain words that the stick could not be read, and Esc starts the
+    computer again, which finds the stick again. (c) Reading again without a new start was
+    tried and dropped: a BIOS that lost the stick answers no read, and after a read error that
+    goes away GRUB's second `linux` started a kernel without its command line, so without
+    libata.force=disable: it attached the computer's own disk (the emulated one; no stick was
+    ever given out with this). (d) Tested with read errors made on purpose (check_image.py):
+    bios-badread, 40 failing reads and then none; bios-stall, nothing for 20 seconds; and a
+    stick that is never readable. When the message comes up in the other BIOS tests, they do
+    what it says, at most twice, and print it.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
@@ -3424,6 +3453,60 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     differences, nothing here depends on them): abs() of a list says why in the interpreter
     and only "could not use those values" compiled; round() of a boolean is 1 or 0 in the
     interpreter and a mistake compiled.
+
+270. Nunn's own library is a package named by its folder (25 Dec 2026). What a Python user
+    misses first is in lib/, written in Nunn, and `import dates` finds it from any program.
+    Options: (a) carry the library inside nunnc and the interpreter; (b) a path the user
+    sets; (c) one more folder to look in. (c), as it is the smallest change and the same in
+    all three: after the three folders of decision 170's rules comes the folder lib, with a
+    nunn.json, at or above the program that reads Nunn (nunnc, interpreter/nunn.py). The
+    user's own files come first, so a new module here never changes an old program. As lib/
+    is a package, a changed file in it is refused, and whoever changes one packs it again
+    (`tools/package.nn lib`; tests/check_library.py says when it was forgotten). A compiled
+    program carries the modules in it and needs no lib/. Names are short, and Python's where
+    Python's is clear: `csv`, `statistics`. Limit: the compiler written in Nunn learns where
+    it is from Linux's /proc, so on other systems it finds only the program's own modules.
+
+271. The library's mistakes (25 Dec 2026). Nunn has no way to stop with a message of one's
+    own, so mistake.stop(why) looks `why` up in an empty map: the message reads
+    `"February 2026 has no day 29; it has 28 days" is not in the map`. Options: give back
+    none, or a list with a mistake, which a beginner forgets to look at; or a new built-in,
+    which belongs to the language (docs/findings-k.md, 1). When there is one, one line in
+    lib/mistake.nn changes.
+
+272. Dates (lib/dates.nn, 25 Dec 2026). A Date is a day and a Moment a day, a time and a
+    zone; there are no moments without a zone, the commonest mistake with Python's datetime.
+    Moments are whole seconds. India is known by name with its history (one hour more in
+    1941-42 and 1942-45; no single time before 1906), UTC too, every other zone by its
+    offset. The time now comes from the system's `date` command, else from Linux's /proc.
+
+273. CSV (lib/csv.nn, 25 Dec 2026). A table is a list of maps named by the first row, every
+    value text; `numbers(table, name)` asks for decimals and names the row that has none.
+    No type is guessed: a phone number or a PIN code that starts with 0 stays as written.
+    Quotes follow Python's reader; three things are stricter, as silence loses data: a quote
+    never closed, a row of another length and two columns of one name are mistakes (rows()
+    reads the last two). Numbers are written with all their digits (lib/exact.nn).
+
+274. Statistics (lib/statistics.nn, 25 Dec 2026). `deviation` and `variance` are of a sample
+    (n - 1), as Python's; `..._of_all` divide by n, and the names say which. Quantiles are
+    numpy's and Excel's. Sums keep what each addition rounds off, so values near each other
+    and far from 0 keep 12 digits of their variance. Numbers may have units. Sorting is in
+    lib/lists.nn, a sixth module, as statistics and tables need it and Nunn has none.
+
+275. Text (lib/texts.nn, 25 Dec 2026). `len` counts Unicode characters; padding, wrapping,
+    cutting and reversing count what a reader sees as a letter (Unicode's grapheme clusters,
+    checked against node's), so தமிழ் is 3, क्ष is 1 and a family emoji is 1. A letter is one
+    column wide, an emoji or a Chinese character two. Terminals differ about Indian scripts,
+    so columns of Tamil may still be a little off on some. `lakhs(12345678)` is 1,23,45,678.
+    `decimals(x, 2)` rounds the number as it is stored, as Python's f"{x:.2f}" does. Not
+    there: patterns (regular expressions) and old Korean written in parts.
+
+276. Linear algebra (lib/linear.nn, 25 Dec 2026). solve, inverse, determinant and
+    least_squares, on lists of rows or tensors, in Nunn, row by row with tensors (400 unknowns in 0.3 s compiled): elimination with the largest
+    pivot, Householder reflections, and exact determinants of small whole numbers (numpy
+    gives 6.66e-16 where 0 is right). A matrix whose columns make each other up is a mistake
+    that names the column; numpy gives huge numbers there. Next, if larger matrices are
+    wanted: the same in blocks with the runtime's matrix product, and eigenvalues.
 
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the

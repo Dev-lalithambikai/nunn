@@ -1,0 +1,262 @@
+// lib/statistics.nn - what a list of numbers says (docs/library.md, "Statistics").
+//
+//     import statistics
+//     print(statistics.median([3, 1, 2]), statistics.deviation([3, 1, 2]))    // 2 1
+//
+// Numbers may have units: the median of lengths is a length. mean() is built in.
+import lists
+import mistake
+
+fn _need(xs: list, n: int, what: text) {
+    if len(xs) < n { mistake.stop(what + " needs at least " + n + " value(s), not " + len(xs)) }
+}
+
+// The sum with what each addition rounds off added back at the end (Neumaier), so that a
+// long list loses no digits.
+fn _total(xs: list) {
+    var total = (xs[0] - xs[0]) * 1.0
+    var lost = total
+    for x in xs {
+        let next = total + x
+        if abs(total) >= abs(x) { lost = lost + (total - next + x) } else { lost = lost + (x - next + total) }
+        total = next
+    }
+    return total + lost
+}
+
+fn _mean(xs: list) { return _total(xs) / len(xs) }
+
+// The value in the middle; between the two in the middle of an even number of values.
+fn median(xs: list) {
+    _need(xs, 1, "a median")
+    let s = lists.sorted(xs)
+    let n = len(s)
+    if n % 2 == 1 { return s[int((n - 1) / 2)] }
+    return (s[int(n / 2) - 1] + s[int(n / 2)]) / 2
+}
+
+// The value with this part of the others below it: quantile(xs, 0.9) is the 90th percentile.
+// Between two values it is as far along as the part says, as in Excel and numpy.
+fn quantile(xs: list, part: f64) {
+    _need(xs, 1, "a quantile")
+    if not (part >= 0 and part <= 1) { mistake.stop("the part must be from 0 to 1, not " + part + "; the 90th percentile is 0.9") }
+    let s = lists.sorted(xs)
+    let place = part * (len(s) - 1)
+    let below = int(floor(place))
+    if below == len(s) - 1 { return s[below] }
+    return s[below] + (s[below + 1] - s[below]) * (place - below)
+}
+
+// The three values that cut the list in quarters: [quantile 0.25, median, quantile 0.75].
+fn quartiles(xs: list) -> list { return [quantile(xs, 0.25), quantile(xs, 0.5), quantile(xs, 0.75)] }
+
+// How often each value comes, as a map; numbers or text.
+fn counts(xs: list) -> map {
+    var out = {}
+    for x in xs {
+        if has(out, x) { out[x] = out[x] + 1 } else { out[x] = 1 }
+    }
+    return out
+}
+
+// The values that come most often, in the order they first come.
+fn modes(xs: list) -> list {
+    let often = counts(xs)
+    var most = 0
+    for x in often { most = max(most, often[x]) }
+    var out = []
+    for x in often {
+        if often[x] == most { push(out, x) }
+    }
+    return out
+}
+
+// The value that comes most often; the first of them if there are several.
+fn mode(xs: list) {
+    _need(xs, 1, "a mode")
+    return modes(xs)[0]
+}
+
+fn _squares(xs: list) { return _products(xs, xs) }
+
+// The sum of (x - mean of xs) * (y - mean of ys).
+fn _products(xs: list, ys: list) {
+    let x = _mean(xs)
+    let y = _mean(ys)
+    var a = []
+    var b = []
+    var parts = []
+    for i in 0..len(xs) - 1 {
+        push(a, xs[i] - x)
+        push(b, ys[i] - y)
+        push(parts, a[i] * b[i])
+    }
+    // the means are rounded, so a and b do not quite add up to 0
+    return _total(parts) - _total(a) * _total(b) / len(xs)
+}
+
+// How far the values are from their mean, squared, on average: of a sample (divided by
+// n - 1), which is what is wanted when the values stand for more than themselves.
+fn variance(xs: list) {
+    _need(xs, 2, "a variance")
+    return _squares(xs) / (len(xs) - 1)
+}
+
+// The standard deviation of a sample: √variance.
+fn deviation(xs: list) { return √variance(xs) }
+
+// The same when the values are all there are (divided by n).
+fn variance_of_all(xs: list) {
+    _need(xs, 1, "a variance")
+    return _squares(xs) / len(xs)
+}
+
+fn deviation_of_all(xs: list) { return √variance_of_all(xs) }
+
+// The mean where each value counts as much as its weight.
+fn weighted_mean(xs: list, weights: list) {
+    _need(xs, 1, "a mean")
+    _pairs(xs, weights)
+    var parts = []
+    for i in 0..len(xs) - 1 { push(parts, xs[i] * weights[i]) }
+    let all = _total(weights)
+    if all == 0 { mistake.stop("the weights add up to 0") }
+    return _total(parts) / all
+}
+
+// The mean of growth factors: prices that rise by 1.1 and then 1.3 rise by this each time.
+fn geometric_mean(xs: list) -> f64 {
+    _need(xs, 1, "a mean")
+    var logs = []
+    for x in xs {
+        if not (x > 0) { mistake.stop("a geometric mean needs numbers above 0, not " + x) }
+        push(logs, log(x))
+    }
+    return exp(_mean(logs))
+}
+
+// The mean of speeds over equal distances.
+fn harmonic_mean(xs: list) {
+    _need(xs, 1, "a mean")
+    var parts = []
+    for x in xs {
+        if not (value(x) > 0) { mistake.stop("a harmonic mean needs numbers above 0, not " + x) }
+        push(parts, 1 / x)
+    }
+    return len(xs) / _total(parts)
+}
+
+fn _pairs(xs: list, ys: list) {
+    if len(xs) != len(ys) { mistake.stop("the lists must be as long as each other, not " + len(xs) + " and " + len(ys)) }
+}
+
+// How two lists move together, in their units multiplied (of a sample).
+fn covariance(xs: list, ys: list) {
+    _pairs(xs, ys)
+    _need(xs, 2, "a covariance")
+    return _products(xs, ys) / (len(xs) - 1)
+}
+
+// How two lists move together, from -1 (one falls as the other rises) over 0 to 1.
+fn correlation(xs: list, ys: list) -> f64 {
+    _pairs(xs, ys)
+    _need(xs, 2, "a correlation")
+    let a = √_squares(xs)
+    let b = √_squares(ys)
+    if value(a) == 0 or value(b) == 0 { mistake.stop("a list of equal values has no correlation with another") }
+    return max(-1.0, min(1.0, _products(xs, ys) / a / b))
+}
+
+// The straight line closest to the points (least squares), {"slope": a, "intercept": b}:
+// y is a * x + b.
+fn line(xs: list, ys: list) -> map {
+    _pairs(xs, ys)
+    _need(xs, 2, "a line")
+    let spread = _squares(xs)
+    if value(spread) == 0 { mistake.stop("the x values are all equal, so no line is the closest") }
+    let slope = _products(xs, ys) / spread
+    return {"slope": slope, "intercept": _mean(ys) - slope * _mean(xs)}
+}
+
+// How many values fall in each of so many equal steps from the smallest to the largest:
+// [{"from": 0, "to": 5, "count": 2}, ...]. A value on an edge counts in the upper step.
+fn histogram(xs: list, steps: int) -> list {
+    _need(xs, 1, "a histogram")
+    if steps < 1 { mistake.stop("a histogram needs at least 1 step, not " + steps) }
+    let low = min(xs)
+    let high = max(xs)
+    var edges = []
+    for i in 0..steps - 1 { push(edges, low + (high - low) / steps * i) }
+    push(edges, high)
+    var n = []
+    for i in 1..steps { push(n, 0) }
+    for x in xs {
+        var i = steps - 1
+        if x < high { i = min(steps - 1, int(floor((x - low) / (high - low) * steps))) }
+        while i > 0 and x < edges[i] { i = i - 1 }
+        while i < steps - 1 and x >= edges[i + 1] { i = i + 1 }
+        n[i] = n[i] + 1
+    }
+    var out = []
+    for i in 0..steps - 1 { push(out, {"from": edges[i], "to": edges[i + 1], "count": n[i]}) }
+    return out
+}
+
+// ------------------------------------------------------------ the normal distribution
+
+// The part of the normal distribution below -z, for z >= 0.
+fn _tail(z: f64) -> f64 {
+    let density = exp(-z * z / 2) / √(2 * π)
+    if z < 3 {
+        // z + z³/3 + z⁵/15 + ...: the part from 0 to z
+        var term = z
+        var total = z
+        var k = 1
+        while term > total * 0.00000000000000001 {
+            k = k + 2
+            term = term * z * z / k
+            total = total + term
+        }
+        return 0.5 - density * total
+    }
+    // density / (z + 1/(z + 2/(z + 3/(z + ...)))), from the inside out
+    var below = z
+    for i in 0..199 { below = z + (200 - i) / below }
+    return density / below
+}
+
+fn _spread(deviation: f64) {
+    if not (deviation > 0) { mistake.stop("the deviation must be above 0, not " + deviation) }
+}
+
+// How likely values are near x, in a normal distribution (the bell curve's height).
+fn normal_density(x: f64, mean: f64, deviation: f64) -> f64 {
+    _spread(deviation)
+    let z = (x - mean) / deviation
+    return exp(-z * z / 2) / (deviation * √(2 * π))
+}
+
+// The part of a normal distribution below x: marks of 60 where the mean is 50 and the
+// deviation 10 are above 84 of 100 others.
+fn normal_below(x: f64, mean: f64, deviation: f64) -> f64 {
+    _spread(deviation)
+    let z = (x - mean) / deviation
+    if z < 0 { return _tail(-z) }
+    return 1 - _tail(z)
+}
+
+// The value with this part of a normal distribution below it.
+fn normal_point(part: f64, mean: f64, deviation: f64) -> f64 {
+    _spread(deviation)
+    if not (part > 0 and part < 1) { mistake.stop("the part must be between 0 and 1, not " + part) }
+    // the tail falls all the way, so halving finds z
+    let small = min(part, 1 - part)
+    var low = 0.0
+    var high = 40.0
+    for i in 1..64 {
+        let middle = (low + high) / 2
+        if _tail(middle) > small { low = middle } else { high = middle }
+    }
+    if part < 0.5 { return mean - low * deviation }
+    return mean + low * deviation
+}

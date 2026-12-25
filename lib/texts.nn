@@ -1,0 +1,408 @@
+// lib/texts.nn - work with text (docs/library.md, "Text").
+//
+//     import texts
+//     print(texts.right("88", 6) + " |" + texts.left("தமிழ்", 6) + "|")    //     88 |தமிழ்   |
+//
+// len(t) and t[i] count Unicode characters: "தமிழ்" has 5. A reader sees 3 letters, and an
+// emoji such as a flag or a family is several characters too. Everything here that measures,
+// cuts or pads text counts what a reader sees, so no letter is ever cut in two.
+import mistake
+
+// ------------------------------------------------------------ letters as a reader sees them
+
+// Characters shown two columns wide, from first to last (Unicode 15.1, East Asian Width).
+let _WIDE = [
+    [4352, 4447], [8986, 8987], [9001, 9002], [9193, 9196], [9200, 9200], [9203, 9203], [9725, 9726],
+    [9748, 9749], [9800, 9811], [9855, 9855], [9875, 9875], [9889, 9889], [9898, 9899], [9917, 9918],
+    [9924, 9925], [9934, 9934], [9940, 9940], [9962, 9962], [9970, 9971], [9973, 9973], [9978, 9978],
+    [9981, 9981], [9989, 9989], [9994, 9995], [10024, 10024], [10060, 10060], [10062, 10062], [10067, 10069],
+    [10071, 10071], [10133, 10135], [10160, 10160], [10175, 10175], [11035, 11036], [11088, 11088],
+    [11093, 11093], [11904, 12350], [12353, 12871], [12880, 19903], [19968, 42182], [43360, 43388],
+    [44032, 55203], [63744, 64217], [65040, 65049], [65072, 65131], [65281, 65376], [65504, 65510],
+    [94176, 111355], [126980, 126980], [127183, 127183], [127374, 127374], [127377, 127386], [127488, 127776],
+    [127789, 127797], [127799, 127868], [127870, 127891], [127904, 127946], [127951, 127955],
+    [127968, 127984], [127988, 127988], [127992, 128062], [128064, 128064], [128066, 128252],
+    [128255, 128317], [128331, 128334], [128336, 128359], [128378, 128378], [128405, 128406],
+    [128420, 128420], [128507, 128591], [128640, 128709], [128716, 128716], [128720, 128722],
+    [128725, 128735], [128747, 128748], [128756, 128764], [128992, 129008], [129292, 129338],
+    [129340, 129349], [129351, 129535], [129648, 129784], [131072, 196605], [196608, 262141],
+]
+
+fn _is_wide(c: int) -> bool {
+    if c < 4352 { return false }
+    for range in _WIDE {
+        if c <= range[1] { return c >= range[0] }
+    }
+    return false
+}
+
+// Is it a character that belongs to the letter before it: a vowel sign, a mark, a skin tone?
+fn _joins(ch: text, c: int) -> bool {
+    if char_kind(ch) == "mark" { return true }
+    return c == 8204 or c == 8205 or c >= 127995 and c <= 127999 or c >= 917536 and c <= 917631 or has([3635, 3763, 65438, 65439], c)
+}
+
+// The scripts that write consonants without a vowel between them as one letter (क्ष): Hindi's,
+// Bengali, Gujarati, Odia, Telugu and Malayalam. Each has 128 places, laid out alike.
+fn _conjuncts(c: int) -> bool { return has([18, 19, 21, 22, 24, 26], int(floor(c / 128))) }
+
+fn _is_consonant(c: int) -> bool {
+    if not _conjuncts(c) { return false }
+    let place = c % 128
+    return place >= 21 and place <= 57 or place >= 88 and place <= 95 and not has([3165, 2908, 2909, 3416, 3417, 3418, 3419, 3420, 3421, 3422, 3423], c) or c >= 2424 and c <= 2431 or has([2544, 2545, 2809, 2929, 3386], c)
+}
+
+// Is it a picture, which a joiner makes one with the next (a family)?
+fn _is_picture(c: int) -> bool {
+    return c == 169 or c == 174 or c >= 8252 and c <= 12953 and not (c >= 11264 and c < 12336) or c >= 126976 and c < 127995 and not _is_flag(c) or c > 127999 and c < 130048
+}
+
+fn _is_flag(c: int) -> bool { return c >= 127462 and c <= 127487 }
+
+// The letters of t as a reader sees them: letters("தமிழ்") is ["த", "மி", "ழ்"]. The rules are
+// Unicode's (UAX 29). shortcut: old Korean written in separate parts is not put together.
+fn letters(t: text) -> list<text> {
+    var out = []
+    var letter = ""
+    var first = 0  // the letter's first character
+    var last = 0
+    var flags = 0       // regional letters in it: two make a flag
+    var linked = false  // क् waits for the consonant that belongs to it
+    for i in 0..len(t) - 1 {
+        let ch = t[i]
+        let c = code(ch)
+        var same = false
+        if c < 768 { same = c == 10 and last == 13 } else if letter != "" and first >= 32 {
+            same = _joins(ch, c) or linked and _is_consonant(c) or last == 8205 and _is_picture(c) and _is_picture(first) or _is_flag(c) and flags == 1
+        }
+        if same { letter = letter + ch } else {
+            if letter != "" { push(out, letter) }
+            letter = ch
+            first = c
+            flags = 0
+            linked = false
+        }
+        if c >= 768 {
+            if _is_flag(c) { flags = flags + 1 }
+            // a joiner keeps the consonants together; its opposite, 8204, and vowels do not
+            linked = c % 128 == 77 and _conjuncts(c) and (_is_consonant(last) or last % 128 == 60 and _conjuncts(last)) or linked and c == 8205
+        }
+        last = c
+    }
+    if letter != "" { push(out, letter) }
+    return out
+}
+
+// How many letters a reader sees: 3 in "தமிழ்", 1 in a flag.
+fn size(t: text) -> int { return len(letters(t)) }
+
+fn _columns(letter: text) -> int {
+    let c = code(letter[0])
+    if c < 32 or c >= 127 and c < 160 or c >= 8203 and c <= 8207 { return 0 }
+    if _is_wide(c) or _is_flag(c) and len(letter) > 1 or has(letter, char(65039)) { return 2 }
+    return 1
+}
+
+// How many columns t takes on a screen of equal columns: one for each letter, two for
+// Chinese, Japanese, Korean and emoji.
+fn width(t: text) -> int {
+    var n = 0
+    for letter in letters(t) { n = n + _columns(letter) }
+    return n
+}
+
+// The text backwards, letter by letter.
+fn reversed(t: text) -> text {
+    var out = ""
+    for letter in letters(t) { out = letter + out }
+    return out
+}
+
+// ------------------------------------------------------------ padding
+
+// t written n times.
+fn repeat(t: text, n: int) -> text {
+    if n < 0 { mistake.stop("text cannot be repeated " + n + " times") }
+    var out = []
+    for i in 1..n { push(out, t) }
+    return join(out, "")
+}
+
+fn _gap(t: text, columns: int, with: text) -> text {
+    if width(with) != 1 { mistake.stop("padding needs one letter that is one column wide, not '" + with + "'") }
+    return repeat(with, max(0, columns - width(t)))
+}
+
+// t at the left of so many columns, with spaces after it. Longer text stays as it is.
+fn left(t: text, columns: int) -> text { return t + _gap(t, columns, " ") }
+
+// t at the right of so many columns, as numbers in a table are.
+fn right(t: text, columns: int) -> text { return _gap(t, columns, " ") + t }
+
+fn right_with(t: text, columns: int, with: text) -> text { return _gap(t, columns, with) + t }
+
+fn left_with(t: text, columns: int, with: text) -> text { return t + _gap(t, columns, with) }
+
+// t in the middle; one space more after it when they cannot be equal.
+fn centre(t: text, columns: int) -> text {
+    let gap = max(0, columns - width(t))
+    let before = int(floor(gap / 2))
+    return repeat(" ", before) + t + repeat(" ", gap - before)
+}
+
+// t cut to so many columns, with "…" at its end if anything was cut.
+fn shorten(t: text, columns: int) -> text {
+    if columns < 1 { mistake.stop("text cannot be shortened to " + columns + " columns") }
+    if width(t) <= columns { return t }
+    var out = ""
+    var n = 1
+    for letter in letters(t) {
+        n = n + _columns(letter)
+        if n > columns { return out + "…" }
+        out = out + letter
+    }
+    return out
+}
+
+// ------------------------------------------------------------ lines
+
+// The lines of t, none longer than so many columns, broken between words; a word longer
+// than a line is broken between letters. The ends of lines in t stay.
+fn wrap(t: text, columns: int) -> list<text> {
+    if columns < 2 { mistake.stop("lines of " + columns + " columns are too short; the least is 2") }
+    var out = []
+    for line in split(t, "\n") {
+        var now = ""
+        var used = 0
+        for word in words(line) {
+            let wide = width(word)
+            if used > 0 and used + 1 + wide <= columns {
+                now = now + " " + word
+                used = used + 1 + wide
+            } else {
+                if used > 0 { push(out, now) }
+                now = word
+                used = wide
+                if wide > columns {
+                    now = ""
+                    used = 0
+                    for letter in letters(word) {
+                        let w = _columns(letter)
+                        if used + w > columns {
+                            push(out, now)
+                            now = ""
+                            used = 0
+                        }
+                        now = now + letter
+                        used = used + w
+                    }
+                }
+            }
+        }
+        push(out, now)
+    }
+    return out
+}
+
+// t with this before each line that is not empty.
+fn indent(t: text, by: text) -> text {
+    var out = []
+    for line in split(t, "\n") {
+        if trim(line) == "" { push(out, line) } else { push(out, by + line) }
+    }
+    return join(out, "\n")
+}
+
+// ------------------------------------------------------------ pieces
+
+// The characters of t from place a up to, not including, place b, as t[i] counts them;
+// places past the end are left out.
+fn part(t: text, a: int, b: int) -> text {
+    var out = []
+    var i = max(0, a)
+    let end = min(b, len(t))
+    while i < end {
+        push(out, t[i])
+        i = i + 1
+    }
+    return join(out, "")
+}
+
+fn starts_with(t: text, start: text) -> bool { return part(t, 0, len(start)) == start }
+
+fn ends_with(t: text, end: text) -> bool {
+    return len(end) <= len(t) and part(t, len(t) - len(end), len(t)) == end
+}
+
+// t without this at its start; as it is when it does not start so.
+fn without_start(t: text, start: text) -> text {
+    if starts_with(t, start) { return part(t, len(start), len(t)) }
+    return t
+}
+
+fn without_end(t: text, end: text) -> text {
+    if ends_with(t, end) { return part(t, 0, len(t) - len(end)) }
+    return t
+}
+
+fn trim_start(t: text) -> text {
+    let kept = trim(t + "|")
+    return part(kept, 0, len(kept) - 1)
+}
+
+fn trim_end(t: text) -> text { return without_start(trim("|" + t), "|") }
+
+// Where the piece stands in t, each place after the end of the one before.
+fn positions(t: text, piece: text) -> list<int> {
+    if piece == "" { mistake.stop("an empty piece is everywhere") }
+    var out = []
+    var at = 0
+    let pieces = split(t, piece)
+    for i in 0..len(pieces) - 2 {
+        at = at + len(pieces[i])
+        push(out, at)
+        at = at + len(piece)
+    }
+    return out
+}
+
+fn count(t: text, piece: text) -> int { return len(positions(t, piece)) }
+
+// [what is before the first separator, what is after it]; [t, ""] when there is none.
+fn split_first(t: text, separator: text) -> list<text> {
+    if separator == "" { mistake.stop("text cannot be split at an empty separator") }
+    let at = find(t, separator)
+    if at < 0 { return [t, ""] }
+    return [part(t, 0, at), part(t, at + len(separator), len(t))]
+}
+
+// The same at the last separator; ["", t] when there is none.
+fn split_last(t: text, separator: text) -> list<text> {
+    if separator == "" { mistake.stop("text cannot be split at an empty separator") }
+    var at = len(t) - len(separator)
+    while at >= 0 and (t[at] != separator[0] or part(t, at, at + len(separator)) != separator) { at = at - 1 }
+    if at < 0 { return ["", t] }
+    return [part(t, 0, at), part(t, at + len(separator), len(t))]
+}
+
+// The pieces between any of the separators: split_any("a, b;c", [", ", ";"]).
+fn split_any(t: text, separators: list) -> list<text> {
+    var out = [t]
+    for s in separators {
+        var next = []
+        for piece in out {
+            for p in split(piece, s) { push(next, p) }
+        }
+        out = next
+    }
+    return out
+}
+
+// The first `old` replaced; replace(t, old, new) replaces them all.
+fn replace_first(t: text, old: text, new: text) -> text {
+    let at = find(t, old)
+    if at < 0 { return t }
+    return part(t, 0, at) + new + part(t, at + len(old), len(t))
+}
+
+// Every key of the map replaced with its value, all in one pass, so that what was put in is
+// not replaced again: replace_all("a b", {"a": "b", "b": "a"}) is "b a". The longest key wins.
+fn replace_all(t: text, pairs: map) -> text {
+    for old in pairs {
+        if old == "" { mistake.stop("an empty piece cannot be replaced") }
+    }
+    var out = []
+    var i = 0
+    while i < len(t) {
+        var best = ""
+        for old in pairs {
+            if old[0] == t[i] and len(old) > len(best) and part(t, i, i + len(old)) == old { best = old }
+        }
+        if best == "" {
+            push(out, t[i])
+            i = i + 1
+        } else {
+            push(out, text(pairs[best]))
+            i = i + len(best)
+        }
+    }
+    return join(out, "")
+}
+
+// The first letter in capitals, the rest as it is.
+fn capital(t: text) -> text {
+    if t == "" { return t }
+    return upper(t[0]) + part(t, 1, len(t))
+}
+
+// listed(["idli", "vada", "dosa"], "and") is "idli, vada and dosa".
+fn listed(items: list, last: text) -> text {
+    var out = ""
+    for i in 0..len(items) - 1 {
+        if i > 0 {
+            if i == len(items) - 1 { out = out + " " + last + " " } else { out = out + ", " }
+        }
+        out = out + items[i]
+    }
+    return out
+}
+
+// ------------------------------------------------------------ numbers in text
+
+// x with exactly so many digits after the point: decimals(3, 2) is "3.00".
+fn decimals(x: f64, digits: int) -> text {
+    if digits < 0 or digits > 15 { mistake.stop("a number is written with 0 to 15 digits after the point, not " + digits) }
+    if not (abs(x) < 9000000000000000000) { mistake.stop("a number this large has no digits after the point: " + x) }
+    var whole = int(floor(abs(x)))
+    // the rest as a / 2^30 + b / 2^60 and what is below that, so that no digit is rounded
+    // before the last (round(x, digits) does so in compiled programs, docs/findings-k.md, 2)
+    let scale = 1073741824
+    let rest = (abs(x) - whole) * scale
+    var a = int(floor(rest))
+    let finer = (rest - a) * scale
+    var b = int(floor(finer))
+    var after = 0
+    for i in 1..digits {
+        b = b * 10
+        a = a * 10 + int(floor(b / scale))
+        b = b % scale
+        after = after * 10 + int(floor(a / scale))
+        a = a % scale
+    }
+    let half = scale / 2
+    let odd = digits > 0 and after % 2 == 1 or digits == 0 and whole % 2 == 1
+    if a > half or a == half and (b > 0 or finer > floor(finer) or odd) { after = after + 1 }
+    if after >= 10.0^digits {
+        whole = whole + 1
+        after = 0
+    }
+    var out = text(whole)
+    if digits > 0 { out = out + "." + right_with(text(after), digits, "0") }
+    if x < 0 { return "-" + out }
+    return out
+}
+
+// The number in t with a comma after each group of digits before the point.
+fn _grouped(t: text, group: int) -> text {
+    let digits = split(without_start(t, "-"), ".")
+    if len(digits) > 2 or digits[0] == "" { mistake.stop("'" + t + "' is not a number written in digits") }
+    for d in join(digits, "") {
+        if not has("0123456789", d) { mistake.stop("'" + t + "' is not a number written in digits") }
+    }
+    let whole = digits[0]
+    var out = ""
+    for i in 0..len(whole) - 1 {
+        let left = len(whole) - i
+        if i > 0 and (left == 3 or left > 3 and (left - 3) % group == 0) { out = out + "," }
+        out = out + whole[i]
+    }
+    if len(digits) == 2 { out = out + "." + digits[1] }
+    if t[0] == "-" { return "-" + out }
+    return out
+}
+
+// 1234567 as it is written in India: "12,34,567". Takes numbers, and text from decimals().
+fn lakhs(x) -> text { return _grouped(text(x), 2) }
+
+// 1234567 as it is written elsewhere: "1,234,567".
+fn thousands(x) -> text { return _grouped(text(x), 3) }

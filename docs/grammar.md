@@ -148,6 +148,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    finds a/b.nn next to the file that imports it, else next to the main program, else
    in the folder above the main program (so aios/ai/ programs import aios/lotus/ as
    `lotus.signing`, and a library's modules import each other by their plain names).
+   Last comes Nunn's own library, lib/ beside the interpreter or compiler
+   (`import dates`; docs/library.md, decision 270).
    Circular imports are an error. A folder with a `nunn.json` is a package (docs/README.md,
    decision 170): `import a` where there is no a.nn but a package's folder a finds a/main.nn,
    and a module of a package is refused when any file the package lists was changed, unless
@@ -284,6 +286,5 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
 
 - Indian-language keyword packs: one grammar with switchable keyword tables.
 - Methods on records (`p.length()`) and interfaces.
-- A standard library folder searched after the program's own folder.
 - bf16 and 4-bit types as declared storage types, not only through quantize().
 - Whether `≤ ≥ ≠` should print back in symbol form in error messages.
