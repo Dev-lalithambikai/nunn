@@ -58,6 +58,12 @@ fn copy                                         # (to, from, count)
     movq %rdx, %rcx
     rep movsb
     ret
+fn zeros                                        # (address, words) -> are they all 0?
+    movq %rsi, %rcx
+    xorl %eax, %eax                             # and equal, should there be none
+    repe scasq
+    sete %al
+    ret
 fn in8
     movl %edi, %edx
     xorl %eax, %eax
@@ -158,5 +164,19 @@ fn single_step                                  # a trap after each instruction,
     movl $1, %eax
     popfq
     int $0x80
+    ret
+fn marks                                        # what is in the segment registers a program may
+    movl %ds, %eax                              # write; then a mark in each
+    movl %es, %ecx
+    orl %ecx, %eax
+    movl %fs, %ecx
+    orl %ecx, %eax
+    movl %gs, %ecx
+    orl %ecx, %eax
+    movl $0x23, %ecx
+    movl %ecx, %ds
+    movl %ecx, %es
+    movl %ecx, %fs
+    movl %ecx, %gs
     ret
     .section .note.GNU-stack,"",@progbits

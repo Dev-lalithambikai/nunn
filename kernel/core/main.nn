@@ -1,5 +1,5 @@
-// The kernel from its first line to its last. It runs with interrupts off, except while
-// it waits (hw_wait) and in the tasks it starts.
+// The kernel from its first line on; trials.nn has the rest. It runs with interrupts off,
+// except while it waits (hw_wait, hw_let_in) and in the tasks it starts.
 serial_start()
 print("AIOS kernel 0.1 (x86-64), for the emulator only")
 traps_start()
@@ -27,8 +27,8 @@ fn check(good: bool, number: int) {
 }
 
 // Pages: every one can be taken, is zero, is ours alone, and comes back.
-print("memory:", pages_free, "pages of 4 KiB free")
-let all_pages = pages_free
+let all_pages = pages_left()
+print("memory:", all_pages, "pages of 4 KiB free")
 fn check_pages() {
     var last = 0
     for i in 1..all_pages {
@@ -38,14 +38,14 @@ fn check_pages() {
         hw_poke64(page + 4088, page)
         last = page
     }
-    check(page_take(KERNEL) == 0 and pages_free == 0, 2)
+    check(page_take(KERNEL) == 0 and pages_left() == 0, 2)
     for i in 1..all_pages {
         check(hw_peek64(last + 4088) == last, 3)
         let before = hw_peek64(last)
         check(page_give(last, KERNEL), 4)
         last = before
     }
-    check(last == 0 and pages_free == all_pages, 5)
+    check(last == 0 and pages_free == 0 and pages_dirty == all_pages, 5)
     check(not page_give(LARGE_PAGE, KERNEL) and not page_give(all_pages * 4096 * 4096, KERNEL), 6)
 }
 check_pages()
@@ -72,6 +72,19 @@ tick_time = hw_shr(hw_time() - first_tick, 3)
 hw_wait()
 print("clock: 10 ticks came:", clock_ticks == 10 and tick_time > 0)
 
+// Memory holds what the firmware, the loader and the checks above left in it. With nothing
+// else to do the kernel cleans it all, and the clock ticks meanwhile.
+fn clean_pages() -> int {                   // looks into every free page
+    var n = 0
+    for p in 1..page_count - 1 {
+        if page_kind(p * 4096) == FREE and hw_zeros(p * 4096, 512) { n = n + 1 }
+    }
+    return n
+}
+while pages_dirty > 0 { idle() }
+check(pages_free == all_pages and clean_pages() == all_pages, 20)
+print("memory: all of it is clean, after", clock_ticks - 10, "ticks")
+
 // Two tasks of the kernel that never give way: only the clock can make them take turns.
 var turn_of = 0
 var turns_of_a = 0
@@ -95,7 +108,7 @@ fn turns_b() {
     }
 }
 fn wait_for_tasks() {
-    while tasks_ready() > 0 { hw_wait() }
+    while tasks_ready() > 0 { idle() }
     tasks_stop_waiting()
 }
 fn forget_tasks() {
@@ -107,94 +120,3 @@ wait_for_tasks()
 print("tasks:", a, "and", b, "took turns:", turns_of_a, "and", turns_of_b)
 check(task_get(a, T_CODE) == 0 and task_get(b, T_CODE) == 0, 9)
 forget_tasks()
-
-// Programs, each in a petal of its own.
-let PAGES = 64                              // 256 KiB, enough for each of these programs
-fn start_program(image: int, end: int, rights: int, most_ticks: int, number: int) -> int {
-    return petal_start(image, end - image, rights, most_ticks, PAGES, number)
-}
-let everything = RIGHT_PRINT + RIGHT_CLOCK + RIGHT_NUMBER
-
-let one = start_program(hw_hello(), hw_hello_end(), everything, 500, 7)
-let two = start_program(hw_hello(), hw_hello_end(), everything, 500, 8)
-check(one != 0 and two != 0, 10)
-wait_for_tasks()
-print("programs: ended with", task_get(one, T_CODE), "and", task_get(two, T_CODE))
-forget_tasks()
-
-let ATTACKS = 21
-for n in 1..ATTACKS {
-    var rights = everything
-    if n == 16 { rights = RIGHT_NUMBER }
-    let bad = start_program(hw_attack(), hw_attack_end(), rights, 50, n)
-    check(bad != 0, 11)
-    wait_for_tasks()
-    print("attack", n, "ended with", task_get(bad, T_CODE), "- the kernel goes on")
-    forget_tasks()
-}
-let good = start_program(hw_hello(), hw_hello_end(), everything, 500, 9)
-wait_for_tasks()
-check(good != 0 and task_get(good, T_CODE) == 0, 12)
-forget_tasks()
-print("a good program still runs after them")
-
-// A program that always gives way just before the clock ticks, beside one that never does:
-// it must pay for its own time, so it is stopped first.
-let thief = start_program(hw_attack(), hw_attack_end(), everything, 2, 22)
-let honest = start_program(hw_attack(), hw_attack_end(), everything, 50, 14)
-check(thief != 0 and honest != 0, 13)
-wait_for_tasks()
-print("time: ended with", task_get(thief, T_CODE), "and", task_get(honest, T_CODE))
-forget_tasks()
-
-// A service and two petals that ask it; those two may not send to each other.
-let service = start_program(hw_talk(), hw_talk_end(), everything, 500, 0)
-let asks = start_program(hw_talk(), hw_talk_end(), everything, 500, service)
-let asks_too = start_program(hw_talk(), hw_talk_end(), everything, 500, service)
-check(service != 0 and asks != 0 and asks_too != 0, 14)
-for id in asks..asks_too {
-    messages_allow(id, service)
-    messages_allow(service, id)
-}
-wait_for_tasks()
-print("messages: ended with", task_get(service, T_CODE), task_get(asks, T_CODE), task_get(asks_too, T_CODE))
-forget_tasks()
-
-// One without the right to send, beside one that waits: nothing may reach it.
-let pushes = start_program(hw_attack(), hw_attack_end(), everything, 50, 23)
-let waits = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_RECEIVE, 50, 24)
-check(pushes != 0 and waits != 0, 15)
-wait_for_tasks()
-print("messages: without rights ended with", task_get(pushes, T_CODE), "and", task_get(waits, T_CODE))
-forget_tasks()
-
-// A page one petal may write and another only read, still there when the writer is gone.
-let writes = start_program(hw_attack(), hw_attack_end(), everything, 50, 25)
-let reads = start_program(hw_attack(), hw_attack_end(), everything, 50, 26)
-check(writes != 0 and reads != 0 and space_share(task_get(writes, T_SPACE), task_get(reads, T_SPACE)), 16)
-messages_allow(writes, reads)
-wait_for_tasks()
-print("shared memory: ended with", task_get(writes, T_CODE), "and", task_get(reads, T_CODE))
-forget_tasks()
-
-// A file of 960 bytes that wants 257 MiB, again and again, beside a petal that must get all its pages.
-let neighbour = start_program(hw_hello(), hw_hello_end(), everything, 500, 10)
-var greedy = 0
-for i in 1..30 { if start_program(hw_greedy(), hw_greedy_end(), everything, 50, 0) != 0 { greedy = greedy + 1 } }
-check(neighbour != 0 and space_new(kernel_space, task_place(), pages_spare + 1) == 0, 17)
-while space_add(task_get(neighbour, T_SPACE), SPACE_FROM + 4096 * page_held(neighbour), true, false) != 0 { }
-print("memory limits: too large and started:", greedy, "- pages of their neighbour:", page_held(neighbour))
-wait_for_tasks()
-check(task_get(neighbour, T_CODE) == 0, 18)
-forget_tasks()
-
-// One that looks everywhere in its part for a page that is not its own.
-let looks = start_program(hw_attack(), hw_attack_end(), everything, 50, 27)
-check(looks != 0, 19)
-wait_for_tasks()
-print("kinds of pages: ended with", task_get(looks, T_CODE))
-forget_tasks()
-
-print("memory: all of it came back:", pages_free == all_pages)
-print("kernel: done")
-hw_halt()

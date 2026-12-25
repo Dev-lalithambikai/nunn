@@ -83,4 +83,18 @@ if what == 27 {                             // looks for memory that is not its 
     if seen > 0 { print("BROKEN: it sees pages that are not its own:", seen) }
     print("looked at 1520 places, saw", seen)
 }
+if what == 28 {                             // has a secret wherever it can, and ends; the secret
+    let secret = (1000000 + what) * 4294967296 + 20261225       // is not in this file as one word
+    for i in 0..6143 { hw_poke64(MY_STACK + 8 * i, secret) }    // 48 of the 64 KiB of its stack
+    hw_call(6, 2, secret)                   // a message, where it may send one
+    hw_call(2, 0, secret)                   // and a register, when it ends
+}
+if what == 29 {                             // marks what the kernel does not keep for a program
+    var seen = 0
+    for i in 1..3 {
+        seen = seen + hw_marks()            // the other's marks, if any come through
+        hw_call(1, 0, 0)
+    }
+    if seen > 0 { print("BROKEN: marks of another petal:", seen) } else { print("saw no marks of another petal") }
+}
 if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }

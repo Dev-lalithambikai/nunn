@@ -8,6 +8,16 @@ fn hw_time() -> int { return time }
 fn hw_stacks() -> int { return 1048576 }
 fn hw_use_tables(top: int) { tables = top }
 fn hw_halt() { halted = halted + 1 }
+var pages_dirty = 0                         // slices of cleaning still to do, each of which
+var cleaning = 0                            // takes so long
+var slept = 0
+var let_in = 0
+fn pages_clean(work: int) {
+    time = time + cleaning
+    if pages_dirty > 0 { pages_dirty = pages_dirty - 1 }
+}
+fn hw_wait() { slept = slept + 1 }
+fn hw_let_in() { let_in = let_in + 1 }
 fn trap_stack(top: int) { }
 var answers = {0: 0}                        // what the gate answered, by frame
 fn frame_answer(frame: int, value: int) { answers[frame] = value }

@@ -4,8 +4,9 @@
     sh kernel/build.sh && python3 kernel/tests/run.py
 
 One start goes through every milestone (a line, memory, traps and clock, two tasks taking
-turns, programs in petals, hostile programs, messages); the others each make the kernel itself do
-something wrong, which it must report instead of starting again in silence."""
+turns, programs in petals, hostile programs, messages, what ended petals leave behind); the others
+each make the kernel itself do something wrong, which it must report instead of starting again in
+silence."""
 import re
 import subprocess
 import sys
@@ -74,6 +75,7 @@ def whole_run(name, guards, **how):
         r"^guards of the processor in use: %s$" % guards, r"^memory: \d+ pages of 4 KiB free$",
         r"^memory: every page taken and given back$"])
     good &= expect(name + ": the clock ticks", lines, [r"^clock: 10 ticks came: true$"])
+    good &= expect(name + ": cleans its memory while idle", lines, [r"^memory: all of it is clean, after \d+ ticks$"])
     good &= expect(name + ": two tasks take turns", lines, [r"^tasks: 1 and 2 took turns: 5 and [45]$|"
                                                            r"^tasks: 1 and 2 took turns: [45] and 5$"])
     # each petal's lines in its order, the two mixed: neither waited for the other's end
@@ -117,7 +119,15 @@ def whole_run(name, guards, **how):
                     r"^\[1\] hello, my number is 10$", r"^\[1\] goodbye, my number is still 10$"])
     good &= expect(name + ": a petal sees only its own pages", lines,
                    [r"^\[1\] looked at 1520 places, saw 0$", r"^kinds of pages: ended with 0$"])
-    good &= expect(name + ": nothing is lost", lines, [r"^memory: all of it came back: true$", r"^kernel: done$"])
+    good &= expect(name + ": no register leads from petal to petal", lines,
+                   [r"^\[[12]\] saw no marks of another petal$"] * 2)
+    # 6,144 words of its stack, and more: its registers on the kernel's stack
+    good &= expect(name + ": an ended petal leaves nothing behind", lines,
+                   [r"^secrets: when their petal ends, in words: 6[1-9]\d\d - after a rest: 0$",
+                    r"^kernel: stopped petal 2 - it used up its time$",
+                    r"^secrets: beside a busy petal, after \d+ ticks: 0$"])
+    good &= expect(name + ": nothing is lost, and all is clean", lines,
+                   [r"^memory: all of it came back: true$", r"^memory: nothing is left in it: true$", r"^kernel: done$"])
     return good
 
 

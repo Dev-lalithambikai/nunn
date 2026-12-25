@@ -37,6 +37,45 @@ turn(60)
 check(task_get(1, T_CODE) == KILLED and task_get(2, T_STATE) == 1, "giving way early saves no time")
 check(task_get(2, T_TIME) == 120, "and costs the other nothing")
 
+// the kernel cleans at each tick, and whose turn it is does not pay for that
+begin()
+task_new(1, 100000, 0, 3, 0)
+cleaning = 70
+for i in 0..3 {
+    check(task_get(1, T_TIME) == 100 * (i - 1) or i == 0, "its own time only")
+    check(task_get(1, T_STATE) == 1, "not stopped for the kernel's work")
+    clean_up()
+    turn(100)
+}
+check(task_get(1, T_CODE) == KILLED and task_get(1, T_TIME) == 300, "stopped by its own time")
+cleaning = 0
+
+// what was in the registers of a task that ended is gone from the kernel's stack at the next
+// tick, and before the next task at its place; the stacks of the living stay
+begin()
+for state in 0..3 {
+    let at = hw_stacks() + 2 * STACK_SIZE
+    check(task_new(1, 200000, 0, 0, 0) == 2, "at place 2")
+    hw_poke64(at + STACK_SIZE - 8, 77)
+    task_set(2, T_BOX, 77)
+    task_set(2, T_STATE, state)
+    clean_up()
+    let alive = state == 1 or state == WAITS
+    check((hw_peek64(at) == STACK_MARK) == alive and (hw_peek64(at + STACK_SIZE - 8) == 77) == alive, "its stack")
+    hw_poke64(at, STACK_MARK)               // as if the clock had not ticked
+    hw_poke64(at + STACK_SIZE - 8, 77)
+    task_set(2, T_STATE, 0)
+    check(task_new(1, 200000, 0, 0, 0) == 2 and hw_peek64(at + STACK_SIZE - 8) == 0, "nothing for the next one")
+    task_stop(2, 5)
+    check(task_get(2, T_BOX) == 0 and task_get(2, T_CODE) == 5, "no message stays")
+    task_set(2, T_STATE, 0)
+}
+
+// a kernel with nothing else to do cleans slice by slice, letting the clock tick after each
+pages_dirty = 3
+for i in 1..5 { idle() }
+check(let_in == 3 and pages_dirty == 0 and slept == 2, "then it sleeps")
+
 // all places taken, and a stack that ran over
 begin()
 for id in 1..15 { check(task_new(1, kernel_space, 0, 0, 0) == id, "15 tasks") }

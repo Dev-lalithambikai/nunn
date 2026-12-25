@@ -37,6 +37,11 @@ trap:
     pushq gn_call_line(%rip)                    # interrupted code
     pushq $2                                    # plain flags, whatever a program had set
     popfq
+    xorl %eax, %eax                             # a program may write these four: they are not
+    movl %eax, %ds                              # kept, so nothing passes from one petal to
+    movl %eax, %es                              # another in them (none is used in 64-bit mode)
+    movl %eax, %fs
+    movl %eax, %gs
     movq $0, gn_depth(%rip)
     movq %rsp, %rdi
     call nunn_trap
