@@ -31,10 +31,10 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 | Part | Where | How |
 | --- | --- | --- |
 | Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode; control registers and tables of our own, whatever the loader left |
-| Memory | `core/pages.nn` | 4 KiB pages; one byte each says what the page is and names who has it; a page that comes back is cleaned before anyone else gets it, at the clock's ticks or when the kernel has nothing else to do |
+| Memory | `core/pages.nn`, `core/blocks.nn` | 4 KiB pages; one byte each says what the page is and names who has it; a page that comes back is cleaned before anyone else gets it, at the clock's ticks or when the kernel has nothing else to do; counts for every 2 MiB say where to look, so no search is long |
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs; a page may be shared, one way |
 | Programs | `core/program.nn` | loads ELF files, trusting no number in them, up to the petal's limit on memory; no page can be both changed and run |
-| Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each; what an ended one left behind is cleaned away |
+| Turns | `core/tasks.nn`, `core/ends.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each; what an ended one had is given back and cleaned in slices |
 | Asking | `core/gate.nn` | one gate, eight calls, a right for each |
 | Messages | `core/messages.nn` | one whole number from a petal to another it was given the right to send to |
 | Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped |
@@ -116,14 +116,22 @@ as the wall:
   and a start that cannot be promised is refused. The kernel itself takes no page after its
   start.
 - **Nothing is left behind.** When a petal ends, its pages and page tables are given to nobody
-  until the kernel has cleaned them. It does that whenever it has nothing else to do, and a
-  slice at every tick of the clock when it is never idle, so there is a time after which nothing
-  of the petal is in memory any more: for a machine of N pages, (N + 64 D) / 32,768 ticks of
-  10 ms, where D counts the pages to clean, those that other petals leave meanwhile too. Whatever
-  they do it is 65 N / 32,768 ticks at most: 0.65 s for 128 MiB, 21 s for 4 GiB. The petal's
-  registers are gone from the kernel's stack at the next tick, the last message sent to it at
-  once. No petal pays for this time with its own. A page it shared stays as long as the other
-  petal lives.
+  until the kernel has cleaned them. First it gives them back, then it cleans them, both in slices
+  whenever it has nothing else to do and at every tick of the clock, so there is a time after
+  which nothing of the petal is in memory any more. For a petal with t page tables and h other
+  pages, D pages in k blocks of 2 MiB to clean (those that other petals leave meanwhile too) and
+  B blocks in all, it is (520 t + 8 h) / 8,192 + (B + 512 k + 65 D) / 32,768 ticks of 10 ms, both
+  rounded up, and one more: 0.03 s for 256 KiB, 2.1 s for 256 MiB in 4 GiB. While others end too
+  it is 23,036 and not 32,768, and whatever they do 3 s at most for 128 MiB of memory and 42 s
+  for 4 GiB. Until its last page is back nobody gets the petal's
+  place, its promise of memory or what others may send to it. The petal's registers are gone from
+  the kernel's stack at the next tick, the last message sent to it at once. No petal pays for this
+  time with its own. A page it shared stays as long as the other petal lives.
+- **The clock does not wait.** Everything the kernel does with memory has a bound, written beside
+  the function and counted by the tests: a page is found after 2,570 looks at most in 4 GiB
+  (before, 1,048,576, as often as a hostile petal liked), a tick gives back and cleans for less than
+  half a millisecond, and while a program is loaded the clock may tick after each page. Its
+  neighbours have no turn until it is loaded, though: enough while only the kernel starts programs.
 - What a program prints carries its petal's number, and control characters are replaced.
 
 `programs/attack.nn` tries 22 ways out, to send and receive without the right, to write to a
@@ -131,7 +139,8 @@ page it may only read, to find pages that are not its own, to leave marks for th
 registers the kernel might forget, to make the kernel work with its flags, to read low memory
 through a table of the processor, and ends with a secret in its memory, its registers and a
 message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file
-of 960 bytes that asks for 257 MiB. Not covered: a line that is printed holds the clock, on a real
+of 960 bytes that asks for 257 MiB; `tests/search.nn` makes every search for a page the longest
+there is. Not covered: a line that is printed holds the clock, on a real
 serial port for 22 ms with 256 characters; a petal can tell from how long a tick takes
 that another has ended; attacks through the processor's caches and guessing (Meltdown,
 Spectre and their kind; the kernel's memory is in every petal's tables, which an old Intel

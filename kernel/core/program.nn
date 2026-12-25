@@ -1,7 +1,8 @@
 // Puts a program file (ELF, 64-bit, linked with program.ld) into a space. The file is not
 // trusted: every number in it is checked before it is used. After each page the clock may tick
-// (petal_start), so it never waits longer than for one page: its tables and itself, at worst four
-// searches (page_take), four pages cleared and one copied. The whole takes as long as there are pages.
+// (petal_start), so it never waits longer than for one page and its tables: at worst four searches
+// (page_take), four pages cleared and one copied, and the first time the top table as well. The
+// whole takes at most that for each page the petal may have.
 let PROGRAM_MOST = 16777216                 // 16 MiB for one part of a program
 let PROGRAM_STACK = 549757911040            // SPACE_FROM + 2 MiB
 let PROGRAM_STACK_SIZE = 65536              // nothing below it: too deep a stack faults

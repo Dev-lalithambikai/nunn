@@ -21,8 +21,10 @@ var large = 0
 fn hw_mix(at: int, words: int, seed: int) -> int { return 0 }
 fn exact_key() -> int {
     // every byte, every count, all that is in the pages someone has, and where the next search of
-    // each petal and the next cleaning begin
-    var k = hw_mix(page_map, hw_shr(pages_size(page_count), 3), 1 + clean_next)
+    // each petal and the next cleaning begin; and which petals have ended
+    var ended = 0
+    for p in 1..petals { ended = 2 * ended + m_get(p, M_ENDS) }
+    var k = hw_mix(page_map, hw_shr(pages_size(page_count), 3), 1 + clean_next + 4096 * ended)
     for n in 17..page_count - 1 {
         let kind = hw_peek8(page_map + n)
         if kind != FREE and kind != DIRTY { k = hw_mix(4096 * n, 512, k) }
@@ -197,5 +199,9 @@ explore(3, 15, 4, 5, 6)
 exact = true
 same_births = true                          // what a page holds would tell its age
 explore(2, 5, 1, 2, 5)
-tidy = true                                 // one page more, but none of them is ever dirty
+sliced = true                               // and with petals that give back page by page (5 pages,
+explore(2, 4, 1, 2, 4)                      // once by hand: 713,871 states, two minutes more)
+tidy = true                                 // more pages, but none of them is ever dirty
+explore(2, 6, 1, 2, 5)
+sliced = false
 explore(2, 6, 1, 2, 5)

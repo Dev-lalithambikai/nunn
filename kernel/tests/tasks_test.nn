@@ -114,6 +114,14 @@ check(ending == 4, "and not twice")
 clean_up()
 check(given == 1 and ending == 0, "once")
 
+// the processor leaves the tables of a petal at once when it ends, not only at the next turn
+begin()
+task_new(1, 100000, 0, 0, 0)
+turn(1)
+check(task_now == 1 and tables == 100000, "its own tables")
+task_stop(1, 0)
+check(tables == kernel_space, "nobody uses them any more")
+
 // memory that was damaged: the kernel stops, at whatever moment it finds out
 begin()
 halted = 0
@@ -192,4 +200,6 @@ check(given == 1 and task_place() == 2, "leaves nothing")
 check(petal_start(77, 1, 5, 3, 0, 9) == 0 and given == 1 and task_place() == 2, "nor one without memory")
 for id in 2..15 { check(petal_start(77, 1, 5, 3, 24, 9) == id, "one at each place") }
 check(petal_start(77, 1, 5, 3, 24, 9) == 0 and given == 1, "no 16th petal")
+turn(1)
+check(task_now == 1, "after a start the turns go on")
 print("tasks: ok")

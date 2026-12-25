@@ -1,8 +1,8 @@
 // The end of a task and what it leaves behind: its pages and tables go back, then they and the
 // kernel's stack for it are cleaned. Each in slices, at every tick of the clock and when the
 // kernel has nothing else to do, so nobody waits long however much there is.
-let CLEAN_WORK = 32768                      // of cleaning at each tick: 497 pages, or looks for them
-let GIVE_WORK = 9732                        // of giving back: 8,192 and what a slice repeats
+let CLEAN_WORK = 32768                      // at each tick, in all: 497 pages cleaned, or looks for them,
+let GIVE_WORK = 9732                        // and of it for giving back: 8,192 and what a slice repeats
 // The petals whose memory is not all back yet, a number of 4 bits each, who ended first lowest.
 // Until then a petal has its place and its promise, so nobody else gets either.
 var ending = 0
@@ -62,6 +62,7 @@ fn stack_clean(id: int) {
 // Does away with what ended tasks left behind: their stacks (none of them can be the one the
 // kernel is on now), a slice of giving back and one of cleaning. Called at each tick, and by a
 // kernel with nothing else to do. Nobody pays for this time: whose turn it is did not leave it.
+// At worst 15 stacks of four pages and CLEAN_WORK: less than half a millisecond.
 fn clean_up() {
     let began = hw_time()
     for id in 1..TASKS - 1 {
@@ -69,7 +70,7 @@ fn clean_up() {
         if state == 0 or state == 2 { stack_clean(id) }
     }
     give_back(GIVE_WORK)
-    pages_clean(CLEAN_WORK)
+    pages_clean(CLEAN_WORK - GIVE_WORK + give_left)         // the rest; all of it when nobody has ended
     turn_began = turn_began + hw_time() - began
 }
 

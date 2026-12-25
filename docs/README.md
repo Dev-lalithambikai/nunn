@@ -3552,3 +3552,23 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     planted 17 mistakes of its own; 14 went unnoticed. They and seven more are among the 93
     that kernel/tests/mistakes.py plants now, and the kernel's own trap entry is tested as
     well. Not hidden: how long a tick takes tells that some petal has ended.
+
+313. The clock never waits long for the kernel's memory work (25 Dec 2026; kernel/core/blocks.nn,
+    space_give in spaces.nn, ends.nn; step 4 of docs/kernel-memory.md). A search for a free page
+    looked at one page after another: a petal that gives a page back and takes it again could
+    make each search a look at all 1,048,576 pages of 4 GiB, 8 to 10 ms, as often as it liked.
+    Now two counts for every 2 MiB say how many of its pages are free and how many are dirty,
+    so a search looks at 2,570 numbers at most, and the cleaner passes over blocks with nothing
+    to clean. A petal gets blocks of its own while there are any, so whole blocks come back for
+    large pages later (step 6). The counts are a second truth beside the bytes, so one function
+    writes both, and a wrong count can cost a petal a page but never give it another's. Chosen over
+    a bit for each page (41 looks, but each page's truth stands there twice), a third level of
+    counts (1,040 looks; it comes with memory above 4 GiB) and a list of free pages (one look, but
+    free pages would no longer hold only zeros, and attackers change such lists first). A petal
+    that ended gives its memory back in slices at the ticks, who ended first is first, and keeps
+    its place, its promise and what others may send to it until the last page is back; its page
+    tables themselves say what is left to do. While a program is loaded the clock may tick after
+    each page; the others have their turn when it is loaded, which is enough while only the kernel
+    starts programs. The price: 256 MiB of an ended petal are gone after 2.1 s on a busy machine,
+    not 1.6, and after 42 s at most, not 21, whatever others do in 4 GiB; 256 KiB after 0.03 s,
+    not 0.33. At a tick giving back and cleaning share one bound, less than half a millisecond. Tested as in decision 310: all states of tiny machines, 1.2 million random steps, 126 planted mistakes, all caught.

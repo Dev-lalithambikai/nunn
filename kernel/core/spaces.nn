@@ -51,7 +51,8 @@ fn entry_free(space: int, at: int) -> int {
 }
 
 // A new page of zeros at an address of a petal, its own; gives the kernel's address for it.
-// 0: no such place (entry_free), more than its most, or it could be both changed and run.
+// 0: no such place (entry_free), more than its most, or it could be both changed and run. At
+// worst four searches and four pages cleared (page_take): three tables may be missing.
 fn space_add(space: int, at: int, can_write: bool, can_run: bool) -> int {
     if can_write and can_run { return 0 }
     let slot = entry_free(space, at)
@@ -79,7 +80,8 @@ fn space_byte(space: int, at: int) -> int {
 
 // A new page that two programs see at SHARED_AT: the first may change it, the second may
 // only read it, and neither may run it. It outlives whichever ends first. False: one of
-// them has something there already, or as much as it may; then neither sees anything new.
+// them has something there already, or as much as it may; then neither sees anything new. At
+// worst seven searches and seven pages cleared.
 let SHARED_AT = 550829555712                // SPACE_FROM + 1 GiB, far from what is loaded
 fn space_share(writer: int, reader: int) -> bool {
     let to_write = entry_free(writer, SHARED_AT)

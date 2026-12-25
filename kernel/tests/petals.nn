@@ -71,8 +71,8 @@ fn tick() {
     let now = task_now
     cost_begin()
     clean_up()
-    // looks at bytes and at words: of cleaning, of giving back, and a page back is 8 there
-    rule(hw_cleared() - cleared <= 497 + 60 and hw_looks() - looks + hw_words() - words <= CLEAN_WORK + GIVE_WORK + 2 * 497 + 100, 10, hw_cleared() - cleared)
+    // looks at bytes and at words, and each page cleaned is 64, two of which are looks
+    rule(hw_looks() - looks + hw_words() - words + 62 * (hw_cleared() - cleared) <= CLEAN_WORK + 60 * 64 + 200, 10, hw_cleared() - cleared)
     rule(ending == 0 or hw_words() - words >= hw_shr(GIVE_WORK, 1), 10, ending)      // no slice ends early
     rule(task_now == now, 0, now)
     for id in 1..15 {

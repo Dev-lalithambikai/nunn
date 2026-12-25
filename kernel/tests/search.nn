@@ -3,6 +3,7 @@
 // longest there is. Before 25 Dec 2026 that was a look at each of 1,048,576 pages, 6 to 10 ms
 // with the clock standing still, as often as it liked. (A petal ends and starts again to do
 // this today; when it may ask for memory, step 5, it can do it with every call.)
+fn hw_greedy() -> int { return 0 }
 let COUNT = 1048576
 let WORST = 2048 + 512 + 10                 // the count of each block, the pages of one, the books
 let FIRST = 4                               // below this block lies the byte map
@@ -64,3 +65,47 @@ said(4)
 counts_right()
 rule(page_held(1) == 2048 - FIRST and pages_left() == 0, 8, page_held(1))
 print("search: at worst a look at", WORST, "numbers, whatever it does; before:", COUNT)
+
+// What a petal can do today: it starts and ends again and again, while the 64 pages it may have
+// are the only ones left, one in every 32nd block. How many looks does the clock wait for at
+// most, from one moment it may tick to the next?
+let LIMIT = 64
+var since = 0
+var waits = 0                               // the longest
+fn work_done() -> int { return hw_looks() + hw_words() }
+fn tick_comes() {                           // the loader lets the clock tick here
+    if work_done() - since > waits { waits = work_done() - since }
+    since = work_done()
+}
+pages_start(1048576, COUNT)
+pages_add(4096 * 512 * FIRST, 4096 * COUNT)
+let kernel = page_take(KERNEL)
+hw_poke64(kernel, 4096 + TABLE_ENTRY)
+pages_ready()
+rule(pages_promise(2, pages_spare - LIMIT), 5, pages_spare)
+for p in 512 * FIRST..COUNT - 1 {
+    if p % 512 == PLACE and hw_and(hw_shr(p, 9), 31) == 31 or page_kind(4096 * p) != DIRTY { continue }
+    page_set(p, own(2))
+    page_held_add(2, 1)
+}
+rule(pages_left() == LIMIT and pages_spare == LIMIT, 8, pages_left())
+var ends = 0
+let began = work_done()
+for i in 1..256 {
+    since = work_done()
+    let space = space_new(kernel, 1, LIMIT)
+    rule(space != 0 and program_load(hw_greedy(), 960, space) == 0 and page_held(1) == LIMIT, 5, i)
+    tick_comes()
+    var done = 0
+    while done == 0 {
+        since = work_done()
+        give_left = 9732                    // GIVE_WORK in ends.nn
+        done = space_give(space)
+        if work_done() - since > ends { ends = work_done() - since }
+    }
+    rule(done == 1 and pages_left() == LIMIT, 8, i)
+}
+print("  it starts and ends 256 times:", hw_shr(work_done() - began, 8), "looks each time")
+print("  the clock waits for", waits, "of them at most at a start, for", ends, "at an end")
+// the petal's top table, its first three others and its first page come before the first tick
+rule(waits <= 5 * WORST + 100 and ends <= 9732 + 2 * LIMIT + 10, 10, waits)

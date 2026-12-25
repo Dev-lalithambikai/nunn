@@ -150,7 +150,7 @@ fn clean_in(block: int, work: int) -> int {
     return left
 }
 
-// A petal's own page gets a second holder, who may only read it and pays for it too. One look.
+// A petal's own page gets a second holder, who may only read it and pays for it too. Six looks.
 fn page_share(at: int, writer: int, reader: int) -> bool {
     if writer < 1 or writer > 15 or reader < 1 or reader > 15 or reader == writer { return false }
     if page_kind(at) != own(writer) or page_held(reader) >= page_most(reader) { return false }
@@ -160,7 +160,7 @@ fn page_share(at: int, writer: int, reader: int) -> bool {
 }
 
 // Takes a page back from who has it, as what it was taken for: it is nobody's and waits for
-// pages_clean(), or, when it was shared, the other's own from now on. One look. False: it is
+// pages_clean(), or, when it was shared, the other's own from now on. Four looks. False: it is
 // not theirs, which is a mistake in the kernel.
 fn page_give(at: int, kind: int) -> bool {
     if not page_use(kind) { return false }
