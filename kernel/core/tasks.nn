@@ -1,0 +1,108 @@
+// Tasks and whose turn it is. A record of 8 whole numbers for each, in one page. Task 0
+// is the kernel itself; it goes on only when no other task can.
+let TASKS = 16
+let T_STATE = 0                             // 0 empty, 1 ready, 2 ended
+let T_FRAME = 8                             // where it was interrupted
+let T_SPACE = 16                            // its page tables
+let T_RIGHTS = 24                           // calls of the gate it may make, a bit each
+let T_TIME = 32                             // how long it has run (hw_time)
+let T_MOST = 40                             // how long it may (0: no limit)
+let T_NUMBER = 48                           // a number it is started with
+let T_CODE = 56                             // what it ended with
+let STACK_SIZE = 16384
+let STACK_MARK = 5641957371852402           // at the end of each stack: still there?
+let KILLED = -1000                          // T_CODE of a task the kernel stopped
+
+var task_table = 0
+var task_now = 0
+var task_switches = 0
+var kernel_space = 0
+var tick_time = 0                           // hw_time from one tick to the next
+var turn_began = 0
+
+fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 64 + field) }
+fn task_set(id: int, field: int, value: int) { hw_poke64(task_table + id * 64 + field, value) }
+
+// Starts a task; `start` is a program's address in `space`, or a kernel function when
+// space is the kernel's own. Gives its number, or 0 when all 16 places are taken.
+fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -> int {
+    for id in 1..TASKS - 1 {
+        if task_get(id, T_STATE) == 0 {
+            let bottom = hw_stacks() + id * STACK_SIZE
+            hw_poke64(bottom, STACK_MARK)
+            task_set(id, T_FRAME, frame_new(bottom + STACK_SIZE, start, space != kernel_space))
+            task_set(id, T_SPACE, space)
+            task_set(id, T_RIGHTS, rights)
+            task_set(id, T_TIME, 0)
+            task_set(id, T_MOST, most_ticks * tick_time)
+            task_set(id, T_NUMBER, number)
+            task_set(id, T_CODE, 0)
+            task_set(id, T_STATE, 1)
+            return id
+        }
+    }
+    return 0
+}
+
+fn tasks_ready() -> int {
+    var n = 0
+    for id in 1..TASKS - 1 {
+        if task_get(id, T_STATE) == 1 { n = n + 1 }
+    }
+    return n
+}
+
+// Ends the turn of the task that runs now, because the clock ticked, it gave way or it
+// ended, and gives the frame to go on with: the next ready task's, round robin. The task
+// pays for the time it really had (the kernel's work for it too), however its turn ended,
+// and is stopped when it has used up what it may.
+fn next_turn(frame: int) -> int {
+    let now = hw_time()
+    let used = task_get(task_now, T_TIME) + now - turn_began
+    turn_began = now
+    task_set(task_now, T_TIME, used)
+    let most = task_get(task_now, T_MOST)
+    if most > 0 and used >= most and task_get(task_now, T_STATE) == 1 {
+        print("kernel: stopped petal", task_now, "- it used up its time")
+        return task_end(frame, KILLED)
+    }
+    task_set(task_now, T_FRAME, frame)
+    if task_now > 0 and hw_peek64(hw_stacks() + task_now * STACK_SIZE) != STACK_MARK {
+        print("kernel: the kernel's stack for task", task_now, "was too small")
+        hw_halt()
+    }
+    var id = task_now
+    for i in 1..TASKS {
+        id = id + 1
+        if id == TASKS { id = 1 }
+        if task_get(id, T_STATE) == 1 { return switch_to(id) }
+    }
+    return switch_to(0)
+}
+
+fn switch_to(id: int) -> int {
+    if id != task_now {
+        task_now = id
+        task_switches = task_switches + 1
+        hw_use_tables(task_get(id, T_SPACE))
+        trap_stack(hw_stacks() + (id + 1) * STACK_SIZE)
+    }
+    return task_get(id, T_FRAME)
+}
+
+// Ends the task whose turn it is, gives its memory back, and gives the next one's frame.
+fn task_end(frame: int, code: int) -> int {
+    let id = task_now
+    let space = task_get(id, T_SPACE)
+    task_set(id, T_STATE, 2)
+    task_set(id, T_CODE, code)
+    if space != kernel_space {
+        hw_use_tables(kernel_space)
+        task_set(id, T_SPACE, kernel_space)
+        if not space_give(space) {
+            print("kernel: the memory of task", id, "was damaged")
+            hw_halt()
+        }
+    }
+    return next_turn(frame)
+}
