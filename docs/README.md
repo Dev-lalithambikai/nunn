@@ -3396,6 +3396,9 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     was wrong, without a mistake shown; lazy_regs in x86.rs now leaves out what is worked out
     from a variable. Also: max() and min() of values that cannot be compared
     now say why, as the interpreter does.
+    A loop that changes the list it goes through differs between the interpreter and
+    compiled code, on main before this too; decision 232 (agent G) settles it, and until it
+    lands these programs go through a copy instead.
 
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the

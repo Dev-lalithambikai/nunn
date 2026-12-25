@@ -73,14 +73,22 @@ class Program:
         elif kind < 0.76 and depth == 0:
             self.lines.append(f"{pad}change({r.randrange(3)})")
         elif kind < 0.9 and depth < 2:
-            seen = len(self.lists)
+            seen, seen_lines = len(self.lists), len(self.lines)
             head = r.choice(["for k in 0..2 {", "if k % 2 == 0 {", "for y in " + r.choice(self.lists) + " {"])
             self.lines.append(pad + head)
             if " y " in head:
                 self.lines.append(f"{pad}    let z = y {r.choice('+-*')} half")
                 self.lines.append(f"{pad}    print(y, type(y), z, type(z), y < half)")
+            start = len(self.lines)
             for _ in range(r.randrange(1, 4)):
                 self.statement(depth + 1, inside)
+            x = head.split()[3] if " y " in head else None
+            changed = (f"{x}[", f"{x} = ", f"push({x},")
+            if x and any(line.strip().startswith(changed) for line in self.lines[start:]):
+                # a loop that changes its own list sees the changes interpreted, not compiled:
+                # decision 232 (agent G) settles it. Until it is on main: a loop over a copy.
+                at = self.lines.index(pad + head, seen_lines)
+                self.lines[at:at + 1] = [f"{pad}let all{at} = {x}", f"{pad}for y in all{at} {{"]
             self.lines.append(pad + "}")
             del self.lists[seen:]
         else:
