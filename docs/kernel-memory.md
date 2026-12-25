@@ -3,7 +3,7 @@
 A plan of 25 Dec 2026 for `kernel/` (see `docs/kernel.md`). The founder's wish: a kernel
 that is very secure, easy to install and easy to read, that manages memory as widely as
 Apple's and Linux's do, with AI where it helps, learning from research around the world.
-Only ideas were taken from the papers, no code. What is built is marked **done**.
+Only ideas were taken from the papers, no code. What is built is marked **done**: steps 1 and 2.
 
 ## Where we stand
 
@@ -13,15 +13,15 @@ every address a petal names. Only the kernel itself starts programs, three of it
 an emulator, so nobody can use what follows today. Measured with the kernel's own machine
 code (`sh kernel/tests/fast.sh cost`, a 2.3 GHz Xeon shared with others, 4 GiB of pages):
 
-| What | Today | Why it matters |
-| --- | --- | --- |
-| The worst search for one free page | 1,048,576 looks, 6 to 10 ms | A clock tick is 10 ms, and the clock stands still meanwhile |
-| A program file of 960 bytes | takes 65,732 pages (257 MiB), 55 to 72 ms with the clock stopped | There is a limit on time, **none on memory** |
-| Fifteen of them | 985,980 of 1,047,551 pages | Nothing is left for anyone else |
-| Clearing 256 MiB | 32 to 42 ms (0.5 to 0.6 microseconds a page) | Cannot be done in one go |
-| Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal |
-| After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it |
-| A page table shown to a program, by a mistake of the kernel | accepted | The bookkeeping does not know what a page is **for** |
+| What | Before the plan | Why it matters | Since steps 1 and 2 |
+| --- | --- | --- | --- |
+| The worst search for one free page | 1,048,576 looks, 6 to 10 ms | A clock tick is 10 ms, and the clock stands still meanwhile | the same |
+| A program file of 960 bytes | takes 65,732 pages (257 MiB), 55 to 72 ms with the clock stopped | There is a limit on time, **none on memory** | stopped at its limit: with 64 pages after 0.09 ms |
+| Fifteen of them | 985,980 of 1,047,551 pages | Nothing is left for anyone else | the others have all they were promised |
+| Clearing 256 MiB | 32 to 42 ms (0.5 to 0.6 microseconds a page) | Cannot be done in one go | the same |
+| Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal | 3.5 ms: every page is checked; 64 pages take 0.01 ms |
+| After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it | the same |
+| A page table shown to a program, by a mistake of the kernel | accepted | The bookkeeping does not know what a page is **for** | cannot be asked for |
 
 Also missing: a petal cannot ask for memory while it runs (so no lists, maps or text);
 large pages; memory above 4 GiB; anything but a refusal when memory runs short. And the
@@ -140,16 +140,19 @@ allowed 254; the kernel uses two). More holders, or more than 16 tasks, need two
 what cannot be said needs no check. The byte is checked where a mistake can still arrive:
 when a page or a table is given back, or shared.
 
-*Cost at worst*, N pages of memory in all, for a petal with t tables and h other pages (a look
-is one byte of the map, a word one entry of a table; the tests count them at every step):
+*Cost at worst*, N pages of memory in all, for a petal with t tables and h other pages. A look
+is one byte of the map, a word one entry of a table or one number of step 2; the tests count
+them at every step:
 
 | Call | Looks | Words | Pages cleared |
 | --- | --- | --- | --- |
-| `page_take` | N (step 4 changes that; usually 1/f, when a share f is free) | 0 | 1 |
-| `page_share`, `page_give` | 1 | 0 | 0 |
-| `space_add` | 4 N + 5 (three tables may be missing) | 4 | 4 |
-| `space_share` | 7 N + 12 | 8 | 7 |
-| `space_give` | 1 + 2 t + h | 512 t | 0 |
+| `page_take` | N (step 4 changes that; usually 1/f, when a share f is free) | 3 | 1 |
+| `page_share` | 1 | 3 | 0 |
+| `page_give` | 1 | 1 | 0 |
+| `space_new` | N | 8 | 1 |
+| `space_add` | 4 N + 5 (three tables may be missing) | 16 | 4 |
+| `space_share` | 7 N + 12 | 32 | 7 |
+| `space_give` | 1 + 2 t + h | 513 t + h + 3 | 0 |
 
 *The attack* (`tests/damage.nn`): by some mistake an entry in a petal's tables leads to a page it
 may not have (11 kinds of page, 4 levels of tables), and the petal ends. Before: of 44 such
@@ -159,14 +162,52 @@ others is given away.
 
 *Tested* with the kernel's own machine code (`sh kernel/tests/fast.sh`): every byte with every
 call (1.4 million; 451 ways to give back, 210 to share and 31 to take are allowed, all others
-refused); every state that tiny machines can reach (2 and 3 petals, 9 to 18 pages: 25,147
-states, 870,471 steps); 1.2 million random steps of 15 petals on up to 900 pages (seeds
-20261225, 310, 1618033); 27 planted mistakes, all caught (`tests/mistakes.py`); a hostile
-program in QEMU that asks the gate to read 1,520 places that are not its own.
+refused); every state tiny machines can reach, random steps and planted mistakes (numbers
+under step 2, whose limits are part of the state); a hostile program in QEMU that asks the
+gate to read 1,520 places that are not its own.
 
 **2. A limit on memory for each petal** (rule 5), beside its limit on time, tables and shared
 pages counted, given when it is started. Attack: the 960-byte file; its neighbour must get
 all it was promised.
+
+**Done, 25 Dec 2026** (`pages_promise` and `pages_ready` in `core/pages.nn`, `petal_start` in
+`core/tasks.nn`). *What must always be true:* the pages whose byte names a petal are what is
+counted for it, never more than its limit; and
+
+    free pages = promised to nobody + for each petal (limit - counted) + shared pages
+
+Each step keeps this: a new limit moves pages from the first term to the second; a page taken
+is one less on the left and in its petal's term, a page back one more in both; sharing one
+takes from the reader's term and adds to the last, and when one of the two gives it back it is
+the other way round. So whoever has less than its limit finds a free page: **the limit is
+also a promise**, and memory runs out at a start, where someone can decide, never in the
+middle of a petal's work.
+
+| Way | Does the neighbour get all it was promised? | Cost |
+| --- | --- | --- |
+| A limit that is promised: two numbers a petal, one for the rest (chosen) | always | 3 words when a page is taken, 1 when it is given back |
+| A limit alone | no: four petals with a limit of a quarter each leave nothing | the same |
+| The pages set aside at the start | always | 256 MiB are 65,536 pages to find and clear, 32 ms or more, before the first line runs |
+| Adding up what the file asks for, before loading | for files only, not for memory asked for later (step 5) | 16 headers |
+
+The price: what is promised and not used lies idle. `pages_promise` can lower a limit to what
+the petal has, which step 7 will need. The kernel has a limit as well: what it had when the
+start was over (rule 7).
+
+*The attack* (`tests/limit.nn`, `programs/greedy.s`): 1 GiB, the 960-byte file in 14 petals,
+and a neighbour that needs 100,000 pages. Before: three files were loaded, the neighbour got
+nothing. Now each stops at its limit (tried: 1, 5, 64, 5,000 and 65,731 pages), or is loaded
+with exactly the 65,732 it needs while so many are left to promise; the neighbour gets its
+100,000 each time. Loading and giving back is bounded by the limit: at most L pages cleared.
+
+*Tested, both steps together:* every state tiny machines can reach (2 and 3 petals, 12 to 18
+pages, three limits: 36,476 states, 1,297,814 steps, and in each state every call that must
+be refused); 1.2 million random steps of 15 petals on up to 900 pages (seeds 20261225, 310,
+1618033) and 300,000 steps of whole lives, from file to end (seed 20261225); every promise
+with small numbers (30,800); 46 planted mistakes, all caught (`tests/mistakes.py`); the
+960-byte file in QEMU. Rules 1 to 5, 7 and 8 are checked after each step, 9 in
+`tests/petals.nn` and `tests/tasks_test.nn`; 6 so far says only that a page is cleared when it
+is taken, and 10 only that the costs are the ones in the table: steps 3 and 4.
 
 **3. Nothing left behind** (rule 6). A page that comes back waits until it is cleaned; the
 kernel cleans when it has nothing else to do, and at most 512 pages at a tick when it is

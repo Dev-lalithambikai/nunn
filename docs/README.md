@@ -3418,6 +3418,21 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     decision 205 had it; the kernel only ever used two. space_map, which showed any page it
     was told, is gone: space_add takes the page itself. New tests run the kernel's own
     machine code as a Linux program (kernel/tests/fast.sh): every byte with every call, every
-    state that tiny machines can reach (25,147) and 1.2 million random steps, with the rules
-    of the plan checked. kernel/tests/mistakes.py plants 27 mistakes; four went unnoticed at
-    first and showed what the tests did not look at.
+    state that tiny machines can reach and 1.2 million random steps, with the rules of the
+    plan checked. kernel/tests/mistakes.py plants mistakes; four of the first 27 went
+    unnoticed and showed what the tests did not look at. They do now.
+
+311. A petal's limit on memory is also a promise (25 Dec 2026; pages_promise in
+    kernel/core/pages.nn; step 2 of docs/kernel-memory.md). A program file of 960 bytes could
+    take 257 MiB, and with 14 of them nothing was left for anyone. Now a petal is started
+    with a limit in pages, its page tables and the shared pages it holds counted (small
+    parts far from each other need more tables than pages), and the kernel never promises
+    more than there is. So: free pages = those promised to nobody + what each petal may
+    still take + shared pages, after every step, and a petal below its limit always gets a
+    page. Chosen over a limit alone, where four petals with a quarter each leave nothing;
+    over setting the pages aside at the start, which takes 32 ms for 256 MiB; and over
+    adding up what a file asks for, which says nothing about memory asked for later. The
+    price: memory promised and not used lies idle until step 7 lowers promises. The kernel
+    has a limit too: after its start it takes nothing more for itself. With 14 hostile files
+    beside it, a petal that needs 100,000 pages got none before and gets all now. Tested as
+    in decision 310, in 36,476 states of tiny machines; 46 planted mistakes were caught.

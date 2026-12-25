@@ -33,14 +33,14 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 | Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode |
 | Memory | `core/pages.nn` | 4 KiB pages; one byte each says what the page is and names who has it; every page is cleared before it is given out |
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs; a page may be shared, one way |
-| Programs | `core/program.nn` | loads ELF files, trusting no number in them; no page can be both changed and run |
+| Programs | `core/program.nn` | loads ELF files, trusting no number in them, up to the petal's limit on memory; no page can be both changed and run |
 | Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each |
 | Asking | `core/gate.nn` | one gate, eight calls, a right for each |
 | Messages | `core/messages.nn` | one whole number from a petal to another it was given the right to send to |
 | Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped |
 
 Left out: every device but a serial port and the timer, files, the network, more than one
-core, starting programs from outside (the three test programs are inside the kernel
+core, asking for memory while a program runs, starting programs from outside (the three test programs are inside the kernel
 file), memory above 4 GiB, and decimals or vector registers in programs
 (using them is a fault, so nothing can leak from one program to another through them).
 
@@ -108,11 +108,16 @@ as the wall:
   and SMAP, following one by mistake is a fault too.
 - **Limits.** A petal has a time budget; when it is used up, the petal is stopped and its
   memory taken back. It pays for the time it really had, by the processor's own time
-  counter, so giving way just before the clock ticks saves nothing.
+  counter, so giving way just before the clock ticks saves nothing. And it has a limit on
+  memory, its page tables and shared pages counted. The limit is a promise too: the kernel
+  never promises more than there is, so a petal gets all of its own, whatever the others do,
+  and a start that cannot be promised is refused. The kernel itself takes no page after its
+  start.
 - What a program prints carries its petal's number, and control characters are replaced.
 
 `programs/attack.nn` tries 22 ways out, to send and receive without the
-right, to write to a page it may only read, and to find pages that are not its own. Not covered: attacks through the processor's
+right, to write to a page it may only read, and to find pages that are not its own;
+`programs/greedy.s` is a file of 960 bytes that asks for 257 MiB. Not covered: attacks through the processor's
 caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every
 petal's tables, which an old Intel processor would leak), devices that write to memory by
 themselves (needs the IOMMU), and random placement of the kernel.
