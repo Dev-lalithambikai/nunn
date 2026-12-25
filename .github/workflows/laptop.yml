@@ -89,7 +89,7 @@ jobs:
           - {name: memory, run: memory 4096 3072 2048}
           - {name: disk, run: disk}
           - {name: keep, run: keep}
-          - {name: screen-bios, run: screen bios-ps2 bios-usb}
+          - {name: screen-bios, run: screen bios-ps2 bios-usb bios-badread}
           - {name: screen-menu, run: screen bios-line3 bios-line4 uefi-line2 uefi-line3}
           - {name: screen-uefi, run: screen uefi-ps2 uefi-usb secure-ps2}
           # (not uefi32-ps2: 24.04's 32-bit firmware crashes by itself, and newer Ubuntus have none)

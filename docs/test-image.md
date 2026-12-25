@@ -92,6 +92,10 @@ changes Windows, but changing firmware settings can make it ask for that key.
    - every answer takes minutes: the fourth line, **the small AI model** (SmolLM2 instead of
      Bonsai: much quicker, but it is wrong more often)
 
+   "The stick was not read whole" can appear once or twice: wait, it reads again by itself. If
+   it then says that AIOS **could not be read from the stick**, use another USB port; if that
+   does not help, write the stick again (section 2) or use another stick.
+
 **Leave the stick in** while AIOS runs: it reads the models from it.
 
 ## 4. What you should see

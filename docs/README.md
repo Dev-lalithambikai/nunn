@@ -3093,6 +3093,15 @@ Key decisions so far:
     the drivers for the processor's speed and cooling, so a kernel without them stops the
     build; aios-report shows the speed. Not tried: any real keyboard.
 
+216. A stick that is not read whole (25 Dec 2026; tracker rows 28 and 38). The third menu line
+    failed on a BIOS in about one start of six on GitHub, also on main (24 Dec), and was taken
+    for slowness. It was not: the kernel ran 0.7 s and stopped with "Unable to mount root fs".
+    A read of the stick had failed, and GRUB, when `initrd` fails, starts the kernel without
+    it. It can happen on any menu line; the third reads ten times as much. The menu now starts
+    nothing that was not read whole: it reads everything again, three times in all, and then
+    says in plain words that the stick cannot be read. Tested with read errors made on purpose
+    (check_image.py, bios-badread): four that go away, and one that stays.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was

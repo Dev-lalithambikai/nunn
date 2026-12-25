@@ -72,25 +72,40 @@ else
     insmod all_video
     set gfxpayload=keep
 fi
+# a read that fails must not start the kernel without the rest (GRUB alone would, and the
+# kernel then stops with "Unable to mount root fs"; decision 216): read it all once more
+function start_aios {
+    for try in 1 2 3; do
+        if linux /boot/vmlinuz console=tty0 \$words $COMMON; then
+            if initrd /boot/aios.cpio.gz \$files; then
+                boot
+            fi
+        fi
+        echo "The stick was not read whole (try \$try of 3)."
+    done
+    echo "AIOS could not be read from the stick. Nothing on this computer was changed."
+    echo "Switch it off, put the stick in another USB port, and start again."
+    while true; do sleep 60; done
+}
 menuentry "AIOS (the computer's own disk is not touched)" {
     echo "Starting AIOS..."
-    linux /boot/vmlinuz console=tty0 quiet $COMMON
-    initrd /boot/aios.cpio.gz
+    set words=quiet
+    start_aios
 }
 menuentry "AIOS, showing every message (if it stops or the screen stays black)" {
     echo "Starting AIOS..."
-    linux /boot/vmlinuz console=tty0 ignore_loglevel nomodeset $COMMON
-    initrd /boot/aios.cpio.gz
+    set words="ignore_loglevel nomodeset"
+    start_aios
 }
 menuentry "AIOS, models copied into memory first (if it does not find its stick)" {
     echo "Copying the models into memory: 5 to 15 minutes on an old computer. Please wait..."
-    linux /boot/vmlinuz console=tty0 $COMMON
-    initrd /boot/aios.cpio.gz$COPIED
+    set files="$COPIED"
+    start_aios
 }
 menuentry "AIOS with the small AI model (quicker, less clever: for a slow computer)" {
     echo "Starting AIOS..."
-    linux /boot/vmlinuz console=tty0 quiet aios.small $COMMON
-    initrd /boot/aios.cpio.gz
+    set words="quiet aios.small"
+    start_aios
 }
 EOF
 IA32=/usr/lib/systemd/boot/efi/systemd-bootia32.efi
