@@ -60,6 +60,7 @@ python3 tests/compare_tensors.py                 # random tensor programs: compi
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 python3 tests/compare_stores.py                  # random vector-store programs: same results
 python3 tests/compare_closures.py                # random programs with nested functions: same results
+python3 tests/compare_sharing.py                 # random programs that hand values around and change them: never through another name
 python3 tests/compare_random.py                  # random programs, and every built-in on every kind of value: interpreted = compiled
 python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
 python3 tests/check_habits.py                    # what people used to Python or Rust write first (tests/habits.md): the right hint from all three
