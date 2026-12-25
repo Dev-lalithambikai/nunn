@@ -3284,6 +3284,32 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     and only "could not use those values" compiled; round() of a boolean is 1 or 0 in the
     interpreter and a mistake compiled.
 
+270. Nunn's own library is a package named by its folder (25 Dec 2026). What a Python user
+    misses first is in lib/, written in Nunn, and `import dates` finds it from any program.
+    Options: (a) carry the library inside nunnc and the interpreter; (b) a path the user
+    sets; (c) one more folder to look in. (c), as it is the smallest change and the same in
+    all three: after the three folders of decision 170's rules comes the folder lib, with a
+    nunn.json, at or above the program that reads Nunn (nunnc, interpreter/nunn.py). The
+    user's own files come first, so a new module here never changes an old program. As lib/
+    is a package, a changed file in it is refused, and whoever changes one packs it again
+    (`tools/package.nn lib`; tests/check_library.py says when it was forgotten). A compiled
+    program carries the modules in it and needs no lib/. Names are short, and Python's where
+    Python's is clear: `csv`, `statistics`. Limit: the compiler written in Nunn learns where
+    it is from Linux's /proc, so on other systems it finds only the program's own modules.
+
+271. The library's mistakes (25 Dec 2026). Nunn has no way to stop with a message of one's
+    own, so mistake.stop(why) looks `why` up in an empty map: the message reads
+    `"February 2026 has no day 29; it has 28 days" is not in the map`. Options: give back
+    none, or a list with a mistake, which a beginner forgets to look at; or a new built-in,
+    which belongs to the language (docs/findings-k.md, 1). When there is one, one line in
+    lib/mistake.nn changes.
+
+272. Dates (lib/dates.nn, 25 Dec 2026). A Date is a day and a Moment a day, a time and a
+    zone; there are no moments without a zone, the commonest mistake with Python's datetime.
+    Moments are whole seconds. India is known by name with its history (one hour more in
+    1941-42 and 1942-45; no single time before 1906), UTC too, every other zone by its
+    offset. The time now comes from the system's `date` command, else from Linux's /proc.
+
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the
     language when it changes. devtools/source.nn adds what the compiler throws away:

@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Nunn's own library (lib/, decision 270): the interpreter, `nunnc run` and `nunnc build`
+must give what Python's own modules give on random inputs, stop at mistakes with the right
+words, find lib/ from any folder, and print what docs/library.md says; every function there
+has an example.
+
+    python3 tests/check_library.py [module ...]     # e.g. dates; all of them without one
+    SEED=7 CASES=3000 python3 tests/check_library.py
+"""
+import calendar, datetime as dt, hashlib, json, os, pathlib, random, re, shutil, subprocess, sys, tempfile
+from zoneinfo import ZoneInfo
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+LIB = ROOT / "lib"
+NUNN = [sys.executable, str(ROOT / "interpreter" / "nunn.py")]
+NUNNC = str(ROOT / "compiler" / "target" / "release" / "nunnc")
+CASES = int(os.environ.get("CASES", "600"))
+RNG = random.Random(int(os.environ.get("SEED", "270")))
+BAD = 0
+
+
+def wrong(what):
+    global BAD
+    BAD += 1
+    if BAD <= 30:
+        print("WRONG:", what)
+
+
+def run(cmd, cwd=None):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=cwd, encoding="utf-8")
+    return r.stdout + r.stderr
+
+
+def ways(folder, prog):
+    """(who, output) of the program in every way of running it."""
+    yield "interpreter", run(NUNN + [str(prog)])
+    yield "nunnc run", run([NUNNC, "run", str(prog)])
+    made = folder / "made"
+    built = run([NUNNC, "build", str(prog), "-o", str(made)])
+    yield "nunnc build", run([str(made)]) if made.exists() else built
+    made.unlink(missing_ok=True)
+
+
+def compare(folder, name, program, cases, same=lambda got, want: got == want):
+    """cases: (input, what the program should print for it), one line each."""
+    (folder / "cases.json").write_text(json.dumps([c for c, _ in cases]), encoding="utf-8")
+    prog = folder / f"{name}.nn"
+    prog.write_text(program, encoding="utf-8")
+    for who, out in ways(folder, prog):
+        got = out.split("\n")[:-1]
+        if len(got) != len(cases):
+            wrong(f"{name} ({who}): {len(got)} lines for {len(cases)} cases; it ends:\n" + "\n".join(got[-4:]))
+            continue
+        for (case, want), line in zip(cases, got):
+            if not same(line, want):
+                wrong(f"{name} ({who}): {case!r}\n    gives {line}\n    not   {want}")
+
+
+def mistakes(folder, name, pairs):
+    """Each line of code stops with these words in its message."""
+    prog = folder / "wrong.nn"
+    for code, words in pairs:
+        prog.write_text(f"import {name}\nprint({code})\n", encoding="utf-8")
+        for who, cmd in (("interpreter", NUNN), ("nunnc run", [NUNNC, "run"])):
+            out = run(cmd + [str(prog)])
+            if not out.startswith("Error") or words not in out:
+                wrong(f"{who}: {code} should stop with \"{words}\", not:\n{out}")
+
+
+# ------------------------------------------------------------ dates
+DATES = """import dates
+for c in from_json(read("cases.json")) {
+    if c[0] == "date" {
+        let d = dates.date(c[1], c[2], c[3])
+        print(dates.written(d), dates.is_leap(c[1]), dates.days_in_month(c[1], c[2]), dates.day_of_year(d), dates.day_number(d),
+              dates.weekday(d), dates.weekday_number(d), dates.week(d), dates.format(d, "{Day} {d} {Mon} {year}|{day}/{month}|{Month}"),
+              dates.from_day_number(dates.day_number(d)) == d, dates.read_date(dates.written(d)) == d)
+    } else if c[0] == "sum" {
+        let d = dates.read_date(c[1])
+        print(dates.written(dates.add_days(d, c[2])), dates.written(dates.add_months(d, c[3])), dates.days_between(d, dates.read_date(c[4])))
+    } else if c[0] == "read" {
+        print(dates.written(dates.read_date_as(c[1], c[2])))
+    } else if c[0] == "unix" {
+        let m = dates.from_unix(c[1], c[2])
+        print(dates.written(m), dates.to_unix(m) == c[1], dates.format(m, "{h} {am}"), dates.read_moment(dates.written(m)) == dates.in_zone(m, dates.format(m, "{offset}")),
+              dates.written(dates.later(m, c[3] * 1 min)), dates.between(m, dates.later(m, c[3] * 1 s)) == c[3] * 1 s)
+    } else {
+        let m = dates.moment(dates.date(c[1], c[2], c[3]), c[4], c[5], c[6], "India")
+        print(dates.to_unix(m), dates.format(m, "{offset}"))
+    }
+}
+"""
+INDIA = ZoneInfo("Asia/Kolkata")
+
+
+def yes(b): return "true" if b else "false"
+
+
+def months_later(d, n):
+    y, m = divmod(d.year * 12 + d.month - 1 + n, 12)
+    return d.replace(year=y, month=m + 1, day=min(d.day, calendar.monthrange(y, m + 1)[1]))
+
+
+def zoned(unix, zone):
+    return (dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=unix)).astimezone(zone)
+
+
+def dates(folder):
+    def a_date():
+        if RNG.random() < 0.3:   # around the ends of months and years, and leap days
+            y = RNG.choice([1, 4, 100, 400, 1600, 1900, 1999, 2000, 2023, 2024, 2026, 2100, 2400, 9999])
+            m = RNG.choice([1, 2, 3, 12])
+            return dt.date(y, m, RNG.choice([1, 2, 28, calendar.monthrange(y, m)[1]]))
+        return dt.date.fromordinal(RNG.randint(1, dt.date.max.toordinal()))
+    cases = []
+    for _ in range(CASES):
+        d = a_date()
+        iso = d.isocalendar()
+        n = d.toordinal() - 719163
+        weekish = f"[{iso[0]}, {iso[1]}]"
+        if iso[0] > 9999 or d.toordinal() + 4 - iso[2] > dt.date.max.toordinal() or iso[0] < 1:
+            continue             # the week's Thursday is outside the calendar
+        months = calendar.month_name[d.month]
+        cases.append((["date", d.year, d.month, d.day],
+                      f"{d.isoformat()} {yes(calendar.isleap(d.year))} {calendar.monthrange(d.year, d.month)[1]} "
+                      f"{d.timetuple().tm_yday} {n} {calendar.day_name[d.weekday()]} {iso[2]} {weekish} "
+                      f"{calendar.day_abbr[d.weekday()]} {d.day} {months[:3]} {d.year:04}|{d.day:02}/{d.month:02}|{months} true true"))
+        days = RNG.randint(1, dt.date.max.toordinal()) - d.toordinal() if RNG.random() < 0.3 else RNG.randint(-400, 400)
+        days = max(1 - d.toordinal(), min(dt.date.max.toordinal() - d.toordinal(), days))
+        months_on = max(12 - d.year * 12 - d.month + 1, min(9999 * 12 + 11 - d.year * 12 - d.month + 1, RNG.randint(-40, 40)))
+        other = a_date()
+        cases.append((["sum", d.isoformat(), days, months_on, other.isoformat()],
+                      f"{d + dt.timedelta(days)} {months_later(d, months_on)} {(other - d).days}"))
+        order = RNG.choice(["dmy", "mdy", "ymd"])
+        short = RNG.choice([str(d.month), f"{d.month:02}", months, months[:3], months[:3].upper()])
+        parts = {"d": RNG.choice([str(d.day), f"{d.day:02}"]), "m": short, "y": f"{d.year:04}"}
+        cases.append((["read", RNG.choice(["/", "-", ".", " ", ", "]).join(parts[c] for c in order), order], d.isoformat()))
+        zone = RNG.choice(["India", "UTC", "+05:30", "-03:30", "+14:00", "-12:00"])
+        tz = {"India": INDIA, "UTC": dt.timezone.utc}.get(zone) or dt.timezone(
+            (-1 if zone[0] == "-" else 1) * dt.timedelta(hours=int(zone[1:3]), minutes=int(zone[4:])))
+        unix = RNG.choice([RNG.randint(-2 * 10**9, 5 * 10**9), RNG.choice([-891581400, -872058600, -862637400, -764145000]) + RNG.randint(-9000, 9000)])
+        m, on = zoned(unix, tz), RNG.randint(-5000, 5000)
+        cases.append((["unix", unix, zone, on], f"{m.isoformat()} true {m.hour % 12 or 12} {'am' if m.hour < 12 else 'pm'} true "
+                      f"{zoned(unix + 60 * on, tz).isoformat()} true"))
+        local = m.astimezone(INDIA).replace(tzinfo=INDIA, fold=0)
+        cases.append((["local", local.year, local.month, local.day, local.hour, local.minute, local.second],
+                      f"{int((local - dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)).total_seconds())} {local.isoformat()[-6:]}"))
+    compare(folder, "dates_cases", DATES, cases)
+    (folder / "now.nn").write_text('import dates\nprint(dates.unix_now(), dates.written(dates.today("India")), dates.written(dates.now("India")))\n')
+    for who, out in ways(folder, folder / "now.nn"):
+        at = dt.datetime.now(INDIA)
+        said = out.split()
+        if len(said) != 3 or abs(at.timestamp() - int(said[0])) > 5 or not said[2].startswith(said[1]):
+            wrong(f"dates.unix_now() ({who}) at {at}: {out}")
+    mistakes(folder, "dates", [
+        ("dates.date(2026, 2, 29)", "February 2026 has no day 29; it has 28 days"),
+        ("dates.date(2026, 13, 1)", "there is no month 13; months go from 1 to 12"),
+        ("dates.date(0, 1, 1)", "the year 0 is outside the calendar's 1 to 9999"),
+        ("dates.add_days(dates.date(9999, 12, 31), 1)", "outside the calendar's years 1 to 9999"),
+        ('dates.read_date("25/12/2026")', "is not a date written as 2026-12-25"),
+        ('dates.read_date("")', "is not a date written as 2026-12-25"),
+        ('dates.read_date_as("25/12/26", "dmy")', "is not a date in the order dmy, its year with four digits"),
+        ('dates.read_date_as("25/12/2026", "dd")', "the order 'dd' is not"),
+        ('dates.now("Mars")', "the zone 'Mars' is not known"),
+        ('dates.moment(dates.date(2026, 1, 1), 24, 0, 0, "UTC")', "there is no hour 24; hours go from 0 to 23"),
+        ('dates.moment(dates.date(1900, 1, 1), 0, 0, 0, "India")', "India had no single time before 1906"),
+        ('dates.read_moment("2026-12-25")', "is not a moment written as"),
+        ('dates.format(dates.date(2026, 1, 1), "{hour}")', "a date has no {hour}; a moment has"),
+        ('dates.format(dates.date(2026, 1, 1), "{yaer}")', "a date's pattern has no {yaer}"),
+        ('dates.format(dates.date(2026, 1, 1), "{year")', "has a { without its }"),
+    ])
+
+
+MODULES = {"dates": dates}
+
+
+# ------------------------------------------------------------ the package, the documentation
+def package():
+    listed = json.loads((LIB / "nunn.json").read_text(encoding="utf-8"))["files"]
+    there = {p.relative_to(LIB).as_posix(): hashlib.sha512(p.read_bytes()).hexdigest()
+             for p in LIB.rglob("*") if p.is_file() and p.name != "nunn.json" and not p.name.startswith(".")}
+    if listed != there:
+        wrong("lib/nunn.json is not up to date: python3 interpreter/nunn.py tools/package.nn lib")
+
+
+def finding(folder):
+    """lib/ is found by a program anywhere, a program's own file of that name comes first,
+    and a changed library is refused."""
+    prog = folder / "far" / "away" / "use.nn"
+    prog.parent.mkdir(parents=True)
+    prog.write_text("import dates\nprint(dates.weekday(dates.date(2026, 12, 25)))\n")
+    copy = folder / "nunn"
+    shutil.copytree(LIB, copy / "lib")
+    shutil.copytree(ROOT / "interpreter", copy / "interpreter")
+    shutil.copytree(ROOT / "selfhost", copy / "selfhost")
+    (copy / "bin").mkdir()
+    shutil.copy2(NUNNC, copy / "bin" / "nunnc")
+    here = [sys.executable, str(copy / "interpreter" / "nunn.py")]
+    there = str(copy / "bin" / "nunnc")
+    mine = str(copy / "bin" / "nunnc-nn")
+    built = subprocess.run([NUNNC, "build", str(copy / "selfhost" / "nunnc.nn"), "-o", mine], capture_output=True, text=True)
+    if built.returncode:
+        wrong("the compiler written in Nunn does not build: " + built.stderr)
+
+    def says(what, want, checks):
+        for who, cmd, good in (("interpreter", here, want), ("nunnc run", [there, "run"], want), ("nunnc check", [there, "check"], checks),
+                               ("the Nunn compiler", [mine, "check"], checks),
+                               ("the Nunn compiler, interpreted", here + [str(copy / "selfhost" / "nunnc.nn"), "check"], checks)):
+            out = run(cmd + [str(prog)], cwd=folder)
+            if good not in out:
+                wrong(f"{what} ({who}): {out}")
+    says("a program far away", "Friday\n", "ok")
+    if run([mine, "ir", str(prog)]).split() != run([there, "ir", str(prog)]).split():
+        wrong("the Nunn compiler's IR of a program with a library module is not nunnc's")
+    changed = "package 'nunn-library' was changed: dates.nn is not the file that was packed"
+    good = (LIB / "dates.nn").read_bytes()
+    (copy / "lib" / "dates.nn").write_bytes(good + b" ")
+    says("a changed library", changed, changed)
+    (copy / "lib" / "dates.nn").write_bytes(good)
+    (prog.parent / "dates.nn").write_text('fn date(a, b, c) { return 0 }\nfn weekday(d) { return "mine" }\n')
+    says("the program's own dates.nn", "mine\n", "ok")
+
+
+def documentation(folder, names):
+    """docs/library.md: every public function has an example, and each prints what it says."""
+    page = (ROOT / "docs" / "library.md").read_text(encoding="utf-8")
+    pairs = re.findall(r"```nunn\n(.*?)```\s*```output\n(.*?)```", page, re.S)
+    code = "\n".join(c for c, _ in pairs)
+    for name in names:
+        for fn in re.findall(r"^fn ([^\W_]\w*)\(", (LIB / f"{name}.nn").read_text(encoding="utf-8"), re.M):
+            if f"{name}.{fn}(" not in code:
+                wrong(f"docs/library.md has no example of {name}.{fn}()")
+    for code, want in pairs:
+        if not any(f"import {n}\n" in code for n in names):
+            continue
+        (folder / "example.nn").write_text(code, encoding="utf-8")
+        for who, out in ways(folder, folder / "example.nn"):
+            if out != want:
+                wrong(f"an example in docs/library.md ({who}) prints:\n{out}--- not:\n{want}")
+
+
+def main():
+    names = sys.argv[1:] or list(MODULES)
+    with tempfile.TemporaryDirectory() as d:
+        d = pathlib.Path(d)
+        package()
+        finding(d)
+        for name in names:
+            work = d / ("work_" + name)
+            work.mkdir()
+            MODULES[name](work)
+        documentation(d, names)
+        for f in sorted(LIB.glob("*.nn")):
+            if run([NUNNC, "check", str(f)]).strip() != "ok":
+                wrong(f"nunnc check lib/{f.name}: " + run([NUNNC, "check", str(f)]))
+    print(f"the library ({', '.join(names)}): {BAD} wrong")
+    sys.exit(1 if BAD else 0)
+
+
+if __name__ == "__main__":
+    main()

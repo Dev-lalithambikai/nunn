@@ -18,6 +18,7 @@ quantum machines.
 | `aios/lotus/` | The Lotus (தாமரை) security work: cryptography written in Nunn from the standards, constant time, checked against published test vectors: SHA-512/384, HMAC, HKDF (`sha2.nn`), SHA-3 and SHAKE (`sha3.nn`), AES-256-GCM (`aes.nn`), ChaCha20-Poly1305 (`chacha.nn`), X25519 (`x25519.nn`), ML-KEM-1024 (`mlkem.nn`) and the hybrid ML-KEM-1024 + X25519 key exchange (`kem.nn`); app petals (sandboxes: `aios-petal`, decision 109, with Landlock and seccomp from `aios-confine`, compiler/src/bin/aios-confine.rs, decision 140); the Data Gate (`gate.nn`, `aios-gate.nn`), which carries what the owner allows over its own TLS 1.3 client (`tls.nn`, with `x509.nn`, `rsa.nn`, `ecdsa.nn`, `bignum.nn` and SHA-256; decisions 153, 154); the five Owner Gates (`owner.nn`, `aios-owner.nn`, decision 152) |
 | `quantum/` | A quantum computer simulator written in Nunn, reading and writing OpenQASM 2.0 and 3, gate definitions, conditions and noise included (`quantum.nn`), and OpenQASM 3's classical code: variables, loops, arithmetic, if/else and while on measured bits (`qasm3.nn`) |
 | `aios/image/` | The bootable AIOS image's `/init` (`sh tools/make_image.sh` builds the image) |
+| `lib/` | Nunn's own library, importable from any program: dates and times ([docs/library.md](docs/library.md)) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
 | `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering, optimiser and code generation for every target the Rust compiler has: x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `opt.nn`, `x86.nn`, `arm64.nn`, `riscv64.nn`, `i386.nn`, `armv7.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
@@ -61,6 +62,7 @@ python3 tests/compare_closures.py                # random programs with nested f
 python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
 python3 tests/check_habits.py                    # what people used to Python or Rust write first (tests/habits.md): the right hint from all three
 python3 tests/check_packages.py                  # packages: a changed, missing or added file is refused by all three
+python3 tests/check_library.py                   # the library (lib/) = Python's own modules, on random inputs
 python3 tests/check_debug.py                     # the debugger and --trace show what they should
 python3 tests/check_prompt.py                    # the prompt: a session to the letter, history, Tab, Ctrl-C
 python3 tests/check_test_runner.py               # devtools/test.nn says the right thing about tests that pass, fail and crash
