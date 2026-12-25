@@ -206,6 +206,107 @@ print(statistics.normal_density(50, 50, 10))       // the height of the bell cur
 0.03989422804
 ```
 
+## Text
+
+`import texts`. `len(t)` and `t[i]` count Unicode characters, and a reader's letter can be
+several: "தமிழ்" has 5 characters and 3 letters. Everything that measures, pads or cuts here
+counts letters, so none is cut in two.
+
+```nunn
+import texts
+print(len("தமிழ்"), texts.size("தமிழ்"), texts.letters("தமிழ்"), texts.letters("क्षत्रिय"))
+print(len("👨‍👩‍👧"), texts.size("👨‍👩‍👧"), texts.reversed("நன்றி"))
+print(texts.width("Chennai"), texts.width("日本"), texts.width("🇮🇳"))      // columns on a screen
+```
+
+```output
+5 3 ["த", "மி", "ழ்"] ["क्ष", "त्रि", "य"]
+5 1 றின்ந
+7 4 2
+```
+
+Padding, for tables:
+
+```nunn
+import texts
+for row in [["அரிசி", 62.5], ["Dal", 140], ["दूध", 28]] {
+    print(texts.left(row[0], 8) + "|" + texts.right(texts.decimals(row[1], 2), 8))
+}
+print(texts.right_with("7", 3, "0"), texts.left_with("Total ", 12, "."), "[" + texts.centre("ok", 6) + "]")
+print(texts.repeat("=-", 5), texts.shorten("வணக்கம் உலகம்", 8))
+```
+
+```output
+அரிசி     |   62.50
+Dal     |  140.00
+दूध      |   28.00
+007 Total ...... [  ok  ]
+=-=-=-=-=- வணக்கம் உ…
+```
+
+Lines:
+
+```nunn
+import texts
+for line in texts.wrap("Nunn is a language for mathematics, science and AI.", 20) { print(line) }
+print(texts.indent("one\ntwo", "  > "))
+```
+
+```output
+Nunn is a language
+for mathematics,
+science and AI.
+  > one
+  > two
+```
+
+Splitting and joining (`split`, `join`, `words`, `lines` and `find` are built in):
+
+```nunn
+import texts
+print(texts.split_first("name = a = b", " = "), texts.split_last("photos/2026/beach.png", "/"))
+print(texts.split_any("rice, dal; milk", [", ", "; "]), texts.listed(["idli", "vada", "dosa"], "and"))
+print(texts.starts_with("notes.txt", "notes"), texts.ends_with("notes.txt", ".csv"))
+print(texts.without_start("Dr. Rao", "Dr. "), texts.without_end("notes.txt", ".txt"), texts.part("Nunn", 1, 3))
+print("[" + texts.trim_start("  a ") + "] [" + texts.trim_end("  a ") + "]", texts.capital("chennai"))
+```
+
+```output
+["name", "a = b"] ["photos/2026", "beach.png"]
+["rice", "dal", "milk"] idli, vada and dosa
+true false
+Rao notes un
+[a ] [  a] Chennai
+```
+
+Finding and replacing (`replace` is built in and replaces every one):
+
+```nunn
+import texts
+print(texts.count("banana", "an"), texts.positions("banana", "an"))
+print(texts.replace_first("a-b-c", "-", "+"))
+print(texts.replace_all("he saw her", {"he": "she", "her": "him"}))     // all at once, longest first
+```
+
+```output
+2 [1, 3]
+a+b-c
+she saw him
+```
+
+Numbers as people write them:
+
+```nunn
+import texts
+print(texts.decimals(3, 2), texts.decimals(2 / 3, 3))
+print(texts.lakhs(12345678), texts.thousands(12345678), texts.lakhs(texts.decimals(1234567.5, 2)))
+```
+
+```output
+3.00 0.667
+1,23,45,678 12,345,678 12,34,567.50
+```
+
 ## Lists
 
 `import lists` puts lists in order: numbers from the smallest, text by its characters'

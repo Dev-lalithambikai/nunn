@@ -7,7 +7,7 @@ has an example.
     python3 tests/check_library.py [module ...]     # e.g. dates; all of them without one
     SEED=7 CASES=3000 python3 tests/check_library.py
 """
-import calendar, collections, csv, datetime as dt, hashlib, io, json, math, os, pathlib, random, re, shutil, statistics, struct, subprocess, sys, tempfile
+import calendar, collections, csv, datetime as dt, hashlib, io, json, math, os, pathlib, random, re, shutil, statistics, struct, subprocess, sys, tempfile, textwrap, unicodedata
 from fractions import Fraction
 from zoneinfo import ZoneInfo
 
@@ -367,8 +367,116 @@ def statistic(folder):
     ])
 
 
+# ------------------------------------------------------------ text
+TEXTS = r"""import texts
+fn one_line(t) { return replace(replace(text(t), "\n", "⏎"), "\r", "␍") }
+for c in from_json(read("cases.json")) {
+    if c[0] == "letters" { print(one_line(texts.letters(c[1])), texts.size(c[1]), one_line(texts.reversed(c[1]))) }
+    else if c[0] == "width" { print(texts.width(c[1])) }
+    else if c[0] == "pad" {
+        let (t, n) = 0
+    } else if c[0] == "wrap" { print(texts.wrap(c[1], c[2])) }
+    else if c[0] == "cut" { print(one_line([texts.shorten(c[1], c[2]), texts.wrap(c[1], c[2])]), texts.width(texts.shorten(c[1], c[2])) <= c[2]) }
+    else if c[0] == "number" { print(texts.decimals(c[1], c[2]), texts.thousands(texts.decimals(c[1], c[2]))) }
+    else if c[0] == "pieces" {
+        let t = c[1]
+        let p = c[2]
+        print(one_line([texts.starts_with(t, p), texts.ends_with(t, p), texts.without_start(t, p), texts.without_end(t, p), texts.count(t, p),
+              texts.positions(t, p), texts.split_first(t, p), texts.split_last(t, p), texts.replace_first(t, p, "<>"), texts.part(t, c[3], c[4]),
+              texts.repeat(p, c[3]), texts.trim_start(t), texts.trim_end(t)]))
+    }
+}
+"""
+TEXTS = TEXTS.replace("""        let (t, n) = 0
+""", """        let t = c[1]
+        let n = c[2]
+        print(one_line([texts.left(t, n), texts.right(t, n), texts.centre(t, n), texts.left_with(t, n, "."), texts.right_with(t, n, "0")]))
+""")
+# letters as Unicode's rules part them, checked by hand
+KNOWN = [["த", "மி", "ழ்"], ["க்", "ஷ"], ["கொ", "டு"], ["हि", "न्दी"], ["क्ष", "त्रि", "य"], ["न", "म", "स्ते"], ["ক্ষ", "মা"], ["क्", "a"],
+         ["👩‍🌾", "a"], ["👨‍👩‍👧‍👦"], ["🇮🇳", "🇫🇷"], ["🇮🇳", "🇮"], ["👍🏽", "👍"], ["❤️", "❤"], ["1️⃣"], ["é", "é"], ["\r\n", "\n", "a"], ["한", "국"], ["ก", "ำ"][:1]]
+
+
+def texts(folder):
+    words = ["தமிழ்", "மொழி", "க்ஷ", "ஸ்ரீ", "हिन्दी", "क्षत्रिय", "नमस्ते", "বাংলা", "తెలుగు", "മലയാളം", "ಕನ್ನಡ", "日本語", "한국", "Nunn", "a", "é", "e\u0301",
+             "👩‍🌾", "🇮🇳", "👍🏽", "❤️", "😀", "1️⃣", "👨‍👩‍👧", "ab", "x-y", "I", "naïve"]
+    bits = [ch for w in words for ch in w] + ["\u200d", "\u200c", " ", " ", "\r\n", "\n", "्", "क", "र", "ष", "்", "ி", "🇮", "🇳", "🏽", "\ufe0f"]
+    cases, mixed = [], []
+    for known in KNOWN:
+        cases.append((["letters", "".join(known)], f"{shown(known)} {len(known)} {one_line(''.join(known[::-1]))}"))
+    for _ in range(CASES):
+        mixed.append("".join(RNG.choice(words + bits) for _ in range(RNG.randint(0, 8))))
+    # Unicode's own rules as node has them (from 15.1, when क्ष became one letter)
+    node = "const t=JSON.parse(require('fs').readFileSync(0));const s=new Intl.Segmenter('en');" \
+           "console.log(JSON.stringify([process.versions.unicode,t.map(x=>[...s.segment(x)].map(p=>p.segment))]))"
+    try:
+        version, parted = json.loads(subprocess.run(["node", "-e", node], input=json.dumps(mixed), capture_output=True, text=True, check=True, encoding="utf-8").stdout)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        version, parted = "0", []
+    if float(version) >= 15.1:
+        # (a vowel sign and then a virama is no writing in any language, and versions differ on it)
+        odd = re.compile("[\u093e-\u094c\u09be-\u09cc\u0c3e-\u0c4c\u0d3e-\u0d4c\u0901-\u0903\u0d02\u0982\u0c02\ufe0f\u20e3🏽\u0301][\u200d]*[\u094d\u09cd\u0c4d\u0d4d]|"
+                         "[\u094d\u09cd\u0c4d\u0d4d]\u200d?[\u093e-\u094d\u0c3e-\u0c4d\u0d3e-\u0d4d\u09be-\u09cd\u0901-\u0903\u0d02\u0982\u0c02\ufe0f🏽\u0301\u0bcd\u0bbf]")
+        for t, want in zip(mixed, parted):
+            if odd.search(t): continue
+            cases.append((["letters", t], f"{shown(want)} {len(want)} {one_line(''.join(want[::-1]))}"))
+    else:
+        print(f"(letters: no node with Unicode 15.1 here ({version}); only the known ones are checked)")
+    wide = [chr(c) for c in range(0x20, 0x40000) if unicodedata.category(chr(c)) not in ("Cn", "Cc", "Cf", "Cs", "Mn", "Me", "Mc")]
+    for t in RNG.sample(wide, min(len(wide), 4 * CASES)) + [chr(c) for c in range(0x2300, 0x2c00) if unicodedata.category(chr(c)) != "Cn"]:
+        cases.append((["width", t], str(2 if unicodedata.east_asian_width(t) in "WF" else 1)))
+    for t, n in (("தமிழ்", 3), ("🇮🇳", 2), ("❤️", 2), ("👨‍👩‍👧", 2), ("e\u0301", 1), ("日本", 4), ("", 0), ("1️⃣", 2), ("🏽", 2)):
+        cases.append((["width", t], str(n)))
+    latin = "aéBß Ωк-,."
+    for _ in range(CASES):
+        t, n = "".join(RNG.choice(latin) for _ in range(RNG.randint(0, 9))), RNG.randint(0, 14)
+        gap = max(0, n - len(t))
+        cases.append((["pad", t, n], shown([t.ljust(n), t.rjust(n), " " * (gap // 2) + t + " " * (gap - gap // 2), t.ljust(n, "."), t.rjust(n, "0")])))
+        line, n = [" ".join("".join(RNG.choice(latin.replace(" ", "")) for _ in range(RNG.randint(1, 9))) for _ in range(RNG.randint(0, 12))) for _ in "ab"], RNG.randint(9, 40)
+        want = [w for ln in line for w in textwrap.wrap(ln, n, break_on_hyphens=False) or [""]]
+        cases.append((["wrap", "\n".join(line), n], shown(want)))
+        cases.append((["cut", " ".join(RNG.choice(words + ["வணக்கம்உலகம்", "日本語日本語日本語"]) for _ in range(RNG.randint(0, 6))), RNG.randint(2, 9)], ("cut",)))
+        x, digits = RNG.choice([RNG.uniform(-1000, 1000), RNG.uniform(-1e13, 1e13), RNG.randint(-99999, 99999) / 1000, RNG.random() * 1e-5, 0.999999, 1e15 / 3, 2.0, -0.0004, 0.5, 2.5, 0.125, 1e-300, RNG.randint(0, 99999) / 64]), RNG.randint(0, 15)
+        want = f"{x:.{digits}f}"
+        cases.append((["number", x, digits], f"{want} " + re.sub(r"^-?[0-9]+", lambda m: f"{int(m[0]):,}" if int(m[0]) else m[0], want)))
+        t, p = "".join(RNG.choice("ab தமி👩 \t\n") for _ in range(RNG.randint(0, 9))), RNG.choice(["a", "ab", "b", " ", "த", "aa", "👩"])
+        i, j = RNG.randint(0, 5), RNG.randint(0, 11)
+        last = t.rpartition(p)
+        at = [m.start() for m in re.finditer(re.escape(p), t)]
+        values = [t.startswith(p), t.endswith(p), t.removeprefix(p), t.removesuffix(p), t.count(p), at, [t.partition(p)[0], t.partition(p)[2]],
+                  [last[0], last[2]], t.replace(p, "<>", 1), t[i:j], p * i, t.lstrip(), t.rstrip()]
+        cases.append((["pieces", t, p, i, j], "[" + ", ".join(yes(v) if isinstance(v, bool) else shown(v) if isinstance(v, str) else
+                                                               "[" + ", ".join(shown(k) if isinstance(k, str) else str(k) for k in v) + "]" if isinstance(v, list) else str(v)
+                                                               for v in values) + "]"))
+    inputs = iter([c for c, w in cases if w == ("cut",)] * 3)
+
+    def same(got, want):
+        if isinstance(want, str):
+            return got == want
+        # nothing lost or added, no line too long, no letter cut
+        _, t, n = next(inputs)
+        listed, fits = got.rsplit(" ", 1)
+        short, *lines = [x.replace('\\"', '"') for x in listed[2:-3].replace('", ["', '", "', 1).split('", "')]
+        whole = "".join(t.split())
+        return (fits == "true" and "".join("".join(lines).split()) == whole and (short == t or short.endswith("…") and t.startswith(short[:-1]))
+                and all(not unicodedata.category(x[0]).startswith("M") and x[0] != "\u200d" for x in lines if x))
+    compare(folder, "texts_cases", TEXTS, cases, same)
+    mistakes(folder, "texts", [
+        ('texts.right_with("a", 5, "ab")', "padding needs one letter that is one column wide, not 'ab'"),
+        ('texts.repeat("a", -1)', "text cannot be repeated -1 times"),
+        ('texts.shorten("a", 0)', "text cannot be shortened to 0 columns"),
+        ('texts.wrap("a", 1)', "lines of 1 columns are too short"),
+        ('texts.positions("a", "")', "an empty piece is everywhere"),
+        ('texts.split_last("a", "")', "text cannot be split at an empty separator"),
+        ('texts.replace_all("a", {"": "b"})', "an empty piece cannot be replaced"),
+        ('texts.decimals(1, 16)', "a number is written with 0 to 15 digits after the point, not 16"),
+        ('texts.lakhs("12a4")', "'12a4' is not a number written in digits"),
+        ('texts.thousands("1.2.3")', "'1.2.3' is not a number written in digits"),
+    ])
+
+
 # a name here: what is checked, and the files of lib/ that docs/library.md must show
-MODULES = {"dates": dates, "csv": csv_files, "statistics": statistic}
+MODULES = {"dates": dates, "csv": csv_files, "statistics": statistic, "texts": texts}
 ALSO = {"statistics": ["lists"]}
 
 

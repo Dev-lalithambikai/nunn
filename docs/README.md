@@ -3323,6 +3323,14 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     and far from 0 keep 12 digits of their variance. Numbers may have units. Sorting is in
     lib/lists.nn, a sixth module, as statistics and tables need it and Nunn has none.
 
+275. Text (lib/texts.nn, 25 Dec 2026). `len` counts Unicode characters; padding, wrapping,
+    cutting and reversing count what a reader sees as a letter (Unicode's grapheme clusters,
+    checked against node's), so தமிழ் is 3, क्ष is 1 and a family emoji is 1. A letter is one
+    column wide, an emoji or a Chinese character two. Terminals differ about Indian scripts,
+    so columns of Tamil may still be a little off on some. `lakhs(12345678)` is 1,23,45,678.
+    `decimals(x, 2)` rounds the number as it is stored, as Python's f"{x:.2f}" does. Not
+    there: patterns (regular expressions) and old Korean written in parts.
+
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the
     language when it changes. devtools/source.nn adds what the compiler throws away:

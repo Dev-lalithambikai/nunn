@@ -8,6 +8,11 @@ Each was seen with the interpreter and nunnc of commit 1fe57cc; the library work
    in `\r\n` or `\r` (every file saved on Windows): the interpreter makes them `\n`, nunnc
    (run and build) keeps them. One of the two is right; keeping them is the honest one,
    making them `\n` the convenient one. lib/csv.nn does it itself.
+2. **`round(x, digits)` is wrong in compiled programs for larger numbers**: `round(3919663669858.09375, 7)`
+   is ...8.0932617 in nunnc (run and build) and ...8.09375 in the interpreter, Python and by
+   hand; `round(581787148625.4395, 3)` is .440, not .439 (the number is a little below the
+   half). x * 10^digits is rounded there before it is cut. lib/texts.nn works its digits out
+   in whole numbers instead.
 
 ## Missing, in the order the library wanted them
 
