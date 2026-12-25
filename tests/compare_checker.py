@@ -28,7 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
 sys.path.insert(0, str(ROOT / "interpreter"))
 import nunn  # noqa: E402
-sys.setrecursionlimit(4000)
+sys.setrecursionlimit(100000)   # as interpreter/nunn.py sets it when it is run
 
 class Timeout(Exception):
     pass

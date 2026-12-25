@@ -426,5 +426,5 @@ def checker_first(text, got, folder, expected):
 
 if __name__ == "__main__":
     nunn.T.np.seterr(all="ignore")
-    sys.setrecursionlimit(20000)
+    sys.setrecursionlimit(100000)
     main()
