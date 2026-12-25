@@ -308,9 +308,11 @@ or not cleaned shows. 1.2 million random steps with 75,197 slices of cleaning am
 look to 65,536 (the seeds of step 2); 300,000 steps of whole lives with the kernel's stacks.
 The cleaner by itself: each page is compared before and after a slice, with every pattern of
 up to 5 pages, every start and 96 amounts of work (157,536 slices). 24 more planted mistakes,
-all caught, and the 48 before them. In QEMU the kernel
-finds a petal's secret in its memory when the petal ends, and nothing of it after a rest, or
-after the promised ticks beside a busy petal; at the end it finds only zeros in all its pages.
+all caught, and the 48 before them. In QEMU the kernel finds a petal's secret in 6,149 words
+of its memory when the petal ends, and in none after a rest, or after the promised ticks beside
+a busy petal: 2 with 128 MiB, 25 with 4 GiB, of which it reaches 3. All of those 3 GiB are clean
+89 ticks of the emulator after the start, before the first program runs, and at the end it finds
+only zeros in all its pages.
 
 *For real machines later:* a slice also pushes data of others out of the processor's caches: who
 has 2 MiB of its own there reads them 0.01 to 0.06 ms slower after it. Writing the zeros past
@@ -325,9 +327,11 @@ cleaned; none comes in the emulator. The HawkEye paper could not be opened from 
 machine; only its idea is used, and every number here is our own.
 
 **4. A search with an end** (rule 10): the counts for every 2 MiB, blocks of its own for each
-petal. No lists inside free pages: they would hold more than zeros, and are what attackers
-change first. Loading a program and giving its memory back also get a bound, in slices if
-need be. Attack: a petal that takes and gives so that every search is the longest one.
+petal. The counts are of free and of dirty pages, so the cleaner of step 3 passes over blocks
+with nothing to clean; after the start they change only in `page_take`, `page_clean` and
+`page_give`. No lists inside free pages: they would hold more than zeros, and are what attackers
+change first. Loading a program and giving its memory back also get a bound, in slices if need
+be. Attack: a petal that takes and gives so that every search is the longest one.
 
 **5. Memory on request** (rules 5, 9, 10). Two calls: more pages, and give them back. The kernel
 chooses the address, the limit decides, a page never comes with the right to run. In
