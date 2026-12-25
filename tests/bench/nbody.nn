@@ -1,5 +1,4 @@
 // Five bodies under gravity, symplectic Euler steps, f64: nbody STEPS
-// (no types written on the names: `let dx: f64 = ...` from a list makes it half as fast, see docs/benchmarks.md)
 fn simulate(steps: int) {
     var x = [0.0, 5.2, 0.0, -19.2, 0.0]
     var y = [0.0, 0.0, 9.5, 0.0, -30.1]

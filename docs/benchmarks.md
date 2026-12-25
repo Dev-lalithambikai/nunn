@@ -67,3 +67,46 @@ exactly the bits of the plain loop**: B in panels takes 71 ms (71-98), and 38 ms
 for this processor. Nunn's own product took 854 ms at best in the same minutes. So Nunn
 can be about 12 times faster here without giving up its promise, 20 times if it also
 looks at the processor. numpy would still be ahead, by about 2 times.
+
+## 2. Everyday programs
+
+One thread, the whole program from start to end; 9 runs (hello: 20). The same method in
+each language: textbook code, nothing tuned. Answers: the same text for hello and the
+words; within 1e-9 for the two numeric ones. "Under 19 MB" is the smallest the measuring
+program can see.
+
+| Test | Program | Time, ms | Peak memory, MB |
+| --- | --- | --- | --- |
+| hello world (start-up) | Python | 10.7 (10.3-17.3) | under 19 |
+| hello world (start-up) | Rust | 1.2 (1.1-1.8) | under 19 |
+| hello world (start-up) | Nunn | 1.3 (1.2-1.7) | under 19 |
+| five bodies, 200,000 steps, numbers in lists | Python | 915 (610-1111) | under 19 |
+| five bodies, 200,000 steps, numbers in lists | Rust | 15 (11-17) | under 19 |
+| five bodies, 200,000 steps, numbers in lists | Rust for this processor | 17 (13-18) | under 19 |
+| five bodies, 200,000 steps, numbers in lists | Nunn | 2926 (2161-3465) | under 19 |
+| one falling body, 20 million steps, plain numbers | Python | 1577 (1213-2082) | under 19 |
+| one falling body, 20 million steps, plain numbers | Rust | 302 (293-354) | under 19 |
+| one falling body, 20 million steps, plain numbers | Rust for this processor | 308 (291-354) | under 19 |
+| one falling body, 20 million steps, plain numbers | Nunn | 694 (600-778) | under 19 |
+| ten commonest of a million words | Python | 189 (172-275) | 33 |
+| ten commonest of a million words | Python, collections.Counter | 167 (148-229) | 80 |
+| ten commonest of a million words | Rust | 45 (44-70) | under 19 |
+| ten commonest of a million words | Rust for this processor | 46 (44-69) | under 19 |
+| ten commonest of a million words | Nunn | 487 (412-616) | 41 |
+
+- **Start-up: Nunn wins against Python** (8.5 times faster) and equals Rust.
+- **Plain numbers: Nunn beats Python** (2.3 times faster), and is 2.3 times slower than
+  Rust. All the time is in the compiled loop itself: nunnc writes most values to memory and
+  reads them back at once, checks every root and division, and does little to tidy
+  the result; Rust's compiler keeps them in registers.
+- **Words: Nunn loses to both.** 2.6 times slower than Python, 11 times slower than Rust.
+  About a quarter of the time is copying and memory requests (in the C library), a
+  quarter finding words in the map, the rest general-purpose steps on boxed values. It
+  uses 41 MB; Python 33 (80 with Counter).
+- **Numbers in lists: Nunn's worst result. 3.2 times slower than Python and about 200 times
+  slower than Rust.** The compiler does not know that a list holds only f64, so every
+  number in it is a boxed value. Each `x[i] * y` becomes calls into the runtime
+  (`gn_v_index`, `gn_v_binop`, `gn_v_drop`) that look up what kind of value it is and
+  even prepare the operator's name as text: under 3% of the time is in the program's own
+  code. Writing the types on the names inside the loop (`let dx: f64 = ...`) does not
+  help. Any simulation, grid or signal written with lists and loops meets this.
