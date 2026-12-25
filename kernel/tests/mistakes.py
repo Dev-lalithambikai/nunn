@@ -124,7 +124,7 @@ FAST = [(name, ["sh", "tests/fast.sh", name])
 CORE = [("core.sh", ["sh", "tests/core.sh"])]
 
 
-def caught_by(mistake):
+def caught_by(mistake, tests):
     """What noticed it, or None; raises when the mistake cannot be planted."""
     name, file, old, new = mistake
     with tempfile.TemporaryDirectory() as there:
@@ -135,7 +135,7 @@ def caught_by(mistake):
             raise ValueError("its text is in %s %d times, not once" % (file, text.count(old)))
         (copy / file).write_text(text.replace(old, new))
         # the likeliest to notice first; all of them only when none does
-        for test, command in FAST + CORE if file in (PAGES, SPACES, PROGRAM) else CORE + FAST:
+        for test, command in tests or (FAST + CORE if file in (PAGES, SPACES, PROGRAM) else CORE + FAST):
             try:
                 run = subprocess.run(command, cwd=copy, env={**os.environ, "NUNNC": NUNNC},
                                      capture_output=True, text=True, timeout=300)
@@ -151,11 +151,15 @@ def caught_by(mistake):
 
 def main():
     chosen = [m for m in MISTAKES if " ".join(sys.argv[1:]) in m[0]]
-    began, caught, clean = time.time(), 0, False
-    for mistake, (ok, text) in zip([NONE] + chosen, ThreadPoolExecutor(os.cpu_count()).map(attempt, [NONE] + chosen)):
+    # without a mistake each test by itself, the longest first: nothing waits for it at the end
+    jobs = [(NONE, [test]) for test in sorted(FAST + CORE, key=lambda test: test[0] != "states")]
+    jobs += [(mistake, None) for mistake in chosen]
+    began, caught, clean = time.time(), 0, True
+    for (mistake, test), (ok, text) in zip(jobs, ThreadPoolExecutor(os.cpu_count()).map(attempt, jobs)):
         if mistake is NONE:
-            clean = text == "no test noticed it"
-            print("ok     without a mistake all tests pass" if clean else "FAILED without a mistake: " + text, flush=True)
+            good = text == "no test noticed it"
+            clean = clean and good
+            print("ok     without a mistake: " + test[0][0] if good else "FAILED without a mistake: " + text, flush=True)
         else:
             caught += ok
             print("%s %s\n         %s" % ("caught" if ok else "FAILED", mistake[0], text), flush=True)
@@ -163,9 +167,9 @@ def main():
     return 0 if clean and chosen and caught == len(chosen) else 1
 
 
-def attempt(mistake):
+def attempt(job):
     try:
-        who = caught_by(mistake)
+        who = caught_by(*job)
     except ValueError as problem:
         return False, str(problem)
     return who is not None, who or "no test noticed it"
