@@ -3412,7 +3412,18 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     and nunnc say the same, and the exit status is never 0 (tests/attack/broken_input.py). A
     mistake inside the interpreter itself still shows Python's report, so that it can be
     reported, but its exit status is 1 now; it was 0. The mark some Windows editors put first
-    in a file (U+FEFF) is left out. A loop over a range counts instead of making the list.
+    in a file (U+FEFF) is left out. A loop over a range counts instead of making the list. Text
+    files keep their line ends when read ("\r\n" stays; lines() takes it as one end): the
+    interpreter gave "\n", so read(write(x)) was not x. A picture whose size is a lie (4294867189
+    x 1431689135 pixels in 100 bytes) ended compiled programs; it is a damaged picture now.
+
+232. A loop and a call see values as they were when they started (25 Dec 2026, agent G). Value
+    semantics (grammar.md, rule 6) did not say what `for x in xs { push(xs, x) }` does: the
+    interpreter never ended, compiled code went through the list as it was. The second is
+    right by the rule, so the interpreter copies a list that the loop's body could change
+    (seen in the program's text; others are not copied). The other way round, compiled
+    print(xs, grow()) showed the xs that grow() had changed. A function declared inside an if
+    or a loop of the program itself may use the program's names, compiled too.
 
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order

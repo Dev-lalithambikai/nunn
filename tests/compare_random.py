@@ -2,7 +2,7 @@
 """Random programs, and every built-in and operator on every kind of value: the
 interpreter, `nunnc run` and native code must agree, and none may crash.
 
-    python3 tests/compare_random.py                    # seeds 0 to 299, then the values
+    python3 tests/compare_random.py                    # seeds 0 to 299, tests/one_liners.txt, the values
     python3 tests/compare_random.py --programs 5000 --seed 1000 [--native] [--keep]
     python3 tests/compare_random.py --values           # only the values
 
