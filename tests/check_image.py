@@ -286,6 +286,7 @@ def start_by_screen(name):
                 if row.strip() not in said:
                     said.append(row.strip())
                     print(f"        {name}: after {time.time() - begun:.0f} s, {m.reads()['stick'][1]} bytes: {row.strip()}", flush=True)
+        stall = name == "bios-stall"
         down, patience = int(name[-1]) - 1 if "-line" in name else 0, 300
         if down == 2:
             # and the models: a BIOS reads USB 2 slowly (150 s, or 370 MB in 300 s, on two runners)
@@ -293,8 +294,8 @@ def start_by_screen(name):
         while m.reads()["stick"][1] < files and time.time() - begun < patience and "ExceptionData" not in m.text():
             time.sleep(1)
             listen()
-            if name == "bios-stall" and not down and m.reads()["stick"][1] > files // 2:
-                down = -1
+            if stall and m.reads()["stick"][1] > files // 2:
+                stall = False
                 for rate in (512, 0):
                     m.qmp("block_set_io_throttle", device="stick", bps=0, bps_rd=rate, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
                     time.sleep(20 if rate else 0)
