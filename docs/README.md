@@ -3380,3 +3380,13 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 284. The prompt is its own file (interpreter/prompt.py): history, lines that go on, Ctrl-C,
     Tab, `:v` and `:s`. It is in Python, because reading what is typed is not in Nunn. A
     name can be declared again there, and only there: at a prompt one corrects oneself.
+
+240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
+    answers first, then time; the programs take turns; median and spread; every program
+    starts with a clean environment, because this one held numpy to one thread and old
+    kernels through OPENBLAS_NUM_THREADS and OPENBLAS_CORETYPE. The matrix product is the
+    mean of ten (one is too short for two threads), at 1024 and also at 1000, because 1024
+    is a size at which Nunn's own column walk is at its worst.
+241. Without the network the language model is a stand-in with SmolLM2-135M-Instruct's
+    shape and random weights, and docs/benchmarks.md says so. Speed and memory carry over,
+    text does not. `--model FOLDER` runs the real one.
