@@ -33,4 +33,6 @@ fn hw_sse() { }
 fn hw_fake_timer() { }
 fn hw_fast_call() { }
 fn hw_single_step() { }
+fn hw_flags(more: int) -> int { return 0 }
+fn hw_descriptor(selector: int) -> bool { return true }
 fn hw_marks() -> int { return 0 }

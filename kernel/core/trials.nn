@@ -118,11 +118,12 @@ let left_behind = secrets()
 while pages_dirty > 0 { idle() }
 print("secrets: when their petal ends, in words:", left_behind, "- after a rest:", secrets())
 forget_tasks()
-// The same beside a petal that never gives way: the kernel cleans at the ticks only, and the
-// time it promises is one round of looks and 64 more for each page to clean.
+// The same beside a petal that never gives way and has set every flag it may: the kernel cleans
+// at the ticks only, with flags of its own. The time it promises is one round of looks and 64
+// more for each page that others leave as well.
 let keeps_too = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
 let promised = hw_shr(page_count + 64 * 2 * PAGES + CLEAN_WORK - 1, 15)
-let busy = start_program(hw_attack(), hw_attack_end(), everything, promised, 14)
+let busy = start_program(hw_attack(), hw_attack_end(), everything, promised, 30)
 check(keeps_too != 0 and busy != 0, 23)
 messages_allow(keeps_too, busy)
 let began = clock_ticks                     // the emulator may lose ticks: then a few more

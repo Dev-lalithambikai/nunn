@@ -53,10 +53,16 @@ start:
     movl $(1 << 5 | 1 << 2), %eax               # CR4: PAE; TSD: programs may not read the
                                                 # time stamp counter; SSE stays off
     movl %eax, %cr4
-    movl $0xC0000080, %ecx                      # EFER: long mode, no-execute
-    rdmsr
-    orl $(1 << 8 | 1 << 11), %eax
+    # EFER, CR0, CR4: every bit is set here, whatever a loader left in them
+    movl $0xC0000080, %ecx                      # EFER: long mode, no-execute; no syscall,
+    movl $(1 << 8 | 1 << 11), %eax
+    xorl %edx, %edx
     wrmsr
+    movl $0x174, %ecx                           # and no sysenter (IA32_SYSENTER_CS): the gate is
+    xorl %eax, %eax                             # the only way into the kernel
+    wrmsr
+    movl $0x400, %eax                           # no breakpoint of a debugger that ran before
+    movl %eax, %dr7
     movl $0x80010035, %eax                      # CR0: paging, write protect, and EM: any
     movl %eax, %cr0                             # floating-point instruction is a fault
     lgdt gdt_pointer
@@ -83,6 +89,8 @@ start64:
     xorl %eax, %eax
     movl %eax, %fs
     movl %eax, %gs
+    lldt %ax                                    # no local table: after a reset it is all memory from
+                                                # 0 to 64 KiB, and a program may ask what is in it
     # the task state segment: which stack to take when a trap comes (base in four pieces)
     leaq tss(%rip), %rax
     movw %ax, gdt + 0x2A

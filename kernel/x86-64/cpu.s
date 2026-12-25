@@ -165,6 +165,18 @@ fn single_step                                  # a trap after each instruction,
     popfq
     int $0x80
     ret
+fn flags                                        # (bits): sets these flags, then gives those there are
+    pushfq
+    orq %rdi, (%rsp)
+    popfq
+    pushfq
+    popq %rax
+    ret
+fn descriptor                                   # (selector) -> does the processor say it is there?
+    xorl %eax, %eax
+    larl %edi, %ecx
+    setz %al
+    ret
 fn marks                                        # what is in the segment registers a program may
     movl %ds, %eax                              # write; then a mark in each
     movl %es, %ecx

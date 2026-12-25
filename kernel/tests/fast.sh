@@ -9,10 +9,20 @@ nunnc=${NUNNC:-../compiler/target/release/nunnc}
 m=x86-64
 mkdir -p out
 for f in tests/linux tests/count $m/cpu $m/runtime; do cc -c $f.s -o "out/fast_$(basename $f).o"; done
-for name in ${*:-bytes promises damage limit cleaning states steps petals secrets}; do
+for name in ${*:-trap above bytes promises damage limit cleaning states steps petals secrets}; do
     help="tests/model.nn tests/calls.nn tests/rules.nn"
     count="out/fast_count.o --wrap=hw_peek8 --wrap=hw_peek64 --wrap=hw_fill --wrap=hw_use_tables"
-    case $name in petals | secrets) help="core/tasks.nn $help" ;; esac
+    way_in=
+    case $name in
+    petals | secrets) help="core/tasks.nn $help" ;;
+    trap)                                       # with the kernel's own trap.s and all it calls
+        help="$m/places.nn core/tasks.nn core/messages.nn $m/machine.nn core/gate.nn tests/model.nn"
+        mkdir -p out/none
+        for p in hello attack talk; do : > "out/none/$p.elf"; done
+        cc -c -Wa,-Iout/none $m/trap.s -o out/fast_way_in.o
+        cc -c tests/trap.s -o out/fast_trap.o
+        way_in="--wrap=hw_out8 -z muldefs out/fast_trap.o out/fast_way_in.o" ;;     # linux.s and count.s come first
+    esac
     [ "$name" != cost ] || help= count=
     cat $m/cpu.nn $m/tables.nn core/pages.nn core/spaces.nn core/program.nn $help "tests/$name.nn" > "out/$name.nn"
     "$nunnc" check "out/$name.nn" > /dev/null
@@ -20,6 +30,6 @@ for name in ${*:-bytes promises damage limit cleaning states steps petals secret
     python3 bare.py < "out/$name.linux.s" > "out/$name.s"
     cc -c "out/$name.s" -o "out/$name.o"
     ld -nostdlib -static -z max-page-size=4096 -z noexecstack -T $m/program.ld -o "out/$name" \
-        "out/$name.o" $count out/fast_linux.o out/fast_cpu.o out/fast_runtime.o
+        "out/$name.o" $count out/fast_linux.o out/fast_cpu.o out/fast_runtime.o $way_in
     "out/$name"
 done

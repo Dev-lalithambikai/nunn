@@ -30,7 +30,7 @@ def start(cpu="max", memory="128M", test=0, seconds=60, extra=()):
     for raw in qemu.stdout:
         lines.append(raw.decode("ascii", "replace").rstrip())
         # the last thing it says, whichever way it ends
-        if re.search(r"^kernel: done|FAILED|BROKEN|is the address it wanted|fault 8 |^stopped at", lines[-1]) \
+        if re.search(r"^kernel: done|FAILED|BROKEN|is the address it wanted|fault 8 |^stopped at|was damaged|was too small", lines[-1]) \
                 and not any("stopped petal" in x for x in lines[-3:]):
             break
     late = not timer.is_alive()
@@ -42,7 +42,7 @@ def start(cpu="max", memory="128M", test=0, seconds=60, extra=()):
     return lines
 
 
-def expect(name, lines, wanted, forbidden=("BROKEN", "FAILED")):
+def expect(name, lines, wanted, forbidden=("BROKEN", "FAILED", "was damaged", "was too small")):
     """Every pattern in `wanted` must match a line, each after the one before."""
     global failed
     at, missing = 0, None
@@ -118,13 +118,14 @@ def whole_run(name, guards, **how):
                    [r"^memory limits: too large and started: 0 - pages of their neighbour: 64$",
                     r"^\[1\] hello, my number is 10$", r"^\[1\] goodbye, my number is still 10$"])
     good &= expect(name + ": a petal sees only its own pages", lines,
-                   [r"^\[1\] looked at 1520 places, saw 0$", r"^kinds of pages: ended with 0$"])
+                   [r"^\[1\] looked at 1520 places, saw 0$", r"^\[1\] asked for 8192 entries of a local table, saw 0$",
+                    r"^kinds of pages: ended with 0$"])
     good &= expect(name + ": no register leads from petal to petal", lines,
                    [r"^\[[12]\] saw no marks of another petal$"] * 2)
     # 6,144 words of its stack, and more: its registers on the kernel's stack
     good &= expect(name + ": an ended petal leaves nothing behind", lines,
                    [r"^secrets: when their petal ends, in words: 6[1-9]\d\d - after a rest: 0$",
-                    r"^kernel: stopped petal 2 - it used up its time$",
+                    r"^\[2\] kept its flags$", r"^kernel: stopped petal 2 - it used up its time$",
                     r"^secrets: beside a busy petal, after \d+ ticks: 0$"])
     good &= expect(name + ": nothing is lost, and all is clean", lines,
                    [r"^memory: all of it came back: true$", r"^memory: nothing is left in it: true$", r"^kernel: done$"])
