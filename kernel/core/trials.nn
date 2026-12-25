@@ -81,11 +81,13 @@ wait_for_tasks()
 check(task_get(neighbour, T_CODE) == 0, 18)
 forget_tasks()
 
-// One that looks everywhere in its part for a page that is not its own.
+// One that looks everywhere in its part for a page that is not its own, beside one that has set
+// every flag it may when the kernel cleans what the first leaves.
 let looks = start_program(hw_attack(), hw_attack_end(), everything, 50, 27)
-check(looks != 0, 19)
+let sets_flags = start_program(hw_attack(), hw_attack_end(), everything, 50, 30)
+check(looks != 0 and sets_flags != 0, 19)
 wait_for_tasks()
-print("kinds of pages: ended with", task_get(looks, T_CODE))
+print("kinds of pages, flags: ended with", task_get(looks, T_CODE), "and", task_get(sets_flags, T_CODE))
 forget_tasks()
 
 // Two that mark every register the kernel does not keep for them, and look for the other's.

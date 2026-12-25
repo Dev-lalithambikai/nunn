@@ -119,13 +119,15 @@ def whole_run(name, guards, **how):
                     r"^\[1\] hello, my number is 10$", r"^\[1\] goodbye, my number is still 10$"])
     good &= expect(name + ": a petal sees only its own pages", lines,
                    [r"^\[1\] looked at 1520 places, saw 0$", r"^\[1\] asked for 8192 entries of a local table, saw 0$",
-                    r"^kinds of pages: ended with 0$"])
+                    r"^kinds of pages, flags: ended with 0 and -1000$"])
+    good &= expect(name + ": the kernel does not work with a petal's flags", lines,
+                   [r"^\[2\] kept its flags$", r"^kernel: stopped petal 2 - it used up its time$", r"^kinds of pages, flags: "])
     good &= expect(name + ": no register leads from petal to petal", lines,
                    [r"^\[[12]\] saw no marks of another petal$"] * 2)
     # 6,144 words of its stack, and more: its registers on the kernel's stack
     good &= expect(name + ": an ended petal leaves nothing behind", lines,
                    [r"^secrets: when their petal ends, in words: 6[1-9]\d\d - after a rest: 0$",
-                    r"^\[2\] kept its flags$", r"^kernel: stopped petal 2 - it used up its time$",
+                    r"^kernel: stopped petal 2 - it used up its time$",
                     r"^secrets: beside a busy petal, after \d+ ticks: 0$"])
     good &= expect(name + ": nothing is lost, and all is clean", lines,
                    [r"^memory: all of it came back: true$", r"^memory: nothing is left in it: true$", r"^kernel: done$"])
