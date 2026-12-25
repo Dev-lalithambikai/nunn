@@ -3,9 +3,6 @@ var info = 0
 fn hw_boot_info() -> int { return info }
 fn hw_boot_magic() -> int { return 732803074 }
 fn hw_kernel_end() -> int { return 4194304 + 100 }
-fn check(good: bool, what: text) {
-    if not good { mistake(what) }
-}
 let MIB = 1048576
 var entries = 0
 fn put64(at: int, value: int) {
@@ -28,7 +25,8 @@ fn entry(from: int, length: int, kind: int) {
     entries = entries + 1
     put64(info + 44, 24 * entries + 4294967296 * map_at)
 }
-fn free(at: int) -> bool { return hw_peek8(page_map + page_of(at)) == 1 }
+// free for petals, and not clean: something ran here before the kernel
+fn free(at: int) -> bool { return page_kind(at) == DIRTY }
 
 // the usual one, with a hole and memory above 4 GiB
 fn usual(map_at: int) {
@@ -46,24 +44,115 @@ check(page_map == 4194304 + 4096, "the table is right behind the kernel")
 check(not free(0) and not free(MIB - 4096) and free(MIB), "the first MiB is left alone")
 check(free(2 * MIB - 4096) and not free(2 * MIB) and not free(4 * MIB), "the kernel is not free")
 check(not free(page_map) and free(page_map + 4096), "nor the table")
-let count = pages_free
+let count = pages_left()
+check(pages_free == 0, "nothing is taken for clean")
 check(count == 2016 - 256 - 512 - 1 - 1, "how many pages")
 
 // the map itself right behind the kernel: the table must not go over it
 usual(4194304 + 4096 + 8)
 check(memory_start() and page_map == 4194304 + 2 * 4096, "the table goes behind the map")
-check(pages_free == count, "and the map's page is used afterwards")
+check(pages_left() == count, "and the map's page is used afterwards")
 
 // parts that overlap: what is not memory wins; lengths that lie
 begin(40960)
 entry(0, -1, 1)
 check(memory_start() and page_count == 1048576, "a length without end stops at 4 GiB")
+check(page_of(page_books) == page_of(page_map) + 256 and not free(page_books) and free(page_books + 4096), "the books behind the table")
 begin(40960)
 entry(MIB, 7 * MIB, 1)
 entry(5 * MIB + 10, 10, 2)
 entry(6 * MIB, 0, 2)
 entry(-4096, 8192, 1)
 check(memory_start() and not free(5 * MIB) and free(5 * MIB + 4096) and free(6 * MIB), "a page partly reserved")
+
+// one that is not memory just where the kernel's own tables (2,304 bytes) would go, inside one
+// that is: they go behind it, and nowhere when nothing is left
+fn tables_at(from: int, length: int) -> int {       // pages after 4 MiB; -1: refused
+    begin(40960)
+    entry(MIB, 7 * MIB, 1)
+    entry(4 * MIB + from, length, 2)
+    if not memory_start() { return -1 }
+    check(not free(page_map) and not free(4 * MIB + from) and page_of(page_map) * 4096 == page_map, "nobody gets them")
+    return page_of(page_map - 4 * MIB)
+}
+check(tables_at(4096 + 2303, 1) == 2 and tables_at(4096 + 2304, 1) == 1, "off its first byte")
+check(tables_at(0, 4097) == 2 and tables_at(0, 4096) == 1, "off its last byte")
+check(tables_at(-MIB, 5 * MIB - 4096) == 1023 and tables_at(-MIB, 5 * MIB - 2303) == -1, "to the last place there is")
+begin(4 * MIB + 2 * 4096 + 8)               // the loader's map in the page after it
+entry(MIB, 5 * MIB, 1)
+entry(4 * MIB + 3 * 4096, 100, 2)
+entry(4 * MIB + 4096, 4096, 2)
+check(memory_start() and page_of(page_map) == 1024 + 4, "behind all that is in the way, in whatever order it comes")
+begin(40960)
+entry(MIB, 4 * MIB, 1)
+entry(4 * MIB, 3 * MIB, 2)
+entry(6 * MIB, 2 * MIB, 1)
+check(memory_start() and page_map == 7 * MIB, "in another part")
+check(free(7 * MIB + 4096) and not free(7 * MIB - 4096) and not free(7 * MIB), "the rest is as the loader said")
+
+// random maps of up to eight parts, against a look at every place there could be: the tables lie
+// in the first that is memory and nothing else, and only that is free, or there is none
+var seed = 20261225
+fn random(n: int) -> int {
+    seed = wrap_add(wrap_mul(seed, 6364136223846793005), 1442695040888963407)
+    return shift_right(seed, 33) % n
+}
+var froms = [0]
+var ends = [0]
+var kinds = [0]
+fn clear(start: int, end: int) -> bool {    // of the parts that are not memory
+    for i in 1..len(froms) - 1 {
+        if kinds[i] == 2 and froms[i] < ends[i] and start < ends[i] and end > froms[i] { return false }
+    }
+    return true
+}
+var refused = 0
+for n in 1..1000 {
+    var map_at = 40960
+    if random(2) == 0 { map_at = 4 * MIB + 4096 * random(20) + 8 * random(512) }
+    begin(map_at)
+    froms = [0]
+    ends = [0]
+    kinds = [0]
+    let top = [8, 16, 32][random(3)] * MIB  // the tables take one page, two or three
+    for i in 0..3 + random(5) {
+        var from = 4 * MIB + 4096 * random(20)
+        var length = 4096 * (1 + random(8))
+        var kind = 1 + random(2)
+        if random(3) == 0 { from = from + random(4096) }
+        if random(3) == 0 { length = length + random(4096) }
+        if i == 0 { from = top - 4096  length = 4096  kind = 1 }
+        entry(from, length, kind)
+        push(froms, from)
+        push(ends, from + length)
+        push(kinds, kind)
+    }
+    let map_end = map_at + 24 * entries
+    let size = pages_size(page_of(top))
+    var place = 0
+    for i in 1..len(froms) - 1 {
+        if kinds[i] == 1 and place == 0 {
+            var start = page_of(froms[i] + 4095) * 4096
+            if start < 4 * MIB + 4096 { start = 4 * MIB + 4096 }
+            while start + size <= ends[i] and not (clear(start, start + size) and (start >= map_end or start + size <= map_at)) { start = start + 4096 }
+            if start + size <= ends[i] { place = start }
+        }
+    }
+    check(memory_start() == (place != 0), "refused only when there is no place")
+    if place == 0 { refused = refused + 1  continue }
+    check(page_map == place and page_count == page_of(top), "the first place that is memory and nothing else")
+    for p in 1024..1056 {
+        let at = 4096 * p
+        var memory = p > 1024 and clear(at, at + 4096) and (at + 4096 <= place or at >= place + size)
+        if memory {
+            memory = false
+            for i in 1..len(froms) - 1 { if kinds[i] == 1 and froms[i] <= at and at + 4096 <= ends[i] { memory = true } }
+        }
+        check(free(at) == memory, "free is what is memory, whole pages of it, and nobody's")
+    }
+}
+check(refused > 50 and refused < 950, "both kinds of maps")
+print("multiboot: 1000 random maps, refused:", refused)
 
 begin(40960)
 check(not memory_start(), "an empty map")

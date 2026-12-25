@@ -72,20 +72,41 @@ else
     insmod all_video
     set gfxpayload=keep
 fi
+# a read that fails must not start the kernel without the rest (GRUB alone would, and the
+# kernel then stops with "Unable to mount root fs"). Only a new start helps: a BIOS that
+# lost the stick does not find it again, and a second "linux" here started a kernel without
+# its command line, which looked at the computer's own disk (decision 216)
+function start_aios {
+    if linux /boot/vmlinuz console=tty0 \$words $COMMON; then
+        if initrd /boot/aios.cpio.gz \$files; then
+            boot
+        fi
+    fi
+    echo "AIOS could not be read from the stick. Nothing on this computer was changed."
+    echo "Leave the stick in and press Esc: the computer starts again, with the menu."
+    echo "If this comes back, switch off and put the stick in another USB port."
+    sleep --interruptible 86400
+    reboot
+}
 menuentry "AIOS (the computer's own disk is not touched)" {
     echo "Starting AIOS..."
-    linux /boot/vmlinuz console=tty0 quiet $COMMON
-    initrd /boot/aios.cpio.gz
+    set words=quiet
+    start_aios
 }
 menuentry "AIOS, showing every message (if it stops or the screen stays black)" {
     echo "Starting AIOS..."
-    linux /boot/vmlinuz console=tty0 ignore_loglevel nomodeset $COMMON
-    initrd /boot/aios.cpio.gz
+    set words="ignore_loglevel nomodeset"
+    start_aios
 }
 menuentry "AIOS, models copied into memory first (if it does not find its stick)" {
     echo "Copying the models into memory: 5 to 15 minutes on an old computer. Please wait..."
-    linux /boot/vmlinuz console=tty0 $COMMON
-    initrd /boot/aios.cpio.gz$COPIED
+    set files="$COPIED"
+    start_aios
+}
+menuentry "AIOS with the small AI model (quicker, less clever: for a slow computer)" {
+    echo "Starting AIOS..."
+    set words="quiet aios.small"
+    start_aios
 }
 EOF
 IA32=/usr/lib/systemd/boot/efi/systemd-bootia32.efi
@@ -104,7 +125,7 @@ rm -f "$IMG"
 truncate -s "$((MIB + 2))M" "$IMG"
 printf 'label: dos\nstart=2048, size=%s, type=c, bootable\n' "$((MIB * 2048))" | sfdisk -q "$IMG"
 grub-mkimage -O i386-pc -p '(,msdos1)/boot/grub' -o "$OUT/core.img" \
-    biosdisk part_msdos fat normal linux echo test true cpuid sleep
+    biosdisk part_msdos fat normal linux echo test true cpuid sleep reboot
 [ "$(stat -c %s "$OUT/core.img")" -le $((2047 * 512)) ] || die "GRUB does not fit before the partition"
 dd if=/usr/lib/grub/i386-pc/boot.img of="$IMG" bs=440 count=1 conv=notrunc status=none
 dd if="$OUT/core.img" of="$IMG" bs=512 seek=1 conv=notrunc status=none

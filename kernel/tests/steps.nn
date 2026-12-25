@@ -1,0 +1,78 @@
+// More than a million random steps of 15 petals on larger machines, against the model: every
+// answer and the count of free pages after each step, all rules after every eighth; and calls
+// with random numbers, which must all be refused. The same seeds give the same steps; a run
+// that fails says its seed and its step.
+var seed = 0
+fn random(n: int) -> int {                  // 0 to n - 1 (Lehmer's generator)
+    seed = seed * 48271 % 2147483647
+    return hw_shr(seed, 8) % n
+}
+var tried = 0
+var refusals = 0
+var slices = 0
+
+fn random_place() -> int {
+    if random(2) == 0 { return random(8) }                  // near each other
+    if random(6) == 0 { return 64 }                         // where shared pages go
+    return random(512)                                      // anywhere: 8 GiB x 8 x 8
+}
+// A call that makes no sense in the state it finds: a page and a petal that do not belong.
+fn nonsense() {
+    let at = 4096 * random(page_count + 3) + 2048 * random(2)
+    let kind = page_kind(at)
+    let says = random(300)
+    let who = hw_and(says, 15)
+    let named = hw_and(kind, 15) != 0 and (hw_shr(kind, 4) == who or hw_and(kind, 15) == who) and hw_shr(kind, 4) != 0
+    if says != kind and not (named and says == own(who)) or kind == 0 or kind == FREE {
+        rule(not page_give(at, says), 1, at)
+        refusals = refusals + 1
+    }
+    let p = random(18)
+    if kind != own(p) or p > 15 or p == 0 {
+        rule(not page_share(at, p, random(18)), 2, at)
+        refusals = refusals + 1
+    }
+    if kind == 0 or kind > 15 {
+        rule(space_add(at, place(random(512)), true, false) == 0 and not space_give(at), 2, at)
+        refusals = refusals + 2
+    }
+}
+
+fn run(with: int, pages: int, many: int, ends: int) {    // `ends` of 100 steps end a petal
+    seed = with
+    petals = 15
+    step = 0
+    machine_start(pages)
+    for i in 1..many {
+        let p = 1 + random(15)
+        if m_get(p, M_SPACE) == 0 {
+            new_space(p, random(2 + hw_shr(pages, 3)))      // sometimes more than is left
+        } else {
+            let what = random(100)
+            if what < 10 { nonsense() }
+            if what >= 10 and what < 20 {
+                let q = 1 + random(15)
+                if m_get(q, M_SPACE) != 0 { share_page(p, q) }
+            }
+            if what >= 20 and what < 20 + ends { give_space(p) }
+            if what >= 20 + ends and what < 97 { add_page(p, random_place(), random(2) == 0, random(4) == 0) }
+            if what >= 97 { new_promise(p, random(2 + hw_shr(pages, 3))) }
+        }
+        // in a slice of any size the kernel cleans now and then
+        if random(16) == 0 {
+            clean_some(1 + random(hw_shl(1, 1 + random(16))))
+            slices = slices + 1
+        }
+        rule(pages_left() == m_left and pages_dirty == m_dirty and pages_spare == m_spare, 8, pages_free)
+        if i % 8 == 0 { all_rules() }
+        tried = tried + 1
+    }
+    for p in 1..15 { if m_get(p, M_SPACE) != 0 { give_space(p) } }
+    all_rules()
+    rule(pages_left() == pages, 8, pages_free)
+    print("steps: seed", with, "pages", pages, "steps", many, "births", births)
+}
+run(20261225, 60, 600000, 20)
+run(310, 200, 400000, 6)
+run(1618033, 900, 200000, 2)
+print("steps:", tried, "random steps,", slices, "slices of cleaning,", refusals, "calls that make no sense refused, all rules hold")

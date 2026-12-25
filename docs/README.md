@@ -3080,6 +3080,35 @@ Key decisions so far:
     needs a passphrase or the key core of ring 1. A command, not a background save, so that
     pulling the stick out at any other time can lose nothing on it.
 
+215. What an emulator cannot show (25 Dec 2026; tracker row 38). (a) Linux's plain USB
+    keyboard driver leaves a list of keyboards (many Microsoft ones, Cherry CyMotion, some
+    Logitech receivers, Lenovo, Chicony, Apple) to drivers of their own, which the image
+    does not have, so they would have been dead at the prompt. /init now loads `hid` with
+    ignore_special_drivers=1: the plain driver takes them all (extra keys may do nothing).
+    QEMU has no such keyboard, so the test checks only that the option is on. (b) The kernel's
+    messages no longer write over what is typed (dmesg -n 1); aios-report and the menu's
+    second line still show them. (c) An answer from Bonsai takes 70 to 90 s on a server's two
+    cores, so minutes on an old laptop: a dot every ten seconds while waiting, and a fourth
+    menu line that offers only the smallest model (aios.small). (d) aios/image/modules names
+    the drivers for the processor's speed and cooling, so a kernel without them stops the
+    build; aios-report shows the speed. Not tried: any real keyboard.
+
+216. A stick that is not read whole (25 Dec 2026; tracker rows 28 and 38). (a) The third menu
+    line failed on a BIOS in about one start of eight on GitHub, also on main (24 Dec), and was
+    taken for slowness. It was not: when the stick gives nothing for more than about 5 seconds,
+    the emulator's BIOS gives up and every later read fails; GRUB then starts the kernel
+    without the rest of AIOS, which stops with "Unable to mount root fs". Any menu line can
+    meet it; the third reads twenty times as much. (b) The menu now starts nothing that was not
+    read whole. It says in plain words that the stick could not be read, and Esc starts the
+    computer again, which finds the stick again. (c) Reading again without a new start was
+    tried and dropped: a BIOS that lost the stick answers no read, and after a read error that
+    goes away GRUB's second `linux` started a kernel without its command line, so without
+    libata.force=disable: it attached the computer's own disk (the emulated one; no stick was
+    ever given out with this). (d) Tested with read errors made on purpose (check_image.py):
+    bios-badread, 40 failing reads and then none; bios-stall, nothing for 20 seconds; and a
+    stick that is never readable. When the message comes up in the other BIOS tests, they do
+    what it says, at most twice, and print it.
+
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which
 Nushell uses), the compiler is `nunnc`, the interpreter `interpreter/nunn.py`. "Ganit" was
@@ -3400,6 +3429,60 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     compiled code, on main before this too; decision 232 (agent G) settles it, and until it
     lands these programs go through a copy instead.
 
+270. Nunn's own library is a package named by its folder (25 Dec 2026). What a Python user
+    misses first is in lib/, written in Nunn, and `import dates` finds it from any program.
+    Options: (a) carry the library inside nunnc and the interpreter; (b) a path the user
+    sets; (c) one more folder to look in. (c), as it is the smallest change and the same in
+    all three: after the three folders of decision 170's rules comes the folder lib, with a
+    nunn.json, at or above the program that reads Nunn (nunnc, interpreter/nunn.py). The
+    user's own files come first, so a new module here never changes an old program. As lib/
+    is a package, a changed file in it is refused, and whoever changes one packs it again
+    (`tools/package.nn lib`; tests/check_library.py says when it was forgotten). A compiled
+    program carries the modules in it and needs no lib/. Names are short, and Python's where
+    Python's is clear: `csv`, `statistics`. Limit: the compiler written in Nunn learns where
+    it is from Linux's /proc, so on other systems it finds only the program's own modules.
+
+271. The library's mistakes (25 Dec 2026). Nunn has no way to stop with a message of one's
+    own, so mistake.stop(why) looks `why` up in an empty map: the message reads
+    `"February 2026 has no day 29; it has 28 days" is not in the map`. Options: give back
+    none, or a list with a mistake, which a beginner forgets to look at; or a new built-in,
+    which belongs to the language (docs/findings-k.md, 1). When there is one, one line in
+    lib/mistake.nn changes.
+
+272. Dates (lib/dates.nn, 25 Dec 2026). A Date is a day and a Moment a day, a time and a
+    zone; there are no moments without a zone, the commonest mistake with Python's datetime.
+    Moments are whole seconds. India is known by name with its history (one hour more in
+    1941-42 and 1942-45; no single time before 1906), UTC too, every other zone by its
+    offset. The time now comes from the system's `date` command, else from Linux's /proc.
+
+273. CSV (lib/csv.nn, 25 Dec 2026). A table is a list of maps named by the first row, every
+    value text; `numbers(table, name)` asks for decimals and names the row that has none.
+    No type is guessed: a phone number or a PIN code that starts with 0 stays as written.
+    Quotes follow Python's reader; three things are stricter, as silence loses data: a quote
+    never closed, a row of another length and two columns of one name are mistakes (rows()
+    reads the last two). Numbers are written with all their digits (lib/exact.nn).
+
+274. Statistics (lib/statistics.nn, 25 Dec 2026). `deviation` and `variance` are of a sample
+    (n - 1), as Python's; `..._of_all` divide by n, and the names say which. Quantiles are
+    numpy's and Excel's. Sums keep what each addition rounds off, so values near each other
+    and far from 0 keep 12 digits of their variance. Numbers may have units. Sorting is in
+    lib/lists.nn, a sixth module, as statistics and tables need it and Nunn has none.
+
+275. Text (lib/texts.nn, 25 Dec 2026). `len` counts Unicode characters; padding, wrapping,
+    cutting and reversing count what a reader sees as a letter (Unicode's grapheme clusters,
+    checked against node's), so தமிழ் is 3, क्ष is 1 and a family emoji is 1. A letter is one
+    column wide, an emoji or a Chinese character two. Terminals differ about Indian scripts,
+    so columns of Tamil may still be a little off on some. `lakhs(12345678)` is 1,23,45,678.
+    `decimals(x, 2)` rounds the number as it is stored, as Python's f"{x:.2f}" does. Not
+    there: patterns (regular expressions) and old Korean written in parts.
+
+276. Linear algebra (lib/linear.nn, 25 Dec 2026). solve, inverse, determinant and
+    least_squares, on lists of rows or tensors, in Nunn, row by row with tensors (400 unknowns in 0.3 s compiled): elimination with the largest
+    pivot, Householder reflections, and exact determinants of small whole numbers (numpy
+    gives 6.66e-16 where 0 is right). A matrix whose columns make each other up is a mistake
+    that names the column; numpy gives huge numbers there. Next, if larger matrices are
+    wanted: the same in blocks with the runtime's matrix product, and eigenvalues.
+
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the
     language when it changes. devtools/source.nn adds what the compiler throws away:
@@ -3458,3 +3541,58 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 241. Without the network the language model is a stand-in with SmolLM2-135M-Instruct's
     shape and random weights, and docs/benchmarks.md says so. Speed and memory carry over,
     text does not. `--model FOLDER` runs the real one.
+
+310. Every page of the kernel's memory has a name (25 Dec 2026; kernel/core/pages.nn and
+    spaces.nn; step 1 of docs/kernel-memory.md). The kernel knew of a page only whether it was
+    out and how often. By a mistake it would have shown a program its own page tables, and
+    when a petal ended it gave back whatever its tables led to: 14 of 44 wrong entries were
+    not noticed, 16 gave pages of others to the next petal. Now the page's byte is two names
+    of 4 bits: who may write it and who may read it; the same name twice is a petal's own
+    page, nobody and a name is a table. A page comes back only from who is named. Chosen
+    over a kind, an owner and a number of holders in one byte, because a number cannot tell
+    which petal gives the page back; and over one bit for each petal, which needs two bytes
+    and does not say who writes. The price: a page has two holders at most, and not 254 as
+    decision 205 had it; the kernel only ever used two. space_map, which showed any page it
+    was told, is gone: space_add takes the page itself. New tests run the kernel's own
+    machine code as a Linux program (kernel/tests/fast.sh): every byte with every call, every
+    state that tiny machines can reach and 1.2 million random steps, with the rules of the
+    plan checked. kernel/tests/mistakes.py plants mistakes; four of the first 27 went
+    unnoticed and showed what the tests did not look at. They do now.
+
+311. A petal's limit on memory is also a promise (25 Dec 2026; pages_promise in
+    kernel/core/pages.nn; step 2 of docs/kernel-memory.md). A program file of 960 bytes could
+    take 257 MiB, and with 14 of them nothing was left for anyone. Now a petal is started
+    with a limit in pages, its page tables and the shared pages it holds counted (small
+    parts far from each other need more tables than pages), and the kernel never promises
+    more than there is. So: free pages = those promised to nobody + what each petal may
+    still take + shared pages, after every step, and a petal below its limit always gets a
+    page. Chosen over a limit alone, where four petals with a quarter each leave nothing;
+    over setting the pages aside at the start, which takes 32 ms for 256 MiB; and over
+    adding up what a file asks for, which says nothing about memory asked for later. The
+    price: memory promised and not used lies idle until step 7 lowers promises. The kernel
+    has a limit too: after its start it takes nothing more for itself. With 14 hostile files
+    beside it, a petal that needs 100,000 pages got none before and gets all now. Tested as
+    in decision 310, in 48,423 states of tiny machines; 48 planted mistakes were caught.
+
+312. Nothing of a petal stays in memory after it (25 Dec 2026; pages_clean in
+    kernel/core/pages.nn and clean_up in kernel/core/tasks.nn; step 3 of
+    docs/kernel-memory.md). The kernel cleared a page only when it gave it to someone, so what
+    a petal had written stayed until then, perhaps for ever. Now a page that comes back is
+    dirty, and given to nobody until the kernel has cleaned it: when it has nothing else to do,
+    and at every tick, at most 505 pages or 32,768 looks for them (0.3 ms). It goes round the
+    map of all pages, so with N pages in the machine and D to clean, those counted that others
+    leave meanwhile, all is clean after (N + 64 D) / 32,768 ticks: 1.6 s for a petal of 256 MiB
+    in 4 GiB, 45 ms on an idle machine. Whatever others do it is 65 N / 32,768 ticks at most,
+    21 s for 4 GiB (corrected the same day: this said 1.6 s whatever others do, and a larger
+    petal that ends just after makes that wrong). Chosen over clearing at the end of a petal,
+    which stops the clock for 40 ms, and over a list inside the dirty pages, which attackers
+    change first. A clean page is trusted and not cleared twice; the tests look into every free
+    page after every step. No petal pays for the cleaning with its own time. Also left behind,
+    and now not: a petal's registers on the kernel's stack for it (gone at the next tick), the
+    last message it was sent (gone when it takes it or ends), and a mark in four registers that
+    nothing uses, by which one petal could tell the next something (cleared at each trap).
+    Tested as in decision 310: 445,231 states of tiny machines, 24 more planted mistakes, and
+    in QEMU the kernel looks for a petal's secret in all of its memory. A review the same day
+    planted 17 mistakes of its own; 14 went unnoticed. They and seven more are among the 93
+    that kernel/tests/mistakes.py plants now, and the kernel's own trap entry is tested as
+    well. Not hidden: how long a tick takes tells that some petal has ended.

@@ -1,46 +1,5 @@
-// Turns, time, ends and messages of tasks (core/tasks.nn, core/messages.nn) against a simple model: the processor's part
-// is a few functions here, and the clock is a number the test moves on. Prints "tasks: ok".
-fn check(good: bool, what: text) {
-    if not good { mistake(what) }
-}
-var time = 1000
-var tables = 0                              // which page tables are in use
-var given = 0                               // spaces given back
-var halted = 0
-fn hw_time() -> int { return time }
-fn hw_stacks() -> int { return 1048576 }
-fn hw_use_tables(top: int) { tables = top }
-fn hw_halt() { halted = halted + 1 }
-fn trap_stack(top: int) { }
-var answers = {0: 0}                        // what the gate answered, by frame
-fn frame_answer(frame: int, value: int) { answers[frame] = value }
-fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
-fn space_give(space: int) -> bool {
-    check(tables == kernel_space, "a space given back while in use")
-    given = given + 1
-    return true
-}
-fn begin() {
-    hw_fill(task_table, 0, 4096)
-    task_now = 0
-    turn_began = time
-    tables = kernel_space
-    task_set(0, T_STATE, 1)
-    task_set(0, T_SPACE, kernel_space)
-}
-// `beats` go by, then the task whose turn it is gives way or the clock ticks
-fn turn(beats: int) {
-    time = time + beats
-    let frame = 5000000 + task_now * 8
-    let now = task_now
-    let going = next_turn(frame)
-    check(going == task_get(task_now, T_FRAME) and tables == task_get(task_now, T_SPACE), "frame and tables")
-    if now != task_now and task_get(now, T_STATE) == 1 { check(task_get(now, T_FRAME) == frame, "frame kept") }
-}
-task_table = 4096
-kernel_space = 8192
-tick_time = 100
-
+// Turns, time, places and ends of tasks (core/tasks.nn), with clock.nn around it. Prints
+// "tasks: ok".
 // round robin, and the kernel (0) only when nobody else can
 begin()
 for id in 1..3 { check(task_new(1, 100000 * id, 0, 0, 0) == id, "numbers in order") }
@@ -78,133 +37,110 @@ turn(60)
 check(task_get(1, T_CODE) == KILLED and task_get(2, T_STATE) == 1, "giving way early saves no time")
 check(task_get(2, T_TIME) == 120, "and costs the other nothing")
 
-// all places taken, and a stack that ran over
+// the kernel cleans at each tick, and whose turn it is does not pay for that
 begin()
-for id in 1..15 { check(task_new(1, kernel_space, 0, 0, 0) == id, "15 tasks") }
+task_new(1, 100000, 0, 3, 0)
+cleaning = 70
+for i in 0..3 {
+    check(task_get(1, T_TIME) == 100 * (i - 1) or i == 0, "its own time only")
+    check(task_get(1, T_STATE) == 1, "not stopped for the kernel's work")
+    clean_up()
+    turn(100)
+}
+check(task_get(1, T_CODE) == KILLED and task_get(1, T_TIME) == 300, "stopped by its own time")
+cleaning = 0
+
+// what was in the registers of a task that ended is gone from the kernel's stack at the next
+// tick, and before the next task at its place; the stacks of the living stay
+begin()
+for state in 0..3 {
+    let at = hw_stacks() + 2 * STACK_SIZE
+    check(task_new(1, 200000, 0, 0, 0) == 2, "at place 2")
+    hw_poke64(at + STACK_SIZE - 8, 77)
+    task_set(2, T_BOX, 77)
+    task_set(2, T_STATE, state)
+    clean_up()
+    let alive = state == 1 or state == WAITS
+    check((hw_peek64(at) == STACK_MARK) == alive and (hw_peek64(at + STACK_SIZE - 8) == 77) == alive, "its stack")
+    hw_poke64(at, STACK_MARK)               // as if the clock had not ticked
+    hw_poke64(at + STACK_SIZE - 8, 77)
+    task_set(2, T_STATE, 0)
+    check(task_new(1, 200000, 0, 0, 0) == 2 and hw_peek64(at + STACK_SIZE - 8) == 0, "nothing for the next one")
+    task_stop(2, 5)
+    check(task_get(2, T_BOX) == 0 and task_get(2, T_CODE) == 5, "no message stays")
+    task_set(2, T_STATE, 0)
+}
+
+// a kernel with nothing else to do cleans slice by slice, letting the clock tick after each
+pages_dirty = 3
+for i in 1..5 { idle() }
+check(let_in == 3 and pages_dirty == 0 and slept == 2, "then it sleeps")
+
+// all places taken, and each of them counts; a stack that ran over
+begin()
+for id in 1..15 { check(task_new(1, kernel_space, 0, 0, 0) == id and not as_program and tasks_ready() == id, "15 tasks") }
 check(task_new(1, kernel_space, 0, 0, 0) == 0, "no 16th")
-turn(1)
+for id in 1..15 {
+    turn(1)
+    check(task_now == id, "each has its turn")
+}
 check(halted == 0, "all well")
-hw_poke64(hw_stacks() + STACK_SIZE, 0)
+hw_poke64(hw_stacks() + 15 * STACK_SIZE, 0)
 next_turn(5000000)
 check(halted == 1, "a stack that ran over is noticed")
-
-// messages: rights first
-fn send(to: int, value: int) -> int { return message_send(to, value) }
-begin()
-for id in 1..4 { task_new(1, 100000 * id, 0, 0, 0) }
-turn(1)
-check(send(2, 5) == -1 and send(1, 5) == -1 and send(0, 5) == -1, "no right, no message")
-messages_allow(1, 2)
-check(send(3, 5) == -1, "a right for one is not for another")
-check(send(66, 5) == -1 and send(-62, 5) == -1 and send(16, 5) == -1, "no such petal")
-check(send(2, -1) == -1, "answers below 0 are the gate's")
-check(task_get(2, T_BOX_FROM) == 0 and task_get(3, T_BOX_FROM) == 0, "nothing arrived")
-check(send(2, 5) == 0 and send(2, 6) == FULL, "room for one")
-turn(1)
-check(task_now == 2 and send(1, 5) == -1, "the right goes one way")
-check(message_receive(77) == 77 and answers[77] == 5 and task_get(2, T_FROM) == 1, "taken")
-message_receive(5000016)
-check(task_now == 3 and task_get(2, T_STATE) == WAITS, "waits, and the next goes on")
-turn(1)
-turn(1)
-check(task_now == 1, "one that waits gets no turn")
-check(send(2, 9) == 0 and task_get(2, T_STATE) == 1 and answers[5000016] == 9, "woken by it")
-check(task_get(2, T_BOX_FROM) == 0 and send(2, 10) == 0, "and its room is free")
-task_stop(2, 3)
-check(send(2, 11) == -1, "nobody there")
-
-// whoever ends every turn by waiting pays too
-begin()
-given = 0
-task_new(1, 100000, 0, 2, 0)
-task_new(1, 200000, 0, 0, 0)
-messages_allow(2, 1)
-turn(0)
-for i in 1..3 {
-    time = time + 70
-    message_receive(5000008)
-    if i < 3 {
-        check(task_now == 2 and task_get(1, T_STATE) == WAITS and send(1, i) == 0, "still there")
-        turn(0)
-    }
-}
-check(task_get(1, T_CODE) == KILLED and given == 1 and send(1, 1) == -1, "waiting early saves no time")
-
-// two that wait for each other
-begin()
-given = 0
-task_new(1, 100000, 0, 0, 0)
-task_new(1, 200000, 0, 0, 0)
-messages_allow(1, 2)
-messages_allow(2, 1)
-turn(1)
-message_receive(5000008)
-message_receive(5000016)
-check(task_now == 0 and tasks_ready() == 0, "nobody left")
+for id in 1..15 { task_set(id, T_STATE, WAITS) }
 tasks_stop_waiting()
-check(task_get(1, T_CODE) == KILLED and task_get(2, T_CODE) == KILLED and given == 2, "both stopped")
+for id in 1..15 { check(task_get(id, T_STATE) == 2 and task_get(id, T_CODE) == KILLED, "nobody waits for ever") }
 
-// random talk of five, against what each must have received: nothing lost, doubled or
-// changed, in order for each pair, and the sender's name is true
+// a place that was used before: the next one there gets nothing of it, and only a program's rights;
+// when it has ended, nothing leads to its pages any more, which may be another petal's by now
 begin()
-for id in 1..5 { task_new(1, 100000 * id, 0, 0, 0) }
-for a in 1..5 { for b in 1..5 { if (a + b) % 3 != 0 { messages_allow(a, b) } } }
-var seed = 25122026
-fn random(n: int) -> int {
-    seed = wrap_add(wrap_mul(seed, 6364136223846793005), 1442695040888963407)
-    return shift_right(seed, 33) % n
+given = 0
+for field in 0..15 { task_set(4, 8 * field, 77) }
+task_set(4, T_STATE, 0)
+task_set(4, T_BOX, 0)                       // task_stop() and message_receive() leave none there
+check(task_new(1, 400000, 5, 3, 9) == 4 and as_program, "a program, not a part of the kernel")
+check(task_get(4, T_TIME) == 0 and task_get(4, T_CODE) == 0, "it pays for its own time only")
+check(task_get(4, T_BOX_FROM) == 0 and task_get(4, T_FROM) == 0, "nobody wrote to it yet")
+check(task_get(4, T_RIGHTS) == 5 and task_get(4, T_MOST) == 300 and task_get(4, T_NUMBER) == 9, "what it was given")
+task_stop(4, 0)
+check(given == 1 and task_get(4, T_SPACE) == kernel_space, "its space is forgotten when it was given back")
+task_stop(4, 0)
+check(given == 1, "and not given back twice")
+
+// memory that was damaged: the kernel stops, at whatever moment it finds out
+begin()
+halted = 0
+task_new(1, 100000, 0, 0, 0)
+check(halted == 0, "nothing is wrong yet")
+damaged = true
+task_stop(1, 0)
+check(halted == 1, "a petal's memory was damaged: the kernel stops")
+begin()
+check(petal_start(0, 1, 5, 3, 24, 9) == 0 and halted == 2, "also when a start is refused")
+damaged = false
+
+// a program has the place its space was made for, and only when nobody has it
+begin()
+check(task_new(1, 300000, 0, 0, 0) == 3 and task_place() == 1, "its own place")
+check(task_new(1, 300000, 0, 0, 0) == 0, "not twice")
+check(task_new(1, 5000, 0, 0, 0) == 0, "a space of nobody has no place")
+for state in 1..3 {
+    task_set(1, T_STATE, state)
+    check(task_place() == 2 and task_new(1, 100000, 0, 0, 0) == 0, "ready, ended or waiting: still taken")
 }
-var waiting = {0: 0}                        // what each has been sent and not yet taken
-var who = {0: 0}
-var sent = 0
-var asleep = {0: 0}
-fn arrived(id: int, frame: int) {
-    check(answers[frame] == waiting[id] and task_get(id, T_FROM) == who[id], "the message and its sender")
-    waiting[id] = -1
-}
-for id in 1..5 { waiting[id] = -1  asleep[id] = 0 }
-turn(1)
-for step in 1..20000 {
-    let me = task_now
-    let frame = 5000000 + me * 8
-    if me == 0 {                            // all wait: wake one, as if a message came
-        let id = 1 + random(5)
-        for s in 1..5 {
-            if (s + id) % 3 != 0 and task_now == 0 {
-                task_now = s
-                sent = sent + 1
-                waiting[id] = sent
-                who[id] = s
-                check(send(id, sent) == 0, "woken")
-                task_now = 0
-                asleep[id] = 0
-                arrived(id, 5000000 + id * 8)
-                break
-            }
-        }
-        turn(1)
-    } else { if random(3) == 0 {
-        if waiting[me] == -1 { asleep[me] = 1 }
-        message_receive(frame)
-        if asleep[me] == 0 { arrived(me, frame) }
-    } else { if random(2) == 0 {
-        let to = 1 + random(5)
-        sent = sent + 1
-        let answer = send(to, sent)
-        if (me + to) % 3 == 0 {
-            check(answer == -1, "refused")
-        } else { if waiting[to] != -1 {
-            check(answer == FULL, "full")
-        } else {
-            check(answer == 0, "sent")
-            waiting[to] = sent
-            who[to] = me
-            if asleep[to] == 1 {
-                asleep[to] = 0
-                arrived(to, 5000000 + to * 8)
-            }
-        } }
-    } else { turn(1 + random(9)) } } }
-}
-print("tasks: messages sent", sent)
+
+begin()
+promised = 1
+check(task_place() == 2, "a place is free when the last page of the one before is back")
+promised = 0
+
+// a program file: a place, a space with its limit, then the program; or nothing at all
+given = 0
+check(petal_start(77, 1, 5, 3, 24, 9) == 1 and task_get(1, T_SPACE) == 100000, "started")
+check(task_get(1, T_RIGHTS) == 5 and task_get(1, T_MOST) == 300 and task_get(1, T_NUMBER) == 9, "with what it may")
+check(petal_start(0, 1, 5, 3, 24, 9) == 0 and given == 1 and task_place() == 2, "a bad file leaves nothing")
+check(petal_start(77, 1, 5, 3, 0, 9) == 0 and given == 1 and task_place() == 2, "nor one without memory")
+for id in 2..15 { check(petal_start(77, 1, 5, 3, 24, 9) == id, "15 petals") }
+check(petal_start(77, 1, 5, 3, 24, 9) == 0 and given == 1, "no 16th petal")
 print("tasks: ok")

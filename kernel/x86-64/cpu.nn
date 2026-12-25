@@ -12,11 +12,13 @@ fn hw_peek64(at: int) -> int { return 0 }
 fn hw_poke8(at: int, value: int) { }
 fn hw_poke64(at: int, value: int) { }
 fn hw_fill(at: int, value: int, count: int) { }
+fn hw_zeros(at: int, words: int) -> bool { return true }
 fn hw_copy(into: int, from: int, count: int) { }
 fn hw_in8(port: int) -> int { return 0 }
 fn hw_out8(port: int, value: int) { }
 fn hw_putc(c: int) { }
 fn hw_wait() { }
+fn hw_let_in() { }
 fn hw_time() -> int { return 0 }
 fn hw_halt() { }
 fn hw_use_tables(top: int) { }
@@ -31,3 +33,6 @@ fn hw_sse() { }
 fn hw_fake_timer() { }
 fn hw_fast_call() { }
 fn hw_single_step() { }
+fn hw_flags(more: int) -> int { return 0 }
+fn hw_descriptor(selector: int) -> bool { return true }
+fn hw_marks() -> int { return 0 }

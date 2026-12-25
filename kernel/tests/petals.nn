@@ -1,0 +1,138 @@
+// Whole lives of petals in random order, with the kernel's own code from the program file to
+// the end (petal_start, next_turn, task_stop, clean_up): places, limits and promises, the
+// kernel's stacks, and rule 9: when a petal's pages go back, the processor no longer uses its
+// tables.
+fn hw_greedy() -> int { return 0 }
+fn hw_tables() -> int { return 0 }          // the tables in use, by the last hw_use_tables()
+fn hw_stacks() -> int { return 0 }
+fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
+fn trap_stack(top: int) { }
+var seed = 20261225
+fn random(n: int) -> int {
+    seed = seed * 48271 % 2147483647
+    return hw_shr(seed, 8) % n
+}
+let PAGES = 330                             // room for eleven of the petals below, or so
+let GOOD = 134217728                        // the hostile file made small: one page of code,
+hw_copy(GOOD, hw_greedy(), 960)             // five of data
+hw_poke8(GOOD + 56, 2)
+hw_poke64(GOOD + 64 + 40, 4096)
+hw_poke64(GOOD + 64 + 56 + 40, 5 * 4096)
+let NEEDS = 30                              // with 16 of stack and eight tables
+
+machine_start(PAGES)
+kernel_space = KERNEL_PAGE
+task_table = 135266304
+hw_fill(task_table, 0, 4096)
+task_set(0, T_STATE, 1)
+task_set(0, T_SPACE, kernel_space)
+hw_use_tables(kernel_space)
+
+fn living(id: int) -> bool { return task_get(id, T_STATE) == 1 }
+let NAMES = 136314880                       // for each petal, how many bytes name it
+fn all_books() {
+    hw_fill(NAMES, 0, 128)
+    var free = 0
+    var dirty = 0
+    for n in 0..page_count - 1 {
+        let kind = hw_peek8(page_map + n)
+        if kind == FREE {
+            free = free + 1
+            if step % 64 == 0 { rule(hw_next(4096 * n, 0) == 512, 6, n) }
+        }
+        if kind == DIRTY { dirty = dirty + 1 }
+        let a = hw_shr(kind, 4)
+        let b = hw_and(kind, 15)
+        if b != 0 {
+            hw_poke64(NAMES + 8 * b, hw_peek64(NAMES + 8 * b) + 1)
+            if a != 0 and a != b { hw_poke64(NAMES + 8 * a, hw_peek64(NAMES + 8 * a) + 1) }
+        }
+    }
+    rule(free == pages_free and dirty == pages_dirty and page_held(0) == 1, 8, free)
+    for id in 1..15 {
+        rule(page_held(id) == hw_peek64(NAMES + 8 * id) and page_held(id) <= page_most(id), 5, id)
+        // only one that runs has pages, and its space is its own
+        if living(id) { rule(page_kind(task_get(id, T_SPACE)) == id, 1, id) } else { rule(page_most(id) == 0, 8, id) }
+    }
+    rule(hw_tables() == task_get(task_now, T_SPACE), 9, task_now)
+    rule(hw_tables() == kernel_space or page_kind(hw_tables()) == task_now, 9, task_now)
+}
+// The stack the kernel has for each: what is in it (its number, a byte everywhere) stays while
+// it lives, and none of it is there after the clock has ticked, or for the next at its place.
+fn stack_of(id: int) -> int { return hw_stacks() + id * STACK_SIZE }
+fn tick() {
+    let now = task_now
+    cost_begin()
+    clean_up()
+    rule(hw_cleared() - cleared <= 505 + 60 and hw_looks() - looks <= CLEAN_WORK, 10, hw_cleared() - cleared)
+    rule(task_now == now, 0, now)
+    for id in 1..15 {
+        let at = stack_of(id)
+        if living(id) {
+            rule(hw_peek64(at) == STACK_MARK and hw_peek8(at + 8) == id and hw_same(at + 8, at + 16, STACK_SIZE - 16), 1, id)
+        } else {
+            rule(hw_next(at, 0) == 512 and hw_same(at, at + 8, STACK_SIZE - 8) and task_get(id, T_BOX) == 0, 6, id)
+        }
+    }
+    next_turn(5000000)                      // may end the one whose time is over
+}
+fn first_place() -> int {
+    for id in 1..15 { if task_get(id, T_STATE) == 0 { return id } }
+    return 0
+}
+
+var started = 0
+var refused = 0
+var ended = 0
+for i in 1..300000 {
+    step = i
+    let id = 1 + random(15)
+    let what = random(100)
+    if what < 25 {                          // a program: good or hostile, its limit too small or not
+        let hostile = random(4) == 0
+        let limit = 20 + random(30)
+        let place = first_place()
+        let free = pages_left()
+        let spare = pages_spare
+        var file = GOOD
+        if hostile { file = hw_greedy() }
+        cost_begin()
+        let got = petal_start(file, 960, 0, 0, limit, 0)
+        rule(hw_cleared() - cleared <= limit + 4, 10, limit)        // 4 for its stack
+        if place != 0 and limit <= spare and limit >= NEEDS and not hostile {
+            rule(got == place and page_held(got) == NEEDS and pages_spare == spare - limit, 5, got)
+            rule(hw_next(stack_of(got) + 8, 0) == 512 and hw_same(stack_of(got) + 8, stack_of(got) + 16, STACK_SIZE - 16), 6, got)
+            hw_fill(stack_of(got) + 8, got, STACK_SIZE - 8)
+            task_set(got, T_BOX, got)
+            started = started + 1
+        } else {
+            rule(got == 0 and pages_left() == free and pages_spare == spare, 5, got)
+            refused = refused + 1
+        }
+    }
+    if what >= 25 and what < 55 and living(id) {            // it wants more, until its limit
+        let held = page_held(id)
+        let page = space_add(task_get(id, T_SPACE), SPACE_FROM + 4096 * random(900), true, false)
+        rule(page_held(id) <= page_most(id) and (page == 0 or page_held(id) > held), 5, id)
+    }
+    if what >= 55 and what < 65 and living(id) and id != task_now {
+        let other = 1 + random(15)
+        if living(other) { space_share(task_get(id, T_SPACE), task_get(other, T_SPACE)) }
+    }
+    if what >= 65 and what < 90 { tick() }                  // the clock ticks
+    if what >= 90 and task_now != 0 {       // the one whose turn it is ends
+        let now = task_now
+        task_end(5000000, 7)
+        rule(page_held(now) == 0 and page_most(now) == 0 and task_now != now, 8, now)
+        ended = ended + 1
+    }
+    if what >= 85 and task_get(id, T_STATE) == 2 { task_set(id, T_STATE, 0) }       // forgotten
+    all_books()
+}
+while tasks_ready() > 0 {
+    next_turn(5000000)
+    task_end(5000000, 0)
+}
+all_books()
+rule(pages_left() == PAGES and pages_spare == PAGES, 8, pages_free)
+print("petals:", step, "steps, started", started, "refused", refused, "ended", ended, "- every page came back")

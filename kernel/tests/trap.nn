@@ -1,0 +1,53 @@
+// The way into the kernel, with its own trap.s, machine.nn and tasks.nn: a petal sets every flag
+// a program may set, then the clock ticks. The direction flag (one instruction, std) would make
+// the kernel clean backwards: an ended petal's secret stays in a page that is called clean, and
+// its neighbour's page is wiped. The flag for alignment checks would open programs' pages to it.
+fn hw_interrupt(stub: int) { }
+fn hw_plain_flags() { }
+fn hw_flags_inside() -> int { return 0 }
+fn hw_tables() -> int { return 0 }
+let ALL_FLAGS = 2362581                     // carry, parity, adjust, zero, sign, direction, overflow,
+let KEEPS_FLAGS = 2360320                   // AC, ID; the last ones no sum changes
+let SECRET = 90
+
+machine_start(100)
+kernel_space = KERNEL_PAGE
+task_table = 135266304
+hw_fill(task_table, 0, 4096)
+task_set(0, T_STATE, 1)
+task_set(0, T_SPACE, kernel_space)
+while pages_dirty > 0 { pages_clean(CLEAN_WORK) }
+let stays = space_new(kernel_space, 2, 20)
+let gone = space_new(kernel_space, 1, 20)
+var its = 0
+for i in 0..7 {                             // their pages lie one behind the other
+    hw_fill(space_add(stays, SPACE_FROM + 4096 * i, true, false), i + 1, 4096)
+    its = space_add(gone, SPACE_FROM + 4096 * i, true, false)
+    hw_fill(its, SECRET, 4096)
+}
+
+// what a program starts with, as numbers: privilege 3 in both, and interrupts on
+let id = task_new(1, stays, 0, 0, 0)
+let first = task_get(id, T_FRAME)
+rule(hw_peek64(first + F_CODE) == 27 and hw_peek64(first + F_DATA) == 35 and hw_peek64(first + F_FLAGS) == 514, 0, 1)
+rule(hw_next(first, 0) == 19 and hw_peek64(first + F_AT) == 1, 6, 1)        // no register has anything in it
+
+space_give(gone)                            // petal 1 has ended: its pages wait to be cleaned
+switch_to(id)
+rule(hw_peek64(hw_tss() + 4) == hw_stacks() + 3 * STACK_SIZE and hw_tables() == stays, 9, id)
+for tick in 1..3 {
+    hw_marks()                              // a mark in the segment registers too
+    hw_flags(ALL_FLAGS)
+    hw_interrupt(hw_stubs() + 16 * 32)
+    let back = hw_flags(0)
+    hw_plain_flags()
+    rule(hw_and(back, KEEPS_FLAGS) == KEEPS_FLAGS, 0, back)                 // its flags are its own
+    rule(hw_and(hw_flags_inside(), KEEPS_FLAGS) == 0, 0, hw_flags_inside()) // and not the kernel's
+    rule(hw_marks() == 0, 6, tick)
+}
+rule(clock_ticks == 3 and pages_dirty == 0 and page_kind(its) == FREE, 6, clock_ticks)
+for n in 17..page_count - 1 { if page_kind(4096 * n) == FREE { rule(hw_next(4096 * n, 0) == 512, 6, n) } }
+for i in 0..7 {
+    for k in 0..4095 { rule(space_byte(stays, SPACE_FROM + 4096 * i + k) == i + 1, 9, i) }
+}
+print("trap: a petal's flags stay its own, what it left is clean, its neighbour's pages are as they were")

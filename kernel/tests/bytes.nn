@@ -1,0 +1,192 @@
+// Every byte a page can have, with every call and every answer there is: what may happen to
+// a page is written here once more, as a table made from plain sentences, and the kernel's
+// own code must do exactly that, and count it for who it is counted for. Then every pattern
+// of free and dirty pages on a small map.
+let PAGE = 73728                            // the page all this is done to
+let WANT = 134217728                        // by byte and by what is said: the byte after; 0: refused
+fn is_petal(n: int) -> bool { return n >= 1 and n <= 15 }
+fn set(byte: int) {                         // everyone has 5 pages and may have one more
+    pages_free = 0
+    pages_dirty = 0
+    if byte == FREE { pages_free = 1 }
+    if byte == DIRTY { pages_dirty = 1 }
+    hw_poke8(page_map + page_of(PAGE), byte)
+    for who in 0..15 {
+        hw_poke64(page_books + 16 * who, 5)
+        hw_poke64(page_books + 16 * who + 8, 6)
+    }
+}
+fn counted(who: int, held: int) {           // `who` has `held` now, all others what they had
+    for w in 0..15 {
+        if w == who { rule(page_held(w) == held, 5, w) } else { rule(page_held(w) == 5, 5, w) }
+        rule(page_most(w) == 6, 5, w)
+    }
+}
+fn left() -> int { return hw_peek8(page_map + page_of(PAGE)) }
+fn nobodys(byte: int) {                     // the two counts say what the byte says
+    var free = 0
+    var dirty = 0
+    if left() == FREE { free = 1 }
+    if left() == DIRTY { dirty = 1 }
+    rule(pages_free == free and pages_dirty == dirty, 8, byte)
+}
+
+pages_start(MACHINE, 19)
+
+// --- giving back ---
+hw_poke8(WANT + 256 * KERNEL + KERNEL, DIRTY)               // the kernel gives its own
+for p in 1..15 {
+    hw_poke8(WANT + 256 * p + p, DIRTY)                     // petal p a table of its own
+    hw_poke8(WANT + 256 * (17 * p) + 17 * p, DIRTY)         // and its own page
+    for q in 1..15 {
+        if q != p {                                         // a shared page stays with the other
+            hw_poke8(WANT + 256 * (16 * p + q) + 17 * p, 17 * q)
+            hw_poke8(WANT + 256 * (16 * p + q) + 17 * q, 17 * p)
+        }
+    }
+}
+var tried = 0
+var done = 0
+for byte in 0..255 {
+    for says in -300..600 {
+        step = tried
+        var want = 0
+        if says >= 0 and says < 256 { want = hw_peek8(WANT + 256 * byte + says) }
+        set(byte)
+        let good = page_give(PAGE, says)
+        rule(good == (want != 0), 1, 1000 * byte + says)
+        if good { rule(left() == want, 1, byte) } else { rule(left() == byte, 1, byte) }
+        nobodys(byte)
+        if good { counted(hw_and(says, 15), 4) } else { counted(0, 5) }
+        tried = tried + 1
+        if good { done = done + 1 }
+        for at in 1..3 {                    // no page begins there, or there is none
+            set(byte)
+            rule(not page_give(PAGE + 1365 * at, says) and left() == byte, 1, byte)
+        }
+        // behind the map lies something else, whatever it looks like
+        hw_poke8(page_map + 19, byte)
+        rule(not page_give(19 * 4096, says) and not page_give(-4096, says), 1, byte)
+    }
+}
+print("giving back:", tried, "ways,", done, "allowed: 1 + 15 + 15 + 2 x 210 =", 451)
+rule(done == 451, 1, done)
+
+// --- sharing: only a petal's own page, only with one other petal ---
+tried = 0
+done = 0
+for byte in 0..255 {
+    for p in -20..40 {
+        for q in -20..40 {
+            step = tried
+            set(byte)
+            let good = page_share(PAGE, p, q)
+            rule(good == (is_petal(p) and is_petal(q) and p != q and byte == 17 * p), 3, byte)
+            if good { rule(left() == 16 * p + q, 3, byte) } else { rule(left() == byte, 3, byte) }
+            nobodys(byte)
+            if good { counted(q, 6) } else { counted(0, 5) }
+            if good {                       // but not with one that has all it may
+                set(byte)
+                hw_poke64(page_books + 16 * q, 6)
+                rule(not page_share(PAGE, p, q) and left() == byte, 5, q)
+                counted(q, 6)
+                set(byte)
+                hw_poke64(page_books + 16 * p, 6)
+                rule(page_share(PAGE, p, q), 5, p)
+            }
+            tried = tried + 1
+            if good { done = done + 1 }
+        }
+    }
+}
+set(own(1))
+hw_poke8(page_map + 19, own(1))
+rule(not page_share(PAGE + 8, 1, 2) and not page_share(19 * 4096, 1, 2) and not page_share(-4096, 1, 2), 3, 0)
+print("sharing:", tried, "ways,", done, "allowed: 15 x 14 =", 210)
+rule(done == 210, 3, done)
+
+// --- taking: only as a table, a page of its own or the kernel's, only a page nobody has, and
+// one is found whenever there is one: every byte, every pattern of 10 pages, every start ---
+tried = 0
+done = 0
+for byte in 0..255 {
+    for says in -300..600 {
+        step = tried
+        set(byte)
+        var was = 0                         // a free page is clean, all others are not
+        if byte != FREE { was = 255 }
+        hw_fill(PAGE, was, 4096)
+        let first = hw_peek64(PAGE)
+        let page = page_take(says)
+        let use = says == KERNEL or is_petal(says) or says % 17 == 0 and is_petal(hw_shr(says, 4)) and says == hw_and(says, 255)
+        rule(page == 0 or page == PAGE, 1, says)
+        rule((page != 0) == (use and (byte == FREE or byte == DIRTY)), 1, 1000 * byte + says)
+        if page != 0 { rule(left() == says and hw_next(PAGE, 0) == 512, 6, says) } else { rule(left() == byte and hw_peek64(PAGE) == first, 1, says) }
+        nobodys(byte)
+        if page != 0 { counted(hw_and(says, 15), 6) } else { counted(0, 5) }
+        if page != 0 {                      // but nothing for one that has all it may
+            set(byte)
+            hw_poke64(page_books + 16 * hw_and(says, 15), 6)
+            rule(page_take(says) == 0 and left() == byte, 5, says)
+            counted(hw_and(says, 15), 6)
+        }
+        tried = tried + 1
+        if page != 0 { done = done + 1 }
+    }
+}
+print("taking:", tried, "ways,", done, "allowed: a free or a dirty page, 2 x (1 + 15 + 15) =", 62)
+rule(done == 62, 1, done)
+
+tried = 0
+fn search(size: int, pattern: int, dirt: int, start: int) {
+    // the last `size` pages of a map that begins with 17 that are not ours; whose bit is not
+    // set in the pattern is somebody's, whose bit is set in `dirt` is not clean
+    pages_start(MACHINE, 17 + size)
+    for n in 0..size - 1 {
+        hw_poke8(page_map + 17 + n, own(1 + n))
+        hw_fill(4096 * (17 + n), 255, 4096)
+        if hw_and(hw_shr(dirt, n), 1) != 0 {
+            hw_poke8(page_map + 17 + n, DIRTY)
+            pages_dirty = pages_dirty + 1
+        } else { if hw_and(hw_shr(pattern, n), 1) != 0 {
+            hw_poke8(page_map + 17 + n, FREE)
+            hw_fill(4096 * (17 + n), 0, 4096)
+            pages_free = pages_free + 1
+        } }
+    }
+    page_next = 17 + start
+    hw_poke64(page_books + 16 * 15 + 8, 11)
+    while pages_left() > 0 {
+        let free = pages_free
+        let dirty = pages_dirty
+        if free == 0 { m_cleaned = 1 }      // only then one must be cleaned for it
+        cost_begin()
+        let page = page_take(own(15))
+        cost_end(1, 0, 3)
+        rule(page != 0 and page_kind(page) == own(15) and hw_next(page, 0) == 512, 8, pattern)
+        let n = page_of(page) - 17
+        rule(hw_and(hw_shr(pattern, n), 1) != 0 and (hw_and(hw_shr(dirt, n), 1) != 0) == (free == 0), 1, pattern)
+        if free > 0 { rule(pages_free == free - 1 and pages_dirty == dirty, 8, pattern) } else {
+            rule(pages_free == 0 and pages_dirty == dirty - 1, 8, pattern)
+        }
+        rule(page_next < page_count, 8, pattern)
+    }
+    cost_begin()
+    rule(page_take(own(15)) == 0, 1, pattern)
+    cost_end(0, 0, 0)
+    for n in 0..size - 1 {
+        let kind = page_kind(4096 * (17 + n))
+        rule(kind != FREE and kind != DIRTY, 8, pattern)
+    }
+    tried = tried + 1
+}
+for size in 1..10 {
+    for pattern in 0..hw_shl(1, size) - 1 {
+        for start in 0..size - 1 {
+            search(size, pattern, 0, start)
+            if size > 7 { continue }
+            for dirt in 1..pattern { if hw_and(dirt, pattern) == dirt { search(size, pattern, dirt, start) } }
+        }
+    }
+}
+print("searching:", tried, "patterns of free and dirty pages and places to start, every page found once, the clean ones first")
