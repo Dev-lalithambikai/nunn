@@ -873,6 +873,23 @@ impl Lowerer {
         }
     }
 
+    /// Does working out e call a function of the program (anything but a plain built-in)?
+    fn runs_program_code(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Call(_, f, args, named) => {
+                let plain = matches!(&**f, Expr::Name(_, n) if n != "push" && n != "remove" && n != "add") && self.made_by_call(e);
+                !plain || args.iter().chain(named.iter().map(|(_, x)| x)).any(|x| self.runs_program_code(x))
+            }
+            Expr::Convert(_, x, _) | Expr::Unary(_, _, x) | Expr::Field(_, x, _) => self.runs_program_code(x),
+            Expr::List(_, xs) => xs.iter().any(|x| self.runs_program_code(x)),
+            Expr::Map(_, kv) => kv.iter().any(|(k, v)| self.runs_program_code(k) || self.runs_program_code(v)),
+            Expr::Range(_, a, b) | Expr::Binary(_, _, a, b) | Expr::Index(_, a, b) | Expr::Sum(_, _, a, b) => {
+                self.runs_program_code(a) || self.runs_program_code(b)
+            }
+            _ => false,
+        }
+    }
+
     /// Counts an allocation against running tasks' budgets (only in programs with tasks).
     fn charge(&mut self, k: ChargeKind, cond: Option<Reg>, line: usize) {
         if self.tasks {
@@ -1517,10 +1534,16 @@ impl Lowerer {
                     let mut regs = vec![];
                     let mut numeric = true;
                     let all: Vec<&Expr> = args.iter().chain(named.iter().map(|(_, e)| e)).collect();
-                    for a in all {
-                        let (r, t) = self.expr(a)?;
+                    for (i, a) in all.iter().enumerate() {
+                        let (mut r, t) = self.expr(a)?;
                         numeric &= t == IrTy::I64 || t == IrTy::F64;
                         if t == IrTy::Val && !fresh(a) && !self.made_by_call(a) {
+                            if all[i + 1..].iter().any(|later| self.runs_program_code(later)) {
+                                // print(xs, grow()): grow() may change the xs already given
+                                let d = self.b.reg(IrTy::Val);
+                                self.b.emit(Inst::Own(d, r));
+                                r = d;
+                            }
                             // the interpreter hands built-ins a copy; count it without making one
                             self.charge(ChargeKind::Owned(r), None, line);
                         }

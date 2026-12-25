@@ -1033,6 +1033,33 @@ fn made_by_call(e: list) -> bool {
     return false
 }
 
+// Does working out e call a function of the program (anything but a plain built-in)?
+fn runs_program_code(e: list) -> bool {
+    let k = e[0]
+    if k == "call" {
+        let f = e[2]
+        if f[0] != "name" or f[2] == "push" or f[2] == "remove" or f[2] == "add" { return true }
+        if not made_by_call(e) { return true }
+        for p in e[4] { if runs_program_code(p[1]) { return true } }
+        return any_runs_program_code(e[3])
+    }
+    if k == "convert" or k == "field" { return runs_program_code(e[2]) }
+    if k == "un" { return runs_program_code(e[3]) }
+    if k == "list" { return any_runs_program_code(e[2]) }
+    if k == "map" {
+        for p in e[2] { if any_runs_program_code(p) { return true } }
+        return false
+    }
+    if k == "range" or k == "index" { return runs_program_code(e[2]) or runs_program_code(e[3]) }
+    if k == "bin" or k == "sum" { return runs_program_code(e[3]) or runs_program_code(e[4]) }
+    return false
+}
+
+fn any_runs_program_code(es: list) -> bool {
+    for x in es { if runs_program_code(x) { return true } }
+    return false
+}
+
 // Counts an allocation against running tasks' budgets (only in programs with tasks).
 fn charge(k: list, cond: int, line: int) {
     if TASKS { emit(["charge", k, cond, line]) }
@@ -1675,11 +1702,20 @@ fn call(line: int, f: list, args: list, named: list) -> list {
                 var all = []
                 for a in args { push(all, a) }
                 for p in named { push(all, p[1]) }
-                for a in all {
-                    let rt = expr(a)
+                for ai in 0..len(all) - 1 {
+                    let a = all[ai]
+                    var rt = expr(a)
                     if not ok() { return NONE_RT }
                     numeric = numeric and (rt[1] == "i64" or rt[1] == "f64")
                     if rt[1] == "val" and not fresh(a) and not made_by_call(a) {
+                        var changes = false
+                        for later in ai + 1..len(all) - 1 { if runs_program_code(all[later]) { changes = true } }
+                        if changes {
+                            // print(xs, grow()): grow() may change the xs already given
+                            let d = reg("val")
+                            emit(["own", d, rt[0]])
+                            rt = [d, "val"]
+                        }
                         // the interpreter hands built-ins a copy; count it without making one
                         charge(["owned", rt[0]], -1, line)
                     }

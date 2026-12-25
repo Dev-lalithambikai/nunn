@@ -12,7 +12,7 @@ functions as values, big and negative numbers, empty lists, names and text in Ta
 Hindi, loops with break and continue, recursion, units. Each is made from its seed alone, so
 "seed 1234" is enough to see one again: --seed 1234 --programs 1 --keep prints it.
 """
-import argparse, concurrent.futures, os, pathlib, random, subprocess, sys, tempfile
+import argparse, concurrent.futures, os, pathlib, random, resource, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
@@ -38,6 +38,8 @@ class Gen:
         self.fns = []        # (name, [types], result type), callable from here
         self.scopes = [{}]   # name -> (type, can change)
         self.depth = 0
+        self.hidden = None   # a variable being given a new value: a text made of several of
+                             # itself, in a loop, would fill the memory
 
     # types: "int" "f64" "text" "bool" "km", ("list", t), ("map", "text" or "int", t), ("rec", name)
     def type_(self, deep=2):
@@ -64,7 +66,7 @@ class Gen:
     def seen(self, want=None, change=False):
         found = {}
         for s in self.scopes: found.update(s)
-        return [n for n, (t, c) in found.items() if (want is None or t == want) and (c or not change)]
+        return [n for n, (t, c) in found.items() if (want is None or t == want) and (c or not change) and n != self.hidden]
 
     def kind(self, name):
         for s in reversed(self.scopes):
@@ -205,12 +207,14 @@ class Gen:
             places = self.places(t, change=True)
             if places:
                 p = r.choice(places)
+                if r.random() < 0.8: self.hidden = p.split(".")[0].split("[")[0]
                 if t[0] == "list" and r.random() < 0.6: self.out(f"push({p}, {self.expr(t[1])})")
                 elif t[0] == "map" and r.random() < 0.6: self.out(f"{p}[{self.key(t[1])}] = {self.expr(t[2])}")
                 elif t[0] == "map" and r.random() < 0.3:
                     key = self.key(t[1])
                     self.out(f"if has({p}, {key}) {{ remove({p}, {key}) }}")
                 else: self.out(f"{p} = {self.expr(t)}")
+                self.hidden = None
         elif k < 0.62:
             self.out(f"if {self.expr('bool')} {{")
             self.body(3, loop, result)
@@ -304,12 +308,15 @@ def value_programs():
 
 # ------------------------------------------------------------------ comparing
 
+def little_memory(): resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+
+
 def compiled(folder, k, text, native):
     path = folder / f"p{k}.nn"
     path.write_text(text, encoding="utf-8")
     said = []
     def run(cmd):
-        try: r = subprocess.run(cmd, capture_output=True, timeout=30, cwd=folder)
+        try: r = subprocess.run(cmd, capture_output=True, timeout=30, cwd=folder, preexec_fn=little_memory)
         except subprocess.TimeoutExpired: return "timeout\n"
         crash = f"crash: status {r.returncode}\n" if r.returncode not in (0, 1) else ""
         return r.stdout.decode("utf-8", "backslashreplace") + r.stderr.decode("utf-8", "backslashreplace") + crash
@@ -336,12 +343,15 @@ def main():
     jobs = []
     if not o.values: jobs += [(f"seed {s}", Gen(s).program()) for s in range(o.seed, o.seed + o.programs)]
     if o.values or "--programs" not in sys.argv: jobs += list(value_programs())
-    ran = stopped = unbuilt = wide = differ = crashed = 0
+    ran = full = stopped = unbuilt = wide = differ = crashed = 0
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         folder = pathlib.Path(folder)
         said = pool.map(lambda j: compiled(folder, j[0], j[1][1], o.native and j[1][0].startswith("seed")), enumerate(jobs))
         for (what, text), results in zip(jobs, said):
             if o.keep: print(f"--- {what} ---\n{text}")
+            if any("memory allocation" in got for _, got in results):   # a text that doubles in a loop
+                full += 1
+                continue
             out, err = interpret_full(text, folder / "p.nn")
             bad = [] if not (out + err).count("crash: ") or "crash: " in text else [("interpreter", out + err)]
             for way, got in results:
@@ -358,7 +368,7 @@ def main():
                     for way, got in bad: print(f"--- {way} ---\n{got}")
             else: ran += 1
     print(f"{len(jobs)} programs: {ran} the same everywhere ({wide} went past 64 bits, {unbuilt} use what the compiler cannot build yet, {stopped} stopped by the checker "
-          f"at a mistake the interpreter never came to), {differ} differ")
+          f"at a mistake the interpreter never came to), {full} filled the memory, {differ} differ")
     sys.exit(1 if differ else 0)
 
 

@@ -713,6 +713,15 @@ def value_size(v):
 _DEEP = (list, dict)
 _PLAIN = (int, float, str, type(None), Quantity)   # values copy_value returns as they are
 
+def same(a, b):
+    """a == b. Python calls a list equal to itself without looking inside, even when it holds
+    a "not a number", which equals nothing."""
+    return a == b and not (isinstance(a, _DEEP) and _holds_nan(a))
+
+def _holds_nan(v):
+    if isinstance(v, dict): v = v.values()
+    return any(x != x if isinstance(x, float) else isinstance(x, _DEEP) and _holds_nan(x) for x in v)
+
 def copy_value(v):
     """Value semantics: a binding gets its own copy, so changing it never changes another."""
     if isinstance(v, list):
@@ -860,7 +869,7 @@ def _round(x, n):
 
 def _has(m, k):
     if isinstance(m, dict): return is_key(k) and k in m
-    if isinstance(m, list) or isinstance(m, str) and isinstance(k, str): return k in m
+    if isinstance(m, list) or isinstance(m, str) and isinstance(k, str): return k == k and k in m
     raise BadArgs()
 
 def is_key(k): return isinstance(k, (str, int, float)) and not isinstance(k, bool)
@@ -1555,6 +1564,7 @@ class Interpreter:
         self.modules = {}        # path -> Module, so each file runs once
         self.loading = []        # import chain, to catch circular imports
         self.root = "."          # folder of the main program; module paths start here
+        self.changing = {}       # which loops may change what they go through (may_change)
         self.last_fresh = None   # the newest value made by a built-in, which needs no copy
 
     def memory_used(self, line):
@@ -1709,13 +1719,31 @@ class Interpreter:
                 except ContinueSignal: continue
             return None
         if kind == "for":
-            for item in self.loop_items(st[3], env, line):
+            for item in self.loop_items(st[3], env, line, st[4]):
                 inner = Env(env); inner.vars[st[2]], inner.mut[st[2]] = item, False
                 try: self.exec_block(st[4], inner)
                 except BreakSignal: break
                 except ContinueSignal: continue
             return None
         raise NunnError(f"unknown statement {kind}", line)
+
+    def may_change(self, body, name):
+        """Can these statements change the inside of the variable `name`: an item or field set,
+        push(), remove(), add(), or a call of a function that is not built in?"""
+        key = id(body), name
+        if key not in self.changing:
+            def walk(x):
+                if not isinstance(x, (tuple, list)): return False
+                if len(x) > 2 and x[0] == "assign" and x[2][0] != "name" or len(x) > 3 and x[0] == "call":
+                    place = x[2]
+                    if x[0] == "call":
+                        if place[0] != "name" or place[2] not in self.base.vars: return True
+                        place = x[3][0] if place[2] in ("push", "remove", "add") and x[3] else ("none",)
+                    while place[0] in ("index", "field"): place = place[2]
+                    if place[0] == "name" and place[2] == name: return True
+                return any(walk(y) for y in x)
+            self.changing[key] = walk(body), body   # (the body too, so its id stays its own)
+        return self.changing[key][0]
 
     def range_of(self, e, env):
         """The numbers of a..b, both ends included as in mathematics, without a list of them."""
@@ -1725,10 +1753,17 @@ class Interpreter:
         self.alloc(24 + 8 * max(0, b + 1 - a), e[1])
         return range(a, b + 1)
 
-    def loop_items(self, e, env, line):
-        """What a loop goes through; a range is counted through, never made into a list."""
+    def loop_items(self, e, env, line, body):
+        """What a loop goes through; a range is counted through, never made into a list. A loop
+        that changes the list it goes through still sees the list as it was at the start, as in
+        compiled code: a copy is made when its body could change it."""
         if e[0] == "range": return self.range_of(e, env)
         items = self.eval(e, env)
+        root = e
+        while root[0] in ("index", "field"): root = root[2]
+        if root[0] == "name" and isinstance(items, (list, dict)):
+            owner = env.find(root[2])
+            if owner and owner.mut.get(root[2]) and self.may_change(body, root[2]): items = copy_value(items)
         if isinstance(items, dict): return list(items)  # a map loops over its keys
         if isinstance(items, Tensor):
             return [T.index(items, i) for i in range(len(items))]  # a tensor loops over its rows
@@ -1874,7 +1909,7 @@ class Interpreter:
             except MemoryError: raise too_long(r, line)
         if kind == "sum":
             total = 0
-            for item in self.loop_items(e[3], env, line):
+            for item in self.loop_items(e[3], env, line, e[4]):
                 inner = Env(env); inner.vars[e[2]], inner.mut[e[2]] = item, False
                 total = self.binop("+", total, self.eval(e[4], inner), line)
             return total
@@ -1955,7 +1990,8 @@ class Interpreter:
                 self.alloc(8, line)
                 lst.append(v)
                 return None
-            looks = callable(f) and not self.regions and f in self.lookers
+            looks = (callable(f) and not self.regions and f in self.lookers
+                     and (len(e[3]) < 2 or not self.may_change(e[3], None)))
             args = [self.eval(a, env) if looks else self.own(a, self.eval(a, env), line) for a in e[3]]
             kw = {k: self.own(n, self.eval(n, env), line) for k, n in named}
             if isinstance(f, RecordType):
@@ -2230,8 +2266,8 @@ class Interpreter:
             raise NunnError(f"'{op}' needs numbers, but got {type_name(v)}", line)
 
     def binop(self, op, a, b, line):
-        if op == "==": return a == b
-        if op == "!=": return a != b
+        if op == "==": return same(a, b)
+        if op == "!=": return not same(a, b)
         if isinstance(a, Tensor) or isinstance(b, Tensor):
             return self.tensor_op(op, a, b, line)
         if isinstance(a, (Image, Audio)) or isinstance(b, (Image, Audio)):

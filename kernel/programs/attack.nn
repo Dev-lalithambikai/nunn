@@ -50,4 +50,15 @@ if what == 22 {                             // steals time: never there when the
         hw_call(1, 0, 0)
     }
 }
+if what == 23 {                             // petal 1, without the right to send or receive
+    hw_call(1, 0, 0)                        // petal 2 waits by now
+    refused(1, hw_call(6, 2, 1))            // it
+    refused(2, hw_call(6, 1, 1))            // itself
+    refused(3, hw_call(6, 0, 1))            // the kernel
+    refused(4, hw_call(6, 66, 1))           // 2 again, if only its last 6 bits counted
+    refused(5, hw_call(6, -1, 1))
+    refused(6, hw_call(7, 0, 0))            // wait for a message
+    refused(7, hw_call(8, 0, 0))
+}
+if what == 24 { print("BROKEN: a message came:", hw_call(7, 0, 0)) }
 if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }

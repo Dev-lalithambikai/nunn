@@ -3192,6 +3192,19 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     numbers 2 and 3 and not the 1 and 2 the test asks for. The script was put right, not
     the test.
 
+204. Messages between petals (25 Dec 2026; kernel/core/messages.nn). Three calls: send a
+    whole number to a petal, wait for one, and ask who sent the last. The right to send
+    names one petal and one direction, is given when petals are started, and the sender's
+    name comes from the kernel. Chosen: room for one message in each petal, and a sender
+    that is told "full" and tries again, because a sender that waits could be held for ever
+    by a hostile receiver; numbers of 0 or more only, so an answer below 0 is always the
+    kernel's; and one number, not text, because larger things belong in shared memory (the
+    next step). A petal over its time that ends each turn by waiting is stopped too: the
+    old check looked only at tasks that were ready. Petals that wait when nobody can send
+    are stopped. Tested with rights, limits, two that wait for each other and 20,000 random
+    steps against a model; six planted mistakes were caught. Known: one allowed sender can
+    keep a petal's room full and shut out the others.
+
 220. One app cannot see another's questions (24 Dec 2026; tracker row 25). Decision 182 left
     a hole open: the AI service also took questions as files in /run/aios/ai/ask and left
     answers in /run/aios/ai/answers, and aios-ai.service made these open to every app
@@ -3404,15 +3417,15 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:
-    1. sort(xs) (and by a function): nine of the seventeen needed an order; each wrote a loop.
+    1. sort(xs) (and by a function): both reports needed it and wrote their own loop.
     2. A part of a list or text: xs[1..3], which is a mistake today, so nothing would change.
     3. Reading the keyboard: input() or read_line(). Without it no program can ask anything.
     4. `<` between texts, in the order min() and max() already have.
-    5. x += 1. Of 1,250 lines about 60 were x = x + 1.
+    5. x += 1: 67 of the 1,254 lines are x = x + something or the like.
     6. A way to go on after a mistake (a file that cannot be read, int("abc")), such as
        int(t, else: 0).
     7. Joining lists: [1] + [2, 3] adds item by item, which surprises everyone who comes from
-       Python, and ["a"] + ["b"] gives ["ab"] without a word.
+       Python, and ["a"] + ["b"] gives ["ab"] without a word. "marks: " + [1, 2] is a list of two texts.
     8. to_json(value), the way back from from_json().
     9. 1e5 and 1.6e-19 as numbers: science writes them so.
     10. Aligned output: pad(text, width) and a fixed number of decimals (2.50).
@@ -3423,3 +3436,13 @@ in which they were missed:
     14. 1 == true is true, as in Python, while 1 + true is a mistake.
     15. Interpreted whole numbers have no limit, compiled ones 64 bits: a program can work
         while it is tried and stop when it is built.
+
+240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
+    answers first, then time; the programs take turns; median and spread; every program
+    starts with a clean environment, because this one held numpy to one thread and old
+    kernels through OPENBLAS_NUM_THREADS and OPENBLAS_CORETYPE. The matrix product is the
+    mean of ten (one is too short for two threads), at 1024 and also at 1000, because 1024
+    is a size at which Nunn's own column walk is at its worst.
+241. Without the network the language model is a stand-in with SmolLM2-135M-Instruct's
+    shape and random weights, and docs/benchmarks.md says so. Speed and memory carry over,
+    text does not. `--model FOLDER` runs the real one.
