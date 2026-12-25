@@ -1,13 +1,15 @@
 // All that a petal had given back at once, for tests that do not look at the slices the kernel
-// does it in (space_give). False when anything in it was wrong.
-var give_slice = 1000000                    // or in slices of this size
+// does it in (space_give). False when anything in it was wrong, or it is no petal's space.
 fn space_back(space: int) -> bool {
     var good = true
-    while space_owner(space) != 0 {
-        give_left = give_slice
+    while true {
+        give_left = 1000000
         let done = space_give(space)
         if done > 0 { return good }
-        if done < 0 { good = false }
+        if done < 0 {
+            if space_owner(space) == 0 { return false }
+            good = false
+        }
     }
     return false
 }

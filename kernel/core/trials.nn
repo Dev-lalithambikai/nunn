@@ -84,6 +84,18 @@ wait_for_tasks()
 check(task_get(neighbour, T_CODE) == 0, 18)
 forget_tasks()
 
+// The same file with a limit of thousands of pages: the clock goes on ticking while they are taken
+// for it, and while they are given back.
+var many = 20000
+if many > pages_spare { many = pages_spare }
+let ticks_before = clock_ticks
+let time_before = hw_time()
+check(petal_start(hw_greedy(), hw_greedy_end() - hw_greedy(), everything, 50, many, 0) == 0, 24)
+let time_for_it = hw_time() - time_before
+print("clock: ticks while", many, "pages were taken:", clock_ticks - ticks_before)
+check(clock_ticks > ticks_before or time_for_it < 4 * tick_time, 25)
+while ending != 0 { idle() }
+
 // One that looks everywhere in its part for a page that is not its own, beside one that has set
 // every flag it may when the kernel cleans what the first leaves.
 let looks = start_program(hw_attack(), hw_attack_end(), everything, 50, 27)

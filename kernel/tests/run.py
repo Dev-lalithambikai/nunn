@@ -117,6 +117,7 @@ def whole_run(name, guards, **how):
     good &= expect(name + ": a petal gets no more memory than it may, and all it was promised", lines,
                    [r"^memory limits: too large and started: 0 - pages of their neighbour: 64$",
                     r"^\[1\] hello, my number is 10$", r"^\[1\] goodbye, my number is still 10$"])
+    good &= expect(name + ": the clock does not wait for a large program", lines, [r"^clock: ticks while \d+ pages were taken: \d+$"])
     good &= expect(name + ": a petal sees only its own pages", lines,
                    [r"^\[1\] looked at 1520 places, saw 0$", r"^\[1\] asked for 8192 entries of a local table, saw 0$",
                     r"^kinds of pages, flags: ended with 0 and -1000$"])
@@ -132,7 +133,7 @@ def whole_run(name, guards, **how):
     good &= expect(name + ": nothing is lost, and all is clean", lines,
                    [r"^memory: all of it came back: true$", r"^memory: nothing is left in it: true$", r"^kernel: done$"])
     for line in lines:                          # what it measured, for whoever reads this
-        if re.search(r"^memory: all of it is clean|^secrets: ", line):
+        if re.search(r"^memory: all of it is clean|^secrets: |^clock: ticks while ", line):
             print("       " + line)
     return good
 
