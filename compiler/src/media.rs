@@ -787,7 +787,7 @@ pub fn chunks(v: &Value, size: &Value) -> MRes<Value> {
             let Some(n) = whole(size).filter(|n| *n > 0) else {
                 return merr("chunks(text, n) needs a whole number of words per piece");
             };
-            let w: Vec<&str> = t.split_whitespace().collect();
+            let w: Vec<&str> = t.split(crate::runtime::is_space).filter(|w| !w.is_empty()).collect();
             Ok(Value::list(w.chunks(n as usize).map(|c| Value::text(&c.join(" "))).collect()))
         }
         Value::Audio(a) => {

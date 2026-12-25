@@ -1530,7 +1530,7 @@ impl Lowerer {
                         ("len", 1) => Some(IrTy::I64),
                         ("floor" | "ceil" | "round", 1) if numeric => Some(IrTy::I64),
                         ("sqrt" | "sin" | "cos" | "tan" | "log" | "exp", 1) if numeric => Some(IrTy::F64),
-                        ("mean" | "norm", 1) => Some(IrTy::F64),
+                        ("norm", 1) => Some(IrTy::F64),
                         _ => None,
                     };
                     return Ok(match known {

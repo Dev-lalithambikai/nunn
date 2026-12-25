@@ -33,7 +33,7 @@ pub struct MapData {
 /// Maps of up to this many entries are searched entry by entry (no index to build).
 const SMALL_MAP: usize = 8;
 
-/// A key as the index knows it: equal keys (as Python's == sees them: 1, 1.0 and true
+/// A key as the index knows it: equal keys (as Python's == sees them: 1 and 1.0
 /// are one key) give the same MapKey.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum MapKey {
@@ -46,7 +46,6 @@ fn map_key(k: &Value) -> Option<MapKey> {
     match k {
         Value::Text(t) => Some(MapKey::Text(Rc::from(&**t))),
         Value::Int(i) => Some(MapKey::Int(*i)),
-        Value::Bool(b) => Some(MapKey::Int(*b as i64)),
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.2e18 => Some(MapKey::Int(*f as i64)),
         Value::Float(f) => Some(MapKey::Float(f.to_bits())),
         _ => None,
@@ -72,6 +71,9 @@ impl MapData {
     }
     /// Where key k is (None: not in the map).
     pub fn pos(&self, k: &Value) -> Option<usize> {
+        if matches!(k, Value::Bool(_)) {
+            return None;   // true equals 1, but is not a key
+        }
         if self.items.len() <= SMALL_MAP {
             return self.items.iter().position(|(x, _)| x == k);
         }
@@ -526,6 +528,16 @@ pub fn unit_text(q: &Qty) -> String {
     crate::types::base_formula(&q.dims)
 }
 
+/// The spaces trim(), words(), int() and float() leave out: Unicode's, and the four
+/// separators U+001C to U+001F, as in the interpreter.
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+pub fn trim(t: &str) -> &str {
+    t.trim_matches(is_space)
+}
+
 /// Inside a list, text is shown with its quotes.
 pub fn show_inner(v: &Value) -> String {
     match v {
@@ -926,6 +938,8 @@ pub fn set_index(v: &Value, idx: &Value, item: Value, line: usize) -> RtResult<(
             list_mut(l)[i] = item;
             Ok(())
         }
+        Value::Text(_) => Err(err("text cannot change in place", line)
+            .hint("make a new one, e.g. with replace(), or keep a list of its characters")),
         other => Err(err(format!("cannot index into a {}", other.type_name()), line)),
     }
 }
@@ -1926,12 +1940,90 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
     }
 }
 
+/// What a built-in's values may be, in Nunn's words and the same in the interpreter
+/// (nunn.py, check_values; decision 230): a boolean is never a number.
+fn check_values(name: &str, args: &[Value], line: usize) -> RtResult<()> {
+    let fail = |msg: String, hint: Option<&str>| {
+        let e = err(format!("{}(): {}", name, msg), line);
+        Err(match hint {
+            Some(h) => e.hint(h),
+            None => e,
+        })
+    };
+    let Some(v) = args.first() else { return Ok(()) };
+    let one = args.len() == 1;
+    let tensor = matches!(v, Value::Tensor(_));
+    match name {
+        "abs" | "sqrt" | "floor" | "ceil" | "round" | "sin" | "cos" | "tan" | "log" | "exp" => {
+            let quantity = matches!(v, Value::Qty(_));
+            if v.is_num() || quantity && matches!(name, "abs" | "sqrt")
+                || tensor && matches!(name, "abs" | "sqrt" | "log" | "exp") {
+                return Ok(());
+            }
+            fail(format!("this needs a number, not a {}", v.type_name()),
+                 if quantity { Some("take the plain number with value(...)") } else { None })
+        }
+        "keys" | "values" if one && !matches!(v, Value::Map(_)) => {
+            fail(format!("this needs a map, not a {}", v.type_name()), None)
+        }
+        "len" if one && !tensor && !matches!(v, Value::List(_) | Value::Map(_) | Value::Text(_) | Value::Store(_)) => {
+            fail(format!("this needs a list, a map or text, not a {}", v.type_name()), None)
+        }
+        "int" | "float" if one && !v.is_num() && !matches!(v, Value::Bool(_) | Value::Text(_)) => {
+            fail(format!("this needs a number or text, not a {}", v.type_name()), None)
+        }
+        "sum" | "mean" | "norm" | "argmax" if one && !tensor => {
+            let Value::List(l) = v else {
+                return fail(format!("this needs a list of numbers, not a {}", v.type_name()), None);
+            };
+            let l = l.borrow();
+            let quantities = matches!(name, "sum" | "mean");
+            for (i, x) in l.iter().enumerate() {
+                if !x.is_num() && !(quantities && matches!(x, Value::Qty(_))) {
+                    return fail(format!("item {} of the list is a {}, not a number", i, x.type_name()), None);
+                }
+            }
+            if l.is_empty() && matches!(name, "mean" | "argmax") {
+                return fail("the list is empty".into(), None);
+            }
+            Ok(())
+        }
+        "min" | "max" if !(one && tensor) => {
+            let list;
+            let items: &[Value] = match v {
+                Value::List(l) if one => {
+                    list = l.borrow();
+                    &list
+                }
+                Value::Text(t) if one => return if t.is_empty() { fail("the text is empty".into(), None) } else { Ok(()) },
+                _ if one => {
+                    return fail(format!("this needs a list, or two values or more, not a {}", v.type_name()), None)
+                }
+                _ => args,
+            };
+            let Some(first) = items.first() else { return fail("the list is empty".into(), None) };
+            for x in items {
+                let text = matches!(x, Value::Text(_));
+                if !(x.is_num() || text || matches!(x, Value::Qty(_))) {
+                    return fail(format!("this needs numbers or text, not a {}", x.type_name()), None);
+                }
+                if text != matches!(first, Value::Text(_)) {
+                    return fail(format!("cannot compare {} and {}", first.type_name(), x.type_name()), None);
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -> RtResult<Value> {
     match (name, args) {
         ("index_mut", [obj, idx]) => return index_mut(obj, idx, line),
         ("field_mut", [obj, Value::Text(f)]) => return field_mut(obj, f, line),
         _ => {}
     }
+    check_values(name, args, line)?;
     if let Some(v) = tensor_builtin(name, args, line)? {
         return Ok(v);
     }
@@ -1950,14 +2042,6 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 terr((format!("{}(): {}", name, e.0), e.1), line)
             }
         });
-    }
-    // Python's message for going through something that is not a collection
-    if let ("sum" | "mean" | "norm", [v]) = (name, args) {
-        if matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::None | Value::Rec(_) | Value::Qty(_)
-                    | Value::Fn(_) | Value::Builtin(_)) {
-            return Err(err(format!("{}() could not use those values ('{}' object is not iterable)", name, py_type(v)),
-                           line));
-        }
     }
     let bad = || err(format!("{}() could not use those values", name), line);
     let one = || -> RtResult<&Value> { if args.len() == 1 { Ok(&args[0]) } else { Err(bad()) } };
@@ -2368,16 +2452,24 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             };
             match (name, &args[1..]) {
                 ("lines", []) => Value::list(text_lines(t).iter().map(|l| Value::text(l)).collect()),
-                ("trim", []) => Value::text(t.trim()),
+                ("trim", []) => Value::text(trim(t)),
                 ("split", [Value::Text(sep)]) => {
                     if sep.is_empty() {
-                        return Err(err("split() could not use those values (empty separator)", line));
+                        return Err(err("split(): what to split at must not be empty", line)
+                            .hint("loop over the text for its characters"));
                     }
                     Value::list(t.split(&**sep).map(Value::text).collect())
+                }
+                ("split", [v]) => {
+                    return Err(err(format!("split(): what to split at must be text, not a {}", v.type_name()), line)
+                        .hint("words(t) splits at spaces"));
                 }
                 ("replace", [Value::Text(a), Value::Text(b)]) => Value::text(&t.replace(&**a, b)),
                 ("find", [Value::Text(sub)]) => {
                     Value::Int(t.find(&**sub).map(|i| t[..i].chars().count() as i64).unwrap_or(-1))
+                }
+                ("trim", _) => {
+                    return Err(err("trim(): trim(text) removes spaces at both ends; trim(audio, start, end) cuts audio", line));
                 }
                 _ => return Err(bad()),
             }
@@ -2440,10 +2532,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         },
         "mean" => match one()? {
             Value::List(l) => {
-                let v = nums(&l.borrow(), name, line)?;
-                if v.is_empty() {
-                    return Err(zero_div(line));
+                if l.borrow().iter().any(|x| matches!(x, Value::Qty(_))) {
+                    let total = call_builtin("sum", args, line, out).map_err(|e| renamed("mean", "sum", e))?;
+                    let n = l.borrow().len() as i64;
+                    return binop("/", &total, &Value::Int(n), line);
                 }
+                let v = nums(&l.borrow(), name, line)?;
                 float(v.iter().sum::<f64>() / v.len() as f64)
             }
             _ => return Err(bad()),
@@ -2465,11 +2559,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::make_qty(q.value.sqrt(), q.dims.map(|p| p.div_euclid(2)), None, 1.0)
         }
         "sqrt" | "sin" | "cos" | "tan" | "log" | "exp" => {
-            let x = one()?;
-            if !x.is_num() && !matches!(x, Value::Bool(_)) {
-                return Err(not_real(name, x, line));
-            }
-            let x = x.as_f64();
+            let x = one()?.as_f64();
             float(match name {
                 "sqrt" if x < 0.0 => return Err(err("sqrt() could not use those values (math domain error)", line)),
                 "sqrt" => x.sqrt(),
@@ -2483,36 +2573,17 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         }
         "floor" | "ceil" => {
             let x = one()?;
-            if !x.is_num() && !matches!(x, Value::Bool(_)) {
-                return Err(not_real(name, x, line));
-            }
             let f = if name == "floor" { x.as_f64().floor() } else { x.as_f64().ceil() };
             Value::Int(f as i64)
         }
-        "round" if !args.is_empty() && !args[0].is_num() && !matches!(args[0], Value::Bool(_)) => {
-            return Err(err(format!("round() could not use those values (type {} doesn't define __round__ method)",
-                                   py_type(&args[0])), line));
-        }
-        "round" if args.len() == 2 && !matches!(args[1], Value::Int(_) | Value::Bool(_) | Value::None) => {
-            let n = &args[1];
-            let falsy = matches!(n, Value::Float(f) if *f == 0.0) || matches!(n, Value::Text(t) if t.is_empty());
-            if !falsy {
-                return Err(err(format!("round() could not use those values ('{}' object cannot be interpreted as an integer)",
-                                       py_type(n)), line));
-            }
-            Value::Int(round_half_even(args[0].as_f64()) as i64)
-        }
         "round" => match args {
-            // round(x, n) if n else round(x): a missing or "false" n means whole numbers
-            [x] | [x, Value::None | Value::Bool(false) | Value::Int(0)] if x.is_num() => {
+            [x] | [x, Value::Int(0)] => {
                 Value::Int(round_half_even(x.as_f64()) as i64)
             }
-            // Python treats true as 1 digit
-            [x, Value::Bool(true)] if x.is_num() => return call_builtin("round", &[x.clone(), Value::Int(1)], line, out),
-            [x, Value::Int(n)] if x.is_num() => {
-                if *n == 0 {
-                    return Ok(Value::Int(round_half_even(x.as_f64()) as i64));
-                }
+            [_, n] if !matches!(n, Value::Int(_)) => {
+                return Err(err(format!("round(): the number of decimals must be a whole number, not a {}", n.type_name()), line));
+            }
+            [x, Value::Int(n)] => {
                 let p = 10f64.powi(*n as i32);
                 match x {
                     Value::Int(i) if *n > 0 => Value::Int(*i),
@@ -2527,17 +2598,28 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::Int(i) => Value::Int(*i),
             Value::Float(f) => Value::Int(f.trunc() as i64),
             Value::Bool(b) => Value::Int(*b as i64),
-            Value::Text(s) => Value::Int(s.trim().parse().map_err(|_| bad())?),
+            Value::Text(s) => {
+                let t = trim(s);
+                let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(err(format!("int(): {} is not a whole number", show_inner(&args[0])), line));
+                }
+                Value::Int(t.parse().map_err(|_| too_big(line))?)
+            }
             _ => return Err(bad()),
         },
         "float" => match one()? {
             v if v.is_num() => float(v.as_f64()),
             Value::Bool(b) => float(*b as i64 as f64),
-            Value::Text(s) => float(s.trim().parse().map_err(|_| bad())?),
+            Value::Text(s) => float(trim(s).parse().map_err(|_| {
+                err(format!("float(): {} is not a number", show_inner(&args[0])), line)
+            })?),
             _ => return Err(bad()),
         },
         "words" => match one()? {
-            Value::Text(s) => Value::list(s.split_whitespace().map(Value::text).collect()),
+            Value::Text(s) => {
+                Value::list(s.split(is_space).filter(|w| !w.is_empty()).map(Value::text).collect())
+            }
             other => return Err(err(format!("words(): this needs text, not a {}", other.type_name()), line)),
         },
         "lower" | "upper" => match one()? {
@@ -2548,7 +2630,14 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             let sep = match args.get(1) {
                 Some(Value::Text(s)) => s.to_string(),
                 None => " ".into(),
-                _ => return Err(bad()),
+                Some(v) => {
+                    return Err(match args.first() {
+                        Some(Value::List(l)) if l.borrow().iter().all(|x| matches!(x, Value::Text(_))) => {
+                            err(format!("join(): what goes between the items must be text, not a {}", v.type_name()), line)
+                        }
+                        _ => err("join(): join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")", line),
+                    })
+                }
             };
             match args.first() {
                 Some(Value::List(l)) if l.borrow().iter().all(|x| matches!(x, Value::Text(_))) => {
@@ -2561,31 +2650,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
     })
 }
 
-/// The Python type name the interpreter's messages show for a value.
-fn py_type(v: &Value) -> &'static str {
-    match v {
-        Value::None => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Text(_) => "str",
-        Value::List(_) => "list",
-        Value::Map(_) => "dict",
-        Value::Rec(_) => "Record",
-        Value::Qty(_) => "Quantity",
-        Value::Fn(_) | Value::Builtin(_) => "function",
-        Value::Tensor(_) => "Tensor",
-        Value::Image(_) => "Image",
-        Value::Audio(_) => "Audio",
-        Value::Store(_) => "Store",
-        Value::Cell(_) => "cell",
-        Value::Closure(..) => "function",
-    }
-}
-
-/// math.sqrt("x") and friends.
-fn not_real(name: &str, v: &Value, line: usize) -> NunnError {
-    err(format!("{}() could not use those values (must be real number, not {})", name, py_type(v)), line)
+/// A mistake of the built-in `inner`, told as one of `name`.
+fn renamed(name: &str, inner: &str, mut e: NunnError) -> NunnError {
+    e.msg = e.msg.replacen(inner, name, 1);
+    e
 }
 
 /// A built-in's unit mistakes are reported as "name(): message".

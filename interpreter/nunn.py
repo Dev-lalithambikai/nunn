@@ -756,15 +756,56 @@ def show(v):
     if isinstance(v, dict): return "{" + ", ".join(f"{show_inner(k)}: {show_inner(x)}" for k, x in v.items()) + "}"
     if isinstance(v, Record):
         return v.rtype.name + "(" + ", ".join(f"{k}: {show_inner(x)}" for k, x in v.fields.items()) + ")"
+    if hasattr(v, "built_in"): return f"<built-in {v.built_in}>"
     return str(v)
 
 def show_inner(v):
     """Inside a list, map or record, text is shown with its quotes."""
     return '"' + v.replace('"', '\\"') + '"' if isinstance(v, str) else show(v)
 
+def _is_num(v): return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+def _items(xs, quantities):
+    """The first item of a list that is not a number (or a quantity, where those will do)."""
+    for i, x in enumerate(xs):
+        if not (_is_num(x) or quantities and isinstance(x, Quantity)):
+            raise TensorError(f"item {i} of the list is a {type_name(x)}, not a number")
+
+def check_values(name, args):
+    """What a built-in's values may be, in Nunn's words and the same in compiled code
+    (runtime.rs, check_values; decision 230): a boolean is never a number."""
+    v = args[0] if args else None
+    if name in ("abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "log", "exp") and args:
+        if _is_num(v) or isinstance(v, Quantity) and name in ("abs", "sqrt") \
+                or isinstance(v, Tensor) and name in ("abs", "sqrt", "log", "exp"): return
+        raise TensorError(f"this needs a number, not a {type_name(v)}",
+                          "take the plain number with value(...)" if isinstance(v, Quantity) else None)
+    if name in ("keys", "values") and len(args) == 1 and not isinstance(v, dict):
+        raise TensorError(f"this needs a map, not a {type_name(v)}")
+    if name == "len" and len(args) == 1 and not isinstance(v, (list, dict, str, Tensor, Store)):
+        raise TensorError(f"this needs a list, a map or text, not a {type_name(v)}")
+    if name in ("int", "float") and len(args) == 1 and not isinstance(v, (int, float, str)):
+        raise TensorError(f"this needs a number or text, not a {type_name(v)}")
+    if name in ("sum", "mean", "norm", "argmax") and len(args) == 1 and not isinstance(v, Tensor):
+        if not isinstance(v, list):
+            raise TensorError(f"this needs a list of numbers, not a {type_name(v)}")
+        _items(v, name in ("sum", "mean"))
+        if not v and name in ("mean", "argmax"): raise TensorError("the list is empty")
+    if name in ("min", "max") and args and not (len(args) == 1 and isinstance(v, Tensor)):
+        if len(args) == 1 and not isinstance(v, (list, str)):
+            raise TensorError(f"this needs a list, or two values or more, not a {type_name(v)}")
+        items = v if len(args) == 1 else args
+        if not items: raise TensorError(f"the {type_name(v)} is empty")
+        for x in items:
+            if not (_is_num(x) or isinstance(x, (Quantity, str))):
+                raise TensorError(f"this needs numbers or text, not a {type_name(x)}")
+            if isinstance(x, str) != isinstance(items[0], str):
+                raise TensorError(f"cannot compare {type_name(items[0])} and {type_name(x)}")
+
 def _builtin(fn, name):
     def wrapped(line, *args, **kw):
         try:
+            check_values(name, args)
             return fn(*args, **kw)
         except NunnError:
             raise
@@ -778,15 +819,39 @@ def _builtin(fn, name):
             m = re.search(r"unexpected keyword argument '(\w+)'", str(e))
             if m:
                 raise NunnError(f"{name}() has no option '{m.group(1)}'", line)
-            raise NunnError(f"{name}() could not use those values ({e})", line)
-        except (TypeError, ValueError) as e:
-            raise NunnError(f"{name}() could not use those values ({e})", line)
+            raise NunnError(f"{name}() could not use those values", line)
+        except (ValueError, AttributeError, LookupError, ArithmeticError) as e:
+            domain = " (math domain error)" if name in ("sqrt", "log") else ""
+            raise NunnError(f"{name}() could not use those values{domain}", line)
+    wrapped.built_in = name
     return wrapped
 
-def _dot(a, b):
-    if len(a) != len(b):
-        raise NunnError(f"vectors must be the same length for · (got {len(a)} and {len(b)})")
-    return sum(x * y for x, y in zip(a, b))
+def _written(kind, what):
+    """int("12") and float("1.5"): the text must be a number as it is written in Nunn or
+    JSON (Python also takes 1_000 and the digits of every script)."""
+    def f(x):
+        if isinstance(x, str):
+            t = x.strip()
+            if not re.fullmatch(what, t, re.A | re.I):
+                raise TensorError(f"{show_inner(x)} is not a {'whole ' if kind is int else ''}number")
+            return kind(t)
+        return kind(x)
+    return f
+
+_int = _written(int, r"[+-]?\d+")
+_float = _written(float, r"[+-]?(\d+\.?\d*(e[+-]?\d+)?|\.\d+(e[+-]?\d+)?|inf|infinity|nan)")
+
+def _round(x, n):
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TensorError(f"the number of decimals must be a whole number, not a {type_name(n)}")
+    return round(x, n) if n else round(x)
+
+def _has(m, k):
+    if isinstance(m, dict): return is_key(k) and k in m
+    if isinstance(m, list) or isinstance(m, str) and isinstance(k, str): return k in m
+    raise BadArgs()
+
+def is_key(k): return isinstance(k, (str, int, float)) and not isinstance(k, bool)
 
 BUILTINS = {
     "print": lambda *a: print(" ".join(show(x) for x in a)),
@@ -796,12 +861,12 @@ BUILTINS = {
     "value": lambda q: q.amount() if isinstance(q, Quantity) else q,
     "unit": lambda q: q.unit_text() if isinstance(q, Quantity) else "", "sin": math.sin, "cos": math.cos,
     "tan": math.tan, "log": math.log, "exp": math.exp, "floor": math.floor,
-    "ceil": math.ceil, "round": lambda x, n=0: round(x, n) if n else round(x),
-    "text": show, "int": int, "float": float, "type": type_name,
-    "dot": _dot, "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
+    "ceil": math.ceil, "round": lambda x, n=0: _round(x, n),
+    "text": show, "int": _int, "float": _float, "type": type_name,
+    "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
     "mean": lambda xs: sum(xs) / len(xs),
     "keys": lambda m: list(m), "values": lambda m: list(m.values()),
-    "has": lambda m, k: k in m,
+    "has": _has,
     "norm": lambda xs: math.sqrt(sum(x * x for x in xs)),
 }
 def pick_unit(nbytes):
@@ -883,6 +948,12 @@ def _text(fn):
         return fn(t, *a)
     return f
 
+def _split(t, sep):
+    if not isinstance(sep, str):
+        raise TensorError(f"what to split at must be text, not a {type_name(sep)}", 'words(t) splits at spaces')
+    if not sep: raise TensorError("what to split at must not be empty", "loop over the text for its characters")
+    return t.split(sep)
+
 def _lines(t):
     """lines(): split at each "\n", "\r\n" or "\r" (not at the other characters Python's
     splitlines() takes as line ends); a break at the very end ends the last line."""
@@ -919,6 +990,8 @@ def _trim(v, *a):
 def _join(items, sep=" "):
     if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
         raise TensorError("join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")")
+    if not isinstance(sep, str):
+        raise TensorError(f"what goes between the items must be text, not a {type_name(sep)}")
     return sep.join(items)
 
 def _from_json(t):
@@ -979,7 +1052,7 @@ MEDIA_BUILTINS = {
     "words": _text(lambda t: re.findall(r"\S+", t)),
     "tokens": _text(lambda t: M.tokens(t)),
     "lines": _text(lambda t: _lines(t)),
-    "split": _text(lambda t, sep: t.split(sep)),
+    "split": _text(_split),
     "join": _join,
     "lower": _text(str.lower), "upper": _text(str.upper),
     "replace": _text(lambda t, a, b: t.replace(a, b)),
@@ -1449,6 +1522,7 @@ class Interpreter:
         self.regions = []  # active task regions, innermost last
         base.vars["memory_used"], base.mut["memory_used"] = self.memory_used, False
         base.vars["power_mode"], base.mut["power_mode"] = self.power_mode, False
+        base.vars["dot"], base.mut["dot"] = self.dot, False
         base.vars["push"], base.mut["push"] = "push", False  # handled in eval: they change their argument
         base.vars["remove"], base.mut["remove"] = "remove", False
         base.vars["add"], base.mut["add"] = "add", False
@@ -1466,6 +1540,12 @@ class Interpreter:
         for r in reversed(self.regions):
             if r["power"]: return r["power"]
         return "balanced"
+
+    def dot(self, line, *args):
+        """dot(a, b) is a · b, for all it works on."""
+        if len(args) != 2: raise NunnError("dot() could not use those values", line)
+        return self.binop("·", *args, line)
+    memory_used.built_in, power_mode.built_in, dot.built_in = "memory_used", "power_mode", "dot"
 
     def alloc(self, nbytes, line):
         for r in self.regions:
@@ -1557,6 +1637,9 @@ class Interpreter:
                     if idx not in lst: self.alloc(16, line)
                     lst[idx] = val
                     return None
+                if isinstance(lst, str):
+                    raise NunnError("text cannot change in place", line,
+                                    "make a new one, e.g. with replace(), or keep a list of its characters")
                 self.check_index(lst, idx, line)
                 if base == "list" and args:
                     val = self.check_type(val, args[0], "", line, f"item {idx} of {where}")
@@ -1601,21 +1684,22 @@ class Interpreter:
                 except ContinueSignal: continue
             return None
         if kind == "for":
-            items = self.eval(st[3], env)
-            if isinstance(items, dict):
-                items = list(items)  # a map loops over its keys
-            if isinstance(items, Tensor):
-                items = [T.index(items, i) for i in range(len(items))]  # a tensor loops over its rows
-            if not isinstance(items, (list, str, range)):
-                raise NunnError(f"cannot loop over a {type_name(items)}", line,
-                                 "loop over a list, text or range like 1..10")
-            for item in items:
+            for item in self.loop_items(self.eval(st[3], env), line):
                 inner = Env(env); inner.vars[st[2]], inner.mut[st[2]] = item, False
                 try: self.exec_block(st[4], inner)
                 except BreakSignal: break
                 except ContinueSignal: continue
             return None
         raise NunnError(f"unknown statement {kind}", line)
+
+    def loop_items(self, items, line):
+        if isinstance(items, dict): return list(items)  # a map loops over its keys
+        if isinstance(items, Tensor):
+            return [T.index(items, i) for i in range(len(items))]  # a tensor loops over its rows
+        if not isinstance(items, (list, str)):
+            raise NunnError(f"cannot loop over a {type_name(items)}", line,
+                             "loop over a list, text or range like 1..10")
+        return items
 
     def declared_type(self, node, env):
         """The declared type of a place that can change (a variable, an item, a field),
@@ -1756,9 +1840,9 @@ class Interpreter:
             return items
         if kind == "sum":
             items, total = self.eval(e[3], env), 0
-            for item in items:
+            for item in self.loop_items(items, line):
                 inner = Env(env); inner.vars[e[2]], inner.mut[e[2]] = item, False
-                total += self.eval(e[4], inner)
+                total = self.binop("+", total, self.eval(e[4], inner), line)
             return total
         if kind == "index":
             lst, idx = self.eval(e[2], env), self.eval(e[3], env)
@@ -1766,7 +1850,7 @@ class Interpreter:
                 try: return T.index(lst, idx)
                 except TensorError as err: raise NunnError(err.msg, line, err.hint)
             if isinstance(lst, dict):
-                if idx not in lst:
+                if not is_key(idx) or idx not in lst:
                     by_text = {str(k): k for k in lst}
                     close = difflib.get_close_matches(str(idx), list(by_text), n=1)
                     raise NunnError(f"{show_inner(idx)} is not in the map", line,
@@ -1778,10 +1862,7 @@ class Interpreter:
         if kind == "un":
             v = self.eval(e[3], env)
             if e[2] == "not": return not self.truthy(v, line)
-            if isinstance(v, list): return [-x for x in v]
-            if isinstance(v, Quantity): return -v
-            if isinstance(v, Tensor): return Tensor(-v.real())
-            self.need_num(v, "-", line); return -v
+            return self.negate(v, line)
         if kind == "bin":
             op = e[2]
             if op == "and":
@@ -1802,7 +1883,7 @@ class Interpreter:
                 m, k = self.eval(e[3][0], env), self.eval(e[3][1], env)
                 if not isinstance(m, dict):
                     raise NunnError(f"remove() needs a map, not a {type_name(m)}", line)
-                if k not in m:
+                if not is_key(k) or k not in m:
                     raise NunnError(f"{show_inner(k)} is not in the map", line)
                 del m[k]
                 return None
@@ -2100,6 +2181,12 @@ class Interpreter:
         if isinstance(result, Tensor):
             self.alloc(result.nbytes, line)
         return result
+
+    def negate(self, v, line):
+        if isinstance(v, list): return [self.negate(x, line) for x in v]
+        if isinstance(v, Quantity): return -v
+        if isinstance(v, Tensor): return Tensor(-v.real())
+        self.need_num(v, "-", line); return -v
 
     def need_num(self, v, op, line):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
