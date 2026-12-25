@@ -96,6 +96,8 @@ struct Lowerer {
     funcs: Vec<Option<Func>>,
     sigs: Vec<Option<FnSig>>,
     globals: Vec<Global>,
+    /// the declared types of globals that have one: functions check their changes too
+    global_types: HashMap<usize, String>,
     records: Vec<RecordType>,
     /// the namespace being lowered, and every module's when it is done
     ns: Ns,
@@ -362,6 +364,7 @@ impl Lowerer {
             funcs: vec![None],
             sigs: vec![None],
             globals: vec![],
+            global_types: HashMap::new(),
             records: vec![],
             ns: Ns::default(),
             modules: vec![],
@@ -710,7 +713,8 @@ impl Lowerer {
         }
         if let Some(&g) = self.ns.global_index.get(name) {
             let gl = &self.globals[g];
-            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared: None, key: format!("global:{}:{}", self.ns.id, name) });
+            let declared = self.global_types.get(&g).cloned();
+            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared, key: format!("global:{}:{}", self.ns.id, name) });
         }
         None
     }
@@ -728,6 +732,9 @@ impl Lowerer {
             let g = self.globals.len();
             self.globals.push(Global { name: name.to_string(), ty });
             self.ns.global_index.insert(name.to_string(), g);
+            if let Some(d) = &declared {
+                self.global_types.insert(g, d.clone());
+            }
             (Place::Global(g), ty)
         } else if self.b.celled.contains(name) {
             // each time the declaration runs it makes a new cell, as the interpreter makes

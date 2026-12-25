@@ -92,7 +92,7 @@ var RESTART_KEY = ""
 var FORCED = {}          // variables known to need val: their keys
 var FUNCS = []           // by function number; 0 is the main program's top level (none until lowered)
 var SIGS = []            // [name, params [[name, declared or "_", IR type]], result type or "_", result IR type] or none
-var GLOBALS = []         // [name, IR type]
+var GLOBALS = []         // [name, IR type, declared type or "_"]
 var RECORDS = []         // [name, fields [[name, type, default function or -1]]]
 var MODULES = []         // namespaces of the modules lowered so far
 var MODULE_PATHS = {}    // path -> [namespace number, init function]
@@ -894,7 +894,7 @@ fn find_slot(name: text) -> list {
     }
     if has(NS_GLOBAL, name) {
         let g = NS_GLOBAL[name]
-        return ["global", g, GLOBALS[g][1], "_", "global:" + text(NS_ID) + ":" + name]
+        return ["global", g, GLOBALS[g][1], GLOBALS[g][2], "global:" + text(NS_ID) + ":" + name]
     }
     return []
 }
@@ -909,7 +909,7 @@ fn new_slot(name: text, ty_in: text, declared: text, line: int) -> list {
     var slot = []
     if at_top {
         let g = len(GLOBALS)
-        push(GLOBALS, [name, ty])
+        push(GLOBALS, [name, ty, declared])
         NS_GLOBAL[name] = g
         slot = ["global", g, ty, declared, key]
     } else if has(B_CELLED, name) {
