@@ -1,5 +1,5 @@
 the error fell to less than a hundredth: true
-[0, 0] -> 0 wanted 0
-[0, 1] -> 1 wanted 1
-[1, 0] -> 1 wanted 1
-[1, 1] -> 0 wanted 0
+[0, 0] -> false wanted false
+[0, 1] -> true wanted true
+[1, 0] -> true wanted true
+[1, 1] -> false wanted false
