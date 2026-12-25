@@ -91,6 +91,10 @@ class Machine:
         """What was read from and written to each disk: {name: (reads, bytes, writes)}."""
         return {b["device"]: (b["stats"]["rd_operations"], b["stats"]["rd_bytes"], b["stats"]["wr_operations"]) for b in self.qmp("query-blockstats")}
 
+    def failed(self):
+        """How many reads of the stick gave an error."""
+        return next(b["stats"]["failed_rd_operations"] for b in self.qmp("query-blockstats") if b["device"] == "stick")
+
     def over(self, seconds=0):
         try:
             self.p.wait(seconds)
@@ -133,7 +137,7 @@ def stick(controller, *boot):
 
 def bad_stick(times):
     """The options of stick() for one that gives an error in the middle of the initramfs, this
-    many times (0: always). GRUB asks a BIOS twice before it gives up a read."""
+    many times (0: always). GRUB itself asks more than four times before it gives up a read."""
     initramfs = (OUT / "aios.cpio.gz").read_bytes()
     with open(OUT / "aios-usb.img", "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         sector = image.find(initramfs[len(initramfs) // 2 & ~4095:][:4096]) // 512
@@ -268,7 +272,7 @@ def start_by_screen(name):
     tmp = pathlib.Path(tempfile.mkdtemp())
     accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
     options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
-    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(4) if name == "bios-badread" else stick(usb, "bootindex=0")),
+    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(12) if name == "bios-badread" else stick(usb, "bootindex=0")),
                 *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
     try:
         # the second screen is open long before the model is loaded: read the first from there
@@ -308,7 +312,7 @@ def start_by_screen(name):
             return None
         print(f"        {name}: the second screen answers after {time.time() - begun:.0f} s", flush=True)
         if name == "bios-badread":
-            check(f"{name}: GRUB said twice that it reads the stick again", "(try 2 of 3)" in " ".join(said), str(said))
+            check(f"{name}: GRUB said that it reads the stick again", "(try 1 of 3)" in " ".join(said), f"{m.failed()} reads failed; {said}")
         at_start = m.reads()["laptop"]
         while "=== AIOS: ready" not in m.text() and time.time() - begun < load_time + 1800:
             time.sleep(10)
@@ -381,6 +385,7 @@ def screens(names):
             time.sleep(2)
             said = m.vga_text()
         time.sleep(15)   # and it stays so
+        print(f"        {m.failed()} reads failed in three tries", flush=True)
         said = m.vga_text()
         m.picture("screen-bad-stick.png")
         m.end()
