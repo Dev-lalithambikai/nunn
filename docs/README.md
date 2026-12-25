@@ -3192,6 +3192,19 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     numbers 2 and 3 and not the 1 and 2 the test asks for. The script was put right, not
     the test.
 
+204. Messages between petals (25 Dec 2026; kernel/core/messages.nn). Three calls: send a
+    whole number to a petal, wait for one, and ask who sent the last. The right to send
+    names one petal and one direction, is given when petals are started, and the sender's
+    name comes from the kernel. Chosen: room for one message in each petal, and a sender
+    that is told "full" and tries again, because a sender that waits could be held for ever
+    by a hostile receiver; numbers of 0 or more only, so an answer below 0 is always the
+    kernel's; and one number, not text, because larger things belong in shared memory (the
+    next step). A petal over its time that ends each turn by waiting is stopped too: the
+    old check looked only at tasks that were ready. Petals that wait when nobody can send
+    are stopped. Tested with rights, limits, two that wait for each other and 20,000 random
+    steps against a model; five planted mistakes were caught. Known: one allowed sender can
+    keep a petal's room full and shut out the others.
+
 220. One app cannot see another's questions (24 Dec 2026; tracker row 25). Decision 182 left
     a hole open: the AI service also took questions as files in /run/aios/ai/ask and left
     answers in /run/aios/ai/answers, and aios-ai.service made these open to every app
