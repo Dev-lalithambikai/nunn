@@ -244,7 +244,8 @@ meanwhile: whatever is dirty now is clean after at most
 
 for each page is looked at once a round, and nobody can make the cleaner come by one page twice
 before it has come by all others. D is at most all memory, so there is an end also when a petal
-comes, dirties more than a slice cleans, and ends, at every single tick:
+comes, dirties more than a slice cleans, and ends, at every single tick. (A tick is 10 ms, unless
+the kernel itself holds it up: loading or ending a petal of 256 MiB does, until step 4.)
 
 | Memory | What has ended | Ticks at most | On an idle machine |
 | --- | --- | --- | --- |
@@ -300,8 +301,9 @@ with a hostile petal that comes, dirties 600 pages and ends at every tick (1 GiB
 *Tested:* every state of the machines of step 2 again, how many of the pages nobody has are
 clean now a part of it, and cleaning one page a step like any other: 234,538 states, 9,571,843
 steps (before 48,423 and 2,051,739). Where it counts which page is which, and where the search
-and the cleaner go on: 5 pages, one look a step, 191,810 states; the old machine of 6 pages with
-none of them ever dirty, 18,883. A dirty page is filled with ones first, so what is read from it
+and the cleaner go on: 5 pages, one look a step, 191,810 states (once by hand also 6 pages:
+2,059,573 states, 58,567,206 steps); the old machine of 6 pages with none of them ever dirty,
+18,883. A dirty page is filled with ones first, so what is read from it
 or not cleaned shows. 1.2 million random steps with 75,197 slices of cleaning among them, of 1
 look to 65,536 (the seeds of step 2); 300,000 steps of whole lives with the kernel's stacks.
 The cleaner by itself: each page is compared before and after a slice, with every pattern of

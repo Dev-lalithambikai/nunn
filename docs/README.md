@@ -3457,10 +3457,10 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     ticks, whatever others do meanwhile: 1.6 s at most for a petal of 256 MiB in 4 GiB, 45 ms on
     an idle machine. Chosen over clearing at the end of a petal, which stops the clock for 40 ms,
     and over a list inside the dirty pages, which attackers change first. A clean page is trusted
-    and not cleared twice; the tests look into every free page after every step. Nobody pays
-    for the cleaning with his own time. The attack also found a petal's registers on the
-    kernel's stack for it (now gone at the next tick), the last message it was sent (gone when
-    it ends) and a mark one petal could leave the next in four registers that nothing uses (now
-    cleared at each trap). Tested as in decision 310: 445,231 states of tiny machines, 24
-    more planted mistakes, and in QEMU the kernel looks for the secret in all of its memory.
-    Not hidden: how long a tick takes tells that some petal has ended.
+    and not cleared twice; the tests look into every free page after every step. No petal pays
+    for the cleaning with its own time. Also left behind, and now not: a petal's registers on the
+    kernel's stack for it (gone at the next tick), the last message it was sent (gone when it
+    ends), and a mark in four registers that nothing uses, by which one petal could tell the
+    next something (cleared at each trap). Tested as in decision 310: 445,231 states of tiny
+    machines, 24 more planted mistakes, and in QEMU the kernel looks for a petal's secret in all
+    of its memory. Not hidden: how long a tick takes tells that some petal has ended.

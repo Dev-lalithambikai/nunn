@@ -138,8 +138,8 @@ fn page_clean(p: int) {
 
 // Cleans pages nobody has any more, going round the map from where it stopped the last time,
 // until `work` is done: a look is 1, a page cleared 64 more. So every page that is dirty now is
-// clean after page_count looks, whoever makes others dirty meanwhile. At worst `work` looks and
-// work / 65 + 1 pages cleared.
+// clean after page_count looks, whoever makes others dirty meanwhile. At worst `work` looks, or
+// work / 65 pages cleared, rounded up.
 fn pages_clean(work: int) {
     var left = work
     while left > 0 and pages_dirty > 0 {

@@ -1,9 +1,10 @@
 // Every state a tiny machine can reach: a few petals and pages, three sizes a petal can be
-// promised, three places in each petal (two beside each other, and SHARED_AT), how many of the
-// pages nobody has are clean, every step there is in every order. From each state found, each step is taken once by the kernel's
-// own code; the rules are checked, and a state not seen before is remembered. States that
-// differ only in which page is which count as one (tests/bytes.nn tries every place a page
-// can be found at). And in each state every call that must be refused is made.
+// promised, three places in each petal (two beside each other, and SHARED_AT), any number of
+// dirty pages, every step there is in every order. From each state found, each step is taken
+// once by the kernel's own code; the rules are checked, and a state not seen before is
+// remembered. States that differ only in which page is which count as one (tests/bytes.nn and
+// tests/cleaning.nn try every place a page can be found at). And in each state every call that
+// must be refused is made.
 let KEPT = 142606336                        // the state being tried, to come back to
 let STATES = 268435456                      // of each: its key, the state before, the step between
 let TABLE = 1073741824                      // by key: the state's number + 1

@@ -48,7 +48,7 @@ fn try_all(size: int) {
 for size in 1..5 { try_all(size) }
 print("cleaning:", tried, "slices of every kind: each dirty page it comes by is clean, nothing else changes")
 
-// All pages of a machine are dirty but one, which its owner gives back behind the cleaner, the
+// All pages of a machine are dirty, and one of them has come back just behind the cleaner, the
 // worst place; and after each slice someone makes every page dirty again that is clean: how
 // many slices is it until that one is clean? At most (looks for one round + 64 for each page
 // there is) / work, rounded up.

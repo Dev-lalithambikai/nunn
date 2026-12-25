@@ -127,9 +127,10 @@ page it may only read, to find pages that are not its own, to leave marks for th
 registers the kernel might forget, and ends with a secret in its memory, its registers and a
 message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file
 of 960 bytes that asks for 257 MiB. Not covered: a petal can tell from how long a tick takes
-that another has ended; attacks through the processor's caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every petal's
-tables, which an old Intel processor would leak), devices that write to memory by
-themselves (needs the IOMMU), and random placement of the kernel.
+that another has ended; attacks through the processor's caches and guessing (Meltdown,
+Spectre and their kind; the kernel's memory is in every petal's tables, which an old Intel
+processor would leak), devices that write to memory by themselves (needs the IOMMU), and
+random placement of the kernel.
 
 ## From Linux to this, step by step
 
