@@ -100,6 +100,20 @@ var ROOT = "."
 var DIRS = []             // folders of the modules being lowered (innermost last)
 var TASKS = false        // the program has tasks: allocations are counted (charge)
 var TASK_CONTRACTS = {}  // function number (as text) -> the task's contracts
+// What is sure about a value: [0, "int"], [0, "float"] (a decimal), [0, "f64"] (a number,
+// whole or not), [0, "bool"], [1, ...] for a list of these, [2, ...] for a list of such
+// lists, [1, "?"] for a list that is still empty, or NOTHING when nothing useful is.
+//
+// A variable without a declared type is guessed to hold only what it was given first; each
+// change to it widens the guess. When code that was already lowered relied on the narrower
+// guess, everything is lowered again with the wider one (WIDENED).
+let NOTHING = [0, ""]
+var HOLDS = []           // by a slot's place here: what the variable holds
+var RELIED = []          // ... and whether any code relied on that
+var GLOBAL_IDS = []      // by global number: its slot's place in HOLDS
+var WIDENED = {}         // variable's key -> what earlier passes found it to hold
+var BROKEN = {}          // ... and what this pass found
+var MIXED = []           // variables this pass found to need `val`: FORCED in the next
 var FN_DECLS = []        // names each function being lowered declares, outermost first
 
 // the namespace being lowered: the names one file defines at its top level
@@ -116,12 +130,13 @@ var B_NAME = ""
 var B_REGS = []          // the IR type of each register: "i64", "f64", "bool" or "val"
 var B_BLOCKS = []        // [instructions, end]
 var B_CUR = 0
-var B_SCOPES = []        // name -> slot [place, number, IR type, declared type or "_", key]
+var B_SCOPES = []        // name -> slot [place, number, IR type, declared type or "_", key, place in HOLDS]
 var B_LOOPS = []         // [continue target, break target] of the loops we are in
 var B_RET = "_"          // declared result type
 var B_RET_TY = "val"
 var B_MAIN = false
 var B_IN_TASK = false    // a task's body: every return closes its memory region first
+var B_KNOWN = []         // by register: what is sure about the value in a "val" one (see HOLDS)
 var B_CELLED = {}        // names nested functions use: variables with these names live in cells
 
 fn unsupported(what: text, line: int) {
@@ -165,11 +180,12 @@ fn new_builder(name: text, ret: text, ret_ty: text, is_main: bool) {
     B_MAIN = is_main
     B_IN_TASK = false
     B_CELLED = {}
+    B_KNOWN = []
 }
 
 // the whole builder, to put it aside while a nested function is built
 fn save_builder() -> list {
-    return [B_NAME, B_REGS, B_BLOCKS, B_CUR, B_SCOPES, B_LOOPS, B_RET, B_RET_TY, B_MAIN, B_IN_TASK, B_CELLED]
+    return [B_NAME, B_REGS, B_BLOCKS, B_CUR, B_SCOPES, B_LOOPS, B_RET, B_RET_TY, B_MAIN, B_IN_TASK, B_CELLED, B_KNOWN]
 }
 
 fn restore_builder(b: list) {
@@ -184,10 +200,12 @@ fn restore_builder(b: list) {
     B_MAIN = b[8]
     B_IN_TASK = b[9]
     B_CELLED = b[10]
+    B_KNOWN = b[11]
 }
 
 fn reg(t: text) -> int {
     push(B_REGS, t)
+    push(B_KNOWN, NOTHING)
     return len(B_REGS) - 1
 }
 
@@ -438,17 +456,21 @@ fn fresh(e: list) -> bool {
 // module is in FUNCS, GLOBALS and RECORDS) or the mistake as `nunnc ir` shows it.
 fn lower_program(prog: list, root: text) -> text {
     FORCED = {}
+    WIDENED = {}
     var tries = 0
     while tries < 200 {
         reset(root)
         program(prog)
-        if L_ERR == "" { return "ok" }
+        let settled = len(BROKEN) == 0 and len(MIXED) == 0
+        for key in BROKEN { WIDENED[key] = BROKEN[key] }
+        for key in MIXED { FORCED[key] = true }
+        if L_ERR == "" and settled { return "ok" }
         if L_ERR == "fail" {
             var out = "Error on line " + text(L_LINE) + ": " + L_MSG
             if L_HINT != "" { out = out + "\n  Hint: " + L_HINT }
             return out
         }
-        FORCED[RESTART_KEY] = true
+        if L_ERR == "restart" { FORCED[RESTART_KEY] = true }
         tries = tries + 1
     }
     return "Error on line 1: the compiler could not settle the types of this program"
@@ -463,6 +485,11 @@ fn reset(root: text) {
     FUNCS = [none]
     SIGS = [none]
     GLOBALS = []
+    GLOBAL_IDS = []
+    HOLDS = [NOTHING]
+    RELIED = [false]
+    BROKEN = {}
+    MIXED = []
     RECORDS = []
     MODULES = []
     MODULE_PATHS = {}
@@ -571,7 +598,7 @@ fn lower_file(prog: list, init: int) {
         FN_DECLS = [declared_names(bd[1], [])]
         var i = 0
         for p in sig[1] {
-            bind(p[0], regs[i], p[2], p[1], text(NS_ID) + ":" + sig[0] + ":param:" + p[0])
+            bind(p[0], regs[i], p[2], p[1], text(NS_ID) + ":" + sig[0] + ":param:" + p[0], sure_type(p[1]))
             i = i + 1
         }
         block(bd[1])
@@ -626,7 +653,7 @@ fn nested_fn_or_task(line: int, s: list) {
     if ret != "_" { ret_ty = decl_ir(ret, line) }
     if not ok() { return }
     // its own name first, so its body can call it
-    let own_slot = new_slot(name, "val", "_", line)
+    let own_slot = new_slot(name, "val", "_", line, NOTHING)
     var used = names_used(body)
     if is_task {
         // a task's contracts are worked out where it was defined: they may use local names
@@ -690,7 +717,7 @@ fn nested_fn_or_task(line: int, s: list) {
     }
     var i = 0
     for p in ps {
-        bind(p[0], preg[i], p[2], p[1], text(NS_ID) + ":" + name + ":" + text(line) + ":param:" + p[0])
+        bind(p[0], preg[i], p[2], p[1], text(NS_ID) + ":" + name + ":" + text(line) + ":param:" + p[0], sure_type(p[1]))
         i = i + 1
     }
     if ok() { block(body) }
@@ -784,7 +811,7 @@ fn local_record(line: int, name: text, fields: list) {
     let rid = len(RECORDS)
     push(RECORDS, [name, fs])
     let key = text(NS_ID) + ":" + B_NAME + ":" + text(line) + ":record:" + name
-    B_SCOPES[len(B_SCOPES) - 1][name] = ["record", rid, "val", "_", key]
+    B_SCOPES[len(B_SCOPES) - 1][name] = ["record", rid, "val", "_", key, 0]
 }
 
 fn finish_func(id: int, params: list, file: list) {
@@ -894,33 +921,35 @@ fn find_slot(name: text) -> list {
     }
     if has(NS_GLOBAL, name) {
         let g = NS_GLOBAL[name]
-        return ["global", g, GLOBALS[g][1], "_", "global:" + text(NS_ID) + ":" + name]
+        return ["global", g, GLOBALS[g][1], "_", "global:" + text(NS_ID) + ":" + name, GLOBAL_IDS[g]]
     }
     return []
 }
 
 // A variable is about to be declared: its register or global, and its type.
-fn new_slot(name: text, ty_in: text, declared: text, line: int) -> list {
+fn new_slot(name: text, ty_in: text, declared: text, line: int, known: list) -> list {
     let at_top = B_MAIN and len(B_SCOPES) == 1
     var key = text(NS_ID) + ":" + B_NAME + ":" + text(line) + ":" + name
     if at_top { key = "global:" + text(NS_ID) + ":" + name }
     var ty = ty_in
     if declared == "_" and has(FORCED, key) { ty = "val" }
+    let id = holding(key, known)
     var slot = []
     if at_top {
         let g = len(GLOBALS)
+        push(GLOBAL_IDS, id)
         push(GLOBALS, [name, ty])
         NS_GLOBAL[name] = g
-        slot = ["global", g, ty, declared, key]
+        slot = ["global", g, ty, declared, key, id]
     } else if has(B_CELLED, name) {
         // each time the declaration runs it makes a new cell, as the interpreter makes a
         // new binding
         let c = reg("val")
         let none_r = konst("val", ["constv", 0, ["none"]])[0]
         emit(["newcell", c, none_r])
-        slot = ["cell", c, "val", declared, key]
+        slot = ["cell", c, "val", declared, key, id]
     } else {
-        slot = ["local", reg(ty), ty, declared, key]
+        slot = ["local", reg(ty), ty, declared, key, id]
     }
     B_SCOPES[len(B_SCOPES) - 1][name] = slot
     return slot
@@ -928,18 +957,153 @@ fn new_slot(name: text, ty_in: text, declared: text, line: int) -> list {
 
 // Binds a name in the innermost scope to a value already in a register (a parameter, a
 // loop variable): in a cell when a nested function uses the name.
-fn bind(name: text, r: int, ty: text, declared: text, key: text) {
-    var slot = ["local", r, ty, declared, key]
+fn bind(name: text, r: int, ty: text, declared: text, key: text, known: list) {
+    let id = holding(key, known)
+    var slot = ["local", r, ty, declared, key, id]
     if has(B_CELLED, name) {
         let v = boxed(r, ty, 0)
         let c = reg("val")
         emit(["newcell", c, v])
-        slot = ["cell", c, "val", declared, key]
+        slot = ["cell", c, "val", declared, key, id]
     }
     B_SCOPES[len(B_SCOPES) - 1][name] = slot
 }
 
+// A declared type as HOLDS knows it.
+fn sure_type(declared: text) -> list {
+    var t = declared
+    var depth = 0
+    while true {
+        if t == "int" or t == "bool" { return [depth, t] }
+        if t == "f64" or t == "f32" { return [depth, "f64"] }
+        if t == "_" or t == "list" { return NOTHING }
+        let parts = split_type(t)
+        if parts[0] != "list" or len(parts) != 2 { return NOTHING }
+        t = parts[1]
+        depth = depth + 1
+    }
+    return NOTHING
+}
+
+fn list_of(item: list) -> list {
+    if item[1] == "" { return NOTHING }
+    return [item[0] + 1, item[1]]
+}
+
+fn item_of(t: list) -> list {
+    if t[0] == 0 { return NOTHING }
+    return [t[0] - 1, t[1]]
+}
+
+fn is_number(t: list) -> bool {
+    return t[0] == 0 and (t[1] == "int" or t[1] == "float" or t[1] == "f64")
+}
+
+// What is sure about a value that is one of two kinds.
+fn either(a: list, b: list) -> list {
+    if a == b { return a }
+    if b[1] == "?" and b[0] <= a[0] { return a }
+    if a[1] == "?" and a[0] <= b[0] { return b }
+    if a[0] == b[0] and is_number([0, a[1]]) and is_number([0, b[1]]) { return [a[0], "f64"] }
+    return NOTHING
+}
+
+// A new variable that holds `known` (or what an earlier pass found): its place in HOLDS.
+fn holding(key: text, known: list) -> int {
+    var h = known
+    if has(WIDENED, key) { h = either(known, WIDENED[key]) }
+    push(HOLDS, h)
+    push(RELIED, false)
+    return len(HOLDS) - 1
+}
+
+// What is sure about the value in a register.
+fn sure(r: int, t: text) -> list {
+    if t == "i64" { return [0, "int"] }
+    if t == "f64" { return [0, "float"] }
+    if t == "bool" { return [0, "bool"] }
+    return B_KNOWN[r]
+}
+
+// The place `target0` (x, x[i], x[i][j]) is given a value of a kind: what its variable
+// holds grows with it. With a declared type, the value was checked against that.
+fn given(target0: list, kind0: list) {
+    var target = target0
+    var kind = kind0
+    while target[0] == "index" {
+        target = target[2]
+        kind = list_of(kind)
+    }
+    if target[0] != "name" { return }    // a record's field: nothing is known of it
+    let slot = find_slot(target[2])
+    if len(slot) == 0 { return }
+    if slot[3] != "_" { return }
+    let now = HOLDS[slot[5]]
+    let wider = either(now, kind)
+    if wider != now {
+        if RELIED[slot[5]] or slot[2] != "val" { BROKEN[slot[4]] = wider }
+        HOLDS[slot[5]] = wider
+    }
+}
+
+// Whether a register is a variable's own.
+fn is_variable(r: int) -> bool {
+    for s in B_SCOPES {
+        for name in s {
+            if s[name][0] == "local" and s[name][1] == r { return true }
+        }
+    }
+    return false
+}
+
+// A value known to be a number, as a decimal in a machine register.
+fn as_decimal(r: int, t: text, line: int) -> int {
+    if t != "val" { return coerce(r, t, "f64", [], line) }
+    let d = reg("f64")
+    if not TASKS and not is_variable(r) {
+        // an item just read from a list: read as a decimal at once
+        var j = len(B_BLOCKS[B_CUR][0]) - 1
+        let stop = j - 40
+        while j >= 0 and j > stop {
+            if B_BLOCKS[B_CUR][0][j][0] == "index" {
+                if B_BLOCKS[B_CUR][0][j][1] == r and B_REGS[B_BLOCKS[B_CUR][0][j][3]] == "i64" {
+                    B_BLOCKS[B_CUR][0][j][1] = d
+                    return d
+                }
+            }
+            j = j - 1
+        }
+    }
+    emit(["unbox", d, r, [], line])
+    return d
+}
+
+// x[i], when x surely holds a list of `item`: [register, IR type].
+fn item_at(x: int, i: int, item: list, line: int) -> list {
+    var t = "val"
+    if item[0] == 0 {
+        if item[1] == "int" { t = "i64" }
+        if item[1] == "float" { t = "f64" }
+        if item[1] == "bool" { t = "bool" }
+    }
+    let d = konst(t, ["index", 0, x, i, line])
+    if t == "val" { B_KNOWN[d[0]] = item }
+    return d
+}
+
 fn read_slot(slot: list, line: int) -> int {
+    let r = read_place(slot, line)
+    if slot[2] == "val" {
+        // (an empty list may be filled further on, in a loop that comes back here)
+        var settled = HOLDS[slot[5]]
+        if settled[1] == "?" { settled = NOTHING }
+        if settled[1] != "" { RELIED[slot[5]] = true }
+        B_KNOWN[r] = settled
+    }
+    return r
+}
+
+fn read_place(slot: list, line: int) -> int {
     let p = slot[0]
     if p == "local" { return slot[1] }
     if p == "cell" {
@@ -1012,6 +1176,7 @@ fn owned(r: int, t: text, e: list, line: int) -> int {
     }
     let d = reg("val")
     emit(["own", d, r])
+    B_KNOWN[d] = sure(r, t)
     if not made_by_call(e) { charge(["owned", d], -1, line) }
     return d
 }
@@ -1107,7 +1272,9 @@ fn stmt(s: list) {
             if not ok() { return }
             check = [declared, name, none]
         }
-        let slot = new_slot(name, target, declared, line)
+        var known = sure_type(declared)
+        if declared == "_" { known = sure(r, rt[1]) }
+        let slot = new_slot(name, target, declared, line, known)
         let v = coerce(r, rt[1], slot[2], check, line)
         write_slot(slot, v)
     } else if k == "assign" {
@@ -1221,7 +1388,7 @@ fn for_loop(line: int, var_name: text, iter: list, body: list) {
             scopes_push()
             let x = reg("i64")
             emit(["copy", x, i])
-            bind(var_name, x, "i64", "_", text(NS_ID) + ":" + B_NAME + ":" + text(line) + ":" + var_name)
+            bind(var_name, x, "i64", "_", text(NS_ID) + ":" + B_NAME + ":" + text(line) + ":" + var_name, [0, "int"])
             push(B_LOOPS, [step, done])
             block(body)
             B_LOOPS = first_n(B_LOOPS, len(B_LOOPS) - 1)
@@ -1252,6 +1419,7 @@ fn for_loop(line: int, var_name: text, iter: list, body: list) {
 
 // for x in list/text: go through a snapshot of the items by position.
 fn items_loop(line: int, var_name: text, value: int, body: list) {
+    let item = item_of(sure(value, "val"))
     let items = reg("val")
     emit(["items", items, value, line])
     let n = reg("i64")
@@ -1268,12 +1436,9 @@ fn items_loop(line: int, var_name: text, value: int, body: list) {
     emit(["cmpi", c, "<", i, n])
     term(["br", c, inner, done])
     switch_to(inner)
-    let iv = reg("val")
-    emit(["box", iv, i])
-    let x = reg("val")
-    emit(["index", x, items, iv, line])
+    let x = item_at(items, i, item, line)
     scopes_push()
-    bind(var_name, x, "val", "_", text(NS_ID) + ":" + B_NAME + ":" + text(line) + ":" + var_name)
+    bind(var_name, x[0], x[1], "_", text(NS_ID) + ":" + B_NAME + ":" + text(line) + ":" + var_name, item)
     push(B_LOOPS, [step, done])
     block(body)
     B_LOOPS = first_n(B_LOOPS, len(B_LOOPS) - 1)
@@ -1331,11 +1496,23 @@ fn container_type(e: list) {
     return none
 }
 
+// Whether a machine number can go into the list or map `e` as it is: the declared type of
+// its items, if there is one, surely accepts it.
+fn accepts(e: list, t: text) -> bool {
+    // (what a task's lists take is counted; a field's type is looked up)
+    if TASKS or (t != "i64" and t != "f64") or e[0] == "field" { return false }
+    let d = declared_type(e)
+    if d == "_" { return true }
+    let item = item_of(sure_type(d))
+    return item == [0, "f64"] or (item == [0, "int"] and t == "i64")
+}
+
 fn assign(line: int, target: list, value: list) {
     let rt = expr(value)
     if not ok() { return }
     let t = rt[1]
     let r = owned(rt[0], t, value, line)
+    given(target, sure(r, t))
     let k = target[0]
     if k == "name" {
         let name = target[2]
@@ -1352,8 +1529,10 @@ fn assign(line: int, target: list, value: list) {
         } else if slot[2] == "val" {
             v = boxed(r, t, line)
         } else {
-            restart(slot[4])
-            return
+            // it holds values of more than one type: `val` in the next pass. This pass goes
+            // on only to find the others like it
+            push(MIXED, slot[4])
+            v = coerce(boxed(r, t, line), "val", slot[2], [], line)
         }
         write_slot(slot, v)
     } else if k == "index" {
@@ -1362,6 +1541,10 @@ fn assign(line: int, target: list, value: list) {
         let o = boxed(ot[0], ot[1], line)
         let it = expr(target[3])
         if not ok() { return }
+        if it[1] == "i64" and accepts(target[2], t) {
+            emit(["setindex", o, it[0], r, none, line])
+            return
+        }
         let i = boxed(it[0], it[1], line)
         let v = boxed(r, t, line)
         let item = container_type(target[2])
@@ -1441,14 +1624,17 @@ fn expr(e: list) -> list {
     }
     if k == "list" {
         var regs = []
+        var kind = [0, "?"]
         for it in e[2] {
             let rt = expr(it)
             if not ok() { return NONE_RT }
             let r = owned(rt[0], rt[1], it, line)
+            kind = either(kind, sure(r, rt[1]))
             push(regs, boxed(r, rt[1], line))
         }
         let n = len(regs)
         let r = konst("val", ["mklist", 0, regs])
+        B_KNOWN[r[0]] = list_of(kind)
         charge(["fixed", 24 + 8 * n], -1, line)
         return r
     }
@@ -1461,6 +1647,7 @@ fn expr(e: list) -> list {
         let vb = boxed(b[0], b[1], line)
         let r = konst("val", ["range", 0, va, vb, line])
         charge(["list", r[0]], -1, line)
+        if a[1] == "i64" and b[1] == "i64" { B_KNOWN[r[0]] = [1, "int"] }
         return r
     }
     if k == "index" {
@@ -1468,9 +1655,13 @@ fn expr(e: list) -> list {
         if not ok() { return NONE_RT }
         let i = expr(e[3])
         if not ok() { return NONE_RT }
+        let item = item_of(sure(x[0], x[1]))
         let vx = boxed(x[0], x[1], line)
+        if i[1] == "i64" { return item_at(vx, i[0], item, line) }
         let vi = boxed(i[0], i[1], line)
-        return konst("val", ["index", 0, vx, vi, line])
+        let r = konst("val", ["index", 0, vx, vi, line])
+        B_KNOWN[r[0]] = item
+        return r
     }
     if k == "un" {
         let rt = expr(e[3])
@@ -1482,7 +1673,10 @@ fn expr(e: list) -> list {
         if rt[1] == "i64" { return konst("i64", ["negi", 0, rt[0], line]) }
         if rt[1] == "f64" { return konst("f64", ["negf", 0, rt[0]]) }
         let v = boxed(rt[0], rt[1], line)
-        return konst("val", ["negv", 0, v, line])
+        let number = is_number(sure(rt[0], rt[1]))
+        let n = konst("val", ["negv", 0, v, line])
+        if number { B_KNOWN[n[0]] = [0, "f64"] }
+        return n
     }
     if k == "bin" { return binary(line, e[2], e[3], e[4]) }
     if k == "sum" { return sum(line, e[2], e[3], e[4]) }
@@ -1576,6 +1770,7 @@ fn binary(line: int, op: text, a: list, b: list) -> list {
     let plain = has(PLAIN_OPS, op)
     let num_a = ta == "i64" or ta == "f64"
     let num_b = tb == "i64" or tb == "f64"
+    let numbers = is_number(sure(ra, ta)) and is_number(sure(rb, tb))
     if ta == "i64" and tb == "i64" and plain {
         if cmp { return konst("bool", ["cmpi", 0, op, ra, rb]) }
         if has(["+", "-", "*", "%"], op) { return konst("i64", ["bini", 0, op, ra, rb, line]) }
@@ -1587,9 +1782,17 @@ fn binary(line: int, op: text, a: list, b: list) -> list {
     } else if ta == "bool" and tb == "bool" and (op == "==" or op == "!=") {
         return konst("bool", ["cmpb", 0, op, ra, rb])
     }
+    if numbers and (ta == "f64" or tb == "f64") and (cmp or has(["+", "-", "*", "/"], op)) {
+        // a decimal and a number that may be whole: worked out in decimals either way
+        let fa = as_decimal(ra, ta, line)
+        let fb = as_decimal(rb, tb, line)
+        if cmp { return konst("bool", ["cmpf", 0, op, fa, fb]) }
+        return konst("f64", ["binf", 0, op, fa, fb, line])
+    }
     let va = boxed(ra, ta, line)
     let vb = boxed(rb, tb, line)
     let r = konst("val", ["binv", 0, op, va, vb, line])[0]
+    if numbers and not cmp and plain { B_KNOWN[r] = [0, "f64"] }
     if op == "==" or op == "!=" {
         // always true or false
         return konst("bool", ["unbox", 0, r, [], line])
@@ -1620,16 +1823,15 @@ fn sum(line: int, var_name: text, iter: list, body: list) -> list {
     emit(["cmpi", c, "<", i, n])
     term(["br", c, inner, done])
     switch_to(inner)
-    let iv = reg("val")
-    emit(["box", iv, i])
-    let x = reg("val")
-    emit(["index", x, items, iv, line])
+    let item = item_of(sure(v, "val"))
+    let x = item_at(items, i, item, line)
     scopes_push()
     let key = text(NS_ID) + ":" + B_NAME + ":" + text(line) + ":sum:" + var_name
-    B_SCOPES[len(B_SCOPES) - 1][var_name] = ["local", x, "val", "_", key]
+    B_SCOPES[len(B_SCOPES) - 1][var_name] = ["local", x[0], x[1], "_", key, holding(key, item)]
     let bt = expr(body)
     scopes_pop()
     if not ok() { return NONE_RT }
+    let of_numbers = is_number(sure(bt[0], bt[1]))
     let vb = boxed(bt[0], bt[1], line)
     emit(["binv", total, "+", total, vb, line])
     charge(["made", total], -1, line)
@@ -1638,9 +1840,12 @@ fn sum(line: int, var_name: text, iter: list, body: list) -> list {
     emit(["bini", i, "+", i, one, line])
     term(["jmp", head])
     switch_to(done)
+    if of_numbers { B_KNOWN[total] = [0, "f64"] }
     return [total, "val"]
 }
 
+// The built-ins the code generators work out on a machine number (MATH in x86.nn).
+let MATH = ["sqrt", "sin", "cos", "tan", "exp", "log", "floor", "ceil"]
 let WORD_OPS = ["bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "wrap_add", "wrap_mul"]
 
 // A built-in that is one operation on two machine whole numbers: bit_and(a, b), and
@@ -1694,12 +1899,17 @@ fn call(line: int, f: list, args: list, named: list) -> list {
                 var regs = []
                 var numeric = true
                 var typed = []
+                var numbers = true
                 var all = []
                 for a in args { push(all, a) }
                 for p in named { push(all, p[1]) }
                 for a in all {
-                    let rt = expr(a)
+                    var rt = expr(a)
                     if not ok() { return NONE_RT }
+                    if rt[1] == "val" and has(MATH, n) {
+                        if sure(rt[0], "val") == [0, "f64"] { rt = [as_decimal(rt[0], "val", line), "f64"] }
+                    }
+                    numbers = numbers and is_number(sure(rt[0], rt[1]))
                     numeric = numeric and (rt[1] == "i64" or rt[1] == "f64")
                     push(typed, rt)
                     if rt[1] == "val" and not fresh(a) and not made_by_call(a) {
@@ -1737,6 +1947,8 @@ fn call(line: int, f: list, args: list, named: list) -> list {
                     if n == "has" { known = "bool" }
                     if (n == "min" or n == "max") and numeric and typed[0][1] == typed[1][1] { known = typed[0][1] }
                 }
+                if numbers and has(["abs", "min", "max"], n) { B_KNOWN[r] = [0, "f64"] }
+                if n == "random_bytes" or n == "receive_bytes" { B_KNOWN[r] = [1, "int"] }
                 if known != "" { return konst(known, ["unbox", 0, r, [], line]) }
                 return [r, "val"]
             }
@@ -1869,7 +2081,9 @@ fn call_fn(line: int, fi: int, args: list, named: list) -> list {
         push(regs, coerce(vals[i][0], vals[i][1], p[2], check, line))
         i = i + 1
     }
-    return konst(sig[3], ["call", 0, fi, regs, line])
+    let r = konst(sig[3], ["call", 0, fi, regs, line])
+    B_KNOWN[r[0]] = sure_type(sig[2])
+    return r
 }
 
 // Puts a built-in's named options in their positions (Python's keyword binding), filling
@@ -1997,6 +2211,16 @@ fn place(e: list) -> list {
         let k = konst("val", ["constv", 0, ["text", e[3]]])[0]
         return konst("val", ["callb", 0, "field_mut", [o, k], line])
     }
+    if e[0] == "name" {
+        // changing a list relies on nothing about its items
+        let slot = find_slot(e[2])
+        var id = 0
+        if len(slot) > 0 { id = slot[5] }
+        let relied = RELIED[id]
+        let r = expr(e)
+        RELIED[id] = relied
+        return r
+    }
     return expr(e)
 }
 
@@ -2011,6 +2235,11 @@ fn push_call(line: int, args: list) -> list {
     let vt = expr(args[1])
     if not ok() { return NONE_RT }
     let rv = owned(vt[0], vt[1], args[1], line)
+    given(args[0], list_of(sure(rv, vt[1])))
+    if accepts(args[0], vt[1]) {
+        emit(["push", l, rv, none, line])
+        return konst("val", ["constv", 0, ["none"]])
+    }
     let v = boxed(rv, vt[1], line)
     let item = container_type(args[0])
     emit(["push", l, v, item, line])

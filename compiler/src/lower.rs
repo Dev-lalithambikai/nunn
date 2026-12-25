@@ -886,7 +886,7 @@ impl Lowerer {
             // an item just read from a list: read as a decimal at once
             let cur = self.b.cur;
             let regs = &self.b.regs;
-            for i in self.b.blocks[cur].insts.iter_mut().rev() {
+            for i in self.b.blocks[cur].insts.iter_mut().rev().take(40) {
                 match i {
                     Inst::Index(x, _, at, _) if *x == r && regs[*at] == IrTy::I64 => {
                         *x = d;
