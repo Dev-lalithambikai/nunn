@@ -1,0 +1,2 @@
+Error on line 3: sum() could not use those values
+    3 | print(sum(xs))

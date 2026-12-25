@@ -785,6 +785,15 @@ def _builtin(fn, name):
             raise NunnError(f"{name}() could not use those values ({e})", line)
     return wrapped
 
+def _numbers(xs):
+    """What sum, mean and norm add up, as in the runtime: numbers and quantities, not true or text."""
+    if isinstance(xs, (str, dict)):
+        raise BadArgs()
+    for x in xs:
+        if isinstance(x, bool) or not isinstance(x, (int, float, Quantity)):
+            raise BadArgs()
+        yield x
+
 def _dot(a, b):
     if len(a) != len(b):
         raise NunnError(f"vectors must be the same length for · (got {len(a)} and {len(b)})")
@@ -794,17 +803,17 @@ BUILTINS = {
     "print": lambda *a: print(" ".join(show(x) for x in a)),
     "len": len, "abs": abs, "min": lambda *a: min(a[0]) if len(a) == 1 else min(a),
     "max": lambda *a: max(a[0]) if len(a) == 1 else max(a),
-    "sum": lambda xs: sum(xs), "sqrt": lambda x: x.sqrt() if isinstance(x, Quantity) else math.sqrt(x),
+    "sum": lambda xs: sum(_numbers(xs)), "sqrt": lambda x: x.sqrt() if isinstance(x, Quantity) else math.sqrt(x),
     "value": lambda q: q.amount() if isinstance(q, Quantity) else q,
     "unit": lambda q: q.unit_text() if isinstance(q, Quantity) else "", "sin": math.sin, "cos": math.cos,
     "tan": math.tan, "log": math.log, "exp": math.exp, "floor": math.floor,
     "ceil": math.ceil, "round": lambda x, n=0: round(x, n) if n else round(x),
     "text": show, "int": int, "float": float, "type": type_name,
     "dot": _dot, "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
-    "mean": lambda xs: sum(xs) / len(xs),
+    "mean": lambda xs: sum(_numbers(xs)) / len(xs),
     "keys": lambda m: list(m), "values": lambda m: list(m.values()),
     "has": lambda m, k: k in m,
-    "norm": lambda xs: math.sqrt(sum(x * x for x in xs)),
+    "norm": lambda xs: math.sqrt(sum(x * x for x in _numbers(xs))),
 }
 def pick_unit(nbytes):
     for u in ("GB", "MB", "KB"):
