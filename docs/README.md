@@ -3446,3 +3446,21 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     has a limit too: after its start it takes nothing more for itself. With 14 hostile files
     beside it, a petal that needs 100,000 pages got none before and gets all now. Tested as
     in decision 310, in 48,423 states of tiny machines; 48 planted mistakes were caught.
+
+312. Nothing of a petal stays in memory after it (25 Dec 2026; pages_clean in
+    kernel/core/pages.nn and clean_up in kernel/core/tasks.nn; step 3 of
+    docs/kernel-memory.md). The kernel cleared a page only when it gave it to someone, so what a
+    petal had written stayed until then, perhaps for ever. Now a page that comes back is dirty,
+    and given to nobody until the kernel has cleaned it: when it has nothing else to do, and at
+    every tick, at most 505 pages or 32,768 looks for them (0.3 ms). It goes round the map of all
+    pages, so with N pages in the machine and D to clean, all is clean after (N + 64 D) / 32,768
+    ticks, whatever others do meanwhile: 1.6 s at most for a petal of 256 MiB in 4 GiB, 45 ms on
+    an idle machine. Chosen over clearing at the end of a petal, which stops the clock for 40 ms,
+    and over a list inside the dirty pages, which attackers change first. A clean page is trusted
+    and not cleared twice; the tests look into every free page after every step. Nobody pays
+    for the cleaning with his own time. The attack also found a petal's registers on the
+    kernel's stack for it (now gone at the next tick), the last message it was sent (gone when
+    it ends) and a mark one petal could leave the next in four registers that nothing uses (now
+    cleared at each trap). Tested as in decision 310: 445,231 states of tiny machines, 24
+    more planted mistakes, and in QEMU the kernel looks for the secret in all of its memory.
+    Not hidden: how long a tick takes tells that some petal has ended.

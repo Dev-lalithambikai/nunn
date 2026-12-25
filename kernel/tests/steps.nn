@@ -9,6 +9,7 @@ fn random(n: int) -> int {                  // 0 to n - 1 (Lehmer's generator)
 }
 var tried = 0
 var refusals = 0
+var slices = 0
 
 fn random_place() -> int {
     if random(2) == 0 { return random(8) }                  // near each other
@@ -58,7 +59,10 @@ fn run(with: int, pages: int, many: int, ends: int) {    // `ends` of 100 steps 
             if what >= 97 { new_promise(p, random(2 + hw_shr(pages, 3))) }
         }
         // in a slice of any size the kernel cleans now and then
-        if random(16) == 0 { clean_some(1 + random(hw_shl(1, 1 + random(16)))) }
+        if random(16) == 0 {
+            clean_some(1 + random(hw_shl(1, 1 + random(16))))
+            slices = slices + 1
+        }
         rule(pages_left() == m_left and pages_dirty == m_dirty and pages_spare == m_spare, 8, pages_free)
         if i % 8 == 0 { all_rules() }
         tried = tried + 1
@@ -71,4 +75,4 @@ fn run(with: int, pages: int, many: int, ends: int) {    // `ends` of 100 steps 
 run(20261225, 60, 600000, 20)
 run(310, 200, 400000, 6)
 run(1618033, 900, 200000, 2)
-print("steps:", tried, "random steps,", refusals, "calls that make no sense refused, all rules hold")
+print("steps:", tried, "random steps,", slices, "slices of cleaning,", refusals, "calls that make no sense refused, all rules hold")
