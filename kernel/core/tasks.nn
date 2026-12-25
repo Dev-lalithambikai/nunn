@@ -24,6 +24,7 @@ var task_switches = 0
 var kernel_space = 0
 var tick_time = 0                           // hw_time from one tick to the next
 var turn_began = 0
+var starting = false                        // the kernel puts a petal together (petal_start)
 
 fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 128 + field) }
 fn task_set(id: int, field: int, value: int) { hw_poke64(task_table + id * 128 + field, value) }
@@ -62,12 +63,17 @@ fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -
 
 // Puts a program file into a petal of its own and starts it: it may make the calls in
 // `rights`, run for `most_ticks`, and have `most_pages`, which it is sure to get. Gives its
-// number, or 0 when it was refused; then what it had goes back as if it had ended.
+// number, or 0 when it was refused; then what it had goes back as if it had ended. The clock
+// ticks meanwhile, but nobody has a turn until the petal is ready.
+// shortcut: only the kernel starts petals, before others run; once a petal may ask for that, the
+// kernel must take turns with the others here.
 fn petal_start(image: int, size: int, rights: int, most_ticks: int, most_pages: int, number: int) -> int {
     let place = task_place()
     let space = space_new(kernel_space, place, most_pages)
     if space == 0 { return 0 }
+    starting = true
     let start = program_load(image, size, space)
+    starting = false
     var id = 0
     if start != 0 { id = task_new(start, space, rights, most_ticks, number) }
     if id == 0 { space_end(place, space) }
@@ -87,6 +93,7 @@ fn tasks_ready() -> int {
 // pays for the time it really had (the kernel's work for it too), however its turn ended,
 // and is stopped when it has used up what it may, also when it ends each turn by waiting.
 fn next_turn(frame: int) -> int {
+    if starting { return frame }            // a tick in the middle of a start
     let now = hw_time()
     let used = task_get(task_now, T_TIME) + now - turn_began
     turn_began = now

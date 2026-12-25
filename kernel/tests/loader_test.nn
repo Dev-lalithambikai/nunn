@@ -11,6 +11,9 @@ let kernel = page_take(KERNEL)
 hw_poke64(kernel, 4096 + TABLE_ENTRY)       // stands for the kernel's own part
 pages_ready()
 
+var let_in = 0                              // how often the clock could tick
+fn hw_let_in() { let_in = let_in + 1 }
+
 // --- the loader: a good file, then the same file damaged in every way ---
 let IMAGE = 5242880                         // above what the allocator has
 let IMAGE_SIZE = 8192 + 100
@@ -56,6 +59,7 @@ readable = IMAGE + IMAGE_SIZE + 4            // reading past the file ends the t
 good_image()
 let space = space_new(kernel, 1, 100)
 check(program_load(IMAGE, IMAGE_SIZE, space) == CODE_AT + 8, "a good program is loaded")
+check(let_in == 1 + 2 + 16, "the clock may tick after each page")
 check(space_byte(space, CODE_AT + 9) == 195 and space_byte(space, CODE_AT + 4096 + 99) == 42, "its bytes")
 check(space_byte(space, CODE_AT + 4096 + 100) == 0 and space_byte(space, CODE_AT + 4096 + 8191) == 0, "zeros after them")
 check(space_byte(space, CODE_AT + 4096 + 8192) == -1, "nothing after its memory")

@@ -85,6 +85,25 @@ fn tick() {
     }
     next_turn(5000000)                      // may end the one whose time is over
 }
+// While a petal is put together the clock ticks now and then: what others left goes on going
+// away, but nobody else has a turn.
+var ticks_in = 0
+var back_in = 0                             // promised to nobody, more by those ticks
+var left_in = 0                             // and nobody's
+var cleared_in = 0
+fn tick_comes() {
+    if random(40) != 0 { return }
+    let spare = pages_spare
+    let left = pages_left()
+    let cleared_then = hw_cleared()
+    let now = task_now
+    clean_up()
+    rule(next_turn(5000123) == 5000123 and task_now == now and hw_tables() == task_get(now, T_SPACE), 9, now)
+    ticks_in = ticks_in + 1
+    back_in = back_in + pages_spare - spare
+    left_in = left_in + pages_left() - left
+    cleared_in = cleared_in + hw_cleared() - cleared_then
+}
 fn first_place() -> int {
     for id in 1..15 { if task_get(id, T_STATE) == 0 and not goes(id) { return id } }
     return 0
@@ -103,13 +122,17 @@ for i in 1..300000 {
         let limit = 20 + random(30)
         let place = first_place()
         let free = pages_left()
-        let spare = pages_spare
+        let at_first = pages_spare
+        back_in = 0
+        left_in = 0
+        cleared_in = 0
         var file = GOOD
         if hostile { file = hw_greedy() }
         cost_begin()
         let got = petal_start(file, 960, 0, 0, limit, 0)
-        rule(hw_cleared() - cleared <= limit + 4, 10, limit)        // 4 for its stack
-        if place != 0 and limit <= spare and limit >= NEEDS and not hostile {
+        rule(hw_cleared() - cleared - cleared_in <= limit + 4, 10, limit)           // 4 for its stack
+        let spare = at_first + back_in
+        if place != 0 and limit <= at_first and limit >= NEEDS and not hostile {
             rule(got == place and page_held(got) == NEEDS and pages_spare == spare - limit, 5, got)
             rule(hw_next(stack_of(got) + 8, 0) == 512 and hw_same(stack_of(got) + 8, stack_of(got) + 16, STACK_SIZE - 16), 6, got)
             hw_fill(stack_of(got) + 8, got, STACK_SIZE - 8)
@@ -117,7 +140,7 @@ for i in 1..300000 {
             started = started + 1
         } else {
             // whatever it had goes back as if it had ended
-            rule(got == 0 and (goes(place) or place == 0 or pages_left() == free and pages_spare == spare), 5, got)
+            rule(got == 0 and (goes(place) or place == 0 or pages_left() == free + left_in and pages_spare == spare), 5, got)
             rule(place == 0 or not goes(place) or page_most(place) == limit and pages_spare == spare - limit, 5, place)
             refused = refused + 1
         }
@@ -152,4 +175,4 @@ while tasks_ready() > 0 {
 while ending != 0 { clean_up() }
 all_books()
 rule(pages_left() == PAGES and pages_spare == PAGES, 8, pages_free)
-print("petals:", step, "steps, started", started, "refused", refused, "ended", ended, "and", slices, "slices of giving back - every page came back")
+print("petals:", step, "steps, started", started, "refused", refused, "ended", ended, "and", slices, "slices of giving back,", ticks_in, "ticks in the middle of a start - every page came back")

@@ -27,6 +27,23 @@ fn books() {                                // every promise can still be kept
     rule(left == pages_left(), 5, pages_left() - left)
 }
 
+// The loader lets the clock tick after each page: the most work it does before that.
+var looks_then = 0
+var words_then = 0
+var cleared_then = 0
+var lets_in = 0
+fn tick_comes() {
+    rule(hw_cleared() - cleared_then <= 4 and hw_looks() - looks_then <= 4 * take_looks() + 5, 10, hw_looks() - looks_then)
+    rule(hw_words() - words_then <= 4 * take_words() + 100, 10, hw_words() - words_then)
+    from_here()
+    lets_in = lets_in + 1
+}
+fn from_here() {
+    looks_then = hw_looks()
+    words_then = hw_words()
+    cleared_then = hw_cleared()
+}
+
 fn attack(limit: int, may_load: bool) {
     let neighbour = space_new(kernel, 1, PROMISED)
     rule(neighbour != 0, 5, 1)
@@ -36,7 +53,10 @@ fn attack(limit: int, may_load: bool) {
         let space = space_new(kernel, p, limit)
         if space != 0 {
             cost_begin()
+            from_here()
+            lets_in = 0
             let start = program_load(hw_greedy(), 960, space)
+            rule(lets_in + 180 >= page_held(p) - 1 or limit < 181, 10, lets_in)         // each but the tables
             // the work ends at the limit too, however much the file asks for: the top table
             // is there already, so one page less is cleared, and it stops at the first refusal
             rule(hw_cleared() - cleared <= limit - 1, 10, hw_cleared() - cleared)

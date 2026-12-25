@@ -30,6 +30,6 @@ for name in ${*:-trap above bytes promises damage limit cleaning search states s
     python3 bare.py < "out/$name.linux.s" > "out/$name.s"
     cc -c "out/$name.s" -o "out/$name.o"
     ld -nostdlib -static -z max-page-size=4096 -z noexecstack -T $m/program.ld -o "out/$name" \
-        "out/$name.o" $count out/fast_linux.o out/fast_cpu.o out/fast_runtime.o $way_in
+        "out/$name.o" --wrap=hw_let_in $count out/fast_linux.o out/fast_cpu.o out/fast_runtime.o $way_in
     "out/$name"
 done

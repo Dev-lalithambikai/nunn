@@ -17,6 +17,14 @@ _start:
     call gn_f0
     xorl %edi, %edi
     jmp end
+    .globl __wrap_hw_let_in                     # the loader lets the clock tick: a program may not,
+    .weak nunn_tick_comes                       # so here the test's tick_comes() is called, if it
+__wrap_hw_let_in:                               # has one
+    movabsq $nunn_tick_comes, %rax
+    testq %rax, %rax
+    jz 1f
+    jmp *%rax
+1:  ret
 hw_stop:                                        # a test failed
 stop:
     movl $1, %edi

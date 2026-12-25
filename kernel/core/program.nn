@@ -1,5 +1,7 @@
 // Puts a program file (ELF, 64-bit, linked with program.ld) into a space. The file is not
-// trusted: every number in it is checked before it is used.
+// trusted: every number in it is checked before it is used. After each page the clock may tick
+// (petal_start), so it never waits longer than for one page: its tables and itself, at worst four
+// searches (page_take), four pages cleared and one copied. The whole takes as long as there are pages.
 let PROGRAM_MOST = 16777216                 // 16 MiB for one part of a program
 let PROGRAM_STACK = 549757911040            // SPACE_FROM + 2 MiB
 let PROGRAM_STACK_SIZE = 65536              // nothing below it: too deep a stack faults
@@ -24,6 +26,7 @@ fn program_part(image: int, size: int, header: int, space: int) -> bool {
         var count = in_file - start
         if count > 4096 { count = 4096 }
         if count > 0 { hw_copy(page, image + offset + start, count) }
+        hw_let_in()
     }
     return true
 }
@@ -49,6 +52,7 @@ fn program_load(image: int, size: int, space: int) -> int {
     }
     for i in 0..page_of(PROGRAM_STACK_SIZE) - 1 {
         if space_add(space, PROGRAM_STACK + i * 4096, true, false) == 0 { return 0 }
+        hw_let_in()
     }
     if not entry_runs(space_entry(space, start)) { return 0 }
     return start

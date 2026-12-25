@@ -36,7 +36,11 @@ fn space_new(kernel: int, who: int, most: int) -> int {
     has_pages[who] = most
     return 100000 * who
 }
-fn program_load(image: int, size: int, space: int) -> int { return image }       // 0: refused
+fn program_load(image: int, size: int, space: int) -> int {     // the image is the answer; 0: refused
+    let now = task_now
+    check(next_turn(123) == 123 and task_now == now, "the clock ticks in the middle of a start")
+    return image
+}
 var damaged = false                         // something in the next space is not its petal's
 var give_left = 0
 var slices = 1                              // how many it takes to give the next space back
@@ -48,7 +52,7 @@ fn space_give(space: int) -> int {
         give_left = 0
         return 0
     }
-    give_left = give_left - 1000
+    give_left = give_left - 600
     given = given + 1
     push(order, space_owner(space))
     has_pages[space_owner(space)] = 0

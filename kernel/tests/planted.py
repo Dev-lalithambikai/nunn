@@ -121,6 +121,10 @@ MISTAKES = [
     ("tasks_test", "the kernel sleeps while a petal's memory is not back", ENDS, "return ending == 0 and pages_dirty == 0 }", "return pages_dirty == 0 }"),
     ("tasks_test", "the clock ticks and nothing is given back", ENDS, "    give_back(GIVE_WORK)\n", ""),
     ("secrets", "each slice only repeats what the one before did", ENDS, "let GIVE_WORK = 9732 ", "let GIVE_WORK = 1500 "),
+    ("limit", "the clock waits until a whole file is loaded", PROGRAM, "count) }\n        hw_let_in()\n", "count) }\n"),
+    ("loader_test", "the clock waits while a stack is made", PROGRAM, "== 0 { return 0 }\n        hw_let_in()\n", "== 0 { return 0 }\n"),
+    ("tasks_test", "another has a turn in the middle of a start", TASKS, "    if starting { return frame }            // a tick in the middle of a start\n", ""),
+    ("tasks_test", "nobody has a turn after a start", TASKS, "    starting = false\n", ""),
     ("petals", "a refused petal's memory is lost", TASKS, "    if id == 0 { space_end(place, space) }\n", "    if id == 0 { task_set(place, T_LEFT, space) }\n"),
     # found by a review on 25 Dec 2026: what could be wrong, or gone, and no test noticed
     ("messages_test", "a message that was taken stays in the kernel's table", MESSAGES,
