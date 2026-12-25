@@ -36,6 +36,12 @@ a declared type with the interpreter's message), `own` (a copy that behaves as i
 shared nothing: value semantics; lists, maps and records share their items until one side
 changes them, copy on write), `check` (a `val` against a declared type such as `list<int>`).
 
+Built-ins on two whole numbers are `i64` operations too: `floor_div`, `int_div` (floor(a / b)
+and int(a / b)), `bit_and`, `shift_left`, `wrap_add`, ... An item of a list that surely holds
+whole numbers, decimals or true/false is read into a typed register (`%5: f64 = index %1, %2`),
+and `index`, `setindex` and `push` take typed positions and numbers as they are. Lowering
+works out what a variable holds (`Lowerer::holds`, decision 262).
+
 Runtime operations on `val`: any operator (`add.val`, `dot.val`, ...), `truthy`
 (a condition must be true or false), `list`, `range`, `items` (what a for loop goes
 through), `len`, `index`, `setindex`, `push`, calls to built-ins and to function values.

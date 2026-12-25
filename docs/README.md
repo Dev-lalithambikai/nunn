@@ -3345,6 +3345,46 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     and only "could not use those values" compiled; round() of a boolean is 1 or 0 in the
     interpreter and a mistake compiled.
 
+260. Built-ins that give a whole number give a machine number (25 Dec 2026). `int(k / 2)`,
+    `floor(a / b)`, `bit_and(a, b)`, `has(m, k)`... gave a general value, and a variable that
+    takes one was a general value everywhere. Now `int`, `floor`, `ceil`, `round`, `code`,
+    `find`, `bits`, `has`, `exists`, `float`, `from_bits`, `abs`, `min` and `max` have the type
+    they always had while running. `floor(a / b)` and `int(a / b)` of whole numbers are one
+    operation (`floor_div`, `int_div`): the machine's division when both are below 2^53,
+    where the quotient as a decimal can never round up to the next whole number, and the old
+    way past that. The bit built-ins are one instruction, or one call for shifts.
+
+261. The runtime takes a short way first (25 Dec 2026). The usual operators on two numbers or
+    two texts, `xs[i]`, `xs[i] = v`, `push`, map changes and the checks of declared types are
+    tried without looking up names or preparing the words of a mistake; only when that does
+    not succeed does the old code run, with its messages. A list given to a function with a
+    declared type (`list<int>`) was gone through at every call, an expensive step for each
+    item: 100,000 calls with a list of 100,000 took minutes, now 0.016 s. The kinds of the
+    last 64 long lists (64 items or more) are remembered by a Weak reference: Rust moves a
+    list with one somewhere else before changing it, so a remembered list is an unchanged
+    one. The same answers the question of decision 221: only values that hold a vector store
+    are copied at once, not every value of a program that has one. A long text's being ASCII is remembered the same
+    way (one text, kept until the next).
+
+262. The compiler works out what lists hold (25 Dec 2026). Options: (a) say in the language
+    that `list<f64>` holds only decimals: it would change answers (`type([1, 2.5][0])` is
+    int, and declared lists keep it so); (b) look at every item's kind while running, inline:
+    needs the layout of a value in ten code generators; (c) guess and check: a variable holds
+    what it was given first, each change widens the guess (whole numbers and decimals together
+    are "numbers"), and when lowered code had relied on a narrower one, everything is lowered
+    again. (c): `[0.0, 5.2]` changed only by decimals is read and written without general
+    values; `list<int>` the same; numbers of both kinds become decimals only where a decimal
+    is the other side of + - * /, which gives the same result. Variables of more than one type
+    are now found together, so the compiler lowers its own source 4 times instead of 24.
+    Everything is the same in the Nunn compiler, to the letter.
+
+263. Tested by random programs (tests/compare_lists.py), which are a third of the reason to
+    trust 262. Found on the way, in native code since decimals were first divided there: a
+    variable that began as a whole number and became a general value (`var t = n`, then
+    `t = t + 0.5`), divided into a declared `f64`, was read as it was at the start. The answer
+    was wrong, without a mistake shown; lazy_regs in x86.rs now leaves out what is worked out
+    from a variable.
+
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the
     language when it changes. devtools/source.nn adds what the compiler throws away:
