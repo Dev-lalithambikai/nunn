@@ -1028,14 +1028,15 @@ def _from_json(t):
         raise TensorError(f"this needs text, not a {type_name(t)}")
     def no_constant(_):
         raise ValueError("NaN and Infinity are not JSON")
-    def fix(v):   # whole numbers past 64 bits become decimals; lone surrogates are mistakes
+    def fix(v, deep=1):   # whole numbers past 64 bits become decimals; lone surrogates are mistakes
+        if deep > 900: raise ValueError("nested too deeply")   # as in compiled code (json.rs)
         if isinstance(v, bool) or v is None or isinstance(v, float): return v
         if isinstance(v, int): return v if -2 ** 63 <= v < 2 ** 63 else float(v)
         if isinstance(v, str):
             if any(0xD800 <= ord(c) <= 0xDFFF for c in v): raise ValueError("lone surrogate")
             return v
-        if isinstance(v, list): return [fix(x) for x in v]
-        return {fix(k): fix(x) for k, x in v.items()}
+        if isinstance(v, list): return [fix(x, deep + 1) for x in v]
+        return {fix(k): fix(x, deep + 1) for k, x in v.items()}
     try:
         return fix(json.loads(t, parse_constant=no_constant))
     except (ValueError, RecursionError):
