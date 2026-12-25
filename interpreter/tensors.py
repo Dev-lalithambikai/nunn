@@ -7,7 +7,7 @@ The prototype uses numpy for the arithmetic. The Rust compiler will instead
 emit the chip's own vector and matrix instructions (AVX, NEON, RISC-V V,
 GPU/NPU kernels).
 """
-import math
+import math, re
 
 try:
     import numpy as np
@@ -18,6 +18,16 @@ except ImportError:  # tensors are optional; the rest of Nunn runs without numpy
 DTYPES = {"f64": "float64", "f32": "float32", "f16": "float16",
           "i64": "int64", "i32": "int32", "i8": "int8", "int": "int64"}
 NAME_OF = {v: k for k, v in DTYPES.items() if k != "int"}
+
+def nested(text, deepest=900):
+    """Whether the lists and objects of a JSON text are nested deeper than that."""
+    depth = 0
+    for m in re.finditer(r'"(?:[^"\\]|\\.)*"|[\[{]|[\]}]', text, re.S):
+        c = m.group()[0]
+        depth += (c in "[{") - (c in "]}")
+        if depth > deepest:
+            return True
+    return False
 
 class TensorError(Exception):
     def __init__(self, msg, hint=None):

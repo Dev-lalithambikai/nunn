@@ -6,152 +6,41 @@
 //! is a little-endian u64 header length, a JSON header (dtype, shape and byte range of
 //! each tensor), then the raw values. BF16 loads as f32, I16, U8 and U16 as i32.
 
-use crate::runtime::Value;
+use crate::runtime::{MapData, Value};
 use crate::tensor::{wrap, DType, Data, TErr, Tensor};
 
 const BAD: &str = "this is not a safetensors file";
 const BAD_HINT: &str = "a .safetensors file starts with its header's length and a JSON header";
 
+fn of_map(m: MapData) -> Value {
+    Value::Map(Rc::new(std::cell::RefCell::new(Rc::new(m))))
+}
+
 fn bad<T>() -> Result<T, TErr> {
     Err((BAD.into(), Some(BAD_HINT.into())))
 }
 
-// ------------------------------------------------------------------ a small JSON reader
-
-enum J {
-    Obj(Vec<(String, J)>),
-    Arr(Vec<J>),
-    Str(String),
-    Num(f64),
-    Other,
+/// The number of values of a shape read from a file, when it can be one: at most 64 sizes
+/// (numpy's limit), a product that fits, and, for a tensor without values, no other sizes
+/// beyond what the file itself is long, or 2^20 (rows without columns would otherwise cost memory
+/// and time that no byte of the file pays for). `size`: the file's bytes.
+fn shape_count(dims: &[usize], size: u64) -> Option<usize> {
+    if dims.len() > 64 {
+        return None;
+    }
+    let all = dims.iter().try_fold(1usize, |n, d| n.checked_mul((*d).max(1)))?;
+    if !dims.contains(&0) {
+        return Some(all);
+    }
+    (all as u64 <= size.max(1 << 20)).then_some(0)
 }
 
-struct P<'a> {
-    s: &'a [u8],
-    i: usize,
+/// Tensors that claim more bytes together than the file has share some, which no program
+/// that writes such files does; a small file could ask for any amount of memory that way.
+fn shared_bytes<T>(name: &str) -> Result<T, TErr> {
+    Err((format!("tensors in {} share the same bytes", name), Some("each tensor of a whole file has bytes of its own".into())))
 }
 
-impl<'a> P<'a> {
-    fn ws(&mut self) {
-        while self.i < self.s.len() && matches!(self.s[self.i], b' ' | b'\t' | b'\n' | b'\r') {
-            self.i += 1;
-        }
-    }
-    fn eat(&mut self, c: u8) -> Option<()> {
-        self.ws();
-        if self.s.get(self.i) == Some(&c) {
-            self.i += 1;
-            Some(())
-        } else {
-            None
-        }
-    }
-    fn value(&mut self) -> Option<J> {
-        self.ws();
-        match *self.s.get(self.i)? {
-            b'{' => {
-                self.i += 1;
-                let mut out: Vec<(String, J)> = vec![];
-                if self.eat(b'}').is_some() {
-                    return Some(J::Obj(out));
-                }
-                loop {
-                    self.ws();
-                    let k = self.string()?;
-                    self.eat(b':')?;
-                    let v = self.value()?;
-                    // a repeated key keeps its first place and its last value (Python's dict)
-                    match out.iter_mut().find(|(x, _)| *x == k) {
-                        Some(slot) => slot.1 = v,
-                        None => out.push((k, v)),
-                    }
-                    if self.eat(b',').is_some() {
-                        continue;
-                    }
-                    self.eat(b'}')?;
-                    return Some(J::Obj(out));
-                }
-            }
-            b'[' => {
-                self.i += 1;
-                let mut out = vec![];
-                if self.eat(b']').is_some() {
-                    return Some(J::Arr(out));
-                }
-                loop {
-                    out.push(self.value()?);
-                    if self.eat(b',').is_some() {
-                        continue;
-                    }
-                    self.eat(b']')?;
-                    return Some(J::Arr(out));
-                }
-            }
-            b'"' => Some(J::Str(self.string()?)),
-            b't' | b'f' | b'n' => {
-                for w in [&b"true"[..], b"false", b"null"] {
-                    if self.s[self.i..].starts_with(w) {
-                        self.i += w.len();
-                        return Some(J::Other);
-                    }
-                }
-                None
-            }
-            _ => {
-                let start = self.i;
-                while self.i < self.s.len() && matches!(self.s[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
-                    self.i += 1;
-                }
-                std::str::from_utf8(&self.s[start..self.i]).ok()?.parse::<f64>().ok().map(J::Num)
-            }
-        }
-    }
-    fn string(&mut self) -> Option<String> {
-        if self.s.get(self.i) != Some(&b'"') {
-            return None;
-        }
-        self.i += 1;
-        let mut buf: Vec<u8> = vec![];
-        loop {
-            let c = *self.s.get(self.i)?;
-            self.i += 1;
-            match c {
-                b'"' => return String::from_utf8(buf).ok(),
-                b'\\' => {
-                    let e = *self.s.get(self.i)?;
-                    self.i += 1;
-                    let ch = match e {
-                        b'"' => '"',
-                        b'\\' => '\\',
-                        b'/' => '/',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => {
-                            let mut code = self.hex4()?;
-                            if (0xD800..0xDC00).contains(&code) && self.s[self.i..].starts_with(b"\\u") {
-                                self.i += 2;
-                                let lo = self.hex4()?;
-                                code = 0x10000 + ((code - 0xD800) << 10) + (lo - 0xDC00);
-                            }
-                            char::from_u32(code)?
-                        }
-                        _ => return None,
-                    };
-                    buf.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes());
-                }
-                _ => buf.push(c),
-            }
-        }
-    }
-    fn hex4(&mut self) -> Option<u32> {
-        let h = std::str::from_utf8(self.s.get(self.i..self.i + 4)?).ok()?;
-        self.i += 4;
-        u32::from_str_radix(h, 16).ok()
-    }
-}
 
 // ------------------------------------------------------------------ number formats
 
@@ -328,54 +217,53 @@ pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name
     let mut head = vec![0u8; n];
     file.read_exact(&mut head).map_err(ioerr)?;
     let body_len = (size - 8) as usize - n;
-    let Some(J::Obj(header)) = (|| {
-        let text = std::str::from_utf8(&head).ok()?;
-        let mut p = P { s: text.as_bytes(), i: 0 };
-        let v = p.value()?;
-        p.ws();
-        if p.i != p.s.len() {
-            return None;
-        }
-        Some(v)
-    })() else {
+    let Some(Value::Map(header)) = std::str::from_utf8(&head).ok().and_then(crate::json::parse) else {
         return bad();
     };
     // first every entry is checked, in the header's order; then the tensors are read in
     // the order of their bytes (one pass through the file, which read(path, sha512: h)
     // needs), and given back in the header's order
     let mut plan = vec![];
-    for (key, info) in header {
-        if key == "__metadata__" {
+    let mut claimed = 0u64;
+    for (key, info) in header.borrow().iter() {
+        let Value::Text(key) = key else { return bad() };
+        if &**key == "__metadata__" {
             continue;
         }
         let missing = || -> Result<Value, TErr> {
             Err((format!("tensor '{}' in {} has no dtype, shape or data_offsets", key, name), Some(BAD_HINT.into())))
         };
-        let J::Obj(fields) = info else { return missing() };
-        let get = |f: &str| fields.iter().find(|(k, _)| k == f).map(|(_, v)| v);
+        let Value::Map(fields) = info else { return missing() };
+        let fields = fields.borrow();
+        let get = |f: &str| fields.get(&Value::text(f));
         let (Some(dt), Some(shape), Some(offs)) = (get("dtype"), get("shape"), get("data_offsets")) else {
             return missing();
         };
-        let (J::Str(dt), J::Arr(shape), J::Arr(offs)) = (dt, shape, offs) else { return bad() };
+        let (Value::Text(dt), Value::List(shape), Value::List(offs)) = (dt, shape, offs) else { return bad() };
         let Some((width, ntype)) = load_type(dt) else {
             return Err((format!("tensor '{}' in {} has number type {}, which Nunn cannot load", key, name, dt),
                         Some("Nunn loads F64, F32, F16, BF16, I64, I32, I16, I8, U16 and U8".into())));
         };
         let mut dims = vec![];
-        for d in shape {
+        for d in shape.borrow().iter() {
             match d {
-                J::Num(x) if *x >= 0.0 && x.fract() == 0.0 => dims.push(*x as usize),
+                Value::Int(x) if *x >= 0 => dims.push(*x as usize),
                 _ => return bad(),
             }
         }
-        let [J::Num(start), J::Num(end)] = offs.as_slice() else { return bad() };
-        let count: usize = dims.iter().product();
+        let offs = offs.borrow();
+        let [Value::Int(start), Value::Int(end)] = offs.as_slice() else { return bad() };
         let (start, end) = (*start, *end);
-        if !(0.0 <= start && start <= end && end <= body_len as f64) || (end - start) as usize != count * width {
+        let bytes = shape_count(&dims, size).and_then(|n| n.checked_mul(width));
+        if !(0 <= start && start <= end && end as u64 <= body_len as u64) || bytes != Some((end - start) as usize) {
             return Err((format!("tensor '{}' in {} does not fit its shape {}", key, name,
                                 crate::tensor::shape_text(&dims)), Some("its data_offsets must hold exactly as many values as its shape".into())));
         }
-        plan.push((plan.len(), key, dt.clone(), dims, width, ntype, start as u64));
+        claimed += (end - start) as u64;
+        plan.push((plan.len(), key.clone(), dt.clone(), dims, width, ntype, start as u64));
+    }
+    if claimed > body_len as u64 {
+        return shared_bytes(name);
     }
     let mut order: Vec<usize> = (0..plan.len()).collect();
     order.sort_by_key(|&i| plan[i].6);
@@ -394,7 +282,7 @@ pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name
                 file.read_exact(&mut raw).map_err(ioerr)?;
                 for (c, x) in row.iter_mut().enumerate() {
                     let b = &raw[c * width..(c + 1) * width];
-                    *x = match dt.as_str() {
+                    *x = match &*dt {
                         "F64" => f64::from_le_bytes(b.try_into().unwrap()) as f32,
                         "F32" => f32::from_le_bytes(b.try_into().unwrap()),
                         "BF16" => f32::from_bits((u16::from_le_bytes(b.try_into().unwrap()) as u32) << 16),
@@ -410,7 +298,7 @@ pub fn read_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name
         file.read_exact(&mut bytes).map_err(ioerr)?;
         let at = |i: usize| &bytes[i * width..(i + 1) * width];
         let u16_at = |i: usize| u16::from_le_bytes(at(i).try_into().unwrap());
-        let data = match dt.as_str() {
+        let data = match &*dt {
             "F64" => Data::F64((0..count).map(|i| f64::from_le_bytes(at(i).try_into().unwrap())).collect()),
             "F32" => Data::F32((0..count).map(|i| f32::from_le_bytes(at(i).try_into().unwrap())).collect()),
             "BF16" => Data::F32((0..count).map(|i| f32::from_bits((u16_at(i) as u32) << 16)).collect()),
@@ -548,13 +436,21 @@ fn ggml_size(t: u32) -> Option<(usize, usize)> {
     })
 }
 
+/// Lists inside lists in a GGUF file's settings, at most this deep (real files: 1).
+const GGUF_DEPTH: usize = 32;
+
 struct GReader<R: std::io::Read> {
     r: R,
     at: u64,
+    size: u64,
 }
 
 impl<R: std::io::Read> GReader<R> {
     fn take(&mut self, n: usize) -> Result<Vec<u8>, TErr> {
+        // (before the memory is taken: a length in the file may be anything)
+        if n as u64 > self.size - self.at {
+            return gguf_bad();
+        }
         let mut b = vec![0u8; n];
         if self.r.read_exact(&mut b).is_err() {
             return gguf_bad();
@@ -570,12 +466,12 @@ impl<R: std::io::Read> GReader<R> {
     }
     fn text(&mut self) -> Result<String, TErr> {
         let n = self.u64()?;
-        if n > 1 << 32 {
+        if n > self.size {
             return gguf_bad();
         }
         String::from_utf8(self.take(n as usize)?).or_else(|_| gguf_bad())
     }
-    fn value(&mut self, t: u32) -> Result<Value, TErr> {
+    fn value(&mut self, t: u32, depth: usize) -> Result<Value, TErr> {
         let b = |s: &mut Self, n: usize| s.take(n);
         Ok(match t {
             0 => Value::Int(b(self, 1)?[0] as i64),
@@ -588,11 +484,14 @@ impl<R: std::io::Read> GReader<R> {
             7 => Value::Bool(b(self, 1)?[0] != 0),
             8 => Value::text(&self.text()?),
             9 => {
+                if depth >= GGUF_DEPTH {
+                    return gguf_bad();
+                }
                 let et = self.u32()?;
                 let n = self.u64()?;
                 let mut items = vec![];
                 for _ in 0..n {
-                    items.push(self.value(et)?);
+                    items.push(self.value(et, depth + 1)?);
                 }
                 Value::list(items)
             }
@@ -710,7 +609,7 @@ fn k_quants(t: u32, raw: &[u8], out: &mut Vec<f32>) {
 /// same type for 128 values in 34 bytes (their PQ2_0). The 128-value layout is taken
 /// when the 64-value one does not fit in the room the tensor has and it does.
 fn q2_0_is_g128(ne: &[usize], room: u64) -> bool {
-    let count: usize = ne.iter().product();
+    let Some(count) = shape_count(ne, u64::MAX) else { return false };
     if ne.is_empty() || ne[0] % 128 != 0 || count % 128 != 0 {
         return false;
     }
@@ -862,7 +761,7 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
                                                -> Result<Value, TErr> {
     use std::io::SeekFrom;
     let ioerr = |e: std::io::Error| (format!("could not read {} ({})", name, e), None);
-    let mut r = GReader { r: &mut *file, at: 0 };
+    let mut r = GReader { r: &mut *file, at: 0, size };
     if r.take(4)? != b"GGUF" {
         return gguf_bad();
     }
@@ -871,16 +770,12 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
         return Err((format!("GGUF version {} is not read", version), Some("Nunn reads GGUF versions 2 and 3".into())));
     }
     let (n_tensors, n_kv) = (r.u64()?, r.u64()?);
-    let mut meta: Vec<(Value, Value)> = vec![];
+    let mut meta = MapData::new(vec![]);
     for _ in 0..n_kv {
         let key = r.text()?;
         let t = r.u32()?;
-        let v = r.value(t)?;
-        let k = Value::text(&key);
-        match meta.iter_mut().find(|(x, _)| *x == k) {
-            Some(slot) => slot.1 = v,
-            None => meta.push((k, v)),
-        }
+        let v = r.value(t, 0)?;
+        meta.set(Value::text(&key), v);
     }
     let mut infos = vec![];
     for _ in 0..n_tensors {
@@ -894,8 +789,8 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
         let off = r.u64()?;
         infos.push((tname, ne, t, off));
     }
-    let align = match meta.iter().find(|(k, _)| *k == Value::text("general.alignment")) {
-        Some((_, Value::Int(a))) if *a > 0 => *a as u64,
+    let align = match meta.get(&Value::text("general.alignment")) {
+        Some(Value::Int(a)) if *a > 0 => *a as u64,
         _ => 32,
     };
     let start = r.at + (align - r.at % align) % align;
@@ -905,14 +800,15 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
     starts.sort();
     starts.dedup();
     let room = |off: u64| -> u64 {
-        match starts.iter().find(|s| **s > off) {
+        match starts.get(starts.partition_point(|s| *s <= off)) {
             Some(next) => next - off,
-            None => size.saturating_sub(start + off),
+            None => size.saturating_sub(start.saturating_add(off)),
         }
     };
     // every tensor is checked first, in the file's order; then they are read in the order
     // of their bytes (one pass, as read(path, sha512: h) needs) and given back in order
     let mut plan = vec![];
+    let mut claimed = 0u64;
     for (tname, ne, t, off) in infos {
         let t = if t == 42 && q2_0_is_g128(&ne, room(off)) { 142 } else { t };
         let dims: Vec<usize> = ne.iter().rev().cloned().collect();
@@ -920,20 +816,27 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
             return Err((format!("tensor '{}' in {} has GGUF type {}, which Nunn cannot load yet", tname, name, ggml_name(t)),
                         Some("Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors".into())));
         };
-        let count: usize = ne.iter().product();
+        let count = shape_count(&ne, size);
         let shape_err = |hint: &str| -> Result<Value, TErr> {
             Err((format!("tensor '{}' in {} does not fit its shape {}", tname, name,
                          format!("[{}]", dims.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", "))),
                  Some(hint.into())))
         };
+        let Some(count) = count else {
+            return shape_err("the file ends before the tensor's values do");
+        };
         if count % per != 0 || ne.first().map(|d| d % per != 0).unwrap_or(false) {
             return shape_err("its first GGUF size must be a whole number of blocks");
         }
-        let nbytes = count / per * bsize;
-        if start + off + nbytes as u64 > size {
+        let nbytes = (count / per).saturating_mul(bsize);
+        if start.saturating_add(off).saturating_add(nbytes as u64) > size {
             return shape_err("the file ends before the tensor's values do");
         }
+        claimed += nbytes as u64;
         plan.push((plan.len(), tname, ne, t, off, dims, count, nbytes));
+    }
+    if claimed > size {
+        return shared_bytes(name);
     }
     let mut order: Vec<usize> = (0..plan.len()).collect();
     order.sort_by_key(|&i| plan[i].4);
@@ -981,7 +884,7 @@ fn gguf_from<R: std::io::Read + std::io::Seek>(file: &mut R, size: u64, name: &s
     }
     tensors.sort_by_key(|x| x.0);
     let tensors = tensors.into_iter().map(|x| x.1).collect();
-    Ok(Value::map(vec![(Value::text("metadata"), Value::map(meta)), (Value::text("tensors"), Value::map(tensors))]))
+    Ok(Value::map(vec![(Value::text("metadata"), of_map(meta)), (Value::text("tensors"), Value::map(tensors))]))
 }
 
 // ---------------------------------------------------------------------------- ONNX
@@ -1174,20 +1077,20 @@ impl Onnx<'_> {
                         Some("Nunn loads float, double, float16, bfloat16, int8-64, uint8-64 and bool tensors".into())));
         };
         let dims: Vec<usize> = dims.into_iter().map(|x| x as usize).collect();
-        let count: usize = dims.iter().product();
+        let count = shape_count(&dims, self.d.len() as u64);
         let shape_err = |why: &str| -> Result<(String, Value), TErr> {
             Err((format!("tensor '{}' in {} does not fit its shape {}", tname, self.name,
                          format!("[{}]", dims.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "))), Some(why.into())))
         };
         // each value as its bits (raw_data) or as stored in its typed field
         let words: Vec<u64> = if let Some(raw) = raw {
-            if raw.len() != count * size {
+            if count.and_then(|n| n.checked_mul(size)) != Some(raw.len()) {
                 return shape_err("its raw_data must hold exactly its values");
             }
             raw.chunks_exact(size).map(|c| c.iter().enumerate().fold(0u64, |x, (k, b)| x | (*b as u64) << (8 * k))).collect()
         } else {
             let vals = self.nums(&fs, field, match field { 4 => 4, 10 => 8, _ => 0 })?;
-            if vals.len() != count {
+            if Some(vals.len()) != count {
                 return shape_err("it must hold exactly its values");
             }
             vals
@@ -1292,7 +1195,7 @@ impl Onnx<'_> {
 
     fn node(&self, a: usize, b: usize) -> Result<Value, TErr> {
         let (mut op, mut name, mut domain) = (Value::text(""), Value::text(""), Value::text(""));
-        let (mut ins, mut outs, mut attrs): (Vec<Value>, Vec<Value>, Vec<(Value, Value)>) = (vec![], vec![], vec![]);
+        let (mut ins, mut outs, mut attrs): (Vec<Value>, Vec<Value>, MapData) = (vec![], vec![], MapData::new(vec![]));
         for (n, _, v) in self.fields(a, b)? {
             let Pb::S(a, b) = v else { continue };
             match n {
@@ -1303,18 +1206,18 @@ impl Onnx<'_> {
                 7 => domain = self.text(a, b),
                 5 => {
                     let (k, val) = self.attribute(a, b)?;
-                    put(&mut attrs, Value::text(&k), val);
+                    attrs.set(Value::text(&k), val);
                 }
                 _ => {}
             }
         }
         Ok(Value::map(vec![(Value::text("op"), op), (Value::text("name"), name), (Value::text("domain"), domain),
                            (Value::text("inputs"), Value::list(ins)), (Value::text("outputs"), Value::list(outs)),
-                           (Value::text("attributes"), Value::map(attrs))]))
+                           (Value::text("attributes"), of_map(attrs))]))
     }
 
     fn graph_parts(&self, a: usize, b: usize) -> Result<Vec<(Value, Value)>, TErr> {
-        let (mut name, mut ins, mut outs, mut nodes, mut tensors, mut types) = (Value::text(""), vec![], vec![], vec![], vec![], vec![]);
+        let (mut name, mut ins, mut outs, mut nodes, mut tensors, mut types) = (Value::text(""), vec![], vec![], vec![], MapData::new(vec![]), MapData::new(vec![]));
         for (n, _, v) in self.fields(a, b)? {
             let Pb::S(a, b) = v else { continue };
             match n {
@@ -1322,7 +1225,7 @@ impl Onnx<'_> {
                 2 => name = self.text(a, b),
                 5 => {
                     let (k, t) = self.tensor(a, b)?;
-                    put(&mut tensors, Value::text(&k), t);
+                    tensors.set(Value::text(&k), t);
                     // each initializer's ONNX type ("uint8", "int8"...): a tensor of no
                     // sizes is read as a plain number, which keeps no type of its own
                     let mut dt = 0i64;
@@ -1330,7 +1233,7 @@ impl Onnx<'_> {
                         if let (2, Pb::N(x)) = (m, x) { dt = x as i64 }
                     }
                     let name = onnx_type(dt).map(|t| t.0).unwrap_or("");
-                    put(&mut types, Value::text(&k), Value::text(name));
+                    types.set(Value::text(&k), Value::text(name));
                 }
                 11 => ins.push(self.value_info(a, b)?),
                 12 => outs.push(self.value_info(a, b)?),
@@ -1338,8 +1241,8 @@ impl Onnx<'_> {
             }
         }
         Ok(vec![(Value::text("name"), name), (Value::text("inputs"), Value::list(ins)), (Value::text("outputs"), Value::list(outs)),
-                (Value::text("nodes"), Value::list(nodes)), (Value::text("tensors"), Value::map(tensors)),
-                (Value::text("types"), Value::map(types))])
+                (Value::text("nodes"), Value::list(nodes)), (Value::text("tensors"), of_map(tensors)),
+                (Value::text("types"), of_map(types))])
     }
 
     fn graph(&self, a: usize, b: usize) -> Result<Value, TErr> {
@@ -1356,13 +1259,6 @@ impl Onnx<'_> {
 }
 
 /// A map entry: a key seen before keeps its place and takes the new value (Python's dict).
-fn put(m: &mut Vec<(Value, Value)>, k: Value, v: Value) {
-    match m.iter_mut().find(|(x, _)| *x == k) {
-        Some(slot) => slot.1 = v,
-        None => m.push((k, v)),
-    }
-}
-
 pub fn read_onnx(path: &std::path::Path, name: &str, expect: Option<&[u8; 64]>) -> Result<Value, TErr> {
     let data = std::fs::read(path).map_err(|e| (format!("could not read {} ({})", name, e), None))?;
     if let Some(want) = expect {
@@ -1377,7 +1273,8 @@ pub fn read_onnx(path: &std::path::Path, name: &str, expect: Option<&[u8; 64]>) 
 
 pub fn read_onnx_bytes(d: &[u8], name: &str) -> Result<Value, TErr> {
     let r = Onnx { d, name, depth: std::cell::Cell::new(0) };
-    let (mut ir, mut producer, mut opsets, mut meta, mut graph) = (0i64, Value::text(""), vec![], vec![], None);
+    let (mut ir, mut producer, mut graph) = (0i64, Value::text(""), None);
+    let (mut opsets, mut meta) = (MapData::new(vec![]), MapData::new(vec![]));
     for (n, _, v) in r.fields(0, d.len())? {
         match (n, v) {
             (1, Pb::N(x)) => ir = x as i64,
@@ -1391,7 +1288,7 @@ pub fn read_onnx_bytes(d: &[u8], name: &str) -> Result<Value, TErr> {
                         _ => {}
                     }
                 }
-                put(&mut opsets, dom, Value::Int(ver));
+                opsets.set(dom, Value::Int(ver));
             }
             (14, Pb::S(a, b)) => {
                 let (mut k, mut val) = (Value::text(""), Value::text(""));
@@ -1402,7 +1299,7 @@ pub fn read_onnx_bytes(d: &[u8], name: &str) -> Result<Value, TErr> {
                         _ => {}
                     }
                 }
-                put(&mut meta, k, val);
+                meta.set(k, val);
             }
             (7, Pb::S(a, b)) => graph = Some((a, b)),
             _ => {}
@@ -1413,7 +1310,7 @@ pub fn read_onnx_bytes(d: &[u8], name: &str) -> Result<Value, TErr> {
         return onnx_bad();
     }
     let mut out = vec![(Value::text("ir_version"), Value::Int(ir)), (Value::text("producer"), producer),
-                       (Value::text("opsets"), Value::map(opsets)), (Value::text("metadata"), Value::map(meta))];
+                       (Value::text("opsets"), of_map(opsets)), (Value::text("metadata"), of_map(meta))];
     out.extend(r.graph_parts(a, b)?);
     Ok(Value::map(out))
 }

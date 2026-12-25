@@ -35,7 +35,7 @@ impl<'a> P<'a> {
         let v = match self.peek().ok_or(())? {
             b'{' => {
                 self.i += 1;
-                let mut items: Vec<(Value, Value)> = vec![];
+                let mut items = crate::runtime::MapData::new(vec![]);
                 self.ws();
                 if self.peek() == Some(b'}') {
                     self.i += 1;
@@ -52,11 +52,7 @@ impl<'a> P<'a> {
                         }
                         self.i += 1;
                         let v = self.value()?;
-                        let key = Value::text(&k);
-                        match items.iter_mut().find(|(x, _)| *x == key) {
-                            Some(slot) => slot.1 = v,
-                            None => items.push((key, v)),
-                        }
+                        items.set(Value::text(&k), v);
                         self.ws();
                         match self.peek() {
                             Some(b',') => self.i += 1,
@@ -68,7 +64,7 @@ impl<'a> P<'a> {
                         }
                     }
                 }
-                Value::map(items)
+                Value::Map(std::rc::Rc::new(std::cell::RefCell::new(std::rc::Rc::new(items))))
             }
             b'[' => {
                 self.i += 1;

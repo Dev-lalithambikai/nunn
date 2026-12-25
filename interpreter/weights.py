@@ -32,6 +32,25 @@ SAVE = {"float64": ("F64", "<f8"), "float32": ("F32", "<f4"), "float16": ("F16",
 
 BAD = ("this is not a safetensors file", "a .safetensors file starts with its header's length and a JSON header")
 
+def shape_count(dims, size):
+    """The number of values of a shape read from a file, or None when it cannot be one: at
+    most 64 sizes (numpy's limit), a product that fits in 64 bits and, for a tensor without
+    values, no other sizes beyond the file's own length or 2^20 (rows without columns would
+    otherwise cost memory that no byte of the file pays for). `size`: the file's bytes."""
+    if len(dims) > 64:
+        return None
+    full, count = 1, 1
+    for d in dims:
+        full, count = full * max(d, 1), count * d
+        if full >= 1 << 64:
+            return None
+    return count if count or full <= max(size, 1 << 20) else None
+
+def shared_bytes(name):
+    """Tensors that claim more bytes together than the file has share some, which no program
+    that writes such files does; a small file could ask for any amount of memory that way."""
+    return WeightsError(f"tensors in {name} share the same bytes", "each tensor of a whole file has bytes of its own")
+
 def read(path, name, quantize=None):
     """With quantize (8 or 4), every decimal tensor with two or more dimensions is
     quantized per row as it is read: quantize(t, bits, per_row: true). With 2, a GGUF
@@ -48,30 +67,41 @@ def read_bytes(data, name, quantize=None):
     if n > len(data) - 8:
         raise WeightsError(*BAD)
     try:
-        header = json.loads(data[8:8 + n].decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+        header = data[8:8 + n].decode("utf-8")
+        header = None if T.nested(header) else json.loads(header)
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise WeightsError(*BAD)
     if not isinstance(header, dict):
         raise WeightsError(*BAD)
     body = data[8 + n:]
-    out = {}
+    out, claimed = {}, 0
+    # every entry is checked before any is read
     for key, info in header.items():
         if key == "__metadata__":
             continue
         if not isinstance(info, dict) or not {"dtype", "shape", "data_offsets"} <= set(info):
             raise WeightsError(f"tensor '{key}' in {name} has no dtype, shape or data_offsets", BAD[1])
         dt, shape, offs = info["dtype"], info["shape"], info["data_offsets"]
+        if not isinstance(dt, str) or not isinstance(shape, list) or not isinstance(offs, list):
+            raise WeightsError(*BAD)
         if dt not in LOAD and dt != "BF16":
             raise WeightsError(f"tensor '{key}' in {name} has number type {dt}, which Nunn cannot load",
                                "Nunn loads F64, F32, F16, BF16, I64, I32, I16, I8, U16 and U8")
         width = 2 if dt == "BF16" else np.dtype(LOAD[dt][0]).itemsize
-        count = 1
-        for d in shape:
-            count *= d
+        if any(type(d) is not int or not 0 <= d < 1 << 63 for d in shape) or len(offs) != 2 or any(type(o) is not int for o in offs):
+            raise WeightsError(*BAD)
+        count = shape_count(shape, len(data))
         start, end = offs
-        if not 0 <= start <= end <= len(body) or end - start != count * width:
+        if not 0 <= start <= end <= len(body) or count is None or end - start != count * width:
             raise WeightsError(f"tensor '{key}' in {name} does not fit its shape {shape}",
                                "its data_offsets must hold exactly as many values as its shape")
+        claimed += end - start
+    if claimed > len(body):
+        raise shared_bytes(name)
+    for key, info in header.items():
+        if key == "__metadata__":
+            continue
+        dt, shape, (start, end) = info["dtype"], info["shape"], info["data_offsets"]
         if dt == "BF16":
             raw = np.frombuffer(body[start:end], dtype="<u2").astype("uint32") << 16
             arr = raw.view("<f4").astype("float32")
@@ -297,6 +327,8 @@ def _k_quants(t, raw):
         y += 256
     return out
 
+GGUF_DEPTH = 32   # lists inside lists in a file's settings, at most this deep (real files: 1)
+
 class _GReader:
     def __init__(self, data):
         self.d, self.i = data, 0
@@ -318,7 +350,7 @@ class _GReader:
         except UnicodeDecodeError:
             raise WeightsError(*GGUF_BAD)
 
-    def value(self, t):
+    def value(self, t, depth=0):
         fmts = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 10: "Q", 11: "q", 12: "d"}
         if t in fmts:
             v = self.num(fmts[t])
@@ -330,8 +362,10 @@ class _GReader:
         if t == 8:
             return self.text()
         if t == 9:
+            if depth >= GGUF_DEPTH:
+                raise WeightsError(*GGUF_BAD)
             et, n = self.num("I"), self.num("Q")
-            return [self.value(et) for _ in range(n)]
+            return [self.value(et, depth + 1) for _ in range(n)]
         raise WeightsError(*GGUF_BAD)
 
 def read_gguf(path, name, quantize=None):
@@ -365,16 +399,19 @@ def read_gguf_bytes(data, name, quantize=None):
     # where each tensor's bytes must end: the next tensor's start (or the file's end)
     starts = sorted({off for _, _, _, off in infos})
     room = {o: (starts[i + 1] if i + 1 < len(starts) else len(data) - start) - o for i, o in enumerate(starts)}
+    # every tensor is checked before any is read
+    plan, claimed = [], 0
     for tname, ne, t, off in infos:
         if t == 42 and _q2_0_is_g128(ne, room[off]):
             t = 142   # an early Bonsai file: type 42 written in PrismML's 128-value layout
         if t not in GGML_SIZES:
             raise WeightsError(f"tensor '{tname}' in {name} has GGUF type {GGML_NAMES.get(t, str(t))}, which Nunn cannot load yet",
                                "Nunn loads F32, F16, BF16, F64, I8, I16, I32, I64, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q2_0, PQ2_0 and PTQ1_0 tensors")
-        count = 1
-        for d in ne:
-            count *= d
+        count = shape_count(ne, len(data))
         size, per = GGML_SIZES[t]
+        if count is None:
+            raise WeightsError(f"tensor '{tname}' in {name} does not fit its shape {list(reversed(ne))}",
+                               "the file ends before the tensor's values do")
         if count % per != 0 or (ne and ne[0] % per != 0):
             raise WeightsError(f"tensor '{tname}' in {name} does not fit its shape {list(reversed(ne))}",
                                "its first GGUF size must be a whole number of blocks")
@@ -383,6 +420,11 @@ def read_gguf_bytes(data, name, quantize=None):
         if a + nbytes > len(data):
             raise WeightsError(f"tensor '{tname}' in {name} does not fit its shape {list(reversed(ne))}",
                                "the file ends before the tensor's values do")
+        claimed += nbytes
+        plan.append((tname, ne, t, a, nbytes))
+    if claimed > len(data):
+        raise shared_bytes(name)
+    for tname, ne, t, a, nbytes in plan:
         raw = data[a:a + nbytes]
         if quantize == 2 and t in (42, 142, 143) and len(ne) >= 2:
             tensors[tname] = _ternary_tensor(t, raw, list(reversed(ne)))
@@ -543,11 +585,9 @@ class _Onnx:
             raise WeightsError(f"tensor '{tname}' in {self.name} holds {kind or 'no type'} values, which Nunn cannot load",
                                "Nunn loads float, double, float16, bfloat16, int8-64, uint8-64 and bool tensors")
         _, layout, ndt, field = ONNX_TYPES[dt]
-        count = 1
-        for x in dims:
-            count *= x
+        count = shape_count(dims, len(self.d))
         if raw is not None:
-            if len(raw) != count * np.dtype(layout).itemsize:
+            if count is None or len(raw) != count * np.dtype(layout).itemsize:
                 raise WeightsError(f"tensor '{tname}' in {self.name} does not fit its shape {dims}",
                                    "its raw_data must hold exactly its values")
             arr = np.frombuffer(raw, dtype=layout)
