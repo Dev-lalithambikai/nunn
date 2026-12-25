@@ -3331,6 +3331,13 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     `decimals(x, 2)` rounds the number as it is stored, as Python's f"{x:.2f}" does. Not
     there: patterns (regular expressions) and old Korean written in parts.
 
+276. Linear algebra (lib/linear.nn, 25 Dec 2026). solve, inverse, determinant and
+    least_squares, on lists of rows or tensors, in plain Nunn: elimination with the largest
+    pivot, Householder reflections, and exact determinants of small whole numbers (numpy
+    gives 6.66e-16 where 0 is right). A matrix whose columns make each other up is a mistake
+    that names the column; numpy gives huge numbers there. Next, if larger matrices are
+    wanted: the same in blocks with the runtime's matrix product, and eigenvalues.
+
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the
     language when it changes. devtools/source.nn adds what the compiler throws away:

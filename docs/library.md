@@ -324,3 +324,41 @@ print(lists.reversed(lists.sorted([3, 1, 2])), lists.order([30, 10, 20]))      /
 [{"name": "Arun", "marks": 71}, {"name": "Divya", "marks": 88}]
 [3, 2, 1] [1, 2, 0]
 ```
+
+## Linear algebra
+
+`import linear`. A matrix is a list of rows or a tensor. Products are built in: `A · B` on
+tensors. For matrices of hundreds of rows compile the program: this is plain Nunn, not the
+fast library behind numpy.
+
+```nunn
+import linear
+// 2 idlis and 1 vada cost 45 rupees, 1 idli and 3 vadas 60
+print(linear.solve([[2, 1], [1, 3]], [45, 60]))
+print(linear.determinant([[2, 1], [1, 3]]))
+let A = tensor([[2, 1], [1, 3]])
+print(linear.inverse(A) · tensor([45, 60]))
+```
+
+```output
+[15, 15]
+5
+[15, 15]
+```
+
+More measurements than unknowns: the answer closest to all of them (least squares). Here a
+ball's height `h = a + b t + c t²`, measured six times:
+
+```nunn
+import linear
+let times = [0, 1, 2, 3, 4, 5]
+let heights = [2.1, 26.9, 42.4, 48.0, 43.5, 29.6]
+var rows = []
+for t in times { push(rows, [1, t, t * t]) }
+let abc = linear.least_squares(rows, heights)
+print(round(abc[0], 2), round(abc[1], 2), round(abc[2], 2))
+```
+
+```output
+2.02 29.93 -4.88
+```

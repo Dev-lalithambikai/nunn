@@ -1,0 +1,247 @@
+// lib/linear.nn - linear algebra (docs/library.md, "Linear algebra").
+//
+//     import linear
+//     print(linear.solve([[2, 1], [1, 3]], [3, 5]))      // [0.8, 1.4]: 2x + y = 3, x + 3y = 5
+//
+// A matrix is a list of rows or a tensor; answers come as the right side came (a list for a
+// list, a tensor for a tensor). Products are built in: A · x on tensors.
+import mistake
+
+fn _shape(rows: list) -> text { return text(len(rows)) + " by " + len(rows[0]) }
+
+// The matrix as a list of rows of numbers.
+fn _rows(m) -> list {
+    var out = []
+    let n = len(m)
+    if n == 0 { mistake.stop("the matrix is empty") }
+    for i in 0..n - 1 {
+        let row = m[i]
+        if not has(["list", "tensor"], type(row)) { mistake.stop("a matrix is a list of rows, such as [[1, 2], [3, 4]]") }
+        var numbers = []
+        for j in 0..len(row) - 1 { push(numbers, row[j]) }
+        if len(numbers) == 0 or i > 0 and len(numbers) != len(out[0]) {
+            mistake.stop("row " + (i + 1) + " of the matrix has " + len(numbers) + " numbers, not as many as the first")
+        }
+        push(out, numbers)
+    }
+    return out
+}
+
+fn _square(m) -> list {
+    let a = _rows(m)
+    if len(a) != len(a[0]) { mistake.stop("this needs a square matrix, not one of " + _shape(a)) }
+    return a
+}
+
+// The right side as rows: a list of numbers is one column.
+fn _right(b, n: int) -> list {
+    if len(b) != n { mistake.stop("the matrix has " + n + " rows but the right side has " + len(b)) }
+    if has(["list", "tensor"], type(b[0])) { return _rows(b) }
+    var out = []
+    for i in 0..n - 1 { push(out, [b[i]]) }
+    return out
+}
+
+// The rows of an answer in the form its right side had.
+fn _like(b, x: list) {
+    var out = x
+    if not has(["list", "tensor"], type(b[0])) {
+        out = []
+        for row in x { push(out, row[0]) }
+    }
+    if type(b) == "tensor" { return tensor(out) }
+    return out
+}
+
+// x with U x = c for the upper triangle U in the first rows of u; c is changed on the way.
+fn _back(u: list, c: list, n: int) -> list {
+    var x = c
+    for k in 1..n {
+        let i = n - k
+        for col in 0..len(c[0]) - 1 {
+            var s = x[i][col]
+            var j = i + 1
+            while j < n {
+                s = s - u[i][j] * x[j][col]
+                j = j + 1
+            }
+            x[i][col] = s / u[i][i]
+        }
+    }
+    return x
+}
+
+// The x with a · x = b. b is one column or a matrix. (Elimination with the largest pivot.)
+fn solve(a, b) {
+    var m = _square(a)
+    let n = len(m)
+    var c = _right(b, n)
+    let wide = len(c[0])
+    // rows of one size, so that a row in other units is not taken for a small one
+    for i in 0..n - 1 {
+        var size = 0.0
+        for v in m[i] { size = max(size, abs(v)) }
+        if size > 0 {
+            for j in 0..n - 1 { m[i][j] = m[i][j] / size }
+            for j in 0..wide - 1 { c[i][j] = c[i][j] / size }
+        }
+    }
+    for k in 0..n - 1 {
+        // what is left of column k after rounding, if the columns before it make it up
+        var column = 0.0
+        var at = k
+        for i in 0..n - 1 { column = max(column, abs(m[i][k])) }
+        var i = k + 1
+        while i < n {
+            if abs(m[i][k]) > abs(m[at][k]) { at = i }
+            i = i + 1
+        }
+        if not (abs(m[at][k]) > column * n * 0.0000000000000002) {
+            mistake.stop("this matrix has no inverse: column " + (k + 1) + " is made up of the columns before it, so there is no single answer")
+        }
+        if at != k {
+            let row = m[k]
+            m[k] = m[at]
+            m[at] = row
+            let right = c[k]
+            c[k] = c[at]
+            c[at] = right
+        }
+        i = k + 1
+        while i < n {
+            let f = m[i][k] / m[k][k]
+            if f != 0 {
+                var j = k + 1
+                while j < n {
+                    m[i][j] = m[i][j] - f * m[k][j]
+                    j = j + 1
+                }
+                for col in 0..wide - 1 { c[i][col] = c[i][col] - f * c[k][col] }
+            }
+            i = i + 1
+        }
+    }
+    return _like(b, _back(m, c, n))
+}
+
+// The matrix that undoes a: inverse(a) · a is eye(n). To solve equations, solve() is better.
+fn inverse(a) {
+    let n = len(a)
+    var one = []
+    for i in 0..n - 1 {
+        var row = []
+        for j in 0..n - 1 {
+            if i == j { push(row, 1.0) } else { push(row, 0.0) }
+        }
+        push(one, row)
+    }
+    let x = solve(a, one)
+    if type(a) == "tensor" { return tensor(x) }
+    return x
+}
+
+// How much a makes areas or volumes larger; 0 when it has no inverse. Exact for a matrix of
+// whole numbers that are not large.
+fn determinant(a) {
+    var m = _square(a)
+    let n = len(m)
+    var whole = true
+    var bound = 1.0  // no determinant of a part of m is larger (Hadamard)
+    for row in m {
+        var squares = 0.0
+        for v in row {
+            if type(v) != "int" { whole = false }
+            squares = squares + v * 1.0 * v
+        }
+        bound = bound * max(1.0, √squares)
+    }
+    whole = whole and bound < 2000000000
+    var sign = 1
+    var before = 1  // Bareiss: every division by the last pivot comes out even
+    var product = 1.0
+    for k in 0..n - 1 {
+        var at = k
+        var i = k + 1
+        while i < n {
+            if abs(m[i][k]) > abs(m[at][k]) { at = i }
+            i = i + 1
+        }
+        if m[at][k] == 0 { return 0 }
+        if at != k {
+            let row = m[k]
+            m[k] = m[at]
+            m[at] = row
+            sign = -sign
+        }
+        let pivot = m[k][k]
+        i = k + 1
+        while i < n {
+            let f = m[i][k]
+            var j = k + 1
+            while j < n {
+                if whole {
+                    m[i][j] = int(round((m[i][j] * pivot - f * m[k][j]) / before))
+                } else { m[i][j] = m[i][j] - f / pivot * m[k][j] }
+                j = j + 1
+            }
+            i = i + 1
+        }
+        before = pivot
+        product = product * pivot
+    }
+    if whole { return sign * before }
+    return sign * product
+}
+
+// The x that brings a · x closest to b (the smallest sum of squares), for more equations
+// than unknowns: a has a row for each measurement. (Householder reflections.)
+fn least_squares(a, b) {
+    var m = _rows(a)
+    let n = len(m)
+    let wide = len(m[0])
+    if n < wide { mistake.stop(text(wide) + " unknowns need at least " + wide + " rows, not " + n) }
+    var c = _right(b, n)
+    for k in 0..wide - 1 {
+        var all = 0.0
+        for i in 0..n - 1 { all = max(all, abs(m[i][k])) }
+        var below = 0.0
+        var i = k
+        while i < n {
+            if all > 0 { below = below + (m[i][k] / all) * (m[i][k] / all) }
+            i = i + 1
+        }
+        var length = √below * all
+        if not (length > all * n * 0.0000000000000002) {
+            mistake.stop("column " + (k + 1) + " is made up of the columns before it, so many answers are equally close")
+        }
+        if m[k][k] > 0 { length = -length }
+        // the reflection that turns column k into (length, 0, 0...) goes by v
+        var v = []
+        i = k
+        while i < n {
+            push(v, m[i][k] / all)
+            i = i + 1
+        }
+        v[0] = v[0] - length / all
+        var size = 0.0
+        for x in v { size = size + x * x }
+        var j = k + 1
+        while j < wide {
+            var s = 0.0
+            for r in 0..n - k - 1 { s = s + v[r] * m[k + r][j] }
+            s = 2 * s / size
+            for r in 0..n - k - 1 { m[k + r][j] = m[k + r][j] - s * v[r] }
+            j = j + 1
+        }
+        for col in 0..len(c[0]) - 1 {
+            var s = 0.0
+            for r in 0..n - k - 1 { s = s + v[r] * c[k + r][col] }
+            s = 2 * s / size
+            for r in 0..n - k - 1 { c[k + r][col] = c[k + r][col] - s * v[r] }
+        }
+        m[k][k] = length
+    }
+    var top = []
+    for i in 0..wide - 1 { push(top, c[i]) }
+    return _like(b, _back(m, top, wide))
+}

@@ -475,8 +475,103 @@ def texts(folder):
     ])
 
 
+# ------------------------------------------------------------ linear algebra
+LINEAR = """import linear
+fn exactly(xs) {
+    var out = []
+    for x in xs {
+        if type(x) == "list" or type(x) == "tensor" { push(out, exactly(x)) } else { push(out, text(bits(x * 1.0))) }
+    }
+    return join(out, " ")
+}
+for c in from_json(read("cases.json")) {
+    if c[0] == "solve" { print(exactly(linear.solve(c[1], c[2])), exactly(linear.solve(tensor(c[1]), tensor(c[2])))) }
+    else if c[0] == "inverse" { print(exactly(linear.inverse(c[1]))) }
+    else if c[0] == "det" { print(exactly([linear.determinant(c[1])])) }
+    else if c[0] == "exact" { print(linear.determinant(c[1])) }
+    else { print(exactly(linear.least_squares(c[1], c[2]))) }
+}
+"""
+
+
+def exact_solve(a, b):
+    """x and the determinant in fractions (None when there is no x); b is a list of rows."""
+    n = len(a)
+    m = [[Fraction(v) for v in ra] + [Fraction(v) for v in rb] for ra, rb in zip(a, b)]
+    det = Fraction(1)
+    for k in range(n):
+        at = next((i for i in range(k, n) if m[i][k]), None)
+        if at is None: return None, Fraction(0)
+        if at != k: m[k], m[at], det = m[at], m[k], -det
+        det *= m[k][k]
+        m[k] = [v / m[k][k] for v in m[k]]
+        for i in range(n):
+            if i != k and m[i][k]:
+                f = m[i][k]
+                m[i] = [v - f * w for v, w in zip(m[i], m[k])]
+    return [row[n:] for row in m], det
+
+
+def linear(folder):
+    import numpy
+    cases = []
+
+    def matrix(rows, cols):
+        kind = RNG.randrange(4)
+        one = {0: lambda: RNG.randint(-9, 9), 1: lambda: RNG.gauss(0, 1), 2: lambda: RNG.uniform(-1, 1) * 10 ** RNG.randint(-4, 4),
+               3: lambda: RNG.choice([0, 0, 1, -1, 2.5])}[kind]
+        return [[one() for _ in range(cols)] for _ in range(rows)]
+
+    def flat(x): return [float(v) for row in x for v in row]
+    for _ in range(CASES // 2):
+        n = RNG.choice([1, 2, 3, 3, 4, 5, 8])
+        a, wide = matrix(n, n), RNG.choice([0, 1, 3])
+        b = matrix(n, wide or 1)
+        x, det = exact_solve(a, b)
+        big = float(numpy.prod([max(1e-300, numpy.linalg.norm(r)) for r in a]))
+        cases.append((["det", a], ([float(det)], big * n)))
+        if x and numpy.linalg.cond(a) < 1e10:
+            inv, _ = exact_solve(a, [[int(i == j) for j in range(n)] for i in range(n)])
+            # rounding a and b themselves can change x this much
+            loose = numpy.linalg.cond(a) * n
+            want = flat(x)
+            cases.append((["solve", a, b if wide else [r[0] for r in b]], (want * 2, loose * max(map(abs, want)))))
+            cases.append((["inverse", a], (flat(inv), loose * max(map(abs, flat(inv))))))
+        whole = [[RNG.randint(-30, 30) for _ in range(n)] for _ in range(n)]
+        if n < 6: cases.append((["exact", whole], str(exact_solve(whole, whole)[1])))
+        wide = RNG.randint(1, 4)
+        a = matrix(wide + RNG.randint(0, 6), wide)
+        b = matrix(len(a), 1)
+        if numpy.linalg.matrix_rank(a) == wide and numpy.linalg.cond(a) < 1e5:
+            at = list(zip(*a))
+            normal = [[sum(Fraction(p) * Fraction(q) for p, q in zip(u, v)) for v in at] for u in at]
+            right = [[sum(Fraction(p) * Fraction(q[0]) for p, q in zip(u, b))] for u in at]
+            want = flat(exact_solve(normal, right)[0])
+            size = float(numpy.linalg.norm(b)) / float(numpy.linalg.svd(a)[1][-1])
+            cases.append((["least", a, [r[0] for r in b]], (want, numpy.linalg.cond(a) * len(a) * size)))
+
+    def same(got, want):
+        if isinstance(want, str):
+            return got == want
+        values = [struct.unpack("d", struct.pack("q", int(v)))[0] for v in got.split()]
+        return len(values) == len(want[0]) and all(math.isclose(g, w, rel_tol=1e-13, abs_tol=2e-15 * want[1]) for g, w in zip(values, want[0]))
+    compare(folder, "linear_cases", LINEAR, cases, same)
+    mistakes(folder, "linear", [
+        ("linear.solve([[1, 2], [2, 4]], [1, 2])", "this matrix has no inverse: column 2 is made up of the columns before it"),
+        ("linear.solve([[1, 2, 3], [4, 5, 6], [7, 8, 9]], [1, 2, 3])", "column 3 is made up of the columns before it"),
+        ("linear.inverse([[0]])", "this matrix has no inverse"),
+        ("linear.inverse([[1, 2, 3], [4, 5, 6]])", "this needs a square matrix, not one of 2 by 3"),
+        ("linear.solve([[1, 2], [3, 4]], [1, 2, 3])", "the matrix has 2 rows but the right side has 3"),
+        ("linear.determinant([[1, 2], [3]])", "row 2 of the matrix has 1 numbers, not as many as the first"),
+        ("linear.determinant([1, 2])", "a matrix is a list of rows"),
+        ("linear.determinant([])", "the matrix is empty"),
+        ("linear.least_squares([[1, 2]], [1])", "2 unknowns need at least 2 rows, not 1"),
+        ("linear.least_squares([[1, 2], [2, 4], [3, 6]], [1, 2, 3])", "column 2 is made up of the columns before it"),
+    ])
+
+
 # a name here: what is checked, and the files of lib/ that docs/library.md must show
-MODULES = {"dates": dates, "csv": csv_files, "statistics": statistic, "texts": texts}
+MODULES = {"dates": dates, "csv": csv_files, "statistics": statistic, "texts": texts, "linear": linear}
 ALSO = {"statistics": ["lists"]}
 
 
