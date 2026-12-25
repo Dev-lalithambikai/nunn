@@ -1,0 +1,121 @@
+// A small machine and a simple model of its memory, for the tests of tests/fast.sh: what each
+// petal has, and how many pages nobody has. tests/calls.nn does every step in both,
+// tests/rules.nn compares them.
+fn hw_looks() -> int { return 0 }           // counted in count.s
+fn hw_words() -> int { return 0 }
+fn hw_cleared() -> int { return 0 }
+fn hw_next(page: int, from: int) -> int { return 0 }        // these three are in linux.s
+fn hw_same(a: int, b: int, bytes: int) -> bool { return true }
+fn hw_stop() { }
+
+var step = 0
+fn rule(good: bool, number: int, detail: int) {             // 0: not what the model says
+    if not good {
+        print("FAILED: rule", number, "in step", step, "detail", detail)
+        hw_stop()
+    }
+}
+
+// --- the machine: the byte map in page 16, the kernel's page, then `pages` for petals; the
+// model lies right behind it, so one copy keeps or brings back both ---
+let MACHINE = 65536
+let KERNEL_PAGE = 69632
+var model = 0                               // 1 KiB for each petal, see below
+var born = 0                                // the number written into each page when it came
+var births = 0
+var same_births = false                     // tests/states.nn, when every page counts
+var total = 0                               // all the pages there are: this never changes
+var m_left = 0                              // those nobody has, says the model
+var m_dirty = 0                             // how many of them are not clean
+var m_cleaned = 0                           // and how many were cleaned in a step, to be taken
+var m_spare = 0                             // and those promised to nobody
+fn machine_start(pages: int) {
+    let count = 18 + pages
+    model = count * 4096
+    born = model + 16384
+    hw_fill(MACHINE, 0, machine_size(count))
+    pages_start(MACHINE, count)
+    pages_add(KERNEL_PAGE, model)
+    total = pages + 1
+    m_left = pages
+    m_dirty = pages
+    m_spare = pages
+    births = 0
+    hw_poke64(page_take(KERNEL), 4096 + TABLE_ENTRY)
+    pages_ready()
+    spoil()
+}
+// A dirty page may hold anything: here all of it is, so what is not cleaned, or is read, shows.
+fn spoil() {
+    for n in 17..page_count - 1 {
+        if hw_peek8(page_map + n) == DIRTY and hw_peek64(4096 * n) != -1 { hw_fill(4096 * n, 255, 4096) }
+    }
+}
+fn machine_size(count: int) -> int { return born + 8 * count - MACHINE }
+
+// --- the model: what petal p has, and what it sees at place a = 64 g + 8 m + k: page k of
+// 2 MiB m of GiB g of its part, each 0 to 7. SHARED_AT is place 64 ---
+let M_SPACE = 0                             // its top table, or 0
+let M_HELD = 8                              // pages counted for it, tables too
+let M_TABLES = 16                           // how many of them are tables
+let M_MOST = 24                             // and how many it was promised
+let M_TOP = 64                              // a byte for each table it can have: one for all,
+let M_GIB = 72                              // one for each GiB
+let M_LARGE = 128                           // and one for each 2 MiB
+let M_SHOWN = 512                           // 0 nothing, 1 to change, 2 to read, 3 to run,
+                                            // 16 + q shared with q to change, 32 + q to read
+fn m_get(p: int, field: int) -> int { return hw_peek64(model + 1024 * p + field) }
+fn m_set(p: int, field: int, value: int) { hw_poke64(model + 1024 * p + field, value) }
+fn m_byte(p: int, field: int) -> int { return hw_peek8(model + 1024 * p + field) }
+fn m_put(p: int, field: int, value: int) { hw_poke8(model + 1024 * p + field, value) }
+fn place(a: int) -> int {
+    return SPACE_FROM + hw_shr(a, 6) * 1073741824 + hw_and(hw_shr(a, 3), 7) * LARGE_PAGE + hw_and(a, 7) * 4096
+}
+fn m_page(p: int) -> bool {                 // one page more for petal p, if it may
+    if m_get(p, M_HELD) >= m_get(p, M_MOST) { return false }
+    rule(m_left > 0, 5, p)                  // what was promised is there, whatever the others did
+    if m_dirty == m_left {                  // no clean one is left: one is cleaned for it
+        m_dirty = m_dirty - 1
+        m_cleaned = m_cleaned + 1
+    }
+    m_left = m_left - 1
+    m_set(p, M_HELD, m_get(p, M_HELD) + 1)
+    return true
+}
+fn m_back(pages: int) {                     // nobody has them any more
+    m_left = m_left + pages
+    m_dirty = m_dirty + pages
+}
+fn m_table(p: int, field: int) -> bool {
+    if m_byte(p, field) == 1 { return true }
+    if not m_page(p) { return false }
+    m_put(p, field, 1)
+    m_set(p, M_TABLES, m_get(p, M_TABLES) + 1)
+    return true
+}
+fn m_tables(p: int, a: int) -> bool {
+    return m_table(p, M_TOP) and m_table(p, M_GIB + hw_shr(a, 6)) and m_table(p, M_LARGE + hw_shr(a, 3))
+}
+
+// --- what a step may cost; the counters run between cost_begin and cost_end only ---
+var looks = 0
+var words = 0
+var cleared = 0
+fn cost_begin() {
+    looks = hw_looks()
+    words = hw_words()
+    cleared = hw_cleared()
+}
+fn cost_end(taken: int, more_looks: int, most_words: int) {
+    rule(hw_cleared() - cleared == m_cleaned and m_cleaned <= taken, 10, hw_cleared() - cleared)
+    m_cleaned = 0
+    rule(hw_looks() - looks <= taken * page_count + more_looks, 10, hw_looks() - looks)
+    rule(hw_words() - words <= most_words, 10, hw_words() - words)
+}
+
+fn new_page(page: int) {                    // zeros when it comes; then a number of its own
+    rule(hw_next(page, 0) == 512, 6, page)
+    if not same_births { births = births + 1 }
+    hw_poke64(page + 2048, births)
+    hw_poke64(born + 8 * page_of(page), births)
+}

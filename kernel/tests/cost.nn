@@ -1,0 +1,119 @@
+// What the memory code costs and what a hostile program can take today (tests/fast.sh cost;
+// the plan is docs/kernel-memory.md). Beats are the processor's; nothing here can fail.
+fn hw_greedy() -> int { return 0 }
+let MAP_AT = 1048576
+let COUNT = 1048576                         // 4 GiB
+let GIB = 1073741824
+fn fresh() {
+    pages_start(MAP_AT, COUNT)
+    pages_add(2 * LARGE_PAGE, 4 * GIB)
+}
+
+// what taking a page costs: 65,536 of them, all dirty; and the same again, all clean
+fresh()
+page_next = 1024
+fn take_many() -> int {
+    let t = hw_time()
+    for i in 1..65536 { page_take(KERNEL) }
+    return hw_shr(hw_time() - t, 16)
+}
+fn dirty_again() {
+    fresh()
+    page_next = 1024
+}
+take_many()                                 // Linux gives the memory only now
+dirty_again()
+print("taking a page that must be cleaned first:", take_many())
+dirty_again()
+fn clean_many() -> int {
+    clean_next = 1024
+    let t = hw_time()
+    for i in 1..128 { pages_clean(32768) }  // 64,640 pages
+    return hw_time() - t
+}
+print("a slice of cleaning, 505 pages:", hw_shr(clean_many(), 7))
+while pages_dirty > 0 { pages_clean(32768) }
+page_next = 1024
+print("taking a page that is clean:", take_many())
+
+// What a slice costs whoever runs next: some of its data has left the processor's caches. It
+// reads 2 MiB of its own again and again, with a slice of cleaning before each time or not.
+fn hw_count(at: int, words: int, value: int) -> int { return 0 }
+fn read_again(slices: bool) -> int {
+    dirty_again()
+    clean_next = 100000
+    var beats = 0
+    for i in 1..128 {
+        hw_count(8388608, 262144, 1)
+        if slices { pages_clean(32768) }
+        let t = hw_time()
+        hw_count(8388608, 262144, 1)
+        beats = beats + hw_time() - t
+    }
+    return hw_shr(beats, 7)
+}
+print("a neighbour reads its 2 MiB:", read_again(false), "after a slice of cleaning:", read_again(true))
+
+fn one_far_away() -> int {                  // and a slice that finds nothing
+    hw_fill(MAP_AT + 1024, KERNEL, COUNT - 1024)
+    hw_poke8(MAP_AT + 1000000, DIRTY)
+    pages_dirty = 1
+    clean_next = 1024
+    let t = hw_time()
+    for i in 1..16 { pages_clean(32768) }
+    return hw_shr(hw_time() - t, 4)
+}
+print("a slice of 32,768 looks that finds nothing:", one_far_away())
+
+// the worst search: one page is free, just behind the place where the search goes on
+fresh()
+hw_fill(MAP_AT + 1024, KERNEL, COUNT - 1024)
+fn worst_search() -> int {
+    var beats = 0
+    for i in 1..256 {
+        hw_poke8(MAP_AT + 500000, FREE)
+        pages_free = 1
+        pages_dirty = 0
+        page_next = 500001
+        let t = hw_time()
+        page_take(KERNEL)
+        beats = beats + hw_time() - t
+    }
+    return hw_shr(beats, 8)
+}
+print("the worst search for one page:", worst_search())
+
+fn clear_all() -> int {                     // 256 MiB that was touched before
+    let t = hw_time()
+    for i in 0..65535 { hw_fill(GIB + i * 4096, 0, 4096) }
+    return hw_time() - t
+}
+clear_all()
+print("clearing 256 MiB, page by page:", clear_all())
+
+// a program file of 960 bytes that asks for 16 parts of 16 MiB, all over its space
+fresh()
+let kernel = page_take(KERNEL)
+hw_poke64(kernel, 4096 + TABLE_ENTRY)
+pages_ready()
+let all = pages_left()
+fn load(limit: int) {
+    let space = space_new(kernel, 1, limit)
+    let t0 = hw_time()
+    let loaded = program_load(hw_greedy(), 960, space) != 0
+    let t1 = hw_time()
+    print("one file of 960 bytes, limit", limit, "- loaded:", loaded, "pages:", all - pages_left(), "beats:", t1 - t0)
+    let t2 = hw_time()
+    let back = space_give(space)
+    print("  it gives its memory back:", back, "beats:", hw_time() - t2)
+}
+load(all)
+load(all)
+load(64)
+let first = space_new(kernel, 1, 64)
+let secret = space_add(first, SPACE_FROM, true, false)
+hw_poke64(secret, 20261225)
+space_give(first)
+print("a petal's secret is still in memory after it:", hw_peek64(secret) == 20261225)
+while pages_dirty > 0 { pages_clean(32768) }
+print("and when the kernel has cleaned:", hw_peek64(secret) == 20261225)

@@ -3615,3 +3615,58 @@ in which they were missed:
 241. Without the network the language model is a stand-in with SmolLM2-135M-Instruct's
     shape and random weights, and docs/benchmarks.md says so. Speed and memory carry over,
     text does not. `--model FOLDER` runs the real one.
+
+310. Every page of the kernel's memory has a name (25 Dec 2026; kernel/core/pages.nn and
+    spaces.nn; step 1 of docs/kernel-memory.md). The kernel knew of a page only whether it was
+    out and how often. By a mistake it would have shown a program its own page tables, and
+    when a petal ended it gave back whatever its tables led to: 14 of 44 wrong entries were
+    not noticed, 16 gave pages of others to the next petal. Now the page's byte is two names
+    of 4 bits: who may write it and who may read it; the same name twice is a petal's own
+    page, nobody and a name is a table. A page comes back only from who is named. Chosen
+    over a kind, an owner and a number of holders in one byte, because a number cannot tell
+    which petal gives the page back; and over one bit for each petal, which needs two bytes
+    and does not say who writes. The price: a page has two holders at most, and not 254 as
+    decision 205 had it; the kernel only ever used two. space_map, which showed any page it
+    was told, is gone: space_add takes the page itself. New tests run the kernel's own
+    machine code as a Linux program (kernel/tests/fast.sh): every byte with every call, every
+    state that tiny machines can reach and 1.2 million random steps, with the rules of the
+    plan checked. kernel/tests/mistakes.py plants mistakes; four of the first 27 went
+    unnoticed and showed what the tests did not look at. They do now.
+
+311. A petal's limit on memory is also a promise (25 Dec 2026; pages_promise in
+    kernel/core/pages.nn; step 2 of docs/kernel-memory.md). A program file of 960 bytes could
+    take 257 MiB, and with 14 of them nothing was left for anyone. Now a petal is started
+    with a limit in pages, its page tables and the shared pages it holds counted (small
+    parts far from each other need more tables than pages), and the kernel never promises
+    more than there is. So: free pages = those promised to nobody + what each petal may
+    still take + shared pages, after every step, and a petal below its limit always gets a
+    page. Chosen over a limit alone, where four petals with a quarter each leave nothing;
+    over setting the pages aside at the start, which takes 32 ms for 256 MiB; and over
+    adding up what a file asks for, which says nothing about memory asked for later. The
+    price: memory promised and not used lies idle until step 7 lowers promises. The kernel
+    has a limit too: after its start it takes nothing more for itself. With 14 hostile files
+    beside it, a petal that needs 100,000 pages got none before and gets all now. Tested as
+    in decision 310, in 48,423 states of tiny machines; 48 planted mistakes were caught.
+
+312. Nothing of a petal stays in memory after it (25 Dec 2026; pages_clean in
+    kernel/core/pages.nn and clean_up in kernel/core/tasks.nn; step 3 of
+    docs/kernel-memory.md). The kernel cleared a page only when it gave it to someone, so what
+    a petal had written stayed until then, perhaps for ever. Now a page that comes back is
+    dirty, and given to nobody until the kernel has cleaned it: when it has nothing else to do,
+    and at every tick, at most 505 pages or 32,768 looks for them (0.3 ms). It goes round the
+    map of all pages, so with N pages in the machine and D to clean, those counted that others
+    leave meanwhile, all is clean after (N + 64 D) / 32,768 ticks: 1.6 s for a petal of 256 MiB
+    in 4 GiB, 45 ms on an idle machine. Whatever others do it is 65 N / 32,768 ticks at most,
+    21 s for 4 GiB (corrected the same day: this said 1.6 s whatever others do, and a larger
+    petal that ends just after makes that wrong). Chosen over clearing at the end of a petal,
+    which stops the clock for 40 ms, and over a list inside the dirty pages, which attackers
+    change first. A clean page is trusted and not cleared twice; the tests look into every free
+    page after every step. No petal pays for the cleaning with its own time. Also left behind,
+    and now not: a petal's registers on the kernel's stack for it (gone at the next tick), the
+    last message it was sent (gone when it takes it or ends), and a mark in four registers that
+    nothing uses, by which one petal could tell the next something (cleared at each trap).
+    Tested as in decision 310: 445,231 states of tiny machines, 24 more planted mistakes, and
+    in QEMU the kernel looks for a petal's secret in all of its memory. A review the same day
+    planted 17 mistakes of its own; 14 went unnoticed. They and seven more are among the 93
+    that kernel/tests/mistakes.py plants now, and the kernel's own trap entry is tested as
+    well. Not hidden: how long a tick takes tells that some petal has ended.

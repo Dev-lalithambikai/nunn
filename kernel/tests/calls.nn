@@ -1,0 +1,124 @@
+// The calls of the memory code as steps (new_space, new_promise, add_page, share_page,
+// give_space, clean_some): each is first worked out in the model (model.nn), then done by the
+// kernel's own code; the answers must agree, and what it cost is counted and must stay within
+// its formula. tests/rules.nn then checks every rule.
+fn new_space(p: int, most: int) {
+    step = step + 1
+    let want = most > 0 and most <= m_spare
+    if want {
+        m_spare = m_spare - most
+        m_set(p, M_MOST, most)
+        m_set(p, M_TABLES, 1)
+        m_page(p)
+    }
+    cost_begin()
+    let space = space_new(KERNEL_PAGE, p, most)
+    cost_end(1, 0, 8)
+    rule((space != 0) == want, 0, p)
+    m_set(p, M_SPACE, space)
+}
+
+fn new_promise(p: int, most: int) {         // to a petal that has one already
+    step = step + 1
+    let want = most >= m_get(p, M_HELD) and most - m_get(p, M_MOST) <= m_spare
+    if want {
+        m_spare = m_spare - most + m_get(p, M_MOST)
+        m_set(p, M_MOST, most)
+    }
+    cost_begin()
+    let done = pages_promise(p, most)
+    cost_end(0, 0, 3)
+    rule(done == want, 0, p)
+}
+
+fn add_page(p: int, a: int, can_write: bool, can_run: bool) {
+    step = step + 1
+    let held = m_get(p, M_HELD)
+    let want = not (can_write and can_run) and m_tables(p, a) and m_byte(p, M_SHOWN + a) == 0 and m_page(p)
+    if want {
+        var how = 2
+        if can_write { how = 1 }
+        if can_run { how = 3 }
+        m_put(p, M_SHOWN + a, how)
+    }
+    let taken = m_get(p, M_HELD) - held
+    let space = m_get(p, M_SPACE)
+    cost_begin()
+    let page = space_add(space, place(a), can_write, can_run)
+    cost_end(taken, 5, 4 + 3 * (taken + 1))
+    rule((page != 0) == want, 0, a)
+    if want { new_page(page) }
+}
+
+fn share_page(p: int, q: int) {
+    step = step + 1
+    let held = m_get(p, M_HELD) + m_get(q, M_HELD)
+    let places = m_tables(p, 64) and m_byte(p, M_SHOWN + 64) == 0 and m_tables(q, 64) and m_byte(q, M_SHOWN + 64) == 0
+    let taken_one = places and m_page(p)
+    let want = taken_one and p != q and m_get(q, M_HELD) < m_get(q, M_MOST)
+    if taken_one and not want {             // it goes back when the other may not have it
+        m_set(p, M_HELD, m_get(p, M_HELD) - 1)
+        m_back(1)
+    }
+    if want {
+        m_set(q, M_HELD, m_get(q, M_HELD) + 1)
+        m_put(p, M_SHOWN + 64, 16 + q)
+        m_put(q, M_SHOWN + 64, 32 + p)
+    }
+    let taken = m_get(p, M_HELD) + m_get(q, M_HELD) - held + 1
+    let writer = m_get(p, M_SPACE)
+    let reader = m_get(q, M_SPACE)
+    cost_begin()
+    let done = space_share(writer, reader)
+    cost_end(taken, 12, 8 + 3 * taken + 4)
+    rule(done == want, 0, p)
+    if want { new_page(hw_and(space_entry(writer, SHARED_AT), ADDRESS)) }
+    spoil()
+}
+
+fn give_space(p: int) {
+    step = step + 1
+    let held = m_get(p, M_HELD)
+    let tables = m_get(p, M_TABLES)
+    let space = m_get(p, M_SPACE)
+    let shown = m_byte(p, M_SHOWN + 64)
+    m_back(held)
+    m_spare = m_spare + m_get(p, M_MOST)
+    if shown > 3 {                          // the other has it for itself from now on, as it was
+        m_back(-1)
+        m_put(hw_and(shown, 15), M_SHOWN + 64, 3 - hw_shr(shown, 4))
+    }
+    hw_fill(model + 1024 * p, 0, 1024)
+    cost_begin()
+    let good = space_give(space)
+    cost_end(0, 1 + tables + held, 512 * tables + held + 3)
+    rule(good, 0, p)
+    spoil()
+}
+
+// The kernel cleans for a while. It goes on where it stopped, looks at no page twice, cleans
+// each dirty one it comes by and nothing else, and does all its work, at most a page more.
+let BEFORE = 142000128                      // the map as it was
+fn clean_some(work: int) {
+    step = step + 1
+    let from = clean_next
+    hw_copy(BEFORE, page_map, page_count)
+    cost_begin()
+    pages_clean(work)
+    let looked = hw_looks() - looks
+    let done = hw_cleared() - cleared
+    rule(looked <= work and looked <= page_count and clean_next == (from + looked) % page_count, 10, looked)
+    rule(looked + 64 * done <= work + 64 and (looked + 64 * done >= work or done == m_dirty), 10, done)
+    rule(hw_words() == words, 10, hw_words() - words)
+    var found = 0
+    for i in 0..page_count - 1 {
+        let n = (from + i) % page_count
+        let was = hw_peek8(BEFORE + n)
+        if was == DIRTY and i < looked {
+            rule(hw_peek8(page_map + n) == FREE and hw_next(4096 * n, 0) == 512, 6, n)
+            found = found + 1
+        } else { rule(hw_peek8(page_map + n) == was, 1, n) }
+    }
+    rule(found == done, 6, done)
+    m_dirty = m_dirty - done
+}

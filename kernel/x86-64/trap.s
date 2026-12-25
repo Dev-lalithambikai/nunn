@@ -37,6 +37,11 @@ trap:
     pushq gn_call_line(%rip)                    # interrupted code
     pushq $2                                    # plain flags, whatever a program had set
     popfq
+    xorl %eax, %eax                             # a program may write these four: they are not
+    movl %eax, %ds                              # kept, so nothing passes from one petal to
+    movl %eax, %es                              # another in them (none is used in 64-bit mode)
+    movl %eax, %fs
+    movl %eax, %gs
     movq $0, gn_depth(%rip)
     movq %rsp, %rdi
     call nunn_trap
@@ -80,6 +85,8 @@ hw_\name:
     place attack_end, attack_program_end
     place talk, talk_program
     place talk_end, talk_program_end
+    place greedy, greedy_program
+    place greedy_end, greedy_program_end
     place turns_a, nunn_turns_a
     place turns_b, nunn_turns_b
     place kernel_task_end, kernel_task_end
@@ -126,4 +133,5 @@ attack_program_end:
     .p2align 4
 talk_program:   .incbin "talk.elf"
 talk_program_end:
+    .include "programs/greedy.s"
     .section .note.GNU-stack,"",@progbits

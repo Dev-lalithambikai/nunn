@@ -1,0 +1,156 @@
+// The rules of docs/kernel-memory.md as code. all_rules() goes through every petal's tables
+// and every page's byte, whatever led there, and compares them with the model (model.nn):
+// each thing found is in the model, and there are as many as the model has. refuse_all() makes
+// every call that must be refused.
+let SEEN = 134217728                        // a byte a page: the petal whose walk came by last
+let NAMED = 135266304                       // for each petal, how many bytes name it
+var petals = 15                             // no test has a petal above this one
+
+fn see(page: int, who: int) {
+    let seen = SEEN + page_of(page)
+    rule(hw_peek8(seen) != who, 1, page)    // one page in two places of a petal
+    hw_poke8(seen, who)
+}
+
+// The tables of a petal; gives how many pages it has. `path` is the way here, 9 bits a level.
+fn walk(table: int, level: int, who: int, path: int) -> int {
+    rule(page_kind(table) == who, 1, table)             // rule 1: this petal's table, nothing else
+    see(table, who)
+    var found = 1
+    var i = hw_next(table, 0)
+    while i < 512 {
+        let entry = hw_peek64(table + 8 * i)
+        let below = hw_and(entry, ADDRESS)
+        let here = 512 * path + i
+        if level == 1 and i == 0 {
+            rule(entry == hw_peek64(KERNEL_PAGE), 2, i)
+        } else { if level < 4 {
+            rule(entry == hw_or(below, TABLE_ENTRY) and (level > 1 or i == 1), 2, here)
+            var field = M_TOP
+            if level == 2 { field = M_GIB + i }
+            if level == 3 { field = M_LARGE + 8 * hw_and(path, 511) + i }
+            rule(here > 0 and i < 8 and m_byte(who, field) == 1, 0, here)
+            found = found + walk(below, level + 1, who, here)
+        } else {
+            rule(i < 8, 0, here)
+            page_rules(entry, below, who, 64 * hw_and(hw_shr(path, 9), 7) + 8 * hw_and(path, 7) + i)
+            found = found + 1
+        } }
+        i = hw_next(table, i + 1)
+    }
+    return found
+}
+
+// A page that petal `who` sees at place `a`.
+fn page_rules(entry: int, page: int, who: int, a: int) {
+    let kind = page_kind(page)
+    let writer = hw_shr(kind, 4)
+    let reader = hw_and(kind, 15)
+    let writes = hw_and(entry, WRITE) != 0
+    let runs = entry_runs(entry)
+    rule(writer != 0 and reader != 0 and (writer == who or reader == who), 2, a)
+    rule(not writes or writer == who, 3, a)
+    rule(not (writes and runs) and (writer == reader or not runs), 4, a)
+    see(page, who)
+    let shown = m_byte(who, M_SHOWN + a)
+    let other = hw_and(shown, 15)
+    if shown < 4 { rule(kind == own(who) and shown != 0, 0, a) }
+    if hw_shr(shown, 4) == 1 { rule(kind == 16 * who + other, 0, a) }
+    if hw_shr(shown, 4) == 2 { rule(kind == 16 * other + who, 0, a) }
+    rule(entry == hw_or(page, entry_flags(shown == 1 or hw_shr(shown, 4) == 1, shown == 3)), 0, a)
+    // what was written into it when it came is there: nobody else had it since
+    rule(hw_peek64(page + 2048) == hw_peek64(born + 8 * page_of(page)), 9, a)
+}
+
+fn all_rules() {
+    hw_fill(SEEN, 0, page_count)
+    for p in 1..petals {
+        hw_poke64(NAMED + 8 * p, 0)
+        let space = m_get(p, M_SPACE)
+        var found = 0
+        if space != 0 { found = walk(space, 1, p, 0) }
+        rule(found == m_get(p, M_HELD), 8, p)           // nothing it has is out of reach
+    }
+    var free = 0
+    var dirty = 0
+    var kernels = 0
+    var shared = 0
+    var all = 0
+    rule(hw_peek64(page_map) == 0 and hw_peek64(page_map + 8) == 0, 1, 0)   // never ours
+    for n in 16..page_count - 1 {
+        let kind = hw_peek8(page_map + n)
+        if kind == 0 { continue }
+        all = all + 1
+        let b = hw_and(kind, 15)
+        if b == 0 {
+            if kind == FREE {
+                free = free + 1
+                if hw_next(4096 * n, 0) != 512 { rule(false, 6, n) }        // only zeros in it
+            } else { if kind == DIRTY { dirty = dirty + 1 } else {
+                rule(kind == KERNEL, 1, n)
+                kernels = kernels + 1
+            } }
+        } else {
+            let a = hw_shr(kind, 4)
+            if a > petals or b > petals { rule(false, 1, n) }
+            hw_poke64(NAMED + 8 * b, hw_peek64(NAMED + 8 * b) + 1)
+            if a != 0 and a != b {
+                hw_poke64(NAMED + 8 * a, hw_peek64(NAMED + 8 * a) + 1)
+                shared = shared + 1
+            }
+        }
+    }
+    var promised = 0                        // and not taken yet
+    for p in 1..petals {
+        let held = page_held(p)
+        rule(held == hw_peek64(NAMED + 8 * p) and held == m_get(p, M_HELD), 5, p)
+        rule(held <= page_most(p) and page_most(p) == m_get(p, M_MOST), 5, p)
+        promised = promised + page_most(p) - held
+    }
+    rule(kernels == 1 and page_held(0) == 1 and page_most(0) == 1, 7, kernels)
+    rule(all == total, 8, all)
+    rule(free == pages_free and free + dirty == m_left, 8, free)
+    rule(dirty == pages_dirty and dirty == m_dirty, 6, dirty)
+    // every promise can be kept: a shared page was paid for twice
+    rule(pages_spare == m_spare and free + dirty == pages_spare + promised + shared, 5, free)
+}
+
+// Every way to ask for what is not allowed now; nothing may change by it.
+fn refuse_all(size: int) {
+    let other = m_get(1, M_SPACE)
+    for n in 15..page_count {
+        let at = 4096 * n
+        let kind = page_kind(at)
+        let a = hw_shr(kind, 4)
+        let b = hw_and(kind, 15)
+        if kind != KERNEL { rule(not page_give(at, KERNEL), 1, n) }
+        rule(not page_give(at + 8, kind) and not page_give(at, FREE) and not page_give(at, DIRTY) and not page_give(at, 0), 1, n)
+        for p in 1..petals + 1 {
+            if kind != p { rule(not page_give(at, p), 1, n) }
+            if a == 0 or b == 0 or (a != p and b != p) { rule(not page_give(at, own(p)), 1, n) }
+            for q in 0..petals + 1 {
+                if kind != own(p) or q == p or q == 0 { rule(not page_share(at, p, q), 2, n) }
+            }
+        }
+        if kind == 0 or kind > 15 {         // no petal's table: it is nobody's space
+            rule(space_add(at, SPACE_FROM + 8192, true, false) == 0 and not space_give(at), 2, n)
+            rule(not space_share(at, other), 2, n)
+        }
+    }
+    for who in -300..300 {                  // there is no such petal
+        if who < 1 or who > 15 { rule(space_new(KERNEL_PAGE, who, 1) == 0 and not pages_promise(who, 0), 2, who) }
+    }
+    for p in 1..petals {
+        let space = m_get(p, M_SPACE)
+        rule(not pages_promise(p, m_get(p, M_MOST) + m_spare + 1), 5, p)        // more than there is
+        rule(not pages_promise(p, m_get(p, M_HELD) - 1), 5, p)                  // less than it has
+        rule(space_new(KERNEL_PAGE, p, -1) == 0, 5, p)
+        if space != 0 {                     // its place is taken; outside its part; not a page
+            rule(space_new(KERNEL_PAGE, p, 1) == 0 and space_new(KERNEL_PAGE, p, size) == 0, 5, p)
+            rule(space_add(space, SPACE_FROM - 4096, true, false) == 0, 2, p)
+            rule(space_add(space, SPACE_END, true, false) == 0, 2, p)
+            rule(space_add(space, SPACE_FROM + 8, true, false) == 0, 2, p)
+            rule(space_add(space, 0, true, false) == 0 and space_add(space, -4096, true, false) == 0, 2, p)
+        }
+    }
+}

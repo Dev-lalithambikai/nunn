@@ -1,14 +1,25 @@
 // Address spaces: what a petal can see. A space is a tree of page tables. Entry 0 of the
 // top table is the kernel's, the same in every space and closed to programs; a program's
 // own pages are in [SPACE_FROM, SPACE_END), 512 GiB to 1 TiB (entry 1).
+// Nothing here takes the address of a page to show: a page is shown when it is taken, to
+// those the allocator has it for, so there is no way to say "show this one" and be wrong.
 let SPACE_FROM = 549755813888
 let SPACE_END = 1099511627776
 
-// A new space with nothing in it but the kernel; 0 = no memory.
-fn space_new(kernel_space: int) -> int {
-    let space = page_take()
+// A new space for petal `who` (1 to 15) with nothing in it but the kernel, and the promise of
+// `most` pages. 0: so many are not left to promise, or its place still belongs to another.
+fn space_new(kernel_space: int, who: int, most: int) -> int {
+    if who < 1 or who > 15 or page_most(who) != 0 or not pages_promise(who, most) { return 0 }
+    let space = page_take(who)
     if space != 0 { hw_poke64(space, hw_peek64(kernel_space)) }
     return space
+}
+
+// Whose space it is: what its top table is says so. 0: it is no table of a petal.
+fn space_owner(space: int) -> int {
+    let kind = page_kind(space)
+    if kind > 15 { return 0 }
+    return kind
 }
 
 // Where the last-level entry for an address is, or 0. With `make`, missing tables are made.
@@ -19,7 +30,7 @@ fn entry_at(space: int, at: int, make: bool) -> int {
         var entry = hw_peek64(slot)
         if entry == 0 {
             if not make { return 0 }
-            let page = page_take()
+            let page = page_take(space_owner(space))
             if page == 0 { return 0 }
             entry = hw_or(page, TABLE_ENTRY)
             hw_poke64(slot, entry)
@@ -29,15 +40,25 @@ fn entry_at(space: int, at: int, make: bool) -> int {
     return table + 8 * hw_and(hw_shr(at, 12), 511)
 }
 
-// Shows a page of memory at an address of a program. False: outside the program's part,
-// something is there already, or no memory for the tables.
-fn space_map(space: int, at: int, page: int, flags: int) -> bool {
-    if at < SPACE_FROM or at >= SPACE_END or hw_and(at, 4095) != 0 { return false }
+// Where an entry that shows nothing yet can be written. 0: not a petal's space, outside the
+// program's part, something is there already, or its tables would be more than its most.
+fn entry_free(space: int, at: int) -> int {
+    if space_owner(space) == 0 { return 0 }
+    if at < SPACE_FROM or at >= SPACE_END or hw_and(at, 4095) != 0 { return 0 }
     let slot = entry_at(space, at, true)
-    if slot == 0 { return false }
-    if hw_peek64(slot) != 0 { return false }
-    hw_poke64(slot, hw_or(page, flags))
-    return true
+    if slot != 0 and hw_peek64(slot) != 0 { return 0 }
+    return slot
+}
+
+// A new page of zeros at an address of a petal, its own; gives the kernel's address for it.
+// 0: no such place (entry_free), more than its most, or it could be both changed and run.
+fn space_add(space: int, at: int, can_write: bool, can_run: bool) -> int {
+    if can_write and can_run { return 0 }
+    let slot = entry_free(space, at)
+    if slot == 0 { return 0 }
+    let page = page_take(own(space_owner(space)))
+    if page != 0 { hw_poke64(slot, hw_or(page, entry_flags(can_write, can_run))) }
+    return page
 }
 
 // The entry that shows a program's address, or 0 when the program has nothing there.
@@ -58,25 +79,27 @@ fn space_byte(space: int, at: int) -> int {
 
 // A new page that two programs see at SHARED_AT: the first may change it, the second may
 // only read it, and neither may run it. It outlives whichever ends first. False: one of
-// them has something there already, or no memory.
+// them has something there already, or as much as it may; then neither sees anything new.
 let SHARED_AT = 550829555712                // SPACE_FROM + 1 GiB, far from what is loaded
 fn space_share(writer: int, reader: int) -> bool {
-    let page = page_take()
+    let to_write = entry_free(writer, SHARED_AT)
+    if to_write == 0 { return false }
+    let to_read = entry_free(reader, SHARED_AT)
+    if to_read == 0 { return false }
+    let first = space_owner(writer)
+    let page = page_take(own(first))
     if page == 0 { return false }
-    if not space_map(writer, SHARED_AT, page, entry_flags(true, false)) {
-        page_give(page)
+    if not page_share(page, first, space_owner(reader)) {
+        page_give(page, own(first))
         return false
     }
-    // from here on the writer's space gives its hold back when it ends
-    if not page_share(page) { return false }
-    if not space_map(reader, SHARED_AT, page, entry_flags(false, false)) {
-        page_give(page)
-        return false
-    }
+    hw_poke64(to_write, hw_or(page, entry_flags(true, false)))
+    hw_poke64(to_read, hw_or(page, entry_flags(false, false)))
     return true
 }
 
-fn table_give(table: int, level: int) -> bool {
+fn table_give(table: int, level: int, who: int) -> bool {
+    if page_kind(table) != who { return false }     // not this petal's table: read nothing in it
     var good = true
     for i in 0..511 {
         let entry = hw_peek64(table + 8 * i)
@@ -84,15 +107,20 @@ fn table_give(table: int, level: int) -> bool {
         if entry != 0 and (level > 1 or i > 0) {
             let below = hw_and(entry, ADDRESS)
             if level < 4 {
-                if not table_give(below, level + 1) { good = false }
+                if not table_give(below, level + 1, who) { good = false }
             } else {
-                if not page_give(below) { good = false }
+                if not page_give(below, own(who)) { good = false }
             }
         }
     }
-    if not page_give(table) { good = false }
+    if not page_give(table, who) { good = false }
     return good
 }
 
-// Gives back every page of a space, tables included. It must not be in use.
-fn space_give(space: int) -> bool { return table_give(space, 1) }
+// Gives back every page of a space, tables included, and with the last one the promise, so
+// the petal's place can be another's. It must not be in use. False: something in it was not
+// this petal's (that is left as it is) or something of it is lost: a mistake in the kernel.
+fn space_give(space: int) -> bool {
+    let who = space_owner(space)
+    return who != 0 and table_give(space, 1, who) and pages_promise(who, 0)
+}

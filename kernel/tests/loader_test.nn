@@ -1,0 +1,124 @@
+// The program loader (core/program.nn): a good file, damaged and hostile ones, and too little
+// memory. Prints "loader: ok".
+var seed = 20261224
+fn random(n: int) -> int {                  // 0 to n - 1, the same on every run
+    seed = wrap_add(wrap_mul(seed, 6364136223846793005), 1442695040888963407)
+    return shift_right(seed, 33) % n
+}
+pages_start(4096, 1024)                     // 4 MiB, the upper half to give out
+pages_add(2097152, 4194304)
+let kernel = page_take(KERNEL)
+hw_poke64(kernel, 4096 + TABLE_ENTRY)       // stands for the kernel's own part
+pages_ready()
+
+// --- the loader: a good file, then the same file damaged in every way ---
+let IMAGE = 5242880                         // above what the allocator has
+let IMAGE_SIZE = 8192 + 100
+fn part(n: int, kind: int, flags: int, offset: int, at: int, in_file: int, in_memory: int) {
+    let h = IMAGE + 64 + 56 * n
+    hw_poke64(h, kind + 4294967296 * flags)
+    hw_poke64(h + 8, offset)
+    hw_poke64(h + 16, at)
+    hw_poke64(h + 32, in_file)
+    hw_poke64(h + 40, in_memory)
+}
+let CODE_AT = SPACE_FROM + 4194304
+fn good_image() {
+    hw_fill(IMAGE, 0, IMAGE_SIZE)
+    hw_poke64(IMAGE, 1179403647 + 4294967296 * (2 + 256))
+    hw_poke64(IMAGE + 16, 2 + 65536 * PROGRAM_MACHINE)
+    hw_poke64(IMAGE + 24, CODE_AT + 8)
+    hw_poke64(IMAGE + 32, 64)
+    hw_poke16(IMAGE + 54, 56)
+    hw_poke16(IMAGE + 56, 3)
+    part(0, 1, 5, 4096, CODE_AT, 4096, 4096)
+    part(1, 1, 6, 8192, CODE_AT + 4096, 100, 5000)
+    part(2, 7, 4, 0, 0, 0, 0)               // a kind the loader leaves alone
+    hw_poke8(IMAGE + 4096 + 9, 195)
+    hw_poke8(IMAGE + 8192 + 99, 42)
+}
+fn try_load() -> bool {
+    let free = pages_left()
+    let space = space_new(kernel, 15, free)
+    let start = program_load(IMAGE, IMAGE_SIZE, space)
+    if start != 0 {
+        check(entry_runs(space_entry(space, start)), "it starts where it may run")
+        // no page may be both changed and run
+        for i in 0..2100 {
+            let entry = space_entry(space, SPACE_FROM + 4096 * i)
+            if entry_runs(entry) { check(bit_and(entry, WRITE) == 0, "a page to change and run") }
+        }
+    }
+    check(space_give(space) and pages_left() == free, "all pages back after loading")
+    return start != 0
+}
+readable = IMAGE + IMAGE_SIZE + 4            // reading past the file ends the test
+good_image()
+let space = space_new(kernel, 1, 100)
+check(program_load(IMAGE, IMAGE_SIZE, space) == CODE_AT + 8, "a good program is loaded")
+check(space_byte(space, CODE_AT + 9) == 195 and space_byte(space, CODE_AT + 4096 + 99) == 42, "its bytes")
+check(space_byte(space, CODE_AT + 4096 + 100) == 0 and space_byte(space, CODE_AT + 4096 + 8191) == 0, "zeros after them")
+check(space_byte(space, CODE_AT + 4096 + 8192) == -1, "nothing after its memory")
+check(space_byte(space, PROGRAM_STACK) == 0 and space_byte(space, PROGRAM_STACK - 1) == -1, "a stack, nothing below")
+space_give(space)
+
+// one thing wrong at a time: each is refused
+fn wrong(at: int, value: int, what: text) {
+    good_image()
+    hw_poke64(IMAGE + at, value)
+    check(not try_load(), what)
+}
+wrong(64, 1 + 4294967296 * 7, "a part to change and run")
+wrong(72, IMAGE_SIZE - 4000, "a part past the file's end")
+wrong(72, -4096, "a part before the file")
+wrong(80, CODE_AT + 1, "a part not on a page")
+wrong(80, 2097152, "a part over the kernel")
+wrong(80, CODE_AT + 4096, "a part over another part")
+wrong(80, PROGRAM_STACK, "a part over the stack")
+wrong(96, 5000, "more in the file than in memory")
+wrong(104, 4095, "less in memory than in the file")
+wrong(104, PROGRAM_MOST + 4096, "a part too large")
+wrong(24, CODE_AT + 4096, "a start in what may not run")
+wrong(24, 2097152, "a start in the kernel")
+wrong(32, IMAGE_SIZE - 100, "headers past the file's end")
+wrong(32, -8, "headers before the file")
+wrong(16, 2 + 65536 * 183, "a program for another processor")
+wrong(56, 17, "more than 16 headers")
+wrong(56, 65535, "as many headers as can be said")
+good_image()
+hw_poke16(IMAGE + 56, 16)
+check(try_load(), "16 headers, most of them empty")
+
+let odd = [0, 1, -1, 7, 4095, 4096, 65535, 8292, 8293, 2147483648, 4294967295, 9223372036854775807,
+           -9223372036854775807, SPACE_FROM, SPACE_END - 4096, SPACE_END, CODE_AT, PROGRAM_STACK]
+var loaded = 0
+for n in 1..700 {
+    good_image()
+    for k in 1..1 + random(2) {
+        // a number of the headers replaced, or one bit of them turned over
+        let at = IMAGE + 8 * random(29)
+        if random(2) == 0 {
+            hw_poke64(at, odd[random(len(odd))])
+        } else {
+            hw_poke64(at, bit_xor(hw_peek64(at), shift_left(1, random(64))))
+        }
+    }
+    if try_load() { loaded = loaded + 1 }
+}
+check(loaded > 20 and loaded < 600, "some damaged files are harmless, most are refused")
+print("loader: damaged programs refused:", 700 - loaded, "harmless:", loaded)
+
+// --- too small a limit at every step: refused, and every page comes back ---
+good_image()
+let free = pages_left()
+var enough = 0
+for most in 1..40 {
+    let space = space_new(kernel, 1, most)
+    let start = program_load(IMAGE, IMAGE_SIZE, space)
+    check(page_held(1) <= most, "never more than its limit")
+    if start != 0 { enough = enough + 1 } else { check(page_held(1) == most, "refused only at its limit") }
+    check(space_give(space) and pages_left() == free, "pages back when the limit was reached")
+}
+// one page of code, two of data, 16 of stack and five tables
+check(enough == 40 - 23, "24 pages are enough")
+print("loader: ok")

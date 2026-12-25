@@ -1,0 +1,74 @@
+// The attack on memory: a file of 960 bytes that wants 65,732 pages, 257 MiB, for itself
+// (programs/greedy.s), given to every petal but one on a machine of 1 GiB. The one left must
+// get all it was promised. Before 25 Dec 2026 it got none: whoever came first had it all.
+fn hw_greedy() -> int { return 0 }
+let MAP_AT = 1048576
+let FILE_WANTS = 65732                      // 16 x 4,096 pages and 16 of stack, 180 tables
+let PROMISED = 100000
+
+pages_start(MAP_AT, 262144)
+pages_add(2 * LARGE_PAGE, 1073741824)
+let kernel = page_take(KERNEL)
+hw_poke64(kernel, 4096 + TABLE_ENTRY)
+pages_ready()
+let all = pages_left()
+
+// The neighbour takes one page after another until it is refused.
+fn take_all(space: int) -> int {
+    for i in 0..all { if space_add(space, SPACE_FROM + 4096 * i, true, false) == 0 { return page_held(1) } }
+    return 0
+}
+fn books() {                                // every promise can still be kept
+    var left = pages_spare
+    for p in 1..15 {
+        rule(page_held(p) <= page_most(p), 5, p)
+        left = left + page_most(p) - page_held(p)
+    }
+    rule(left == pages_left(), 5, pages_left() - left)
+}
+
+fn attack(limit: int, may_load: bool) {
+    let neighbour = space_new(kernel, 1, PROMISED)
+    rule(neighbour != 0, 5, 1)
+    var loaded = 0
+    var refused = 0
+    for p in 2..15 {
+        let space = space_new(kernel, p, limit)
+        if space != 0 {
+            cost_begin()
+            let start = program_load(hw_greedy(), 960, space)
+            // the work ends at the limit too, however much the file asks for: the top table
+            // is there already, so one page less is cleared, and it stops at the first refusal
+            rule(hw_cleared() - cleared <= limit - 1, 10, hw_cleared() - cleared)
+            rule(hw_looks() - looks <= (limit - 1) * page_count + 5 * limit + 10, 10, hw_looks() - looks)
+            rule(hw_words() - words <= 7 * limit + 80, 10, hw_words() - words)
+            rule((start != 0) == may_load and page_held(p) == limit, 5, p)
+            if start != 0 { loaded = loaded + 1 } else { refused = refused + 1 }
+        } else { rule(pages_spare < limit, 5, p) }
+        books()
+    }
+    // those that were refused have not given anything back yet: the worst for the neighbour
+    let got = take_all(neighbour)
+    rule(got == PROMISED, 5, got)
+    books()
+    print("limit", limit, "- files loaded:", loaded, "stopped at their limit:", refused, "- pages the neighbour got:", got)
+    for p in 1..15 {
+        let space = m_space(p)
+        if space != 0 { rule(space_give(space), 8, p) }
+    }
+    rule(pages_left() == all and pages_spare == all, 8, pages_left())
+}
+// The top table of petal p, found by its byte: the first page it was given.
+fn m_space(p: int) -> int {
+    for n in 0..page_count - 1 {
+        // a top table is the only one whose first entry is the kernel's
+        if hw_peek8(page_map + n) == p and hw_peek64(4096 * n) == hw_peek64(kernel) { return 4096 * n }
+    }
+    return 0
+}
+attack(1, false)
+attack(5, false)
+attack(64, false)
+attack(5000, false)
+attack(FILE_WANTS - 1, false)
+attack(FILE_WANTS, true)
