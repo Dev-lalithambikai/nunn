@@ -108,6 +108,10 @@ def whole_run(name, guards, **how):
                    [r"^\[1\] answered 6 questions$"] + [r"^\[1\] refused %d$" % k for k in range(1, 8)]
                    + [r"^kernel: stopped petal 2 - it waits for a message nobody can send$",
                       r"^messages: without rights ended with 0 and -1000$"])
+    good &= expect(name + ": a shared page goes one way", lines,
+                   [r"^\[2\] read 512 shared numbers, their sum is %d$" % sum(i * i for i in range(512)),
+                    r"^kernel: stopped petal 2 - it did", r"is where it was, fault 14 error 7$",
+                    r"^0x8040000000 is the address it wanted$", r"^shared memory: ended with 0 and -1000$"])
     good &= expect(name + ": nothing is lost", lines, [r"^memory: all of it came back: true$", r"^kernel: done$"])
     return good
 

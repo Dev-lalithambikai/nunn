@@ -56,6 +56,26 @@ fn space_byte(space: int, at: int) -> int {
     return hw_peek8(hw_and(entry, ADDRESS) + hw_and(at, 4095))
 }
 
+// A new page that two programs see at SHARED_AT: the first may change it, the second may
+// only read it, and neither may run it. It outlives whichever ends first. False: one of
+// them has something there already, or no memory.
+let SHARED_AT = 550829555712                // SPACE_FROM + 1 GiB, far from what is loaded
+fn space_share(writer: int, reader: int) -> bool {
+    let page = page_take()
+    if page == 0 { return false }
+    if not space_map(writer, SHARED_AT, page, entry_flags(true, false)) {
+        page_give(page)
+        return false
+    }
+    // from here on the writer's space gives its hold back when it ends
+    if not page_share(page) { return false }
+    if not space_map(reader, SHARED_AT, page, entry_flags(false, false)) {
+        page_give(page)
+        return false
+    }
+    return true
+}
+
 fn table_give(table: int, level: int) -> bool {
     var good = true
     for i in 0..511 {
