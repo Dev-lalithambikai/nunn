@@ -1,5 +1,5 @@
 // C = A · B in plain safe Rust, rows of B added up (the i, k, j order): matmul IN [OUT]
-// Prints the seconds of the second product (the first warms up).
+// Prints the seconds of one product: the mean of ten, after one that warms up.
 mod tensors;
 
 fn product(a: &[f32], b: &[f32], n: usize, threads: usize) -> Vec<f32> {
@@ -29,8 +29,11 @@ fn main() {
     let threads = tensors::threads();
     std::hint::black_box(product(a, b, n, threads));
     let t0 = std::time::Instant::now();
-    let c = std::hint::black_box(product(a, b, n, threads));
-    println!("seconds {}", t0.elapsed().as_secs_f64());
+    let mut c = vec![];
+    for _ in 0..10 {
+        c = std::hint::black_box(product(a, b, n, threads));
+    }
+    println!("seconds {}", t0.elapsed().as_secs_f64() / 10.0);
     if args.len() > 2 {
         tensors::write(&args[2], n, &c);
     }
