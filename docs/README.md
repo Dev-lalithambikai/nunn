@@ -3404,3 +3404,20 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 284. The prompt is its own file (interpreter/prompt.py): history, lines that go on, Ctrl-C,
     Tab, `:v` and `:s`. It is in Python, because reading what is typed is not in Nunn. A
     name can be declared again there, and only there: at a prompt one corrects oneself.
+
+310. Every page of the kernel's memory has a name (25 Dec 2026; kernel/core/pages.nn and
+    spaces.nn; step 1 of docs/kernel-memory.md). The kernel knew of a page only whether it was
+    out and how often. By a mistake it would have shown a program its own page tables, and
+    when a petal ended it gave back whatever its tables led to: 14 of 44 wrong entries were
+    not noticed, 16 gave pages of others to the next petal. Now the page's byte is two names
+    of 4 bits: who may write it and who may read it; the same name twice is a petal's own
+    page, nobody and a name is a table. A page comes back only from who is named. Chosen
+    over a kind, an owner and a number of holders in one byte, because a number cannot tell
+    which petal gives the page back; and over one bit for each petal, which needs two bytes
+    and does not say who writes. The price: a page has two holders at most, and not 254 as
+    decision 205 had it; the kernel only ever used two. space_map, which showed any page it
+    was told, is gone: space_add takes the page itself. New tests run the kernel's own
+    machine code as a Linux program (kernel/tests/fast.sh): every byte with every call, every
+    state that tiny machines can reach (25,147) and 1.2 million random steps, with the rules
+    of the plan checked. kernel/tests/mistakes.py plants 27 mistakes; four went unnoticed at
+    first and showed what the tests did not look at.

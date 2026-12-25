@@ -117,19 +117,52 @@ room for the kind, the owner and the number of holders. `space_map` refuses what
 not see; a page comes back only from the one who has it. Attack: show a program a table, a
 page of the kernel, a free page, another petal's page.
 
-*Chosen (25 Dec 2026):* the byte is two halves of 4 bits, two names. `w r`: petal w may
-write the page and petal r may only read it; `p p`: petal p's own; `0 p`: a table of petal
-p; `0 0` not ours, `1 0` free, `2 0` waiting (step 3), `3 0` the kernel's. That is 244 of
-the 256 values.
+**Done, 25 Dec 2026** (`core/pages.nn`, `core/spaces.nn`). *What must always be true:* a page's
+byte names exactly those who have the page, and each petal it names reaches the page in
+exactly one place of its tables. *The byte* is two halves of 4 bits, two names: `w r` petal w
+may write the page and petal r only read it; `p p` petal p's own; `0 p` a table of petal p;
+`0 0` not ours, `1 0` free, `3 0` the kernel's (`2 0` is kept for step 3). 243 of the 256
+values mean something; the tests try all of them.
 
-| Way | Bytes a page | Who holds a shared page | Holders |
+| Way | Bytes a page | Who gives a shared page back? | Holders |
 | --- | --- | --- | --- |
-| Two names (chosen) | 1 | known exactly | 2 |
-| Kind, owner and a number of holders (the plan above) | 1 | the writer is known; of the 14 others, the 13 wrong ones pass for the reader | 15 |
-| Kind and one bit for each petal | 3 | known exactly | 15 |
-| No kinds: look through every petal's tables before each step | 1 | known exactly | any, for 512 looks a table |
+| Two names (chosen) | 1 | exactly those named | 2 |
+| Kind, owner, number of holders (the idea above) | 1 | the owner is known, but the 13 wrong ones of the other 14 pass for the reader, and a reader can give back twice | 15 |
+| One bit for each petal | 2 | exactly those named; not who may write | 15 |
+| No kinds: look into every petal's tables each time | 1 | known, for 512 looks a table: 38,400 for 15 small petals | any |
 
-Work in progress; the numbers measured follow with the code.
+Two names cost one look and are exact. The price is two holders at most (decision 205
+allowed 254; the kernel uses two). More holders, or more than 16 tasks, need two bytes a page:
+0.05% of memory.
+
+*The plan corrected:* `space_map` was to refuse what a petal may not see. It is gone:
+`space_add` takes a new page itself and shows it, so no caller can name a page to show, and
+what cannot be said needs no check. The byte is checked where a mistake can still arrive:
+when a page or a table is given back, or shared.
+
+*Cost at worst*, N pages of memory in all, for a petal with t tables and h other pages (a look
+is one byte of the map, a word one entry of a table; the tests count them at every step):
+
+| Call | Looks | Words | Pages cleared |
+| --- | --- | --- | --- |
+| `page_take` | N (step 4 changes that; usually 1/f, when a share f is free) | 0 | 1 |
+| `page_share`, `page_give` | 1 | 0 | 0 |
+| `space_add` | 4 N + 5 (three tables may be missing) | 4 | 4 |
+| `space_share` | 7 N + 12 | 8 | 7 |
+| `space_give` | 1 + 2 t + h | 512 t | 0 |
+
+*The attack* (`tests/damage.nn`): by some mistake an entry in a petal's tables leads to a page it
+may not have (11 kinds of page, 4 levels of tables), and the petal ends. Before: of 44 such
+entries 14 were not noticed, 16 gave pages of others or of the kernel to whoever came next,
+and 8 made the kernel follow addresses that were none. Now all 44 are noticed and nothing of
+others is given away.
+
+*Tested* with the kernel's own machine code (`sh kernel/tests/fast.sh`): every byte with every
+call (1.4 million; 451 ways to give back, 210 to share and 31 to take are allowed, all others
+refused); every state that tiny machines can reach (2 and 3 petals, 9 to 18 pages: 25,147
+states, 870,471 steps); 1.2 million random steps of 15 petals on up to 900 pages (seeds
+20261225, 310, 1618033); 27 planted mistakes, all caught (`tests/mistakes.py`); a hostile
+program in QEMU that asks the gate to read 1,520 places that are not its own.
 
 **2. A limit on memory for each petal** (rule 5), beside its limit on time, tables and shared
 pages counted, given when it is started. Attack: the 960-byte file; its neighbour must get

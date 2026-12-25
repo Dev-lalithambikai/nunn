@@ -7,6 +7,8 @@ computer.
 
     cd compiler && cargo build --release && cd ..
     sh kernel/tests/core.sh          # its core as an ordinary program
+    sh kernel/tests/fast.sh          # its memory: every state of tiny machines, random steps
+    python3 kernel/tests/mistakes.py # mistakes planted in it: the tests must catch each
     sh kernel/build.sh               # kernel/out/kernel.elf
     python3 kernel/tests/run.py      # started in QEMU, its serial output checked
 
@@ -29,7 +31,7 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 | Part | Where | How |
 | --- | --- | --- |
 | Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode |
-| Memory | `core/pages.nn` | 4 KiB pages, one byte of bookkeeping each; every page is cleared before it is given out |
+| Memory | `core/pages.nn` | 4 KiB pages; one byte each says what the page is and names who has it; every page is cleared before it is given out |
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs; a page may be shared, one way |
 | Programs | `core/program.nn` | loads ELF files, trusting no number in them; no page can be both changed and run |
 | Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each |
@@ -80,6 +82,12 @@ as the wall:
 - **A petal is an address space.** A program's page tables show its own code, data and
   stack. The kernel's memory is in the same tables, marked as closed to programs. Other
   petals are not there at all, so there is nothing to attack them with.
+- **Every page carries a name.** The kernel keeps one byte for each page: free, the kernel's
+  own, a table of petal 3, petal 3's own page, or shared by petals 3 and 5, where 3 may write
+  and 5 only read. A page is given back only by who is named in it, and nothing in the kernel
+  can show a page "by its address": a page is shown when it is taken, to the petal it was
+  taken for. So a mistake elsewhere cannot hand a petal a page table or another petal's
+  page when memory is given back; the kernel notices and stops.
 - **One gate.** The only way out is one trap instruction with a number and two values.
   Programs have no access to device ports, other processor tables or the
   processor's time counter (a fine clock helps attacks through the caches).
@@ -104,7 +112,7 @@ as the wall:
 - What a program prints carries its petal's number, and control characters are replaced.
 
 `programs/attack.nn` tries 22 ways out, to send and receive without the
-right, and to write to a page it may only read. Not covered: attacks through the processor's
+right, to write to a page it may only read, and to find pages that are not its own. Not covered: attacks through the processor's
 caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every
 petal's tables, which an old Intel processor would leak), devices that write to memory by
 themselves (needs the IOMMU), and random placement of the kernel.

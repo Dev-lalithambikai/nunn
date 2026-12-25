@@ -50,6 +50,9 @@ fn check_pages() {
     check(not page_give(LARGE_PAGE, KERNEL) and not page_give(all_pages * 4096 * 4096, KERNEL), 6)
 }
 check_pages()
+// and nobody can give back what is not theirs, or have a page as what it is not
+check(not page_give(task_table, 1) and not page_give(kernel_space, own(1)), 7)
+check(page_take(FREE) == 0 and space_new(kernel_space, 0) == 0 and not space_give(kernel_space), 7)
 print("memory: every page taken and given back")
 
 // What the kernel must notice about itself (tests/run.py asks for these one by one).
@@ -101,7 +104,7 @@ let a = task_new(hw_turns_a(), kernel_space, 0, 0, 0)
 let b = task_new(hw_turns_b(), kernel_space, 0, 0, 0)
 wait_for_tasks()
 print("tasks:", a, "and", b, "took turns:", turns_of_a, "and", turns_of_b)
-check(task_get(a, T_CODE) == 0 and task_get(b, T_CODE) == 0, 7)
+check(task_get(a, T_CODE) == 0 and task_get(b, T_CODE) == 0, 8)
 forget_tasks()
 
 // Programs, each in a petal of its own.
@@ -111,14 +114,14 @@ fn start_program(image: int, end: int, rights: int, most_ticks: int, number: int
     let start = program_load(image, end - image, space)
     var id = 0
     if start != 0 { id = task_new(start, space, rights, most_ticks, number) }
-    if id == 0 { check(space_give(space), 8) }
+    if id == 0 { check(space_give(space), 9) }
     return id
 }
 let everything = RIGHT_PRINT + RIGHT_CLOCK + RIGHT_NUMBER
 
 let one = start_program(hw_hello(), hw_hello_end(), everything, 500, 7)
 let two = start_program(hw_hello(), hw_hello_end(), everything, 500, 8)
-check(one != 0 and two != 0, 9)
+check(one != 0 and two != 0, 10)
 wait_for_tasks()
 print("programs: ended with", task_get(one, T_CODE), "and", task_get(two, T_CODE))
 forget_tasks()
@@ -128,14 +131,14 @@ for n in 1..ATTACKS {
     var rights = everything
     if n == 16 { rights = RIGHT_NUMBER }
     let bad = start_program(hw_attack(), hw_attack_end(), rights, 50, n)
-    check(bad != 0, 10)
+    check(bad != 0, 11)
     wait_for_tasks()
     print("attack", n, "ended with", task_get(bad, T_CODE), "- the kernel goes on")
     forget_tasks()
 }
 let good = start_program(hw_hello(), hw_hello_end(), everything, 500, 9)
 wait_for_tasks()
-check(good != 0 and task_get(good, T_CODE) == 0, 11)
+check(good != 0 and task_get(good, T_CODE) == 0, 12)
 forget_tasks()
 print("a good program still runs after them")
 
@@ -143,7 +146,7 @@ print("a good program still runs after them")
 // it must pay for its own time, so it is stopped first.
 let thief = start_program(hw_attack(), hw_attack_end(), everything, 2, 22)
 let honest = start_program(hw_attack(), hw_attack_end(), everything, 50, 14)
-check(thief != 0 and honest != 0, 12)
+check(thief != 0 and honest != 0, 13)
 wait_for_tasks()
 print("time: ended with", task_get(thief, T_CODE), "and", task_get(honest, T_CODE))
 forget_tasks()
@@ -152,7 +155,7 @@ forget_tasks()
 let service = start_program(hw_talk(), hw_talk_end(), everything, 500, 0)
 let asks = start_program(hw_talk(), hw_talk_end(), everything, 500, service)
 let asks_too = start_program(hw_talk(), hw_talk_end(), everything, 500, service)
-check(service != 0 and asks != 0 and asks_too != 0, 13)
+check(service != 0 and asks != 0 and asks_too != 0, 14)
 for id in asks..asks_too {
     messages_allow(id, service)
     messages_allow(service, id)
@@ -164,7 +167,7 @@ forget_tasks()
 // One without the right to send, beside one that waits: nothing may reach it.
 let pushes = start_program(hw_attack(), hw_attack_end(), everything, 50, 23)
 let waits = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_RECEIVE, 50, 24)
-check(pushes != 0 and waits != 0, 14)
+check(pushes != 0 and waits != 0, 15)
 wait_for_tasks()
 print("messages: without rights ended with", task_get(pushes, T_CODE), "and", task_get(waits, T_CODE))
 forget_tasks()
@@ -172,10 +175,17 @@ forget_tasks()
 // A page one petal may write and another only read, still there when the writer is gone.
 let writes = start_program(hw_attack(), hw_attack_end(), everything, 50, 25)
 let reads = start_program(hw_attack(), hw_attack_end(), everything, 50, 26)
-check(writes != 0 and reads != 0 and space_share(task_get(writes, T_SPACE), task_get(reads, T_SPACE)), 15)
+check(writes != 0 and reads != 0 and space_share(task_get(writes, T_SPACE), task_get(reads, T_SPACE)), 16)
 messages_allow(writes, reads)
 wait_for_tasks()
 print("shared memory: ended with", task_get(writes, T_CODE), "and", task_get(reads, T_CODE))
+forget_tasks()
+
+// One that looks everywhere in its part for a page that is not its own.
+let looks = start_program(hw_attack(), hw_attack_end(), everything, 50, 27)
+check(looks != 0, 17)
+wait_for_tasks()
+print("kinds of pages: ended with", task_get(looks, T_CODE))
 forget_tasks()
 
 print("memory: all of it came back:", pages_free == all_pages)

@@ -11,15 +11,15 @@ fn fresh() {
 
 // the worst search: one page is free, just behind the place where the search goes on
 fresh()
-hw_fill(MAP_AT + 1024, 2, COUNT - 1024)
+hw_fill(MAP_AT + 1024, KERNEL, COUNT - 1024)
 fn worst_search() -> int {
     var beats = 0
     for i in 1..256 {
-        hw_poke8(MAP_AT + 500000, 1)
+        hw_poke8(MAP_AT + 500000, FREE)
         pages_free = 1
         page_next = 500001
         let t = hw_time()
-        page_take()
+        page_take(KERNEL)
         beats = beats + hw_time() - t
     }
     return hw_shr(beats, 8)
@@ -51,17 +51,17 @@ for i in 0..15 {
     if i == 0 { hw_poke64(IMAGE + 24, at) }
 }
 fresh()
-let kernel = page_take()
+let kernel = page_take(KERNEL)
 hw_poke64(kernel, 4096 + TABLE_ENTRY)
 let all = pages_free
-let first = space_new(kernel)
+let first = space_new(kernel, 1)
 let t0 = hw_time()
 let loaded = program_load(IMAGE, 960, first) != 0
 let t1 = hw_time()
 print("one file of 960 bytes, loaded:", loaded, "pages:", all - pages_free, "beats:", t1 - t0)
 var petals = 1
 for i in 2..15 {
-    if program_load(IMAGE, 960, space_new(kernel)) != 0 { petals = petals + 1 }
+    if program_load(IMAGE, 960, space_new(kernel, i)) != 0 { petals = petals + 1 }
 }
 print("petals like it:", petals, "take", all - pages_free, "of", all, "pages")
 let secret = hw_and(space_entry(first, PROGRAM_STACK), ADDRESS)
@@ -70,5 +70,3 @@ let t2 = hw_time()
 let back = space_give(first)
 print("one gives its memory back:", back, "beats:", hw_time() - t2)
 print("its secret is still in memory:", hw_peek64(secret) == 20261225)
-let table = space_new(kernel)
-print("a page table can be shown to a program:", space_map(space_new(kernel), SPACE_FROM, table, entry_flags(true, false)))
