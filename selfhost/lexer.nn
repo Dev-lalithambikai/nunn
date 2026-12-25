@@ -81,6 +81,14 @@ fn lex(source: text) -> list {
     var toks = []
     var i = 0
     var line = BEFORE + 1
+    if has(source, char(0)) {
+        for ch in SRC {
+            if code(ch) == 0 { break }
+            if ch == "\n" { line = line + 1 }
+        }
+        HINT = "in text, write char(0) instead"
+        return [Token("Error", "a program cannot hold the character with the number 0", line, true)]
+    }
     var nl = true
     let n = len(SRC)
     while i < n {

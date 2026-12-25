@@ -3547,6 +3547,12 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     (229). rand() gives the bell curve, as numpy's standard_normal, and always did; the
     editor's help said 0 to 1, so the help, the guide and the grammar now say what it is.
 
+236. Output that cannot be written ends the program (25 Dec 2026, agent G). When nobody reads
+    any more (`nunn prog.nn | head`) it ends without a word, status 141, as other programs
+    do; on a full disk it says so, status 1. Native code said nothing and gave status 0,
+    nunnc run panicked. nunnc run shows each line when it is printed, no longer all of them at
+    the end. A program's text cannot hold the character with the number 0 (write char(0)).
+
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:

@@ -102,6 +102,10 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
 
 /// The tokens of a text whose lines are counted from `before` + 1 (error.rs, MODULE_LINES).
 pub fn lex_after(src: &str, before: usize) -> Result<Vec<Tok>> {
+    if let Some(at) = src.find('\0') {
+        let line = before + src[..at].matches('\n').count() + 1;
+        return Err(NunnError::new("a program cannot hold the character with the number 0", line).hint("in text, write char(0) instead"));
+    }
     let chars: Vec<char> = src.chars().collect();
     let mut toks = Vec::new();
     let (mut i, mut line, mut nl) = (0usize, before + 1, true);

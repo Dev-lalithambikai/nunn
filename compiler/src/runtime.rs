@@ -893,6 +893,19 @@ pub fn negate(v: &Value, line: usize) -> RtResult<Value> {
 
 // ------------------------------------------------------------------ lists
 
+/// Writes to the output, or ends the program: quietly when nobody reads any more (`| head`).
+pub fn put_out(s: &str) {
+    use std::io::{ErrorKind, Write};
+    let mut o = std::io::stdout().lock();
+    if let Err(e) = o.write_all(s.as_bytes()).and_then(|_| o.flush()) {
+        if e.kind() == ErrorKind::BrokenPipe {
+            std::process::exit(141); // 128 + SIGPIPE, as a shell shows it
+        }
+        eprintln!("Error: the output could not be written\n  Hint: is the disk full?");
+        std::process::exit(1);
+    }
+}
+
 pub fn check_index(len: usize, idx: &Value, line: usize) -> RtResult<usize> {
     let Value::Int(i) = idx else {
         let e = err("list positions must be whole numbers", line);

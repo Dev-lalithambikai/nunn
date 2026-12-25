@@ -16,7 +16,8 @@ FILES = {   # name: (bytes, what the answer must hold)
     "not_utf8": (b'print("a\xff\xfe")\n', "it is not UTF-8 text"),
     "utf16": 'print("hi")\n'.encode("utf-16"),
     "random": (random.Random(5).randbytes(3000), "it is not UTF-8 text"),
-    "zeros": b"\0" * 50,
+    "zeros": (b"\0" * 50, "the character with the number 0"),
+    "zero_in_text": (b'print(1)\nprint("a\0b")\n', "Error on line 2: a program cannot hold the character with the number 0"),
     "empty": (b"", ""),
     "mark_first": (b'\xef\xbb\xbfprint("bom")\n', "bom\n"),
     "crlf": (b'print("a")\r\nprint(b)\r\n', "    2 | print(b)\n"),
@@ -76,6 +77,29 @@ def main():
             data, holds = given if isinstance(given, tuple) else (given, None)
             (d / f"{name}.nn").write_bytes(data)
             check(name, d / f"{name}.nn", holds)
+        # an output nobody reads any more (`| head`) ends the program quietly; a full disk is told
+        long = d / "long.nn"
+        long.write_text('for i in 1..20000 { print("line", i) }\n')
+        subprocess.run([NUNNC[0], "build", str(long), "-o", str(d / "long")], check=True)
+        short = d / "short.nn"
+        short.write_text('print("one line")\n')
+        subprocess.run([NUNNC[0], "build", str(short), "-o", str(d / "short")], check=True)
+        for what, cmd in ("interpreted", NUNN + [str(long)]), ("nunnc run", NUNNC + [str(long)]), ("native", [str(d / "long")]), \
+                         ("nunnc asm", [NUNNC[0], "asm", str(ROOT / "selfhost" / "lexer.nn")]):
+            checks += 1
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p.stdout.read(5); p.stdout.close()
+            err, status = p.stderr.read(), p.wait()
+            if err or status not in (141, -13):
+                bad += 1
+                print(f"BAD: {what}, its output closed: status {status}, {err[-300:]}")
+        for what, cmd in [(w, c + [str(f)]) for w, c in (("interpreted", NUNN), ("nunnc run", NUNNC)) for f in (long, short)] \
+                         + [("native", [str(d / "long")]), ("native", [str(d / "short")])]:
+            checks += 1
+            with open("/dev/full", "w") as full: r = subprocess.run(cmd, stdout=full, stderr=subprocess.PIPE)
+            if r.returncode != 1 or r.stderr != b"Error: the output could not be written\n  Hint: is the disk full?\n":
+                bad += 1
+                print(f"BAD: {what}, onto a full disk: status {r.returncode}, {r.stderr[-300:]}")
         (d / "folder.nn").mkdir()
         check("a folder", d / "folder.nn", "it is a folder")
         check("no file", d / "nothing.nn", "there is no such file")

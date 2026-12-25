@@ -112,18 +112,18 @@ fn real_main() -> ExitCode {
     let result = match args[1].as_str() {
         "tokens" => lexer::lex(&src).map(|toks| {
             for t in toks {
-                println!("{:>4}{} {:?}", t.line, if t.nl { "*" } else { " " }, t.kind);
+                runtime::put_out(&format!("{:>4}{} {:?}\n", t.line, if t.nl { "*" } else { " " }, t.kind));
             }
         }),
         "ast" => parser::parse(&src).map(|prog| {
             for st in prog {
-                println!("{:#?}", st);
+                runtime::put_out(&format!("{:#?}\n", st));
             }
         }),
-        "parse" => parser::parse(&src).map(|_| println!("ok")),
+        "parse" => parser::parse(&src).map(|_| runtime::put_out("ok\n")),
         "sexpr" => parser::parse(&src).map(|prog| {
             for st in prog {
-                println!("{}", ast::stmt_sexpr(&st));
+                runtime::put_out(&format!("{}\n", ast::stmt_sexpr(&st)));
             }
         }),
         "build" | "asm" => parser::parse(&src).and_then(|prog| {
@@ -143,7 +143,7 @@ fn real_main() -> ExitCode {
                 Target::Riscv64 => riscv64::generate(&module, &src, &abs.to_string_lossy())?,
             };
             if args[1] == "asm" {
-                print!("{}", asm);
+                runtime::put_out(&format!("{}", asm));
                 return Ok(());
             }
             let out = build_out.clone().unwrap_or_else(|| {
@@ -162,24 +162,25 @@ fn real_main() -> ExitCode {
             }
             if args[1] == "ir" && show_ssa {
                 for (i, f) in module.funcs.iter().enumerate() {
-                    print!("\n#{} {}", i, ssa::to_ssa(f));
+                    runtime::put_out(&format!("\n#{} {}", i, ssa::to_ssa(f)));
                 }
                 return Ok(());
             }
             if args[1] == "ir" {
-                print!("{}", module);
+                runtime::put_out(&format!("{}", module));
                 return Ok(());
             }
             runtime::set_root(&std::fs::canonicalize(root).unwrap_or(root.to_path_buf()).to_string_lossy());
             let mut machine = vm::Vm::new(&module);
+            machine.live = true;
             let result = machine.run();
-            print!("{}", machine.out);
+            runtime::put_out(&machine.out);
             result
         }),
         _ => parser::parse(&src).and_then(|prog| {
             let root = std::path::Path::new(&args[2]).parent().unwrap_or(std::path::Path::new("."));
             let root = if root.as_os_str().is_empty() { std::path::Path::new(".") } else { root };
-            check::check_program(&prog, root).map(|_| println!("ok"))
+            check::check_program(&prog, root).map(|_| runtime::put_out("ok\n"))
         }),
     };
     match result {

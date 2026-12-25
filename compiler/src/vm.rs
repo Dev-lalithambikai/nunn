@@ -22,6 +22,8 @@ pub struct Vm<'a> {
     globals: Vec<Option<R>>,
     imported: Vec<bool>,
     pub out: String,
+    /// Each line goes out when it is printed (`nunnc run`), not when the program ends.
+    pub live: bool,
     depth: usize,
     /// the modules' files by their number, and the module being started
     files: std::collections::HashMap<usize, (String, String)>,
@@ -32,9 +34,16 @@ pub struct Vm<'a> {
 const MAX_DEPTH: usize = 900;
 
 impl<'a> Vm<'a> {
+    fn put_live(&mut self) {
+        if self.live && !self.out.is_empty() {
+            runtime::put_out(&self.out);
+            self.out.clear();
+        }
+    }
+
     pub fn new(m: &'a Module) -> Self {
         runtime::set_fn_names(m.funcs.iter().map(|f| (f.name.clone(), f.task)).collect());
-        Vm { m, globals: vec![None; m.globals.len()], imported: vec![false; m.funcs.len()], out: String::new(), depth: 0,
+        Vm { m, globals: vec![None; m.globals.len()], imported: vec![false; m.funcs.len()], out: String::new(), live: false, depth: 0,
              files: Default::default(), starting: 0 }
     }
 
@@ -287,11 +296,16 @@ impl<'a> Vm<'a> {
             CallBuiltin(d, name, args, line) => {
                 let a: Vec<Value> = args.iter().map(|x| Self::val(regs, *x)).collect();
                 regs[*d] = R::V(runtime::call_builtin(name, &a, *line, &mut self.out)?);
+                self.put_live();
             }
             CallVal(d, f, args, line) => {
                 let a: Vec<Value> = args.iter().map(|x| Self::val(regs, *x)).collect();
                 regs[*d] = R::V(match Self::val(regs, *f) {
-                    Value::Builtin(name) => runtime::call_builtin(name, &a, *line, &mut self.out)?,
+                    Value::Builtin(name) => {
+                        let v = runtime::call_builtin(name, &a, *line, &mut self.out)?;
+                        self.put_live();
+                        v
+                    }
                     f @ (Value::Fn(_) | Value::Closure(..)) => {
                         let (fi, cells) = match f {
                             Value::Closure(fi, cells) => (fi, cells.to_vec()),

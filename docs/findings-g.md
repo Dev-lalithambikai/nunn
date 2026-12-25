@@ -74,6 +74,10 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 67 | `let f = fn(x) ...`, `let k = if ...`, `assert(...)`: no hint, or "did you mean 'sqrt'?" | fixed: 9 hints (tests/habits.md) |
 | 68 | A long linked list (h = Node(i, [h])) is copied whole at each step interpreted: 50,000 take more than a minute, compiled an instant | open: as the interpreter is made |
 | 69 | `print(area(2, 3))` above `fn area`: "did you mean 'lower'?" and the like | fixed: "it is declared further down: this line must come after it" (tests/habits.md) |
+| 70 | `nunnc run prog.nn \| head -1` (and nunnc asm, ir): a Rust panic; interpreted "print() could not use those values (Broken pipe)" | fixed: all end quietly, status 141 (broken_input.py) |
+| 71 | A native program writing onto a full disk (`prog > file`) lost its output and said exit status 0; nunnc run a panic | fixed: "the output could not be written", status 1 (broken_input.py) |
+| 72 | nunnc run kept all its output until the program ended: a game showed nothing, a program that runs for ever filled the memory | fixed: each line goes out when it is printed |
+| 73 | The character with the number 0 in a program's text: cut off there in native code, printed by the others | fixed: a mistake in all three lexers, char(0) makes one (broken_input.py) |
 
 The compiler written in Nunn against the Rust one, on 4,449 programs of tests/compare_random.py
 (1,650 random, all one-liners, 2,500 of the value programs): the same optimised IR for every one.

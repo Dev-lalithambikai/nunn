@@ -7,6 +7,7 @@
  * included, to match the generated code and capi.rs. Kept in C with no libraries beyond libc and libm, so it builds
  * anywhere a C compiler does.
  */
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -141,6 +142,10 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     gn_set_args(argc, argv);
     gn_f0();
-    fflush(stdout);
+    if (fflush(stdout) || ferror(stdout)) {     /* a full disk: never as if all went well */
+        if (errno == EPIPE) return 141;         /* nobody reads any more, and SIGPIPE is ignored: as put_out() */
+        fputs("Error: the output could not be written\n  Hint: is the disk full?\n", stderr);
+        return 1;
+    }
     return 0;
 }

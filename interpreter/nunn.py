@@ -10,7 +10,7 @@ Run a file:   python3 nunn.py program.nn
 Interactive:  python3 nunn.py
 Watch it run: python3 nunn.py --debug program.nn   (or --trace; debug.py)
 """
-import difflib, io, json, math, re, struct, sys, time, unicodedata
+import difflib, io, json, math, os, re, struct, sys, time, unicodedata
 import packages
 import tensors as T
 from tensors import Tensor, TensorError
@@ -121,6 +121,9 @@ def source_lines(src):
     return lines[:-1] if lines[-1] == "" else lines
 
 def lex(src):
+    if "\0" in src:
+        raise NunnError("a program cannot hold the character with the number 0",
+                        src.count("\n", 0, src.index("\0")) + 1, "in text, write char(0) instead")
     toks, i, line, nl = [], 0, 1, True
     while i < len(src):
         c = src[i]
@@ -912,8 +915,18 @@ def _has(m, k):
 
 def is_key(k): return isinstance(k, (str, int, float)) and not isinstance(k, bool)
 
+def put_out(s):
+    """Writes to the output, or ends the program: quietly when nobody reads any more (`| head`)."""
+    try:
+        sys.stdout.write(s)
+        if not s: sys.stdout.flush()
+    except OSError as e:
+        if not isinstance(e, BrokenPipeError):
+            print("Error: the output could not be written\n  Hint: is the disk full?", file=sys.stderr, flush=True)
+        os._exit(141 if isinstance(e, BrokenPipeError) else 1)   # 128 + SIGPIPE, as a shell shows it
+
 BUILTINS = {
-    "print": lambda *a: print(" ".join(show(x) for x in a)),
+    "print": lambda *a: put_out(" ".join(show(x) for x in a) + "\n"),
     "len": len, "abs": abs, "min": lambda *a: min(a[0]) if len(a) == 1 else min(a),
     "max": lambda *a: max(a[0]) if len(a) == 1 else max(a),
     "sum": lambda xs: sum(xs), "sqrt": lambda x: x.sqrt() if isinstance(x, Quantity) else math.sqrt(x),
@@ -2480,5 +2493,5 @@ if __name__ == "__main__":
             raise
     t = threading.Thread(target=_main)
     t.start(); t.join()
-    sys.stdout.flush()
+    put_out("")
     sys.exit(status[0])
