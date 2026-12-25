@@ -3486,7 +3486,8 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 305. `^` follows `sqrt`: what is not a real number is a mistake (`(-8.0) ^ 0.5` printed a complex
     number in the interpreter, nan compiled), and `0 ^ -1` is a division by zero. Too
     large is infinite, as for `*`. `round(x, n)` rounds the decimal's exact value (2.675 is a
-    little less than it looks: 2.67).
+    little less than it looks: 2.67). `sqrt` and `log` of not-a-number are not-a-number in
+    native programs too (they were a mistake there), and 1 to any power is 1.
 
 306. Numbers with a power of ten: `6.022e23`, `1e-9`. `let dt = 1e-6` was accepted and gave 1:
     the line was read as `let dt = 1` and then `e - 6`, with e = 2.718... Of the two repairs,
