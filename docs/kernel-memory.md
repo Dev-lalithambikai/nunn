@@ -117,6 +117,20 @@ room for the kind, the owner and the number of holders. `space_map` refuses what
 not see; a page comes back only from the one who has it. Attack: show a program a table, a
 page of the kernel, a free page, another petal's page.
 
+*Chosen (25 Dec 2026):* the byte is two halves of 4 bits, two names. `w r`: petal w may
+write the page and petal r may only read it; `p p`: petal p's own; `0 p`: a table of petal
+p; `0 0` not ours, `1 0` free, `2 0` waiting (step 3), `3 0` the kernel's. That is 244 of
+the 256 values.
+
+| Way | Bytes a page | Who holds a shared page | Holders |
+| --- | --- | --- | --- |
+| Two names (chosen) | 1 | known exactly | 2 |
+| Kind, owner and a number of holders (the plan above) | 1 | the writer is known; of the 14 others, the 13 wrong ones pass for the reader | 15 |
+| Kind and one bit for each petal | 3 | known exactly | 15 |
+| No kinds: look through every petal's tables before each step | 1 | known exactly | any, for 512 looks a table |
+
+Work in progress; the numbers measured follow with the code.
+
 **2. A limit on memory for each petal** (rule 5), beside its limit on time, tables and shared
 pages counted, given when it is started. Attack: the 960-byte file; its neighbour must get
 all it was promised.
