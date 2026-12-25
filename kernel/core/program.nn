@@ -1,0 +1,64 @@
+// Puts a program file (ELF, 64-bit, linked with program.ld) into a space. The file is not
+// trusted: every number in it is checked before it is used.
+let PROGRAM_MOST = 16777216                 // 16 MiB for one part of a program
+let PROGRAM_STACK = 549757911040            // SPACE_FROM + 2 MiB
+let PROGRAM_STACK_SIZE = 65536              // nothing below it: too deep a stack faults
+
+fn program_part(image: int, size: int, header: int, space: int) -> bool {
+    let flags = hw_peek32(header + 4)
+    let offset = hw_peek64(header + 8)
+    let at = hw_peek64(header + 16)
+    let in_file = hw_peek64(header + 32)
+    let in_memory = hw_peek64(header + 40)
+    let can_run = hw_and(flags, 1) != 0
+    let can_write = hw_and(flags, 2) != 0
+    if can_run and can_write { return false }
+    if in_memory < 1 or in_memory > PROGRAM_MOST { return false }
+    if in_file < 0 or in_file > in_memory { return false }
+    if offset < 0 or offset > size or in_file > size - offset { return false }
+    if at < SPACE_FROM or at >= SPACE_END or hw_and(at, 4095) != 0 { return false }
+    for i in 0..page_of(in_memory + 4095) - 1 {
+        let page = page_take()
+        if page == 0 { return false }
+        let start = i * 4096
+        var count = in_file - start
+        if count > 4096 { count = 4096 }
+        if count > 0 { hw_copy(page, image + offset + start, count) }
+        if not space_map(space, at + start, page, entry_flags(can_write, can_run)) {
+            page_give(page)
+            return false
+        }
+    }
+    return true
+}
+
+// Gives the address the program starts at, or 0 when it is refused or memory ran out;
+// what was already in the space goes back with space_give().
+fn program_load(image: int, size: int, space: int) -> int {
+    if size < 64 { return 0 }
+    // "\x7fELF", 64 bits, little-endian; a program with fixed addresses for this machine
+    if hw_peek32(image) != 1179403647 { return 0 }
+    if hw_peek8(image + 4) != 2 or hw_peek8(image + 5) != 1 { return 0 }
+    if hw_peek16(image + 16) != 2 or hw_peek16(image + 18) != PROGRAM_MACHINE { return 0 }
+    let start = hw_peek64(image + 24)
+    let headers = hw_peek64(image + 32)
+    let count = hw_peek16(image + 56)
+    if hw_peek16(image + 54) != 56 or count > 16 { return 0 }
+    if headers < 0 or headers > size or count * 56 > size - headers { return 0 }
+    for i in 0..count - 1 {
+        let header = image + headers + i * 56
+        if hw_peek32(header) == 1 {
+            if not program_part(image, size, header, space) { return 0 }
+        }
+    }
+    for i in 0..page_of(PROGRAM_STACK_SIZE) - 1 {
+        let page = page_take()
+        if page == 0 { return 0 }
+        if not space_map(space, PROGRAM_STACK + i * 4096, page, entry_flags(true, false)) {
+            page_give(page)
+            return 0
+        }
+    }
+    if not entry_runs(space_entry(space, start)) { return 0 }
+    return start
+}
