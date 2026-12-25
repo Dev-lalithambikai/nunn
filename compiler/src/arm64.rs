@@ -1194,12 +1194,12 @@ impl<'a> Gen<'a> {
         match name {
             "sqrt" => {
                 self.emit("fcmp d0, #0.0");
-                self.guard("ge", line, "sqrt() could not use those values (math domain error)", "");
+                self.guard("pl", line, "sqrt() could not use those values (math domain error)", "");
                 self.emit("fsqrt d0, d0");
             }
             "log" => {
                 self.emit("fcmp d0, #0.0");
-                self.guard("gt", line, "log() could not use those values (math domain error)", "");
+                self.guard("hi", line, "log() could not use those values (math domain error)", "");
                 self.call("log");
             }
             "sin" | "cos" | "tan" | "exp" => self.call(name),

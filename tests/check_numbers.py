@@ -38,6 +38,20 @@ fn powf(a: f64, b: f64) -> f64 { return a ^ b }
 fn floorf(a: f64) -> int { return floor(a) }
 fn ceilf(a: f64) -> int { return ceil(a) }
 fn cmp(a: int, b: f64) -> text { return text(a < b) + text(a <= b) + text(a == b) + text(b < a) + text(b >= a) + text(a != b) }
+fn cmpf(a: f64, b: f64) -> text { return text(a < b) + text(a <= b) + text(a == b) + text(b < a) + text(b >= a) + text(a != b) }
+fn ways(a: f64, b: f64) -> int {
+    var n = 0
+    if a < b { n = n + 1 }
+    if a <= b { n = n + 2 }
+    if a == b { n = n + 4 }
+    if a > b { n = n + 8 }
+    if a >= b { n = n + 16 }
+    if a != b { n = n + 32 }
+    if not (a < b) { n = n + 64 }
+    if a < b or b < a { n = n + 128 }
+    while a < b { return n + 256 }
+    return n
+}
 fn sqrtf(a: f64) -> f64 { return sqrt(a) }
 fn sinf(a: f64) -> f64 { return sin(a) }
 fn cosf(a: f64) -> f64 { return cos(a) }
@@ -245,6 +259,18 @@ def decimals():
     chk("sqrtf(-1.0)", Told("math domain")), chk("logf(0.0)", Told("math domain"))
     chk("bits(powf(-2.0, 3.0))", -8.0), chk("bits(powf(-10.0, 401.0))", -INF), chk("bits(expf(710.0))", INF)
     chk(f"bits(sinf({f(INF)}))", NAN)
+    # not-a-number goes through every operation and is no smaller, equal or larger than anything
+    for e in ("sqrtf(#)", "logf(#)", "expf(#)", "sinf(#)", "tanf(#)", "powf(#, 2.0)", "powf(2.0, #)", "addf(#, 1.0)", "divf(1.0, #)",
+              "modf(#, 2.0)", "modf(2.0, #)", "sqrt(#)", "log(#)"):
+        chk(f"bits({e.replace('#', f(NAN))})", NAN), chk(f"bits({e.replace('#', f(-NAN))})", NAN)
+    chk(f"bits(sqrtf({f(INF)}))", INF), chk(f"bits(logf({f(INF)}))", INF), chk("bits(sqrtf(-0.0))", -0.0)
+    chk(f"sqrtf({f(-INF)})", Told("math domain")), chk("logf(-0.0)", Told("math domain")), chk("sqrtf(-5e-324)", Told("math domain"))
+    some = [NAN, -INF, -1.5, -0.0, 0.0, 5e-324, 2.0, INF]
+    for x in some:
+        for y in some:
+            t = [x < y, x <= y, x == y, x > y, x >= y, x != y, not x < y, x < y or y < x, x < y]
+            chk(f"ways({f(x)}, {f(y)})", sum(2 ** k for k, v in enumerate(t) if v))
+            chk(f"cmpf({f(x)}, {f(y)})", "".join(str(v).lower() for v in (x < y, x <= y, x == y, y < x, y >= x, x != y)))
 
 def printing():
     chk = section("reading and printing decimals")

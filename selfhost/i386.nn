@@ -964,15 +964,15 @@ fn math(d: int, name: text, args: list, line: int) {
     }
     if name == "sqrt" {
         emit("xorpd %xmm1, %xmm1")
-        emit("ucomisd %xmm1, %xmm0")
-        guard("jae", line, "sqrt() could not use those values (math domain error)", "")
+        emit("ucomisd %xmm0, %xmm1")
+        guard("jbe", line, "sqrt() could not use those values (math domain error)", "")
         emit("sqrtsd %xmm0, %xmm0")
         emit("movsd %xmm0, " + m(lo(d)))
     } else if has(["log", "sin", "cos", "tan", "exp"], name) {
         if name == "log" {
             emit("xorpd %xmm1, %xmm1")
-            emit("ucomisd %xmm1, %xmm0")
-            guard("ja", line, "log() could not use those values (math domain error)", "")
+            emit("ucomisd %xmm0, %xmm1")
+            guard("jb", line, "log() could not use those values (math domain error)", "")
         }
         emit("movsd %xmm0, 0(%esp)")
         emit("call " + name)

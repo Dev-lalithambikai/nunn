@@ -52,3 +52,4 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 34. `mean(tensor([2^62, 1, -2^62], "i64"))` = 0 in all three (right: 1/3), for the same reason. fixed
 35. `argmax([1.0, nan, 3.0])` = 2 and `argmax([nan, 3.0])` = 0 in all three: the place of not-a-number decided; tensors say where it is (1). fixed, as max() was (12)
 36. `1 ^ 1000000000000`, `(-1) ^ 1000000000001`, `0 ^ 1000000000000`: "too big for 64 bits" in vm/native (right: 1, -1, 0; interp and tensors right). fixed
+37. `sqrt(x)` and `log(x)` of not-a-number, x declared f64, in native programs: "math domain error" on every processor (right: not-a-number, as in interp and vm). Found by random expressions checked against an evaluator of their own (45,446 values in each, nothing else found). fixed

@@ -1118,11 +1118,11 @@ fn math(d: int, name: text, args: list, line: int) {
     }
     if name == "sqrt" {
         emit("fcmp d0, #0.0")
-        guard("ge", line, "sqrt() could not use those values (math domain error)", "")
+        guard("pl", line, "sqrt() could not use those values (math domain error)", "")
         emit("fsqrt d0, d0")
     } else if name == "log" {
         emit("fcmp d0, #0.0")
-        guard("gt", line, "log() could not use those values (math domain error)", "")
+        guard("hi", line, "log() could not use those values (math domain error)", "")
         call("log")
     } else if has(["sin", "cos", "tan", "exp"], name) {
         call(name)

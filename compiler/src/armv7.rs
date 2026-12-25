@@ -1150,7 +1150,7 @@ impl<'a> Gen<'a> {
             "sqrt" => {
                 self.emit("vcmp.f64 d0, #0");
                 self.emit("vmrs APSR_nzcv, fpscr");
-                self.guard("ge", line, "sqrt() could not use those values (math domain error)", "");
+                self.guard("pl", line, "sqrt() could not use those values (math domain error)", "");
                 self.emit("vsqrt.f64 d0, d0");
                 self.vst("d0", lo(d));
             }
@@ -1158,7 +1158,7 @@ impl<'a> Gen<'a> {
                 if name == "log" {
                     self.emit("vcmp.f64 d0, #0");
                     self.emit("vmrs APSR_nzcv, fpscr");
-                    self.guard("gt", line, "log() could not use those values (math domain error)", "");
+                    self.guard("hi", line, "log() could not use those values (math domain error)", "");
                 }
                 self.emit(&format!("bl {}", name));
                 self.vst("d0", lo(d));

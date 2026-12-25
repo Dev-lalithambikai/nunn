@@ -975,16 +975,16 @@ impl<'a> Gen<'a> {
         match name {
             "sqrt" => {
                 self.emit("xorpd %xmm1, %xmm1");
-                self.emit("ucomisd %xmm1, %xmm0");
-                self.guard("jae", line, "sqrt() could not use those values (math domain error)", "");
+                self.emit("ucomisd %xmm0, %xmm1");
+                self.guard("jbe", line, "sqrt() could not use those values (math domain error)", "");
                 self.emit("sqrtsd %xmm0, %xmm0");
                 self.emit(&format!("movsd %xmm0, {}", m(lo(d))));
             }
             "log" | "sin" | "cos" | "tan" | "exp" => {
                 if name == "log" {
                     self.emit("xorpd %xmm1, %xmm1");
-                    self.emit("ucomisd %xmm1, %xmm0");
-                    self.guard("ja", line, "log() could not use those values (math domain error)", "");
+                    self.emit("ucomisd %xmm0, %xmm1");
+                    self.guard("jb", line, "log() could not use those values (math domain error)", "");
                 }
                 self.emit("movsd %xmm0, 0(%esp)");
                 self.emit(&format!("call {}", name));

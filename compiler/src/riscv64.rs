@@ -1252,14 +1252,14 @@ impl<'a> Gen<'a> {
         match name {
             "sqrt" => {
                 self.emit("fmv.d.x ft0, zero");
-                self.emit("fle.d t0, ft0, fa0");
-                self.guard("bnez t0", line, "sqrt() could not use those values (math domain error)", "");
+                self.emit("flt.d t0, fa0, ft0");
+                self.guard("beqz t0", line, "sqrt() could not use those values (math domain error)", "");
                 self.emit("fsqrt.d fa0, fa0");
             }
             "log" => {
                 self.emit("fmv.d.x ft0, zero");
-                self.emit("flt.d t0, ft0, fa0");
-                self.guard("bnez t0", line, "log() could not use those values (math domain error)", "");
+                self.emit("fle.d t0, fa0, ft0");
+                self.guard("beqz t0", line, "log() could not use those values (math domain error)", "");
                 self.call("log");
             }
             "sin" | "cos" | "tan" | "exp" => self.call(name),

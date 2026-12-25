@@ -1131,14 +1131,14 @@ fn math(d: int, name: text, args: list, line: int) {
     if name == "sqrt" {
         emit("vcmp.f64 d0, #0")
         emit("vmrs APSR_nzcv, fpscr")
-        guard("ge", line, "sqrt() could not use those values (math domain error)", "")
+        guard("pl", line, "sqrt() could not use those values (math domain error)", "")
         emit("vsqrt.f64 d0, d0")
         vst("d0", lo(d))
     } else if has(["log", "sin", "cos", "tan", "exp"], name) {
         if name == "log" {
             emit("vcmp.f64 d0, #0")
             emit("vmrs APSR_nzcv, fpscr")
-            guard("gt", line, "log() could not use those values (math domain error)", "")
+            guard("hi", line, "log() could not use those values (math domain error)", "")
         }
         emit("bl " + name)
         vst("d0", lo(d))
