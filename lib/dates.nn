@@ -1,0 +1,352 @@
+// lib/dates.nn - dates and times (docs/library.md, "Dates and times").
+//
+//     import dates
+//     let d = dates.date(2026, 12, 25)
+//     print(dates.weekday(d), dates.written(dates.add_days(d, 7)))    // Friday 2027-01-01
+//
+// The calendar is today's (Gregorian) for every year from 1 to 9999, as in Python.
+import mistake
+
+let MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
+    "September", "October", "November", "December"]
+let WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+let _LENGTHS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+let _DAY = 86400
+
+record Date { year: int, month: int, day: int }
+
+// A date and a time of day somewhere: offset is how many minutes its clocks are ahead of UTC.
+record Moment {
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+    zone: text
+    offset: int
+}
+
+// ------------------------------------------------------------ small helpers
+
+fn _two(n: int) -> text {
+    if n < 10 { return "0" + n }
+    return text(n)
+}
+
+fn _four(n: int) -> text {
+    var t = text(n)
+    while len(t) < 4 { t = "0" + t }
+    return t
+}
+
+// a / b, rounded down
+fn _whole(a: int, b: int) -> int { return int((a - a % b) / b) }
+
+fn _part(t: text, from: int, end: int) -> text {
+    var out = ""
+    var i = from
+    while i < end and i < len(t) {
+        out = out + t[i]
+        i = i + 1
+    }
+    return out
+}
+
+// The number written in t with 1 to 9 digits, or -1.
+fn _number(t: text) -> int {
+    if len(t) == 0 or len(t) > 9 { return -1 }
+    for i in 0..len(t) - 1 {
+        if not has("0123456789", t[i]) { return -1 }
+    }
+    return int(t)
+}
+
+// ------------------------------------------------------------ the calendar
+
+fn is_leap(year: int) -> bool {
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+fn days_in_month(year: int, month: int) -> int {
+    if month < 1 or month > 12 { mistake.stop("there is no month " + month + "; months go from 1 to 12") }
+    if month == 2 and is_leap(year) { return 29 }
+    return _LENGTHS[month - 1]
+}
+
+fn date(year: int, month: int, day: int) -> Date {
+    if year < 1 or year > 9999 { mistake.stop("the year " + year + " is outside the calendar's 1 to 9999") }
+    let last = days_in_month(year, month)
+    if day < 1 or day > last {
+        mistake.stop(MONTHS[month - 1] + " " + year + " has no day " + day + "; it has " + last + " days")
+    }
+    return Date(year, month, day)
+}
+
+// Days from 31 December of the year 0 to 31 December of year.
+fn _days_to(year: int) -> int {
+    return 365 * year + _whole(year, 4) - _whole(year, 100) + _whole(year, 400)
+}
+
+// The date's place in its year: 1 January is 1. Takes a Moment too, as most functions here do.
+fn day_of_year(d) -> int {
+    var n = d.day
+    var m = 1
+    while m < d.month {
+        n = n + days_in_month(d.year, m)
+        m = m + 1
+    }
+    return n
+}
+
+// Days since 1 January 1970, which is 0.
+fn day_number(d) -> int { return _days_to(d.year - 1) + day_of_year(d) - 719163 }
+
+fn from_day_number(n: int) -> Date {
+    if n < -719162 or n > 2932896 { mistake.stop("day " + n + " is outside the calendar's years 1 to 9999") }
+    let days = n + 719163
+    var year = int(floor(days / 365.2425)) + 1
+    if _days_to(year - 1) >= days { year = year - 1 }
+    if _days_to(year) < days { year = year + 1 }
+    var left = days - _days_to(year - 1)
+    var month = 1
+    while left > days_in_month(year, month) {
+        left = left - days_in_month(year, month)
+        month = month + 1
+    }
+    return Date(year, month, left)
+}
+
+// Monday is 1, Sunday is 7.
+fn weekday_number(d) -> int { return (day_number(d) + 3) % 7 + 1 }
+
+fn weekday(d) -> text { return WEEKDAYS[weekday_number(d) - 1] }
+
+// The ISO week as [year, week]: weeks start on Monday, and week 1 has the year's first Thursday.
+fn week(d) -> list<int> {
+    let thursday = from_day_number(day_number(d) + 4 - weekday_number(d))
+    return [thursday.year, _whole(day_of_year(thursday) - 1, 7) + 1]
+}
+
+fn days_between(a, b) -> int { return day_number(b) - day_number(a) }
+
+fn add_days(d, n: int) -> Date { return from_day_number(day_number(d) + n) }
+
+// The same day n months later; the month's last day where it has no such day.
+fn add_months(d, n: int) -> Date {
+    let months = d.year * 12 + d.month - 1 + n
+    let year = _whole(months, 12)
+    let month = months % 12 + 1
+    return date(year, month, min(d.day, days_in_month(year, month)))
+}
+
+fn add_years(d, n: int) -> Date { return add_months(d, 12 * n) }
+
+// How many years old someone born on this date is; on 29 February's birthday in other
+// years, a year older on 1 March (as Indian and English law count).
+fn age(born, on) -> int {
+    let years = on.year - born.year
+    if on.month < born.month or on.month == born.month and on.day < born.day { return years - 1 }
+    return years
+}
+
+// ------------------------------------------------------------ times and zones
+
+// [minutes ahead of UTC, name] of a zone with one offset; India is asked for below.
+fn _zone(zone: text) -> list {
+    if has(["UTC", "GMT", "Z"], zone) { return [0, "UTC"] }
+    if has(["India", "IST", "Asia/Kolkata"], zone) { return [330, "India"] }
+    if len(zone) == 6 and has("+-", zone[0]) and zone[3] == ":" {
+        let hours = _number(_part(zone, 1, 3))
+        let minutes = _number(_part(zone, 4, 6))
+        if hours >= 0 and hours < 24 and minutes >= 0 and minutes < 60 {
+            let offset = hours * 60 + minutes
+            if zone[0] == "-" { return [-offset, zone] }
+            return [offset, zone]
+        }
+    }
+    mistake.stop("the zone '" + zone + "' is not known; write \"India\", \"UTC\" or how far ahead of UTC it is, as \"+05:30\"")
+    return []
+}
+
+// India's clocks were an hour further ahead in the war years; before 1906 each region had
+// its own time. Seconds since 1970, when the hour was added and taken off again.
+let _WAR_TIME = [[-891581400, -872058600], [-862637400, -764145000]]
+let _ONE_INDIA = -2019705670
+
+fn _india_offset(unix: int) -> int {
+    if unix < _ONE_INDIA { mistake.stop("India had no single time before 1906; use an offset such as \"+05:21\"") }
+    for w in _WAR_TIME {
+        if unix >= w[0] and unix < w[1] { return 390 }
+    }
+    return 330
+}
+
+// The moment that many seconds after 1 January 1970, 00:00 UTC, on the zone's clocks.
+fn from_unix(seconds: int, zone: text) -> Moment {
+    let z = _zone(zone)
+    var offset = z[0]
+    if z[1] == "India" { offset = _india_offset(seconds) }
+    let here = seconds + 60 * offset
+    let d = from_day_number(_whole(here, _DAY))
+    let s = here % _DAY
+    return Moment(d.year, d.month, d.day, _whole(s, 3600), _whole(s, 60) % 60, s % 60, z[1], offset)
+}
+
+fn to_unix(m: Moment) -> int {
+    return day_number(m) * _DAY + m.hour * 3600 + (m.minute - m.offset) * 60 + m.second
+}
+
+fn moment(d, hour: int, minute: int, second: int, zone: text) -> Moment {
+    if hour < 0 or hour > 23 { mistake.stop("there is no hour " + hour + "; hours go from 0 to 23") }
+    if minute < 0 or minute > 59 { mistake.stop("there is no minute " + minute + "; minutes go from 0 to 59") }
+    if second < 0 or second > 59 { mistake.stop("there is no second " + second + "; seconds go from 0 to 59") }
+    let z = _zone(zone)
+    let m = Moment(d.year, d.month, d.day, hour, minute, second, z[1], z[0])
+    if z[1] != "India" { return m }
+    // the clocks' own hour, when they showed it twice: the first time, as in Python
+    let first = _india_offset(to_unix(m) - 3600)
+    return Moment(d.year, d.month, d.day, hour, minute, second, "India", first)
+}
+
+// The same moment on another zone's clocks.
+fn in_zone(m: Moment, zone: text) -> Moment { return from_unix(to_unix(m), zone) }
+
+// Seconds since 1970 now. shortcut: Nunn's clock() does not know the date, so the system's
+// date command is asked, or Linux itself (docs/findings-k.md, 2).
+fn unix_now() -> int {
+    for path in ["/bin/date", "/usr/bin/date", "/system/bin/date"] {
+        if exists(path) {
+            let answer = execute([path, "+%s"])
+            let t = trim(answer[1])
+            if answer[0] == 0 and len(t) > 0 and len(t) < 12 { return int(t) }
+        }
+    }
+    if not exists("/proc/uptime") { mistake.stop("this system does not tell Nunn the time yet; Linux, macOS and Android do") }
+    var started = 0
+    for line in lines(read("/proc/stat")) {
+        if find(line, "btime ") == 0 { started = int(split(line, " ")[1]) }
+    }
+    return started + int(floor(float(split(read("/proc/uptime"), " ")[0])))
+}
+
+fn now(zone: text) -> Moment { return from_unix(unix_now(), zone) }
+
+fn today(zone: text) -> Date {
+    let m = now(zone)
+    return Date(m.year, m.month, m.day)
+}
+
+// later(m, 90 min): the moment that much later; -2 h is earlier.
+fn later(m: Moment, time: Time) -> Moment {
+    return from_unix(to_unix(m) + int(round(value(time to s))), m.zone)
+}
+
+// The time from a to b.
+fn between(a: Moment, b: Moment) -> Time { return (to_unix(b) - to_unix(a)) * 1 s }
+
+// ------------------------------------------------------------ writing and reading
+
+fn _offset_text(offset: int) -> text {
+    var sign = "+"
+    if offset < 0 { sign = "-" }
+    let minutes = abs(offset)
+    return sign + _two(_whole(minutes, 60)) + ":" + _two(minutes % 60)
+}
+
+// 2026-12-25, or 2026-12-25T18:30:00+05:30 for a Moment: the way every program reads.
+fn written(d) -> text {
+    let day = _four(d.year) + "-" + _two(d.month) + "-" + _two(d.day)
+    if type(d) == "Date" { return day }
+    return day + "T" + _two(d.hour) + ":" + _two(d.minute) + ":" + _two(d.second) + _offset_text(d.offset)
+}
+
+fn _field(d, name: text) -> text {
+    if name == "year" { return _four(d.year) }
+    if name == "month" { return _two(d.month) }
+    if name == "day" { return _two(d.day) }
+    if name == "d" { return text(d.day) }
+    if name == "Month" { return MONTHS[d.month - 1] }
+    if name == "Mon" { return _part(MONTHS[d.month - 1], 0, 3) }
+    if name == "Weekday" { return weekday(d) }
+    if name == "Day" { return _part(weekday(d), 0, 3) }
+    if has(["hour", "h", "am", "minute", "second", "offset"], name) {
+        if type(d) == "Date" { mistake.stop("a date has no {" + name + "}; a moment has") }
+        if name == "hour" { return _two(d.hour) }
+        if name == "h" { return text((d.hour + 11) % 12 + 1) }
+        if name == "am" {
+            if d.hour < 12 { return "am" }
+            return "pm"
+        }
+        if name == "minute" { return _two(d.minute) }
+        if name == "second" { return _two(d.second) }
+        return _offset_text(d.offset)
+    }
+    mistake.stop("a date's pattern has no {" + name + "}; it has {year} {month} {day} {d} {Month} {Mon} {Weekday} {Day} {hour} {h} {am} {minute} {second} {offset}")
+    return ""
+}
+
+// format(d, "{Weekday}, {d} {Month} {year}"): Friday, 25 December 2026.
+fn format(d, pattern: text) -> text {
+    let pieces = split(pattern, "{")
+    var out = pieces[0]
+    var i = 1
+    while i < len(pieces) {
+        let end = find(pieces[i], "}")
+        if end < 0 { mistake.stop("the pattern '" + pattern + "' has a { without its }") }
+        out = out + _field(d, _part(pieces[i], 0, end)) + _part(pieces[i], end + 1, len(pieces[i]))
+        i = i + 1
+    }
+    return out
+}
+
+fn _month_named(name: text) -> int {
+    let w = lower(name)
+    if len(w) < 3 { return -1 }
+    for i in 0..11 {
+        let full = lower(MONTHS[i])
+        if w == full or w == _part(full, 0, 3) or w == "sept" and i == 8 { return i + 1 }
+    }
+    return -1
+}
+
+// The date in t with its parts in this order: "dmy" for 25/12/2026, 25-12-2026, 25.12.2026
+// and 25 Dec 2026; "mdy" for 12/25/2026; "ymd" for 2026/12/25. Years have four digits.
+fn read_date_as(t: text, order: text) -> Date {
+    if not has(["dmy", "mdy", "ymd"], order) { mistake.stop("the order '" + order + "' is not \"dmy\", \"mdy\" or \"ymd\"") }
+    let parts = words(replace(replace(replace(replace(t, "-", " "), "/", " "), ".", " "), ",", " "))
+    var got = {"d": -1, "m": -1, "y": -1}
+    if len(parts) == 3 {
+        for i in 0..2 {
+            got[order[i]] = _number(parts[i])
+            if order[i] == "m" and got["m"] < 0 { got["m"] = _month_named(parts[i]) }
+            if order[i] == "y" and len(parts[i]) != 4 { got["y"] = -1 }
+        }
+    }
+    if got["d"] < 0 or got["m"] < 0 or got["y"] < 0 {
+        mistake.stop("'" + t + "' is not a date in the order " + order + ", its year with four digits")
+    }
+    return date(got["y"], got["m"], got["d"])
+}
+
+// The date in text such as 2026-12-25.
+fn read_date(t: text) -> Date {
+    let y = _number(_part(t, 0, 4))
+    let m = _number(_part(t, 5, 7))
+    let d = _number(_part(t, 8, 10))
+    if len(t) != 10 or t[4] != "-" or t[7] != "-" or y < 0 or m < 0 or d < 0 {
+        mistake.stop("'" + t + "' is not a date written as 2026-12-25; read_date_as(t, \"dmy\") reads 25/12/2026")
+    }
+    return date(y, m, d)
+}
+
+// The moment in text such as 2026-12-25T18:30:00+05:30; "Z" at the end is UTC.
+fn read_moment(t: text) -> Moment {
+    let h = _number(_part(t, 11, 13))
+    let m = _number(_part(t, 14, 16))
+    let s = _number(_part(t, 17, 19))
+    if len(t) < 20 or not has("T ", t[10]) or t[13] != ":" or t[16] != ":" or h < 0 or m < 0 or s < 0 {
+        mistake.stop("'" + t + "' is not a moment written as 2026-12-25T18:30:00+05:30")
+    }
+    return moment(read_date(_part(t, 0, 10)), h, m, s, _part(t, 19, len(t)))
+}

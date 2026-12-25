@@ -7,6 +7,16 @@ import hashlib, json, os
 MANIFEST = "nunn.json"
 CHECKED = set()   # package folders whose files were all checked in this run
 
+def library():
+    """Nunn's own library (decision 270): the package in the folder lib at or above the
+    folder of this file, in a list, or [] when there is none."""
+    folder = os.path.realpath(__file__)
+    while folder != os.path.dirname(folder):
+        folder = os.path.dirname(folder)
+        if os.path.exists(os.path.join(folder, "lib", MANIFEST)):
+            return [os.path.join(folder, "lib")]
+    return []
+
 def sha512(path):
     h = hashlib.sha512()
     with open(path, "rb") as fh:

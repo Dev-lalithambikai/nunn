@@ -1,0 +1,9 @@
+{
+  "name": "nunn-library",
+  "version": "0.1.0",
+  "licence": "the same as Nunn",
+  "files": {
+    "dates.nn": "1b7e73af9d3ee650dfa9f005628a41b461f9b8d590cd7cdafdc3420faada1ce70899ea7dc37b280ac8619df5fd987ef0cc847be81e5afabaf199aa5c5a272616",
+    "mistake.nn": "ec98a03af76adefa60c4e01fc2916ea59c68917739739745234955a3e0477aabaa9a4b5cf64df52b228eeb88190ecd311bb5c79d3b8706002170c4d305f7f0b2"
+  }
+}
