@@ -61,13 +61,8 @@ fn mistake(output: text) -> list {
     let number = split(split(out[0], ":")[0], " ")[3]
     let head = "Error on line " + number
     LINE = int(number) - ch.OFFSET
-    if LINE < 1 {
-        out[0] = replace(out[0], head, head + " of a file it imports")
-        out[1] = ""
-    } else {
-        out[0] = replace(out[0], head, "Error on line " + text(LINE))
-        if LINE <= len(LINES) { out[1] = "    " + text(LINE) + " | " + trim(LINES[LINE - 1]) }
-    }
+    out[0] = replace(out[0], head, "Error on line " + text(LINE))
+    if LINE >= 1 and LINE <= len(LINES) { out[1] = "    " + text(LINE) + " | " + trim(LINES[LINE - 1]) }
     return out
 }
 

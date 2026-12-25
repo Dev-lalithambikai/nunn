@@ -58,7 +58,7 @@ def debugger(N, path, trace):
         def lines(self, file):
             if file not in self.sources:
                 with open(file, encoding="utf-8", newline="") as fh:
-                    self.sources[file] = fh.read().split("\n")
+                    self.sources[file] = N.source_lines(fh.read())
             return self.sources[file]
 
         def shown(self, file, line):
