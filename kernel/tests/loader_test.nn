@@ -83,6 +83,11 @@ wrong(24, 2097152, "a start in the kernel")
 wrong(32, IMAGE_SIZE - 100, "headers past the file's end")
 wrong(32, -8, "headers before the file")
 wrong(16, 2 + 65536 * 183, "a program for another processor")
+wrong(56, 17, "more than 16 headers")
+wrong(56, 65535, "as many headers as can be said")
+good_image()
+hw_poke16(IMAGE + 56, 16)
+check(try_load(), "16 headers, most of them empty")
 
 let odd = [0, 1, -1, 7, 4095, 4096, 65535, 8292, 8293, 2147483648, 4294967295, 9223372036854775807,
            -9223372036854775807, SPACE_FROM, SPACE_END - 4096, SPACE_END, CODE_AT, PROGRAM_STACK]

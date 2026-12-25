@@ -87,6 +87,12 @@ check(space_add(kernel, SPACE_FROM, true, false) == 0 and not space_give(kernel)
 print("core: spaces ok")
 
 // --- a page two spaces share ---
+// what an entry says to the processor, as numbers from its manual: bit 0 there, 1 may be changed,
+// 2 for programs, 63 may not be run
+check(entry_flags(false, true) == 5 and entry_flags(true, true) == 7, "an entry that may be run")
+check(entry_flags(false, false) == -9223372036854775803 and entry_flags(true, false) == -9223372036854775801, "one that may not")
+check(entry_runs(5) and not entry_runs(-9223372036854775803) and not entry_runs(0), "which is which")
+check(ADDRESS == shift_left(1, 52) - 4096 and TABLE_ENTRY == 7, "the address in it, and a table")
 fn flags_at(space: int) -> int { return bit_and(space_entry(space, SHARED_AT), bit_not(ADDRESS)) }
 for first in 0..1 {
     let two = [space_new(kernel, 1, 20), space_new(kernel, 2, 20)]

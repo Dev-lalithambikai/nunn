@@ -65,6 +65,31 @@ entry(6 * MIB, 0, 2)
 entry(-4096, 8192, 1)
 check(memory_start() and not free(5 * MIB) and free(5 * MIB + 4096) and free(6 * MIB), "a page partly reserved")
 
+// one that is not memory just where the kernel's own tables (2,304 bytes) would go, inside one
+// that is: they go behind it, and nowhere when nothing is left
+fn tables_at(from: int, length: int) -> int {       // pages after 4 MiB; -1: refused
+    begin(40960)
+    entry(MIB, 7 * MIB, 1)
+    entry(4 * MIB + from, length, 2)
+    if not memory_start() { return -1 }
+    check(not free(page_map) and not free(4 * MIB + from) and page_of(page_map) * 4096 == page_map, "nobody gets them")
+    return page_of(page_map - 4 * MIB)
+}
+check(tables_at(4096 + 2303, 1) == 2 and tables_at(4096 + 2304, 1) == 1, "off its first byte")
+check(tables_at(0, 4097) == 2 and tables_at(0, 4096) == 1, "off its last byte")
+check(tables_at(-MIB, 5 * MIB - 4096) == 1023 and tables_at(-MIB, 5 * MIB - 2303) == -1, "to the last place there is")
+begin(4 * MIB + 2 * 4096 + 8)               // the loader's map in the page after it
+entry(MIB, 5 * MIB, 1)
+entry(4 * MIB + 3 * 4096, 100, 2)
+entry(4 * MIB + 4096, 4096, 2)
+check(memory_start() and page_of(page_map) == 1024 + 4, "behind all that is in the way, in whatever order it comes")
+begin(40960)
+entry(MIB, 4 * MIB, 1)
+entry(4 * MIB, 3 * MIB, 2)
+entry(6 * MIB, 2 * MIB, 1)
+check(memory_start() and page_map == 7 * MIB, "in another part")
+check(free(7 * MIB + 4096) and not free(7 * MIB - 4096) and not free(7 * MIB), "the rest is as the loader said")
+
 begin(40960)
 check(not memory_start(), "an empty map")
 begin(40960)

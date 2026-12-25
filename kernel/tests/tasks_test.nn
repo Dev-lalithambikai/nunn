@@ -76,15 +76,49 @@ pages_dirty = 3
 for i in 1..5 { idle() }
 check(let_in == 3 and pages_dirty == 0 and slept == 2, "then it sleeps")
 
-// all places taken, and a stack that ran over
+// all places taken, and each of them counts; a stack that ran over
 begin()
-for id in 1..15 { check(task_new(1, kernel_space, 0, 0, 0) == id, "15 tasks") }
+for id in 1..15 { check(task_new(1, kernel_space, 0, 0, 0) == id and not as_program and tasks_ready() == id, "15 tasks") }
 check(task_new(1, kernel_space, 0, 0, 0) == 0, "no 16th")
-turn(1)
+for id in 1..15 {
+    turn(1)
+    check(task_now == id, "each has its turn")
+}
 check(halted == 0, "all well")
-hw_poke64(hw_stacks() + STACK_SIZE, 0)
+hw_poke64(hw_stacks() + 15 * STACK_SIZE, 0)
 next_turn(5000000)
 check(halted == 1, "a stack that ran over is noticed")
+for id in 1..15 { task_set(id, T_STATE, WAITS) }
+tasks_stop_waiting()
+for id in 1..15 { check(task_get(id, T_STATE) == 2 and task_get(id, T_CODE) == KILLED, "nobody waits for ever") }
+
+// a place that was used before: the next one there gets nothing of it, and only a program's rights;
+// when it has ended, nothing leads to its pages any more, which may be another petal's by now
+begin()
+given = 0
+for field in 0..15 { task_set(4, 8 * field, 77) }
+task_set(4, T_STATE, 0)
+task_set(4, T_BOX, 0)                       // task_stop() and message_receive() leave none there
+check(task_new(1, 400000, 5, 3, 9) == 4 and as_program, "a program, not a part of the kernel")
+check(task_get(4, T_TIME) == 0 and task_get(4, T_CODE) == 0, "it pays for its own time only")
+check(task_get(4, T_BOX_FROM) == 0 and task_get(4, T_FROM) == 0, "nobody wrote to it yet")
+check(task_get(4, T_RIGHTS) == 5 and task_get(4, T_MOST) == 300 and task_get(4, T_NUMBER) == 9, "what it was given")
+task_stop(4, 0)
+check(given == 1 and task_get(4, T_SPACE) == kernel_space, "its space is forgotten when it was given back")
+task_stop(4, 0)
+check(given == 1, "and not given back twice")
+
+// memory that was damaged: the kernel stops, at whatever moment it finds out
+begin()
+halted = 0
+task_new(1, 100000, 0, 0, 0)
+check(halted == 0, "nothing is wrong yet")
+damaged = true
+task_stop(1, 0)
+check(halted == 1, "a petal's memory was damaged: the kernel stops")
+begin()
+check(petal_start(0, 1, 5, 3, 24, 9) == 0 and halted == 2, "also when a start is refused")
+damaged = false
 
 // a program has the place its space was made for, and only when nobody has it
 begin()

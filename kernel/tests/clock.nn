@@ -18,10 +18,15 @@ fn pages_clean(work: int) {
 }
 fn hw_wait() { slept = slept + 1 }
 fn hw_let_in() { let_in = let_in + 1 }
-fn trap_stack(top: int) { }
+var traps_to = 0                            // the stack the next trap of a program takes
+fn trap_stack(top: int) { traps_to = top }
 var answers = {0: 0}                        // what the gate answered, by frame
 fn frame_answer(frame: int, value: int) { answers[frame] = value }
-fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
+var as_program = false                      // the rights the last new task starts with
+fn frame_new(top: int, start: int, is_program: bool) -> int {
+    as_program = is_program
+    return top - 208
+}
 fn space_owner(space: int) -> int { return round(space / 100000) }     // spaces here are 100000 * petal
 var promised = 0                            // the petal that still has pages
 fn page_most(who: int) -> int { if who == promised { return 9 } else { return 0 } }
@@ -30,10 +35,11 @@ fn space_new(kernel: int, who: int, most: int) -> int {
     return 100000 * who
 }
 fn program_load(image: int, size: int, space: int) -> int { return image }       // 0: refused
+var damaged = false                         // something in the next space is not its petal's
 fn space_give(space: int) -> bool {
     check(tables == kernel_space, "a space given back while in use")
     given = given + 1
-    return true
+    return not damaged
 }
 fn begin() {
     hw_fill(task_table, 0, 4096)
@@ -50,6 +56,7 @@ fn turn(beats: int) {
     let now = task_now
     let going = next_turn(frame)
     check(going == task_get(task_now, T_FRAME) and tables == task_get(task_now, T_SPACE), "frame and tables")
+    if now != task_now { check(traps_to == hw_stacks() + (task_now + 1) * STACK_SIZE, "a trap takes its own stack") }
     if now != task_now and task_get(now, T_STATE) == 1 { check(task_get(now, T_FRAME) == frame, "frame kept") }
 }
 task_table = 4096
