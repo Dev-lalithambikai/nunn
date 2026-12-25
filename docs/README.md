@@ -3498,7 +3498,7 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     result (sin, sqrt, sum...), is a mistake that says to write `*`. `f(1) print(2)` stays.
     Not caught: `let y = 2 f(x)` with one's own f, which may do something.
 
-307. **Open, for the founder:** three questions of taste about numbers. (a) *How many digits print
+307. **Open, for the founder:** four questions of taste about numbers. (a) *How many digits print
     shows.* It shows 10, so 0.1 + 0.2 shows 0.3 but 12345678901.5 shows 1.23456789e+10, and
     text(x) read back is not x. Options: as now; the shortest digits that read back the same
     (Python, Rust, JavaScript: 0.30000000000000004); as now for print, plus a way to ask,
@@ -3510,4 +3510,6 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     results to the last bit matters for papers or for pooled devices. (c) *Temperatures.* Only
     kelvin: `C` is coulomb, and there is no way to write 20 °C. A temperature scale with
     another zero is not a unit; a function `celsius(20)` giving 293.15 K would be the
-    simplest.
+    simplest. (d) *`let a: f32 = 0.1`* keeps all 64 bits: outside tensors `f32` is only another
+    name for f64. Options: as now (never less exact than asked), or round to f32 as a
+    tensor does. Recommended: as now, said in the guide.

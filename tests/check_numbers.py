@@ -454,12 +454,13 @@ def places(shape, out):
         where = [w * size + (j if size > 1 else 0) for w in where for j in range(o)]
     return where
 
-def tensors():
-    chk = section("tensors: every type, shape and broadcast; bounds of products",
-                  "fn all(t) -> text {\n    let v = reshape(t, [t.size])\n    var s = \"\"\n"
+ALL = ("fn all(t) -> text {\n    let v = reshape(t, [t.size])\n    var s = \"\"\n"
                   "    if t.size > 0 {\n        for i in 0..t.size - 1 { s = s + \" \" + text(bits(v[i])) }\n    }\n    return s\n}\n"
                   "fn ints(t) -> text {\n    let v = reshape(t, [t.size])\n    var s = \"\"\n"
                   "    if t.size > 0 {\n        for i in 0..t.size - 1 { s = s + \" \" + text(v[i]) }\n    }\n    return s\n}\n")
+
+def tensors():
+    chk = section("tensors: every type, shape and broadcast; bounds of products", ALL)
     words = lambda xs: " ".join(str(x) for x in xs)
     shapes = [([1], [1]), ([5], [5]), ([5], [1]), ([1, 4], [4]), ([3, 4], [4]), ([3, 1], [1, 4]), ([3, 1], [4]), ([2, 3], [2, 3]),
               ([2, 1, 3], [4, 1]), ([1, 1], [2, 2]), ([9], [9]), ([17], [1])]
@@ -573,6 +574,55 @@ def tensors():
         chk(f"quantize(tensor([]), {b}).shape", "[0]")
 
 # ---------------------------------------------------------------- running
+def images():
+    chk = section("convolution, pooling, the Hadamard transform, products of 8 and 4-bit matrices", ALL)
+    for t in ("f32", "f64"):
+        eps = EPS[t]
+        for k in range(24):
+            groups, cg, mg = rng.choice([(1, 1, 1), (1, 2, 3), (2, 1, 2), (3, 2, 1)])
+            C, M, kh, kw = groups * cg, groups * mg, rng.randint(1, 3), rng.randint(1, 3)
+            H, W = rng.randint(5, 8), rng.randint(5, 8)
+            (sh, sw), (dh, dw), pads = [rng.randint(1, 2) for _ in "ab"], [rng.randint(1, 2) for _ in "ab"], [rng.randint(0, 2) for _ in "abcd"]
+            xs, ws = values(t, C * H * W), values(t, M * cg * kh * kw)
+            ho, wo = (H + pads[0] + pads[2] - (kh - 1) * dh - 1) // sh + 1, (W + pads[1] + pads[3] - (kw - 1) * dw - 1) // sw + 1
+            near = []
+            for m, y, x in ((m, y, x) for m in range(M) for y in range(ho) for x in range(wo)):
+                exact = size = Fr(0)
+                for c, a, b in ((c, a, b) for c in range(cg) for a in range(kh) for b in range(kw)):
+                    Y, X = y * sh + a * dh - pads[0], x * sw + b * dw - pads[1]
+                    if 0 <= Y < H and 0 <= X < W:
+                        q = Fr(xs[((m // mg * cg + c) * H + Y) * W + X]) * Fr(ws[((m * cg + c) * kh + a) * kw + b])
+                        exact, size = exact + q, size + abs(q)
+                near.append(Near(exact, 1, Fr(101, 100) * (cg * kh * kw + 1) * eps * size))
+            chk(f"all(conv({tensor(xs, [C, H, W], t)}, {tensor(ws, [M, cg, kh, kw], t)}, [{sh}, {sw}], {pads}, [{dh}, {dw}], {groups}))", near)
+            kind, pads = ("max", "avg", "avg_pad")[k % 3], [rng.randint(0, n - 1) for n in (kh, kw, kh, kw)]
+            ho, wo = (H + pads[0] + pads[2] - kh) // sh + 1, (W + pads[1] + pads[3] - kw) // sw + 1
+            near = []
+            for c, y, x in ((c, y, x) for c in range(C) for y in range(ho) for x in range(wo)):
+                got = [Fr(xs[(c * H + Y) * W + X]) for Y in range(y * sh - pads[0], y * sh - pads[0] + kh) for X in range(x * sw - pads[1], x * sw - pads[1] + kw)
+                       if 0 <= Y < H and 0 <= X < W]
+                n = len(got) if kind == "avg" else kh * kw
+                near.append(Near(max(got) if kind == "max" else sum(got) / n, 0 if kind == "max" else 1, 0 if kind == "max" else Fr(101, 100) * (n + 1) * eps * sum(map(abs, got)) / n))
+            chk(f'all(pool({tensor(xs, [C, H, W], t)}, "{kind}", [{kh}, {kw}], [{sh}, {sw}], {pads}))', near)
+    for n in (1, 2, 4, 16, 64):
+        xs = [to_type(rng.gauss(0, 1), "f32") for _ in range(2 * n)]
+        root = Fr(math.isqrt(4 ** 200 // n), 2 ** 200)
+        q = [[(-1) ** bin(a & b).count("1") * Fr(xs[r * n + b]) * root for b in range(n)] for r in range(2) for a in range(n)]
+        chk(f"all(hadamard({tensor(xs, [2, n], 'f32')}, {n}))", [Near(sum(c), 0, (n.bit_length() + 3) * EPS["f32"] * sum(map(abs, c))) for c in q])
+    # a quantized matrix times a tensor: as the matrix of its rounded values, within f32's error
+    for k in range(24):
+        n, m, p = (rng.choice([1, 2, 3, 7, 8, 9, 16, 31, 33, 65]) for _ in "nmp")
+        b, row, t = (8, 4)[k % 2], k % 4 > 1, ("f32", "f16")[k // 4 % 2]
+        ws, xs = [to_type(rng.gauss(0, 1), "f32") for _ in range(n * m)], [to_type(rng.gauss(0, 1), t) for _ in range(m * p)]
+        top, near, D = (127, 7)[k % 2], [], []
+        for a in range(n):
+            scale = Fr(max(map(abs, ws[a * m:(a + 1) * m] if row else ws))) / top
+            D += [round(Fr(w) / scale) * scale for w in ws[a * m:(a + 1) * m]]
+        for a, c in ((a, c) for a in range(n) for c in range(p)):
+            q = [D[a * m + j] * Fr(xs[j * p + c]) for j in range(m)]
+            near.append(Near(sum(q), 0, (m + 4) * 2 * EPS[t] * sum(map(abs, q))))
+        chk(f"all(quantize({tensor(ws, [n, m], 'f32')}, {b}{', per_row: true' if row else ''}) · {tensor(xs, [m, p], t)})", near)
+
 def run(cmd):
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
     return p.stdout, p.stderr, p.returncode
@@ -616,7 +666,7 @@ def right(got, want, way):
 
 WORST = {}
 def main():
-    for make in (whole_numbers, mixed, rounding, decimals, printing, functions, sums, units, tensors):
+    for make in (whole_numbers, mixed, rounding, decimals, printing, functions, sums, units, tensors, images):
         if arg("--only", make.__name__) == make.__name__: make()
     total, wrong, last_digit = 0, 0, []
     def report(way, line, want, what):

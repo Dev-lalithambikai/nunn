@@ -53,3 +53,6 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 35. `argmax([1.0, nan, 3.0])` = 2 and `argmax([nan, 3.0])` = 0 in all three: the place of not-a-number decided; tensors say where it is (1). fixed, as max() was (12)
 36. `1 ^ 1000000000000`, `(-1) ^ 1000000000001`, `0 ^ 1000000000000`: "too big for 64 bits" in vm/native (right: 1, -1, 0; interp and tensors right). fixed
 37. `sqrt(x)` and `log(x)` of not-a-number, x declared f64, in native programs: "math domain error" on every processor (right: not-a-number, as in interp and vm). Found by random expressions checked against an evaluator of their own (45,446 values in each, nothing else found). fixed
+38. `let a: f32 = 0.1` keeps all 64 bits, in all three. taste (307 d)
+39. Convolution, pooling, the Hadamard transform and products with 8 and 4-bit matrices, against exact fractions with an error bound for every value: all right. No action.
+40. A constant division by zero in a line that never runs (`if false { print(1 / 0) }`) stops the program before it starts in vm/native; interp runs. Told early, on purpose. No action.
