@@ -96,6 +96,10 @@ fn use_memory(m) {
     MEM = [m]
 }
 
+fn forget_memory() {
+    MEM = []
+}
+
 // The longest tool output kept for the next prompt before the budget cuts it further.
 let MAX_OUTPUT = 16000
 

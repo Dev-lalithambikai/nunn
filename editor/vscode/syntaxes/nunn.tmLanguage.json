@@ -1,0 +1,190 @@
+{
+  "name": "Nunn",
+  "scopeName": "source.nunn",
+  "patterns": [
+    {
+      "include": "#code"
+    }
+  ],
+  "repository": {
+    "code": {
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#text"
+        },
+        {
+          "include": "#declaration"
+        },
+        {
+          "include": "#type"
+        },
+        {
+          "include": "#number"
+        },
+        {
+          "include": "#word"
+        },
+        {
+          "include": "#call"
+        },
+        {
+          "include": "#name"
+        },
+        {
+          "include": "#sign"
+        }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.double-slash.nunn",
+      "match": "//.*$"
+    },
+    "text": {
+      "name": "string.quoted.double.nunn",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        {
+          "name": "constant.character.escape.nunn",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(fn|task)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))\\s+([\\p{L}_∞](?:[\\p{L}\\p{M}_]|(?![²³])\\p{N})*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.nunn"
+            },
+            "2": {
+              "name": "entity.name.function.nunn"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(record)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))\\s+([\\p{L}_∞](?:[\\p{L}\\p{M}_]|(?![²³])\\p{N})*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.record.nunn"
+            },
+            "2": {
+              "name": "entity.name.type.nunn"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(let|var)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))\\s+([\\p{L}_∞](?:[\\p{L}\\p{M}_]|(?![²³])\\p{N})*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.nunn"
+            },
+            "2": {
+              "name": "variable.other.definition.nunn"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(import)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))\\s+([\\p{L}_∞](?:[\\p{L}\\p{M}_]|(?![²³])\\p{N})*(?:\\.[\\p{L}_∞](?:[\\p{L}\\p{M}_]|(?![²³])\\p{N})*)*)(?:\\s+(as)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))\\s+([\\p{L}_∞](?:[\\p{L}\\p{M}_]|(?![²³])\\p{N})*))?",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.nunn"
+            },
+            "2": {
+              "name": "entity.name.namespace.nunn"
+            },
+            "3": {
+              "name": "keyword.control.import.nunn"
+            },
+            "4": {
+              "name": "entity.name.namespace.nunn"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(memory|latency)\\s*(<=?|≤)|(?<![\\p{L}\\p{M}\\p{N}_])(power)\\s+(eco|balanced|max)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.contract.nunn"
+            },
+            "2": {
+              "name": "keyword.operator.nunn"
+            },
+            "3": {
+              "name": "storage.modifier.contract.nunn"
+            },
+            "4": {
+              "name": "constant.language.nunn"
+            }
+          }
+        }
+      ]
+    },
+    "type": {
+      "match": "(?<=[:<,]|[:<,]\\s|->|->\\s)(int|f64|f32|bool|text|list|map|Tensor|Matrix|Vector|Length|Mass|Time|Current|Temperature|Amount|Speed|Velocity|Acceleration|Force|Newton|Energy|Joule|Power|Watt|Pressure|Frequency|Charge|Voltage|Area|Volume|Data|Dimensionless)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?!\\s*[(.])",
+      "name": "support.type.nunn"
+    },
+    "number": {
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(\\d[\\d_]*(?:\\.\\d+)?)(?:[ \\t]*((?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*\\d+|[²³])?(?:\\s*[/*·×÷]\\s*(?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*\\d+|[²³])?)*))?",
+      "captures": {
+        "1": {
+          "name": "constant.numeric.nunn"
+        },
+        "2": {
+          "name": "keyword.other.unit.nunn"
+        }
+      }
+    },
+    "word": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(?:if|else|while|for|in|return|break|continue|import)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))",
+          "name": "keyword.control.nunn"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(?:and|or|not)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))",
+          "name": "keyword.operator.word.nunn"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(?:let|var|fn|task|record)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))",
+          "name": "storage.type.nunn"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(?:true|false|none)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))",
+          "name": "constant.language.nunn"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(?:π|τ|∞|pi)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))",
+          "name": "support.constant.nunn"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(to)[ \\t]+((?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*\\d+|[²³])?(?:\\s*[/*·×÷]\\s*(?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*\\d+|[²³])?)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.word.nunn"
+            },
+            "2": {
+              "name": "keyword.other.unit.nunn"
+            }
+          }
+        }
+      ]
+    },
+    "call": {
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])([\\p{L}_∞](?:[\\p{L}\\p{M}_]|(?![²³])\\p{N})*)(?=[ \\t]*\\()",
+      "name": "entity.name.function.call.nunn"
+    },
+    "name": {
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])[\\p{L}_∞](?:[\\p{L}\\p{M}_]|(?![²³])\\p{N})*",
+      "name": "variable.other.nunn"
+    },
+    "sign": {
+      "match": "->|\\.\\.|[=!<>]=|\\*\\*|[+\\-*/%^=<>·²³√∑≤≥≠×÷]",
+      "name": "keyword.operator.nunn"
+    }
+  }
+}

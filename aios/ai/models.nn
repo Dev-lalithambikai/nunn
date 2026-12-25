@@ -39,6 +39,7 @@ fn size(folder: text) -> map {
     }
     if not exists(folder + "/config.json") { return {} }
     let cfg = from_json(read(folder + "/config.json"))
+    if not has(cfg, "vocab_size") { return {} }     // (no language model: a vision encoder)
     let dim = cfg["hidden_size"]
     let layers = cfg["num_hidden_layers"]
     let heads = cfg["num_attention_heads"]
@@ -147,6 +148,35 @@ fn embedder(models: text) -> text {
         }
     }
     return best
+}
+
+// What answers questions about pictures: [the installed vision encoder (SigLIP), the first
+// language model with a place for pictures (MiniMind-3V), the bytes the two need], or []
+// when either is missing.
+fn seeing(models: text) -> list {
+    var encoder = ""
+    var model = ""
+    var bytes = 0.0
+    if not exists(models) { return [] }
+    for name in folders(models) {
+        let path = models + "/" + name
+        if exists(path + "/config.json") {
+            var cfg = from_json(read(path + "/config.json"))
+            if model == "" and has(cfg, "image_ids") and has(cfg, "vocab_size") {
+                model = path
+                bytes = bytes + size(path)["bytes"]
+            }
+            if has(cfg, "vision_config") and not has(cfg, "vocab_size") { cfg = cfg["vision_config"] }
+            if encoder == "" and not has(cfg, "vocab_size") and find(cfg_or(cfg, "model_type", ""), "siglip") == 0 {
+                encoder = path
+                let d = cfg_or(cfg, "hidden_size", 768)
+                let one = 4 * d * d + 2 * d * cfg_or(cfg, "intermediate_size", 3072)
+                bytes = bytes + (cfg_or(cfg, "num_hidden_layers", 12) * one + 4096 * d) * 4 * 1.1
+            }
+        }
+    }
+    if encoder == "" or model == "" { return [] }
+    return [encoder, model, bytes]
 }
 
 // The installed language models (folders with a config.json, embedding models left

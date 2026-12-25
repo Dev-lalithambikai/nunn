@@ -118,9 +118,8 @@ def random_vision(rng, d_out):
     return cfg, w, j
 
 
-def main():
-    native = "--native" in sys.argv
-    rng = np.random.default_rng(183)
+def make_models(tmp, rng):
+    """A small random language model with its projector in tmp/m, its encoder in tmp/v."""
     bc = cl.byte_chars()
     merges = cl.train_bpe(cl.CORPUS, 150)
     vocab = {c: i for i, c in enumerate(bc)}
@@ -131,23 +130,30 @@ def main():
     for t in added:
         vocab[t] = len(vocab)
     ranks = {m: i for i, m in enumerate(merges)}
+    (tmp / "m").mkdir()
+    (tmp / "v").mkdir()
+    cfg, w = q3.make(rng, len(vocab), eos)
+    cfg["image_ids"] = [vocab["<|image_pad|>"]]
+    vcfg, vw, pw = random_vision(rng, cfg["hidden_size"])
+    w = cl.save_model(tmp / "m", cfg, {**w, **pw}, f16=True)
+    vw = cl.save_model(tmp / "v", {"model_type": "siglip_vision_model", **vcfg}, vw, f16=True)
+    (tmp / "m" / "tokenizer.json").write_text(json.dumps({
+        "version": "1.0", "added_tokens": [{"id": vocab[t], "content": t, "special": True} for t in added],
+        "pre_tokenizer": {"type": "ByteLevel"},
+        "model": {"type": "BPE", "vocab": vocab, "merges": [f"{a} {b}" for a, b in merges]}}), encoding="utf-8")
+    return cfg, w, vcfg, vw, vocab, ranks, eos, added
+
+
+def main():
+    native = "--native" in sys.argv
+    rng = np.random.default_rng(183)
     pictures = {"wide": rng.integers(0, 256, (45, 60, 3)), "grey": rng.integers(0, 256, (20, 26, 1)),
                 "alpha": rng.integers(0, 256, (70, 33, 4)), "same": rng.integers(0, 256, (32, 32, 3))}
     question = "What is it?"
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        (tmp / "m").mkdir()
-        (tmp / "v").mkdir()
-        cfg, w = q3.make(rng, len(vocab), eos)
-        cfg["image_ids"] = [vocab["<|image_pad|>"]]
-        vcfg, vw, pw = random_vision(rng, cfg["hidden_size"])
-        w = cl.save_model(tmp / "m", cfg, {**w, **pw}, f16=True)
-        vw = cl.save_model(tmp / "v", {"model_type": "siglip_vision_model", **vcfg}, vw, f16=True)
-        (tmp / "m" / "tokenizer.json").write_text(json.dumps({
-            "version": "1.0", "added_tokens": [{"id": vocab[t], "content": t, "special": True} for t in added],
-            "pre_tokenizer": {"type": "ByteLevel"},
-            "model": {"type": "BPE", "vocab": vocab, "merges": [f"{a} {b}" for a, b in merges]}}), encoding="utf-8")
+        cfg, w, vcfg, vw, vocab, ranks, eos, added = make_models(tmp, rng)
         for f in ("llama.nn", "checked.nn", "vision.nn", "bert.nn", "bert_unicode.nn"):
             (tmp / f).write_text((ROOT / "aios" / "ai" / f).read_text(encoding="utf-8"), encoding="utf-8")
         for name, a in pictures.items():
