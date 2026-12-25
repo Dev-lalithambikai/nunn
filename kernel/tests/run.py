@@ -128,6 +128,9 @@ def whole_run(name, guards, **how):
                     r"^secrets: beside a busy petal, after \d+ ticks: 0$"])
     good &= expect(name + ": nothing is lost, and all is clean", lines,
                    [r"^memory: all of it came back: true$", r"^memory: nothing is left in it: true$", r"^kernel: done$"])
+    for line in lines:                          # what it measured, for whoever reads this
+        if re.search(r"^memory: all of it is clean|^secrets: ", line):
+            print("       " + line)
     return good
 
 

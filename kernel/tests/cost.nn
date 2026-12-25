@@ -36,6 +36,24 @@ while pages_dirty > 0 { pages_clean(32768) }
 page_next = 1024
 print("taking a page that is clean:", take_many())
 
+// What a slice costs whoever runs next: some of its data has left the processor's caches. It
+// reads 2 MiB of its own again and again, with a slice of cleaning before each time or not.
+fn hw_count(at: int, words: int, value: int) -> int { return 0 }
+fn read_again(slices: bool) -> int {
+    dirty_again()
+    clean_next = 100000
+    var beats = 0
+    for i in 1..128 {
+        hw_count(8388608, 262144, 1)
+        if slices { pages_clean(32768) }
+        let t = hw_time()
+        hw_count(8388608, 262144, 1)
+        beats = beats + hw_time() - t
+    }
+    return hw_shr(beats, 7)
+}
+print("a neighbour reads its 2 MiB:", read_again(false), "after a slice of cleaning:", read_again(true))
+
 fn one_far_away() -> int {                  // and a slice that finds nothing
     hw_fill(MAP_AT + 1024, KERNEL, COUNT - 1024)
     hw_poke8(MAP_AT + 1000000, DIRTY)

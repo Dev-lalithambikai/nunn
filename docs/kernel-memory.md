@@ -16,9 +16,9 @@ code (`sh kernel/tests/fast.sh cost`, a 2.3 GHz Xeon shared with others, 4 GiB o
 | What | Before the plan | Why it matters | Since steps 1 to 3 |
 | --- | --- | --- | --- |
 | The worst search for one free page | 1,048,576 looks, 6 to 10 ms | A clock tick is 10 ms, and the clock stands still meanwhile | the same |
-| A program file of 960 bytes | takes 65,732 pages (257 MiB), 55 to 72 ms with the clock stopped | There is a limit on time, **none on memory** | stopped at its limit: with 64 pages after 0.05 to 0.09 ms |
+| A program file of 960 bytes | takes 65,732 pages (257 MiB), 55 to 72 ms with the clock stopped | There is a limit on time, **none on memory** | stopped at its limit: with 64 pages after 0.04 to 0.09 ms |
 | Fifteen of them | 985,980 of 1,047,551 pages | Nothing is left for anyone else | the others have all they were promised |
-| Clearing 256 MiB | 32 to 42 ms (0.5 to 0.6 microseconds a page) | Cannot be done in one go | in slices of at most 505 pages, 0.25 to 0.3 ms, at each tick and when the kernel has nothing else to do |
+| Clearing 256 MiB | 32 to 42 ms (0.5 to 0.6 microseconds a page) | Cannot be done in one go | in slices of at most 505 pages, 0.24 to 0.31 ms, at each tick and when the kernel has nothing else to do |
 | Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal | 3.5 to 6 ms: every page is checked and counted; 64 pages take 0.01 to 0.02 ms |
 | After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it | gone after 1.6 s at most (256 MiB of 4 GiB, on a machine that is never idle), after about 45 ms on an idle one |
 | A page table shown to a program, by a mistake of the kernel | accepted | The bookkeeping does not know what a page is **for** | cannot be asked for |
@@ -256,13 +256,13 @@ comes, dirties more than a slice cleans, and ends, at every single tick:
 | --- | --- | --- | --- |
 | Clear a page when it is given out (before) | never, if nobody comes for it | 0.6 microseconds | none |
 | Clear all when the petal ends | at once | 40 ms for 256 MiB, 0.6 s for 4 GiB | four ticks and more are lost, and whoever ends petals can do that again and again |
-| Slices, found by going round the byte map (chosen) | (N + 64 D) / 32,768 ticks | 0.3 ms | N looks a round, 7 ms for 4 GiB, until step 4 counts by 2 MiB |
+| Slices, found by going round the byte map (chosen) | (N + 64 D) / 32,768 ticks | 0.3 ms | N looks a round, 6 to 11 ms for 4 GiB, until step 4 counts by 2 MiB |
 | Slices, from a list written into the dirty pages | D / 512 ticks | 0.3 ms | a second truth beside the byte, 0.32 s sooner for 4 GiB, in the very place attackers change first |
 | A key for the memory of each petal, thrown away at its end | at once | nothing | a processor that can do it; the emulator cannot |
 
 *A clean page is trusted* and not cleared again when it is given out. Clearing again would cost
 0.6 microseconds a page once more (taking a clean page costs 0.05 to 0.08, one that must be
-cleaned 0.7). It would help only against a mistake that writes into a free page, and the same
+cleaned first 0.6 to 0.7). It would help only against a mistake that writes into a free page, and the same
 mistake can write into a page in use, where no clearing helps. So the tests look into every
 free page after every step instead, and in QEMU the kernel looks into all of its own memory.
 What was in memory before the kernel counts as dirty. A page table is cleaned only after the
@@ -277,9 +277,13 @@ registers that 64-bit programs do not use (the segment registers DS, ES, FS and 
 kept nor cleared, so one petal could leave a mark there for the next. Now every trap clears them.
 
 *Nobody pays for it:* the time of a slice is taken out of the turn it falls into, or a neighbour
-that leaves much behind would use up the time of whoever runs. *What stays:* the code a petal
-ended with, which is its answer to who started it; and a shared page while the other petal
-lives, whose page it is then: a secret written there is given away, not left behind.
+that leaves much behind would use up the time of whoever runs. *What stays:* what the petal gave
+away. That is the code it ended with, for who started it; a message a living petal has not
+taken yet; and a shared page while the other petal lives, whose page it is then.
+
+*The plan corrected:* it said 512 pages at a tick and 1.3 seconds for 256 MiB, and forgot what it
+costs to find them. It is 505 pages, and 1.6 seconds in 4 GiB, until step 4 finds them sooner.
+Its shape stays: the counts will let the cleaner pass over blocks with nothing to clean.
 
 | Call | Looks | Words | Pages cleared |
 | --- | --- | --- | --- |
@@ -306,11 +310,17 @@ all caught, and the 48 before them. In QEMU the kernel
 finds a petal's secret in its memory when the petal ends, and nothing of it after a rest, or
 after the promised ticks beside a busy petal; at the end it finds only zeros in all its pages.
 
+*For real machines later:* a slice also pushes data of others out of the processor's caches: who
+has 2 MiB of its own there reads them 0.01 to 0.06 ms slower after it. Writing the zeros past
+the caches (the instruction `movnti`) would end that and make a slice 2.7 times faster (0.08 ms
+where the plain way takes 0.21; tried once by hand on this Xeon). But a page that is cleaned
+to be used at once is then 3.5 times slower, so there would be two ways to clean; and the
+emulator shows no difference. So not now.
+
 *Not covered:* how long a tick takes tells a careful neighbour that some petal has ended, and
-roughly how large it was. What cleaning costs the others by pushing their data out of the
-processor's caches was not measured. The stack for hardware errors (non-maskable interrupts)
-is not cleaned; none comes in the emulator. The HawkEye paper could not be opened from the
-build machine; only its idea is used, and every number here is our own.
+roughly how large it was. The stack for hardware errors (non-maskable interrupts) is not
+cleaned; none comes in the emulator. The HawkEye paper could not be opened from the build
+machine; only its idea is used, and every number here is our own.
 
 **4. A search with an end** (rule 10): the counts for every 2 MiB, blocks of its own for each
 petal. No lists inside free pages: they would hold more than zeros, and are what attackers
