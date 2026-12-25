@@ -3555,6 +3555,15 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     program at once, status 130; it ran on before. write() refuses a device or a socket: run
     by root it put a file in the place of /dev/null.
 
+237. The interpreter lends values to functions (25 Dec 2026, agent G). A list given to a
+    function was copied at every call, so a loop that looked at each square of a 100 x 100
+    grid through a function copied 100 million numbers; people who learn Nunn only have the
+    interpreter. A parameter cannot change, so the copy is only needed when the caller's
+    variable may change while the function runs, or when a function inside it keeps the
+    parameter. Both are seen in the program's text (changed_outside, has_function): then, in
+    a task (copies count there) and at the prompt a copy is made as before. What a function
+    gives back is a copy unless it was the function's own variable.
+
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:

@@ -701,9 +701,45 @@ class Env:
             names |= set(env.vars); env = env.parent
         return names
 
+def root_of(node):
+    """xs, p.items, grid[i].x -> the node of the variable the place starts at (or another node)."""
+    while node[0] in ("index", "field"): node = node[2]
+    return node
+
+CHANGERS = ("push", "remove", "add")
+
+def changed_outside(node, out, scopes=None):
+    """Puts in `out` the names that some function changes without having declared them itself:
+    while a function runs, only these variables of its caller can change. `scopes` holds the
+    names declared so far in the function being walked, None outside of functions."""
+    if isinstance(node, list):
+        for x in node: changed_outside(x, out, scopes)
+        return
+    if not isinstance(node, tuple): return
+    kind = node[0] if len(node) > 2 and isinstance(node[1], int) else ""   # else a pair, not a node
+    if kind in ("fn", "task"):
+        if scopes: scopes[-1].add(node[2])
+        for x in node[4:]: changed_outside(x, out, [set(node[3])])
+        return
+    if kind == "name":
+        if node[2] in CHANGERS: out.add("*")    # push under another name: anything may change
+        return
+    changer = kind == "call" and node[2][0] == "name" and node[2][2] in CHANGERS and node[3]
+    changed = node[2] if kind == "assign" else node[3][0] if changer else None
+    if changed and scopes is not None and not any(root_of(changed)[2] in s for s in scopes): out.add(root_of(changed)[2])
+    for x in node[3 if changer else 1:]:
+        block = kind in ("if", "while", "for") and isinstance(x, list)
+        changed_outside(x, out, scopes + [{node[2]} if kind == "for" else set()] if block and scopes is not None else scopes)
+    if kind == "decl" and scopes: scopes[-1].add(node[2])
+
+def has_function(node):
+    if isinstance(node, tuple) and node and node[0] in ("fn", "task"): return True
+    return isinstance(node, (list, tuple)) and any(has_function(x) for x in node)
+
 class Function:
     def __init__(self, name, params, body, closure, ptypes=None, ret=None):
         self.name, self.params, self.body, self.closure = name, params, body, closure
+        self.nests = None   # whether functions inside it may keep its variables; worked out when asked
         self.ptypes = ptypes or [None] * len(params)  # declared type of each parameter, or None
         self.ret = ret                                # declared result type, or None
     def __repr__(self): return f"<fn {self.name}>"
@@ -1626,6 +1662,7 @@ class Interpreter:
         self.loading = []        # import chain, to catch circular imports
         self.root = "."          # folder of the main program; module paths start here
         self.changing = {}       # which loops may change what they go through (may_change)
+        self.outer = None        # changed_outside() of the program; None: values given to functions are always copied
         self.last_fresh = None   # the newest value made by a built-in, which needs no copy
 
     def memory_used(self, line):
@@ -1663,6 +1700,32 @@ class Interpreter:
         if self.regions: self.alloc(heap_size(val), line)
         return val
 
+    def lend(self, node, val, env, line, f):
+        """A value for a parameter of f. The parameter never changes; when the caller's variable
+        cannot change either while f runs, and no function inside f keeps it, it needs no copy."""
+        if isinstance(val, (list, dict, Record)):
+            root = root_of(node)
+            if root[0] == "name" and root[2] not in self.outer and "*" not in self.outer:
+                if f.nests is None: f.nests = has_function(f.body)
+                owner = env.find(root[2])
+                if not f.nests and not isinstance(owner.vars[root[2]], Module): return val
+        return self.own(node, val, line)
+
+    def give_back(self, node, env, line):
+        """What return gives: a copy of what others may hold (a parameter, a variable from outside);
+        a variable that ends with this call needs none, neither here nor where it is bound."""
+        val = self.eval(node, env)
+        if self.outer is None or self.regions or not isinstance(val, (list, dict, Record)): return val
+        root = root_of(node)
+        if root[0] != "name": return val
+        while root[2] not in env.vars and not env.is_fn: env = env.parent
+        own = env.mut.get(root[2]) is not None      # let and var; None: a parameter, a loop's variable, or not here
+        while own and not env.is_fn: env = env.parent
+        if own and env.is_fn.nests is None: env.is_fn.nests = has_function(env.is_fn.body)
+        if not own or env.is_fn.nests: val = copy_value(val)
+        self.last_fresh = val
+        return val
+
     def check_mutable(self, node, env, line, what):
         root = node
         while root[0] in ("index", "field"):
@@ -1675,6 +1738,8 @@ class Interpreter:
 
     def run(self, prog):
         last, self.globals.body = None, prog
+        self.outer = set()
+        changed_outside(prog, self.outer)
         for st in prog:
             last = self.exec(st, self.globals)
         return last
@@ -1761,7 +1826,7 @@ class Interpreter:
             env.vars[st[3]], env.mut[st[3]] = self.load_module(st[2], line), False
             return None
         if kind == "return":
-            raise ReturnSignal(None if st[2] is None else self.eval(st[2], env), line)
+            raise ReturnSignal(None if st[2] is None else self.give_back(st[2], env, line), line)
         if kind == "break": raise BreakSignal()
         if kind == "continue": raise ContinueSignal()
         if kind == "if":
@@ -2062,8 +2127,12 @@ class Interpreter:
                 return None
             looks = (callable(f) and not self.regions and f in self.lookers
                      and (len(e[3]) < 2 or not self.may_change(e[3], None)))
-            args = [self.eval(a, env) if looks else self.own(a, self.eval(a, env), line) for a in e[3]]
-            kw = {k: self.own(n, self.eval(n, env), line) for k, n in named}
+            if isinstance(f, Function) and not isinstance(f, Task) and not self.regions and self.outer is not None:
+                args = [self.lend(a, self.eval(a, env), env, line, f) for a in e[3]]
+                kw = {k: self.lend(n, self.eval(n, env), env, line, f) for k, n in named}
+            else:
+                args = [self.eval(a, env) if looks else self.own(a, self.eval(a, env), line) for a in e[3]]
+                kw = {k: self.own(n, self.eval(n, env), line) for k, n in named}
             if isinstance(f, RecordType):
                 return self.construct(f, args, kw, line)
             if isinstance(f, Function):
@@ -2218,6 +2287,7 @@ class Interpreter:
         self.loading.append(path)
         try:
             env.body = Parser(lex(src)).program()
+            if self.outer is not None: changed_outside(env.body, self.outer)
             for st in env.body: self.exec(st, env)
         except NunnError as err:
             self.say_where(err, env)
@@ -2242,7 +2312,7 @@ class Interpreter:
             self.calls -= 1
 
     def _call_function(self, f, args, line):
-        inner = Env(f.closure); inner.is_fn = True
+        inner = Env(f.closure); inner.is_fn = f
         for p, typ, a in zip(f.params, f.ptypes, args):
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()", place=True)
             inner.vars[p], inner.mut[p] = a, None
