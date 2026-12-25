@@ -2572,10 +2572,14 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         },
         "mean" => match one()? {
             Value::List(l) => {
-                let v = nums(&l.borrow(), name, line)?;
-                if v.is_empty() {
+                if l.borrow().is_empty() {
                     return Err(zero_div(line));
                 }
+                if l.borrow().iter().any(|x| matches!(x, Value::Qty(_))) {
+                    let n = Value::Int(l.borrow().len() as i64);
+                    return binop("/", &call_builtin("sum", args, line, out)?, &n, line);
+                }
+                let v = nums(&l.borrow(), name, line)?;
                 let l = l.borrow();
                 let ints: Option<i128> = l.iter().map(|x| if let Value::Int(i) = x { Some(*i as i128) } else { None }).sum();
                 float(ints.map_or_else(|| exact_sum(&v), |s| s as f64) / v.len() as f64)

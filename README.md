@@ -55,6 +55,7 @@ python3 tests/compare_run.py                     # compiled programs print what 
 compiler/target/release/nunnc build tests/cases/native_numbers.nn -o numbers && ./numbers   # x86-64 machine code
 python3 tests/compare_native.py                  # native programs print what interpreted ones print
 compiler/target/release/nunnc asm examples/hello.nn --target arm64   # ARM64 assembly (also: riscv64, i686, armv7; docs/ir.md)
+python3 tests/check_numbers.py                   # numbers against mathematics: limits, rounding, functions, units, tensors (docs/findings-n.md)
 python3 tests/compare_tensors.py                 # random tensor programs: compiled = interpreted
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 python3 tests/compare_stores.py                  # random vector-store programs: same results

@@ -31,7 +31,7 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 16. `value(7 cm) == 7` is false (7.000000000000001), `floor(value(29 cm))` = 28: 7 cm is stored as 7 * 0.01 m and divided again. All three. fixed
 17. `value(1 g/mL to kg/L) == 1` is false: the scale of a compound unit is rounded at every step. All three. fixed
 18. `0.1 m + 0.2 m == 0.3 m` is true (== on quantities allows 1e-12) and `0.1 m + 0.2 m > 0.3 m` is true too. All three. fixed
-19. `mean([1 km, 5 m])`: 0.5025 km in interp, a mistake in vm/native. open
+19. `mean([1 km, 5 m])`: 0.5025 km in interp, a mistake in vm/native. fixed
 
 ## 4. Tensors
 

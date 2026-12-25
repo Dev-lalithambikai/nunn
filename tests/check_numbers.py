@@ -393,7 +393,7 @@ def units():
                  ("1.5 GiB to MiB", "1536 MiB"), ("1 GB / 10 MB", "100"), ("floor(value(29 cm))", "29"),
                  ("0.1 m + 0.2 m == 0.3 m", "true"), ("0.1 m + 0.2 m <= 0.3 m", "true"), ("0.1 m + 0.2 m > 0.3 m", "false"),
                  ("0.3 m < 0.1 m + 0.2 m", "false"), ("0.3 m >= 0.1 m + 0.2 m", "true"), ("1 m < 1.001 m", "true"),
-                 ("5 cm³ == 5 mL", "true"), ("max(1 km, 999 m)", "1 km"), ("sum([1 km, 5 m])", "1.005 km")):
+                 ("5 cm³ == 5 mL", "true"), ("max(1 km, 999 m)", "1 km"), ("sum([1 km, 5 m])", "1.005 km"), ("mean([1 km, 5 m])", "0.5025 km")):
         chk(e, r)
     chk("1 m^2.5", Told("whole number")), chk("1 m + 1 s", Told("cannot use '+'")), chk("sqrt([2 m][0])", Told("square root of length"))
     chk("[5 m][0] / 0", Told("division by zero")), chk("[-4 m²][0] ^ 2 to m^4", "16 m^4")

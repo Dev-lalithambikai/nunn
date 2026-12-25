@@ -41,6 +41,7 @@ jobs:
       - run: python3 tests/compare_native.py
       - run: python3 tests/compare_run.py
       - run: python3 tests/compare_planner.py
+      - run: python3 tests/check_numbers.py
       - run: python3 tests/compare_tensors.py
       - run: python3 tests/compare_tasks.py
       - run: python3 tests/compare_stores.py
@@ -76,6 +77,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m pip install --quiet numpy
       - run: cd compiler && cargo build --release
+      - run: python3 tests/check_numbers.py   # here because this job runs on x86-64
       - run: python3 tests/attack/fuzz_tls.py
       - run: sudo python3 tests/attack/fuzz_gate.py
       - run: python3 tests/compare_pki.py --mutations 100 && python3 tests/compare_tls.py
@@ -94,6 +96,7 @@ jobs:
       - run: cd compiler && cargo build --release && cargo build --release --lib --target i686-unknown-linux-gnu
       - run: NUNN_TARGET=i686 python3 tests/compare_native.py
       - run: NUNN_TARGET=i686 python3 tests/compare_planner.py
+      - run: NUNN_TARGET=i686 python3 tests/check_numbers.py
       - run: NUNN_TARGET=i686 python3 tests/compare_tensors.py --native
       - run: NUNN_TARGET=i686 python3 tests/compare_tasks.py
       - run: NUNN_TARGET=i686 python3 tests/compare_stores.py --native
@@ -112,6 +115,7 @@ jobs:
       - run: cd compiler && cargo build --release && cargo build --release --lib --target armv7-unknown-linux-gnueabihf
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_native.py
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_planner.py
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/check_numbers.py
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_tensors.py --native
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_tasks.py
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_stores.py --native
@@ -129,6 +133,7 @@ jobs:
       - run: cd compiler && cargo build --release && cargo build --release --lib --target riscv64gc-unknown-linux-gnu
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_native.py
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_planner.py
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/check_numbers.py
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_tensors.py --native
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_tasks.py
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_stores.py --native

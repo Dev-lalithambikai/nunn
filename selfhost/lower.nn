@@ -1705,7 +1705,7 @@ fn call(line: int, f: list, args: list, named: list) -> list {
                     if n == "len" { known = "i64" }
                     if (n == "floor" or n == "ceil" or n == "round") and numeric { known = "i64" }
                     if has(["sqrt", "sin", "cos", "tan", "log", "exp"], n) and numeric { known = "f64" }
-                    if n == "mean" or n == "norm" { known = "f64" }
+                    if n == "norm" { known = "f64" }     // not mean: of quantities it is a quantity
                 }
                 if known != "" { return konst(known, ["unbox", 0, r, [], line]) }
                 return [r, "val"]

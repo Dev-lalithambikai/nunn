@@ -132,6 +132,8 @@ int f64 text bool
 
 `/` gives a whole number when the division is exact, a decimal otherwise.
 
+Very large and very small numbers are written with a power of ten: `6.022e23`, `1e-9`.
+
 ## 2. Maths written like on paper
 
 ```nunn
