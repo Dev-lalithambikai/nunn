@@ -15,7 +15,9 @@ for g in 1..3 {
     let kernel = page_take(KERNEL)
     hw_poke64(kernel, 4096 + TABLE_ENTRY)
     pages_add(border - 100 * 4096, border + 100 * 4096)     // behind 4 GiB there is none
-    page_next = page_of(border) - 40        // the first 40 before it, the next 40 after it
+    // petal 1 takes the last 40 pages before it; petal 2 those from it on, or before those
+    hw_poke64(page_lasts + 8, page_of(border) - 1024 + 471)
+    hw_poke64(page_lasts + 16, page_of(border) - 1)
     pages_ready()
     let all = pages_left()
     let one = space_new(kernel, 1, 60)

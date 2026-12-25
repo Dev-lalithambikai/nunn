@@ -64,7 +64,7 @@ fn tick() {
     let now = task_now
     cost_begin()
     clean_up()
-    rule(hw_cleared() - cleared <= 505 + 60 and hw_looks() - looks <= CLEAN_WORK, 10, hw_cleared() - cleared)
+    rule(hw_cleared() - cleared <= 497 + 60 and hw_looks() - looks <= CLEAN_WORK + 497, 10, hw_cleared() - cleared)
     rule(task_now == now, 0, now)
     for id in 1..15 {
         let at = stack_of(id)

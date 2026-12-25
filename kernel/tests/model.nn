@@ -41,7 +41,10 @@ fn machine_start(pages: int) {
     m_dirty = pages
     m_spare = pages
     births = 0
-    hw_poke64(page_take(KERNEL), 4096 + TABLE_ENTRY)
+    hw_fill(KERNEL_PAGE, 0, 4096)           // the kernel's own page is always the first
+    page_set(17, KERNEL)
+    page_held_add(0, 1)
+    hw_poke64(KERNEL_PAGE, 4096 + TABLE_ENTRY)
     pages_ready()
     spoil()
 }
@@ -97,7 +100,43 @@ fn m_tables(p: int, a: int) -> bool {
     return m_table(p, M_TOP) and m_table(p, M_GIB + hw_shr(a, 6)) and m_table(p, M_LARGE + hw_shr(a, 3))
 }
 
-// --- what a step may cost; the counters run between cost_begin and cost_end only ---
+// --- the counts of free and dirty pages in each block (blocks.nn): what they must always be, and
+// all of them made again, for a test that writes bytes itself ---
+let COUNTED = 137363456                     // counted here once more, a word a block
+fn count_blocks() -> int {                  // gives how many pages are free
+    var free = 0
+    hw_fill(COUNTED, 0, 8 * blocks_in(page_count))
+    for n in 0..page_count - 1 {
+        let kind = hw_peek8(page_map + n)
+        let block = COUNTED + 8 * hw_shr(n, block_bits)
+        if kind == FREE { free = free + 1 }
+        if kind == FREE { hw_poke64(block, hw_peek64(block) + 1) }
+        if kind == DIRTY { hw_poke64(block, hw_peek64(block) + 65536) }
+    }
+    return free
+}
+fn counts_right() {
+    let free = count_blocks()
+    var all = 0
+    for b in 0..blocks_in(page_count) - 1 {
+        rule(hw_peek64(page_blocks + 8 * b) == hw_peek64(COUNTED + 8 * b), 10, b)
+        all = all + hw_and(hw_peek64(COUNTED + 8 * b), 65535) + hw_shr(hw_peek64(COUNTED + 8 * b), 16)
+    }
+    rule(pages_free == free and pages_dirty == all - free, 8, free)
+}
+fn recount() {
+    pages_free = count_blocks()
+    pages_dirty = 0
+    for b in 0..blocks_in(page_count) - 1 {
+        hw_poke64(page_blocks + 8 * b, hw_peek64(COUNTED + 8 * b))
+        pages_dirty = pages_dirty + hw_shr(hw_peek64(COUNTED + 8 * b), 16)
+    }
+}
+
+// --- what a step may cost; the counters run between cost_begin and cost_end only. For a page
+// taken a look at each page of one block and at the count of each, and a few more ---
+fn take_looks() -> int { return hw_shl(1, block_bits) + 2 }
+fn take_words() -> int { return blocks_in(page_count) + 5 }         // and three each caller counts
 var looks = 0
 var words = 0
 var cleared = 0
@@ -109,8 +148,8 @@ fn cost_begin() {
 fn cost_end(taken: int, more_looks: int, most_words: int) {
     rule(hw_cleared() - cleared == m_cleaned and m_cleaned <= taken, 10, hw_cleared() - cleared)
     m_cleaned = 0
-    rule(hw_looks() - looks <= taken * page_count + more_looks, 10, hw_looks() - looks)
-    rule(hw_words() - words <= most_words, 10, hw_words() - words)
+    rule(hw_looks() - looks <= taken * take_looks() + more_looks, 10, hw_looks() - looks)
+    rule(hw_words() - words <= taken * take_words() + most_words, 10, hw_words() - words)
 }
 
 fn new_page(page: int) {                    // zeros when it comes; then a number of its own

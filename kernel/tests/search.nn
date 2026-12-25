@@ -1,0 +1,66 @@
+// The attack on the search for a page (rule 10), on 4 GiB with every page in use. A hostile petal
+// has one page in each block, gives one back and takes it again, so that every search is the
+// longest there is. Before 25 Dec 2026 that was a look at each of 1,048,576 pages, 6 to 10 ms
+// with the clock standing still, as often as it liked. (A petal ends and starts again to do
+// this today; when it may ask for memory, step 5, it can do it with every call.)
+let COUNT = 1048576
+let WORST = 2048 + 512 + 10                 // the count of each block, the pages of one, the books
+let FIRST = 4                               // below this block lies the byte map
+let PLACE = 300                             // its page in each block
+var most = 0
+var all = 0
+var searches = 0
+var seed = 20261225
+fn random(n: int) -> int {
+    seed = seed * 48271 % 2147483647
+    return hw_shr(seed, 8) % n
+}
+
+fn again(page: int) {                       // it gives this one back and takes one, counted
+    rule(page_give(page, own(1)), 1, page)
+    let looks_then = hw_looks()
+    let words_then = hw_words()
+    let cleared_then = hw_cleared()
+    let new = page_take(own(1))
+    let n = hw_looks() - looks_then + hw_words() - words_then
+    rule(new == page and hw_cleared() - cleared_then == 1, 1, page)     // there is no other
+    if n > most { most = n }
+    all = all + n
+    searches = searches + 1
+}
+fn said(what: int) {                        // each way has 1,024 searches
+    rule(searches == 1024, 0, searches)
+    print("  way", what, "- a search takes at most", most, "looks, on average", hw_shr(all, 10))
+    rule(most <= WORST, 10, most)
+    most = 0
+    all = 0
+    searches = 0
+}
+fn its(block: int) -> int { return 4096 * (512 * block + PLACE) }
+
+pages_start(1048576, COUNT)
+pages_add(4096 * 512 * FIRST, 4096 * COUNT)
+pages_ready()
+let there = pages_left()
+rule(pages_promise(1, 2048 - FIRST) and pages_promise(2, there - 2048 + FIRST), 5, there)
+for p in 512 * FIRST..COUNT - 1 {           // by hand: nobody cleans 4 GiB for this
+    var who = 2
+    if p % 512 == PLACE { who = 1 }
+    page_set(p, own(who))
+    page_held_add(who, 1)
+}
+rule(pages_left() == 0 and page_take(own(1)) == 0, 8, pages_left())
+
+print("search: 4 GiB, all in use but the page it gives back:")
+for i in 1..1024 { again(its(1000)) }       // always the same
+said(1)
+for i in 0..1023 { again(its(2047 - i)) }   // the one a block before the last: once round each time
+said(2)
+for i in 0..1023 { again(its(1000 + i % 2)) }           // two in turn
+said(3)
+for i in 1..1024 { again(its(FIRST + random(2048 - FIRST))) }
+said(4)
+// nobody lost anything by it
+counts_right()
+rule(page_held(1) == 2048 - FIRST and pages_left() == 0, 8, page_held(1))
+print("search: at worst a look at", WORST, "numbers, whatever it does; before:", COUNT)

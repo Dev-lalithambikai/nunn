@@ -11,13 +11,10 @@
 let FREE = 16
 let DIRTY = 32
 let KERNEL = 48
-// shortcut: taking a page looks at the bytes one after another, from where the last
-// search ended; a list of free pages is faster and hides mistakes such as giving twice.
 var page_map = 0
 var page_count = 0
 var pages_free = 0
 var pages_dirty = 0                         // a petal's data is in them until pages_clean()
-var page_next = 0
 var clean_next = 0                          // where pages_clean() goes on
 // Behind the map two numbers for each petal, and for the kernel at 0: how many pages name
 // it, and the most it may have. A petal's most is also promised to it, so always:
@@ -28,18 +25,19 @@ var pages_spare = 0                         // promised to nobody yet
 
 fn page_of(at: int) -> int { return hw_shr(at, 12) }
 
-// The map and the books for `count` pages, in bytes.
-fn pages_size(count: int) -> int { return hw_and(count + 7, -8) + 256 }
+// The map and the books for `count` pages and what blocks.nn has behind them, in bytes.
+fn pages_size(count: int) -> int { return hw_and(count + 7, -8) + 256 + 128 + 8 * blocks_in(count) }
 
 fn pages_start(map_at: int, count: int) {
     page_map = map_at
     page_count = count
     pages_free = 0
     pages_dirty = 0
-    page_next = 0
     clean_next = 0
     hw_fill(map_at, 0, pages_size(count))
-    page_books = map_at + pages_size(count) - 256
+    page_books = map_at + hw_and(count + 7, -8)
+    page_lasts = page_books + 256
+    page_blocks = page_lasts + 128
     pages_spare = 0
     hw_poke64(page_books + 8, count)        // the kernel has no limit until pages_ready()
 }
@@ -50,10 +48,7 @@ fn pages_add(from: int, end: int) {
     var last = page_of(end)
     if last > page_count { last = page_count }
     for p in page_of(from + 4095)..last - 1 {
-        if hw_peek8(page_map + p) == 0 {
-            hw_poke8(page_map + p, DIRTY)
-            pages_dirty = pages_dirty + 1
-        }
+        if hw_peek8(page_map + p) == 0 { page_set(p, DIRTY) }
     }
 }
 
@@ -61,12 +56,7 @@ fn pages_add(from: int, end: int) {
 fn pages_remove(from: int, end: int) {
     var last = page_of(end + 4095)
     if last > page_count { last = page_count }
-    for p in page_of(from)..last - 1 {
-        if hw_peek8(page_map + p) == DIRTY {
-            pages_dirty = pages_dirty - 1
-        }
-        hw_poke8(page_map + p, 0)
-    }
+    for p in page_of(from)..last - 1 { page_set(p, 0) }
 }
 
 // The pages nobody has, clean or not.
@@ -106,58 +96,65 @@ fn page_kind(at: int) -> int {
     return hw_peek8(page_map + page_of(at))
 }
 
-fn page_after(p: int) -> int { if p + 1 == page_count { return 0 } else { return p + 1 } }
-
 // A page filled with zeros, so nothing passes from one program to another; 0 = no more for
-// this one. At worst page_count looks, and one page cleared when no clean one is left.
+// this one. At worst a look at the count of each block and at each page of one (blocks.nn): for
+// 4 GiB 2,048 + 512 and a few; and one page cleared when no clean one is left.
 fn page_take(kind: int) -> int {
     let who = hw_and(kind, 15)
     if pages_left() == 0 or not page_use(kind) or page_held(who) >= page_most(who) { return 0 }
     var want = FREE
     if pages_free == 0 { want = DIRTY }
-    for i in 1..page_count {
-        let p = page_next
-        page_next = page_after(p)
-        if hw_peek8(page_map + p) == want {
-            if want == DIRTY { page_clean(p) }
-            hw_poke8(page_map + p, kind)
-            pages_free = pages_free - 1
-            page_held_add(who, 1)
-            return p * 4096
-        }
-    }
-    return 0
+    let p = page_find(who, want)
+    if p < 0 { return 0 }
+    if want == DIRTY { page_clean(p) }
+    page_set(p, kind)
+    page_held_add(who, 1)
+    return p * 4096
 }
 
 fn page_clean(p: int) {
     hw_fill(p * 4096, 0, 4096)
-    hw_poke8(page_map + p, FREE)
-    pages_dirty = pages_dirty - 1
-    pages_free = pages_free + 1
+    page_set(p, FREE)
 }
 
 // Cleans pages nobody has any more, going round the map from where it stopped the last time,
-// until `work` is done: a look is 1, a page cleared 64 more. So every page that is dirty now is
-// clean after page_count looks, whoever makes others dirty meanwhile. At worst `work` looks, or
-// work / 65 pages cleared, rounded up.
+// until `work` is done: a look at a byte or at a block's count is 1, a page cleared 64 more. It
+// passes over a block, or what is left of it, when nothing in it is dirty. So every page that is
+// dirty now is clean after one round, whoever makes others dirty meanwhile. At worst `work`
+// looks, or (work + 64) / 66 pages cleared.
 fn pages_clean(work: int) {
     var left = work
     while left > 0 and pages_dirty > 0 {
+        let block = hw_shr(clean_next, block_bits)
+        left = left - 1
+        if block_count(block, DIRTY) == 0 {
+            clean_next = hw_shl(block + 1, block_bits)
+            if clean_next >= page_count { clean_next = 0 }
+        } else { left = clean_in(block, left) }
+    }
+}
+
+// Goes on in a block as far as the next dirty page, which it cleans, or the end of the block.
+fn clean_in(block: int, work: int) -> int {
+    var left = work
+    while left > 0 and hw_shr(clean_next, block_bits) == block {
         let p = clean_next
-        clean_next = page_after(p)
+        clean_next = p + 1
+        if clean_next == page_count { clean_next = 0 }
         left = left - 1
         if hw_peek8(page_map + p) == DIRTY {
             page_clean(p)
-            left = left - 64
+            return left - 64
         }
     }
+    return left
 }
 
 // A petal's own page gets a second holder, who may only read it and pays for it too. One look.
 fn page_share(at: int, writer: int, reader: int) -> bool {
     if writer < 1 or writer > 15 or reader < 1 or reader > 15 or reader == writer { return false }
     if page_kind(at) != own(writer) or page_held(reader) >= page_most(reader) { return false }
-    hw_poke8(page_map + page_of(at), 16 * writer + reader)
+    page_set(page_of(at), 16 * writer + reader)
     page_held_add(reader, 1)
     return true
 }
@@ -176,8 +173,7 @@ fn page_give(at: int, kind: int) -> bool {
         if kind != own(who) or a == 0 or b == 0 or a != who and b != who { return false }
         left = own(a + b - who)
     }
-    hw_poke8(page_map + page_of(at), left)
-    if left == DIRTY { pages_dirty = pages_dirty + 1 }
+    page_set(page_of(at), left)
     page_held_add(who, -1)
     return true
 }

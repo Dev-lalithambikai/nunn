@@ -20,9 +20,9 @@ var large = 0
 
 fn hw_mix(at: int, words: int, seed: int) -> int { return 0 }
 fn exact_key() -> int {
-    // every byte, every count, all that is in the pages someone has, and where the next search
-    // and the next cleaning begin
-    var k = hw_mix(page_map, hw_shr(page_books + 256 - page_map, 3), 1 + page_next + 4096 * clean_next)
+    // every byte, every count, all that is in the pages someone has, and where the next search of
+    // each petal and the next cleaning begin
+    var k = hw_mix(page_map, hw_shr(pages_size(page_count), 3), 1 + clean_next)
     for n in 17..page_count - 1 {
         let kind = hw_peek8(page_map + n)
         if kind != FREE and kind != DIRTY { k = hw_mix(4096 * n, 512, k) }
@@ -72,8 +72,8 @@ fn take(move: int, only_ask: bool) -> bool {
     let what = hw_and(move, 255)
     if what == 28 {
         if p > 1 or m_dirty == 0 { return false }
-        // the smallest slices there are: one look, or one page wherever it is
-        if not only_ask { if exact { clean_some(1) } else { clean_some(64) } }
+        // the smallest slices there are: two looks, or one page wherever it is
+        if not only_ask { if exact { clean_some(2) } else { clean_some(64) } }
         return true
     }
     if what == 0 or (m_get(p, M_SPACE) == 0) != (what < 4) { return false }
@@ -146,7 +146,6 @@ fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
         go_to(state, pages)
         rule(key() == hw_peek64(STATES + 24 * state), 0, state)
         hw_copy(KEPT, MACHINE, size)
-        let next = page_next
         let next_clean = clean_next
         let free = pages_free
         let dirty = pages_dirty
@@ -162,7 +161,6 @@ fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
                     moves = moves + 1
                     remember(state, 256 * p + what)
                     bring_back(size)
-                    page_next = next
                     clean_next = next_clean
                     pages_free = free
                     pages_dirty = dirty
@@ -178,8 +176,11 @@ fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
     }
     print("states:", petals, "petals,", pages, "pages, promised", a, b, "or", c, "each:", states, "states,", moves, "steps, all rules hold")
 }
+block_bits = 2                              // blocks of 4 pages, so a petal gets some of its own
 explore(2, 12, 5, 7, 12)
+block_bits = 9
 explore(2, 18, 6, 9, 12)
+block_bits = 1
 explore(3, 15, 4, 5, 6)
 // And on a smaller machine without that shortcut: here two states are one only when every
 // page is the same in both, and the next search begins at the same place.

@@ -1,0 +1,82 @@
+// Where to look for a page. For every block of 512 pages (2 MiB) a word says how many of its
+// pages are free and how many dirty, so a search looks into one block instead of all memory.
+// The counts are a second truth beside the bytes (pages.nn), so only page_set() changes either:
+//   count of a kind in a block = the bytes of that kind in it, always
+// The byte decides what a page is, a count only where to look. Were a count wrong, a page would
+// not be found or not be cleaned; nobody would be given a page that is not free.
+var block_bits = 9                          // 512 pages; the tests make smaller ones as well
+var page_blocks = 0                         // a word for each block: free + 65536 * dirty
+var page_lasts = 0                          // for each petal the page it took last
+
+fn blocks_in(count: int) -> int { return hw_shr(count + hw_shl(1, block_bits) - 1, block_bits) }
+
+fn block_count(block: int, kind: int) -> int {
+    let has = hw_peek64(page_blocks + 8 * block)
+    if kind == FREE { return hw_and(has, 65535) } else { return hw_shr(has, 16) }
+}
+
+// The one place where a page becomes something else. One look.
+fn page_set(p: int, kind: int) {
+    let was = hw_peek8(page_map + p)
+    var more = 0
+    if was == FREE {
+        pages_free = pages_free - 1
+        more = -1
+    }
+    if was == DIRTY {
+        pages_dirty = pages_dirty - 1
+        more = -65536
+    }
+    if kind == FREE {
+        pages_free = pages_free + 1
+        more = more + 1
+    }
+    if kind == DIRTY {
+        pages_dirty = pages_dirty + 1
+        more = more + 65536
+    }
+    hw_poke8(page_map + p, kind)
+    let block = page_blocks + 8 * hw_shr(p, block_bits)
+    hw_poke64(block, hw_peek64(block) + more)
+}
+
+// The next block after `from` in which nobody has a page and one at least is `want`; when there
+// is no such block, the next with one that is. -1: there is none. At most a look at each count.
+fn block_find(from: int, want: int) -> int {
+    let blocks = blocks_in(page_count)
+    let size = hw_shl(1, block_bits)
+    var shared = -1
+    var block = from
+    for i in 1..blocks {
+        block = block + 1
+        if block == blocks { block = 0 }
+        let has = hw_peek64(page_blocks + 8 * block)
+        let free = hw_and(has, 65535)
+        let dirty = hw_shr(has, 16)
+        if want == FREE and free > 0 or want == DIRTY and dirty > 0 {
+            if free + dirty == size { return block }
+            if shared < 0 { shared = block }
+        }
+    }
+    return shared
+}
+
+// A page that is `want` (FREE or DIRTY) for petal `who`, or -1: from the block of the last one it
+// took; when that has none, from a block of its own (block_find). So a petal's pages lie
+// together, and whole blocks come back when it ends. At most a look at the count of each block
+// and one at each page of one block.
+fn page_find(who: int, want: int) -> int {
+    let last = hw_peek64(page_lasts + 8 * who)
+    var block = hw_shr(last, block_bits)
+    if page_held(who) == 0 or block_count(block, want) == 0 { block = block_find(block, want) }
+    if block < 0 { return -1 }
+    let size = hw_shl(1, block_bits)
+    for i in 1..size {
+        let p = block * size + hw_and(last + i, size - 1)
+        if p < page_count and hw_peek8(page_map + p) == want {
+            hw_poke64(page_lasts + 8 * who, p)
+            return p
+        }
+    }
+    return -1
+}

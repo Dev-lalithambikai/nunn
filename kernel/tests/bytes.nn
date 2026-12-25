@@ -6,11 +6,12 @@ let PAGE = 73728                            // the page all this is done to
 let WANT = 134217728                        // by byte and by what is said: the byte after; 0: refused
 fn is_petal(n: int) -> bool { return n >= 1 and n <= 15 }
 fn set(byte: int) {                         // everyone has 5 pages and may have one more
+    hw_poke8(page_map + page_of(PAGE), byte)
     pages_free = 0
     pages_dirty = 0
     if byte == FREE { pages_free = 1 }
     if byte == DIRTY { pages_dirty = 1 }
-    hw_poke8(page_map + page_of(PAGE), byte)
+    hw_poke64(page_blocks, pages_free + 65536 * pages_dirty)
     for who in 0..15 {
         hw_poke64(page_books + 16 * who, 5)
         hw_poke64(page_books + 16 * who + 8, 6)
@@ -29,6 +30,7 @@ fn nobodys(byte: int) {                     // the two counts say what the byte 
     if left() == FREE { free = 1 }
     if left() == DIRTY { dirty = 1 }
     rule(pages_free == free and pages_dirty == dirty, 8, byte)
+    rule(hw_peek64(page_blocks) == free + 65536 * dirty, 10, byte)
 }
 
 pages_start(MACHINE, 19)
@@ -137,29 +139,53 @@ for byte in 0..255 {
 print("taking:", tried, "ways,", done, "allowed: a free or a dirty page, 2 x (1 + 15 + 15) =", 62)
 rule(done == 62, 1, done)
 
+// Which block the next page has to come from, said once more: the one of the last page it took;
+// when that has none, the next that nobody has a page in; else the next that has one.
+fn block_for(want: int) -> int {
+    let size = hw_shl(1, block_bits)
+    let last = hw_shr(hw_peek64(page_lasts + 8 * 15), block_bits)
+    count_blocks()
+    var any = -1
+    for i in 0..blocks_in(page_count) {
+        let b = (last + i) % blocks_in(page_count)
+        let has = hw_peek64(COUNTED + 8 * b)
+        var these = hw_and(has, 65535)
+        if want == DIRTY { these = hw_shr(has, 16) }
+        if these == 0 { continue }
+        if i == 0 and page_held(15) > 0 { return b }
+        if i > 0 and hw_and(has, 65535) + hw_shr(has, 16) == size { return b }
+        if i > 0 and any < 0 { any = b }
+    }
+    return any
+}
+
 tried = 0
-fn search(size: int, pattern: int, dirt: int, start: int) {
+fn search(size: int, pattern: int, dirt: int, start: int, held: int) {
     // the last `size` pages of a map that begins with 17 that are not ours; whose bit is not
     // set in the pattern is somebody's, whose bit is set in `dirt` is not clean
     pages_start(MACHINE, 17 + size)
     for n in 0..size - 1 {
         hw_poke8(page_map + 17 + n, own(1 + n))
         hw_fill(4096 * (17 + n), 255, 4096)
-        if hw_and(hw_shr(dirt, n), 1) != 0 {
-            hw_poke8(page_map + 17 + n, DIRTY)
-            pages_dirty = pages_dirty + 1
-        } else { if hw_and(hw_shr(pattern, n), 1) != 0 {
-            hw_poke8(page_map + 17 + n, FREE)
-            hw_fill(4096 * (17 + n), 0, 4096)
-            pages_free = pages_free + 1
-        } }
+        if hw_and(hw_shr(dirt, n), 1) != 0 { hw_poke8(page_map + 17 + n, DIRTY) } else {
+            if hw_and(hw_shr(pattern, n), 1) != 0 {
+                hw_poke8(page_map + 17 + n, FREE)
+                hw_fill(4096 * (17 + n), 0, 4096)
+            }
+        }
     }
-    page_next = 17 + start
-    hw_poke64(page_books + 16 * 15 + 8, 11)
+    recount()
+    for n in 17 + size..hw_and(24 + size, -8) - 1 { hw_poke8(page_map + n, FREE) }      // no pages: behind the map
+    hw_poke64(page_lasts + 8 * 15, 17 + start)
+    hw_poke64(page_books + 16 * 15, held)
+    hw_poke64(page_books + 16 * 15 + 8, 12)
     while pages_left() > 0 {
         let free = pages_free
         let dirty = pages_dirty
         if free == 0 { m_cleaned = 1 }      // only then one must be cleaned for it
+        var want = FREE
+        if free == 0 { want = DIRTY }
+        let block = block_for(want)
         cost_begin()
         let page = page_take(own(15))
         cost_end(1, 0, 3)
@@ -169,7 +195,9 @@ fn search(size: int, pattern: int, dirt: int, start: int) {
         if free > 0 { rule(pages_free == free - 1 and pages_dirty == dirty, 8, pattern) } else {
             rule(pages_free == 0 and pages_dirty == dirty - 1, 8, pattern)
         }
-        rule(page_next < page_count, 8, pattern)
+        rule(hw_shr(page_of(page), block_bits) == block, 10, pattern)
+        rule(hw_peek64(page_lasts + 8 * 15) == page_of(page), 10, pattern)
+        counts_right()
     }
     cost_begin()
     rule(page_take(own(15)) == 0, 1, pattern)
@@ -180,13 +208,59 @@ fn search(size: int, pattern: int, dirt: int, start: int) {
     }
     tried = tried + 1
 }
-for size in 1..10 {
-    for pattern in 0..hw_shl(1, size) - 1 {
-        for start in 0..size - 1 {
-            search(size, pattern, 0, start)
-            if size > 7 { continue }
-            for dirt in 1..pattern { if hw_and(dirt, pattern) == dirt { search(size, pattern, dirt, start) } }
+fn search_all(bits: int, most: int) {       // blocks of 2, 4 or 512 pages
+    block_bits = bits
+    for size in 1..most {
+        for pattern in 0..hw_shl(1, size) - 1 {
+            for start in 0..size - 1 {
+                for held in 0..1 {
+                    search(size, pattern, 0, start, held)
+                    if size > most - 3 { continue }
+                    for dirt in 1..pattern { if hw_and(dirt, pattern) == dirt { search(size, pattern, dirt, start, held) } }
+                }
+            }
         }
     }
 }
-print("searching:", tried, "patterns of free and dirty pages and places to start, every page found once, the clean ones first")
+search_all(1, 9)
+search_all(2, 9)
+search_all(9, 7)
+print("searching:", tried, "patterns of free and dirty pages and places to start, every page found once, the clean ones first,")
+print("  and from a block of its own while there is one")
+
+// A count that is wrong (a mistake in the kernel, or a bit of memory that turned over): no page is
+// given out but one that is free or dirty, and no page changes but that one.
+tried = 0
+var found = 0
+block_bits = 1
+for pattern in 0..80 {                      // four pages in three blocks, each free, dirty or somebody's
+    for b in 8..10 {
+        for free in 0..3 {
+            for dirty in 0..3 {
+                pages_start(MACHINE, 21)
+                var left = pattern
+                for n in 17..20 {
+                    let what = left % 3
+                    left = hw_shr((left - what) * 21846, 16)        // a third of it
+                    hw_poke8(page_map + n, own(n - 16))
+                    if what == 1 { hw_poke8(page_map + n, FREE)  hw_fill(4096 * n, 0, 4096) }
+                    if what == 2 { hw_poke8(page_map + n, DIRTY)  hw_fill(4096 * n, 255, 4096) }
+                }
+                recount()
+                hw_poke64(page_blocks + 8 * b, free + 65536 * dirty)
+                hw_poke64(page_books + 16 * 15 + 8, 12)
+                hw_copy(COUNTED, page_map, 24)
+                let page = page_take(own(15))
+                for n in 0..20 {
+                    let was = hw_peek8(COUNTED + n)
+                    if page != 0 and n == page_of(page) {
+                        rule((was == FREE or was == DIRTY) and hw_peek8(page_map + n) == own(15) and hw_next(page, 0) == 512, 1, pattern)
+                        found = found + 1
+                    } else { rule(hw_peek8(page_map + n) == was, 1, pattern) }
+                }
+                tried = tried + 1
+            }
+        }
+    }
+}
+print("wrong counts:", tried, "tried, a page found all the same", found, "times, never one that somebody has")

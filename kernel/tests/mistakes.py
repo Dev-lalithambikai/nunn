@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent.parent
 NUNNC = os.environ.get("NUNNC", str(HERE.parent / "compiler" / "target" / "release" / "nunnc"))
 # the longest first: nothing waits for it at the end
 TESTS = [(name, ["sh", "tests/%s.sh" % script, name]) for script, names in (
-    ("fast", "states steps petals secrets bytes limit cleaning promises damage above trap"),
+    ("fast", "states steps petals secrets bytes limit cleaning promises damage above search trap"),
     ("core", "loader_test core_test multiboot_test messages_test tasks_test")) for name in names.split()]
 
 

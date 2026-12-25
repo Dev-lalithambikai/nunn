@@ -11,7 +11,6 @@ fn fresh() {
 
 // what taking a page costs: 65,536 of them, all dirty; and the same again, all clean
 fresh()
-page_next = 1024
 fn take_many() -> int {
     let t = hw_time()
     for i in 1..65536 { page_take(KERNEL) }
@@ -19,7 +18,7 @@ fn take_many() -> int {
 }
 fn dirty_again() {
     fresh()
-    page_next = 1024
+    hw_poke64(page_lasts, 0)
 }
 take_many()                                 // Linux gives the memory only now
 dirty_again()
@@ -28,12 +27,12 @@ dirty_again()
 fn clean_many() -> int {
     clean_next = 1024
     let t = hw_time()
-    for i in 1..128 { pages_clean(32768) }  // 64,640 pages
+    for i in 1..128 { pages_clean(32768) }  // 63,616 pages
     return hw_time() - t
 }
-print("a slice of cleaning, 505 pages:", hw_shr(clean_many(), 7))
+print("a slice of cleaning, 497 pages:", hw_shr(clean_many(), 7))
 while pages_dirty > 0 { pages_clean(32768) }
-page_next = 1024
+hw_poke64(page_lasts, 0)
 print("taking a page that is clean:", take_many())
 
 // What a slice costs whoever runs next: some of its data has left the processor's caches. It
@@ -54,27 +53,38 @@ fn read_again(slices: bool) -> int {
 }
 print("a neighbour reads its 2 MiB:", read_again(false), "after a slice of cleaning:", read_again(true))
 
-fn one_far_away() -> int {                  // and a slice that finds nothing
-    hw_fill(MAP_AT + 1024, KERNEL, COUNT - 1024)
-    hw_poke8(MAP_AT + 1000000, DIRTY)
-    pages_dirty = 1
+fn use_all() {                              // the kernel has every page
+    for p in 1024..COUNT - 1 { page_set(p, KERNEL) }
+}
+fn mostly_looks() -> int {                  // and a slice that finds one page in each block
+    use_all()
+    for b in 2..2047 { page_set(512 * b + 511, DIRTY) }
     clean_next = 1024
     let t = hw_time()
-    for i in 1..16 { pages_clean(32768) }
-    return hw_shr(hw_time() - t, 4)
+    for i in 1..32 { pages_clean(32768) }
+    return hw_shr(hw_time() - t, 5)
 }
-print("a slice of 32,768 looks that finds nothing:", one_far_away())
+print("a slice of cleaning that is nearly all looks, 56 pages:", mostly_looks())
+fn one_far_away() -> int {                  // and a whole round that finds one page
+    var beats = 0
+    for i in 1..256 {
+        page_set(1000000, DIRTY)
+        clean_next = 1000001
+        let t = hw_time()
+        while pages_dirty > 0 { pages_clean(32768) }
+        beats = beats + hw_time() - t
+        page_set(1000000, KERNEL)
+    }
+    return hw_shr(beats, 8)
+}
+print("the cleaner finds the one dirty page of 4 GiB:", one_far_away())
 
-// the worst search: one page is free, just behind the place where the search goes on
-fresh()
-hw_fill(MAP_AT + 1024, KERNEL, COUNT - 1024)
+// the worst search: one page is free, the last of the block just before the one it goes on in
 fn worst_search() -> int {
     var beats = 0
     for i in 1..256 {
-        hw_poke8(MAP_AT + 500000, FREE)
-        pages_free = 1
-        pages_dirty = 0
-        page_next = 500001
+        page_set(499711, FREE)              // the last page of block 975
+        hw_poke64(page_lasts, 500223)       // the last page of block 976
         let t = hw_time()
         page_take(KERNEL)
         beats = beats + hw_time() - t

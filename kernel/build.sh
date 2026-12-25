@@ -24,7 +24,7 @@ for p in hello attack talk; do
     link -T $m/program.ld -s -o out/$p.elf out/$p.o out/program.o out/cpu.o out/runtime.o
 done
 cc -c -Wa,-Iout $m/trap.s -o out/trap.o
-bare kernel $m/cpu.nn $m/places.nn $m/tables.nn core/pages.nn core/spaces.nn core/program.nn $m/multiboot.nn \
+bare kernel $m/cpu.nn $m/places.nn $m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn $m/multiboot.nn \
     core/tasks.nn core/messages.nn $m/machine.nn core/gate.nn core/main.nn core/trials.nn
 link -T $m/kernel.ld -o out/kernel64.elf out/boot.o out/kernel.o out/trap.o out/cpu.o out/runtime.o
 # the loader takes 32-bit files only; the code in it is the same

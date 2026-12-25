@@ -121,10 +121,13 @@ while pages_dirty > 0 { idle() }
 print("secrets: when their petal ends, in words:", left_behind, "- after a rest:", secrets())
 forget_tasks()
 // The same beside a petal that never gives way and has set every flag it may: the kernel cleans
-// at the ticks only, with flags of its own. The time it promises is one round of looks and 64
-// more for each page that others leave as well.
+// at the ticks only, with flags of its own. The time it promises is one round of looks, at the
+// count of each block and at the pages of blocks with something to clean, and 65 more for each
+// page that others leave as well.
 let keeps_too = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
-let promised = hw_shr(page_count + 64 * 2 * PAGES + CLEAN_WORK - 1, 15)
+var in_blocks = 512 * 2 * PAGES             // at worst each of their pages has a block of its own
+if in_blocks > page_count { in_blocks = page_count }
+let promised = hw_shr(blocks_in(page_count) + in_blocks + 65 * 2 * PAGES, 15) + 2
 let busy = start_program(hw_attack(), hw_attack_end(), everything, promised, 30)
 check(keeps_too != 0 and busy != 0, 23)
 messages_allow(keeps_too, busy)

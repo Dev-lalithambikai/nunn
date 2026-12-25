@@ -9,7 +9,7 @@ nunnc=${NUNNC:-../compiler/target/release/nunnc}
 m=x86-64
 mkdir -p out
 for f in tests/linux tests/count $m/cpu $m/runtime; do cc -c $f.s -o "out/fast_$(basename $f).o"; done
-for name in ${*:-trap above bytes promises damage limit cleaning states steps petals secrets}; do
+for name in ${*:-trap above bytes promises damage limit cleaning search states steps petals secrets}; do
     help="tests/model.nn tests/calls.nn tests/rules.nn"
     count="out/fast_count.o --wrap=hw_peek8 --wrap=hw_peek64 --wrap=hw_fill --wrap=hw_use_tables"
     way_in=
@@ -24,7 +24,7 @@ for name in ${*:-trap above bytes promises damage limit cleaning states steps pe
         way_in="--wrap=hw_out8 -z muldefs out/fast_trap.o out/fast_way_in.o" ;;     # linux.s and count.s come first
     esac
     [ "$name" != cost ] || help= count=
-    cat $m/cpu.nn $m/tables.nn core/pages.nn core/spaces.nn core/program.nn $help "tests/$name.nn" > "out/$name.nn"
+    cat $m/cpu.nn $m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn $help "tests/$name.nn" > "out/$name.nn"
     "$nunnc" check "out/$name.nn" > /dev/null
     "$nunnc" asm "out/$name.nn" > "out/$name.linux.s"
     python3 bare.py < "out/$name.linux.s" > "out/$name.s"

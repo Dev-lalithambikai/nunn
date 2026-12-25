@@ -70,7 +70,7 @@ fn share_page(p: int, q: int) {
     let reader = m_get(q, M_SPACE)
     cost_begin()
     let done = space_share(writer, reader)
-    cost_end(taken, 12, 8 + 3 * taken + 4)
+    cost_end(taken, 14, 8 + 3 * taken + 6)
     rule(done == want, 0, p)
     if want { new_page(hw_and(space_entry(writer, SHARED_AT), ADDRESS)) }
     spoil()
@@ -91,13 +91,14 @@ fn give_space(p: int) {
     hw_fill(model + 1024 * p, 0, 1024)
     cost_begin()
     let good = space_give(space)
-    cost_end(0, 1 + tables + held, 512 * tables + held + 3)
+    cost_end(0, 1 + tables + 2 * held, 512 * tables + 2 * held + 3)
     rule(good, 0, p)
     spoil()
 }
 
-// The kernel cleans for a while. It goes on where it stopped, looks at no page twice, cleans
-// each dirty one it comes by and nothing else, and does all its work, at most a page more.
+// The kernel cleans for a while. It goes on where it stopped, cleans each dirty page it comes by
+// and nothing else, does all its work and at most a page more, and passes over a block with
+// nothing to clean for one look at its count.
 let BEFORE = 142000128                      // the map as it was
 fn clean_some(work: int) {
     step = step + 1
@@ -105,16 +106,35 @@ fn clean_some(work: int) {
     hw_copy(BEFORE, page_map, page_count)
     cost_begin()
     pages_clean(work)
-    let looked = hw_looks() - looks
     let done = hw_cleared() - cleared
-    rule(looked <= work and looked <= page_count and clean_next == (from + looked) % page_count, 10, looked)
-    rule(looked + 64 * done <= work + 64 and (looked + 64 * done >= work or done == m_dirty), 10, done)
-    rule(hw_words() == words, 10, hw_words() - words)
+    let looked = hw_looks() - looks - done              // to clean a page takes a look and a word
+    let counts = hw_words() - words - done              // more, a part of its 64
+    let all = looked + counts + 64 * done
+    rule(all <= work + 64 and (all >= work or done == m_dirty), 10, all)
+    var passed = (clean_next - from + page_count) % page_count
+    if passed == 0 and looked + counts > 1 { passed = page_count }      // a whole round
+    rule(passed > 0 or work < 2 or m_dirty == 0, 10, passed)
+    var there = 0                                       // pages of blocks with something to clean
+    var others = 0                                      // blocks it came to
+    for b in 0..blocks_in(page_count) - 1 {
+        let first = hw_shl(b, block_bits)
+        var some = false
+        var comes = false
+        for n in first..first + hw_shl(1, block_bits) - 1 {
+            if n < page_count {
+                if (n - from + page_count) % page_count < passed { comes = true }
+                if hw_peek8(BEFORE + n) == DIRTY { some = true }
+            }
+        }
+        if comes { others = others + 1 }
+        if comes and some { there = there + hw_shl(1, block_bits) }
+    }
+    rule(looked <= there and counts <= others + done + 1, 10, looked)
     var found = 0
     for i in 0..page_count - 1 {
         let n = (from + i) % page_count
         let was = hw_peek8(BEFORE + n)
-        if was == DIRTY and i < looked {
+        if was == DIRTY and i < passed {
             rule(hw_peek8(page_map + n) == FREE and hw_next(4096 * n, 0) == 512, 6, n)
             found = found + 1
         } else { rule(hw_peek8(page_map + n) == was, 1, n) }
