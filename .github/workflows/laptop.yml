@@ -12,8 +12,29 @@ on:
     branches: [main, 'wip/agent-e-**', 'wip/laptop-**']
     paths: ['compiler/**', 'aios/**', 'examples/**', 'tools/**', 'tests/check_image.py', '.github/workflows/laptop.yml']
   workflow_dispatch:
+    # one check again, on the image an earlier run built (several times: a fault that comes and goes)
+    inputs:
+      check: {description: "what to check, e.g. screen bios-line3 (empty: everything, with a new image)", default: ""}
+      image: {description: "the run (its number in the address) whose image to use", default: ""}
 jobs:
+  again:
+    if: inputs.check
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions: {contents: read, actions: read}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86 ovmf ntfs-3g fdisk mtools && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - uses: actions/download-artifact@v4
+        with: {pattern: '*usb-image*', path: image, merge-multiple: true, run-id: '${{ inputs.image }}', github-token: '${{ github.token }}'}
+      - run: python3 tests/check_image.py image $CHECK
+        env: {CHECK: '${{ inputs.check }}'}
   usb-image:
+    if: ${{ !inputs.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -68,8 +89,8 @@ jobs:
           - {name: memory, run: memory 4096 3072 2048}
           - {name: disk, run: disk}
           - {name: keep, run: keep}
-          - {name: screen-bios, run: screen bios-ps2 bios-usb}
-          - {name: screen-menu, run: screen bios-line3 uefi-line2 uefi-line3}
+          - {name: screen-bios, run: screen bios-ps2 bios-usb bios-badread bios-stall}
+          - {name: screen-menu, run: screen bios-line3 bios-line4 uefi-line2 uefi-line3}
           - {name: screen-uefi, run: screen uefi-ps2 uefi-usb secure-ps2}
           # (not uefi32-ps2: 24.04's 32-bit firmware crashes by itself, and newer Ubuntus have none)
     name: start (${{ matrix.name }})
