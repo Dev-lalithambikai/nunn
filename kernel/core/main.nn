@@ -1,0 +1,152 @@
+// The kernel from its first line to its last. It runs with interrupts off, except while
+// it waits (hw_wait) and in the tasks it starts.
+serial_start()
+print("AIOS kernel 0.1 (x86-64), for the emulator only")
+traps_start()
+
+let test = test_number()
+if not memory_start() {
+    print("kernel: the loader gave no memory map, stopping")
+    hw_halt()
+}
+kernel_space = kernel_tables()
+task_table = page_take()
+if kernel_space == 0 or task_table == 0 {
+    print("kernel: not enough memory, stopping")
+    hw_halt()
+}
+hw_use_tables(kernel_space)
+print("guards of the processor in use:", hw_guard() != 0)
+task_set(0, T_STATE, 1)
+task_set(0, T_SPACE, kernel_space)
+
+fn check(good: bool, number: int) {
+    if not good {
+        print("kernel: self-check", number, "FAILED")
+        hw_halt()
+    }
+}
+
+// Pages: every one can be taken, is zero, is ours alone, and comes back.
+print("memory:", pages_free, "pages of 4 KiB free")
+let all_pages = pages_free
+fn check_pages() {
+    var last = 0
+    for i in 1..all_pages {
+        let page = page_take()
+        check(page != 0 and hw_peek64(page) == 0 and hw_peek64(page + 4088) == 0, 1)
+        hw_poke64(page, last)
+        hw_poke64(page + 4088, page)
+        last = page
+    }
+    check(page_take() == 0 and pages_free == 0, 2)
+    for i in 1..all_pages {
+        check(hw_peek64(last + 4088) == last, 3)
+        let before = hw_peek64(last)
+        check(page_give(last), 4)
+        last = before
+    }
+    check(last == 0 and pages_free == all_pages, 5)
+    check(not page_give(LARGE_PAGE) and not page_give(all_pages * 4096 * 4096), 6)
+}
+check_pages()
+print("memory: every page taken and given back")
+
+// What the kernel must notice about itself (tests/run.py asks for these one by one).
+if test == 1 { print("read address 8:", hw_peek64(8)) }
+if test == 2 { hw_poke64(hw_stubs(), 0) }
+if test == 3 { hw_jump(hw_stacks()) }
+if test == 4 { hw_bad_stack() }
+if test == 5 { print("too big:", all_pages + 9223372036854775807) }
+if test > 0 and test < 9 { print("BROKEN: the kernel did not notice") }
+
+clock_start()
+hw_wait()                                   // measured from one tick to another
+let first_tick = hw_time()
+for i in 1..8 { hw_wait() }
+tick_time = hw_shr(hw_time() - first_tick, 3)
+hw_wait()
+print("clock: 10 ticks came:", clock_ticks == 10 and tick_time > 0)
+
+// Two tasks of the kernel that never give way: only the clock can make them take turns.
+var turn_of = 0
+var turns_of_a = 0
+var turns_of_b = 0
+fn turns_a() {
+    for i in 1..9000000000000000000 {
+        if turn_of != 1 {
+            turn_of = 1
+            turns_of_a = turns_of_a + 1
+        }
+        if turns_of_a >= 5 { return }
+    }
+}
+fn turns_b() {
+    for i in 1..9000000000000000000 {
+        if turn_of != 2 {
+            turn_of = 2
+            turns_of_b = turns_of_b + 1
+        }
+        if turns_of_b >= 5 { return }
+    }
+}
+fn wait_for_tasks() {
+    while tasks_ready() > 0 { hw_wait() }
+}
+fn forget_tasks() {
+    for id in 1..TASKS - 1 { task_set(id, T_STATE, 0) }
+}
+let a = task_new(hw_turns_a(), kernel_space, 0, 0, 0)
+let b = task_new(hw_turns_b(), kernel_space, 0, 0, 0)
+wait_for_tasks()
+print("tasks:", a, "and", b, "took turns:", turns_of_a, "and", turns_of_b)
+check(task_get(a, T_CODE) == 0 and task_get(b, T_CODE) == 0, 7)
+forget_tasks()
+
+// Programs, each in a petal of its own.
+fn start_program(image: int, end: int, rights: int, most_ticks: int, number: int) -> int {
+    let space = space_new(kernel_space)
+    if space == 0 { return 0 }
+    let start = program_load(image, end - image, space)
+    var id = 0
+    if start != 0 { id = task_new(start, space, rights, most_ticks, number) }
+    if id == 0 { check(space_give(space), 8) }
+    return id
+}
+let everything = RIGHT_PRINT + RIGHT_CLOCK + RIGHT_NUMBER
+
+let one = start_program(hw_hello(), hw_hello_end(), everything, 500, 7)
+let two = start_program(hw_hello(), hw_hello_end(), everything, 500, 8)
+check(one != 0 and two != 0, 9)
+wait_for_tasks()
+print("programs: ended with", task_get(one, T_CODE), "and", task_get(two, T_CODE))
+forget_tasks()
+
+let ATTACKS = 21
+for n in 1..ATTACKS {
+    var rights = everything
+    if n == 16 { rights = RIGHT_NUMBER }
+    let bad = start_program(hw_attack(), hw_attack_end(), rights, 50, n)
+    check(bad != 0, 10)
+    wait_for_tasks()
+    print("attack", n, "ended with", task_get(bad, T_CODE), "- the kernel goes on")
+    forget_tasks()
+}
+let good = start_program(hw_hello(), hw_hello_end(), everything, 500, 9)
+wait_for_tasks()
+check(good != 0 and task_get(good, T_CODE) == 0, 11)
+forget_tasks()
+print("a good program still runs after them")
+
+// A program that always gives way just before the clock ticks, beside one that never does:
+// it must pay for its own time, so it is stopped first.
+let thief = start_program(hw_attack(), hw_attack_end(), everything, 2, 22)
+let honest = start_program(hw_attack(), hw_attack_end(), everything, 50, 14)
+check(thief != 0 and honest != 0, 12)
+wait_for_tasks()
+print("time: ended with", task_get(thief, T_CODE), "and", task_get(honest, T_CODE))
+forget_tasks()
+
+print("memory: all of it came back:", pages_free == all_pages)
+print("kernel: done")
+hw_halt()
