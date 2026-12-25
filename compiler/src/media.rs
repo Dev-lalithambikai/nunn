@@ -393,8 +393,9 @@ pub fn read_png(data: &[u8]) -> MRes<Image> {
                       "8-bit gray, RGB or RGBA without interlacing is supported");
     }
     let raw = inflate(&idat).ok_or_else(damaged)?;
-    let stride = w * c;
-    if raw.len() < h * (stride + 1) {
+    let stride = w.checked_mul(c).filter(|s| *s < usize::MAX).ok_or_else(damaged)?;
+    // (sizes from the file may be so large that the product does not fit in a word)
+    if w == 0 || h == 0 || h.checked_mul(stride + 1).map_or(true, |n| raw.len() < n) {
         return Err(damaged());
     }
     let mut out = vec![0u8; h * stride];
@@ -454,7 +455,8 @@ fn read_ppm(data: &[u8], ext: &str) -> MRes<Image> {
     }
     pos += 1;
     let (w, h) = (nums[0], nums[1]);
-    let px = data.get(pos..pos + w * h * c).ok_or_else(bad)?.to_vec();
+    let size = w.checked_mul(h).and_then(|n| n.checked_mul(c)).and_then(|n| n.checked_add(pos)).ok_or_else(bad)?;
+    let px = data.get(pos..size).ok_or_else(bad)?.to_vec();
     Ok(Image { w, h, c, px })
 }
 

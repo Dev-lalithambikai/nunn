@@ -6,7 +6,7 @@ package with a damaged nunn.json. The interpreter and nunnc must both answer wit
 
     python3 tests/attack/broken_input.py [--cuts 60]    # cuts: each of so many programs cut at 4 places
 """
-import argparse, pathlib, random, re, subprocess, sys, tempfile
+import argparse, pathlib, random, struct, subprocess, sys, tempfile, zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 NUNN = [sys.executable, str(ROOT / "interpreter" / "nunn.py")]
@@ -38,6 +38,15 @@ MANIFESTS = [b"", b"{", b"[]", b"null", b"\xff\xfe", b'{"name": 1}', b"[" * 5000
              b'{"name":"pk","version":"1","licence":"MIT","files":{"main.nn":5}}',
              b'{"name":"pk","version":"1","licence":"MIT","files":[1]}',
              b'{"name":"pk","version":"1","licence":"MIT","files":{"main.nn":"00","../x":"1"}}']
+
+
+SOUND = b"RIFF" + struct.pack("<I", 44) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 2, 8000, 32000, 4, 16) + b"data" + struct.pack("<I", 8) + b"12345678"
+
+
+def picture(w, h):
+    part = lambda kind, b: struct.pack(">I", len(b)) + kind + b + struct.pack(">I", zlib.crc32(kind + b))
+    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + part(b"IDAT", zlib.compress(b"\0" * 20000 if w > 99 else b"\0" * 99)) + part(b"IEND", b""))
 
 
 def say(cmd, path, limit=60):
@@ -76,6 +85,14 @@ def main():
         for m in MANIFESTS:
             (d / "pk" / "nunn.json").write_bytes(m)
             check(f"nunn.json {m[:60]}", d / "uses.nn", "pk")
+        # pictures whose sizes, multiplied, no longer fit in 64 bits; sound cut in the middle of a value
+        for name, data in {"huge.png": picture(4294867189, 1431689135), "flat.png": picture(5, 0), "small.png": picture(9, 9),
+                           "huge.ppm": b"P6 4294967296 4294967296 255 abc", "wide.ppm": b"P6 6148914691236517206 1 255 abc",
+                           "short.ppm": b"P6 2 2 255 abc", "short.wav": b"RIFFxx", "empty.wav": SOUND[:44], "half.wav": SOUND[:49],
+                           "no_data.wav": SOUND[:36], "no_fmt.wav": SOUND[:12] + SOUND[36:]}.items():
+            (d / name).write_bytes(data)
+            (d / "reads.nn").write_text(f'print(read("{name}"))\n')
+            check(name, d / "reads.nn")
         # real programs cut off: only the front end answers (what is left may run for long)
         rng = random.Random(9)
         progs = sorted((ROOT / "tests" / "cases").glob("*.nn")) + sorted((ROOT / "selfhost").glob("*.nn"))

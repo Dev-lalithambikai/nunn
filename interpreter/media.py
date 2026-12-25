@@ -66,19 +66,25 @@ def read_png(data):
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise MediaError("this is not a PNG file")
     pos, idat, ihdr = 8, [], None
-    while pos < len(data):
+    while pos + 8 <= len(data):
         n, kind = struct.unpack(">I4s", data[pos:pos + 8])
         body = data[pos + 8:pos + 8 + n]
-        if kind == b"IHDR": ihdr = struct.unpack(">IIBBBBB", body)
+        if len(body) < n: raise MediaError("damaged PNG")
+        if kind == b"IHDR": ihdr = body
         elif kind == b"IDAT": idat.append(body)
         elif kind == b"IEND": break
         pos += 12 + n
-    w, h, depth, colour, _, _, interlace = ihdr
+    if ihdr is None or len(ihdr) < 13: raise MediaError("damaged PNG")
+    w, h, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", ihdr[:13])
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(colour)
     if depth != 8 or channels is None or interlace:
         raise MediaError("this PNG uses a format Nunn cannot read yet",
                          "8-bit gray, RGB or RGBA without interlacing is supported")
-    raw = np.frombuffer(zlib.decompress(b"".join(idat)), np.uint8).reshape(h, 1 + w * channels)
+    try: raw = zlib.decompressobj().decompress(b"".join(idat))
+    except zlib.error: raise MediaError("damaged PNG")
+    size = h * (1 + w * channels)
+    if not size or not w or len(raw) < size: raise MediaError("damaged PNG")
+    raw = np.frombuffer(raw[:size], np.uint8).reshape(h, 1 + w * channels)
     out = np.zeros((h, w * channels), np.int32)
     bpp = channels
     for y in range(h):
@@ -114,6 +120,7 @@ def read_image(path, ext, data=None):
         if not m: raise MediaError(f"cannot read this {ext} file")
         c = 3 if m.group(1) == b"6" else 1
         w, h = int(m.group(2)), int(m.group(3))
+        if len(data) < m.end() + w * h * c: raise MediaError(f"cannot read this {ext} file")
         return Image(np.frombuffer(data[m.end():m.end() + w * h * c], np.uint8).reshape(h, w, c))
     try:
         from PIL import Image as PILImage
@@ -200,21 +207,27 @@ def _hz(q, what):
         return q.value
     raise MediaError(f"{what} must be a frequency, e.g. 440 Hz")
 
-def read_wav(path):
-    try:
-        with wave.open(path, "rb") as w:
-            ch, width, rate, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
-            raw = w.readframes(n)
-    except EOFError:
-        raise MediaError("cannot read this WAV file (file does not start with RIFF id)", "16-bit or 8-bit PCM WAV is supported")
-    except wave.Error as e:
-        raise MediaError(f"cannot read this WAV file ({e})", "16-bit or 8-bit PCM WAV is supported")
+def read_wav(data):
+    def fail(why): return MediaError(f"cannot read this WAV file ({why})", "16-bit or 8-bit PCM WAV is supported")
+    if len(data) < 12 or data[:4] != b"RIFF": raise fail("file does not start with RIFF id")
+    if data[8:12] != b"WAVE": raise fail("not a WAVE file")
+    pos, chunks = 12, {}
+    while pos + 8 <= len(data):
+        n = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        chunks[data[pos:pos + 4]] = data[pos + 8:pos + 8 + n]
+        pos += 8 + n + n % 2
+    fmt, raw = chunks.get(b"fmt "), chunks.get(b"data")
+    if fmt is None or len(fmt) < 16 or raw is None: raise fail("fmt chunk and/or data chunk missing")
+    kind, ch, rate, _, _, bits = struct.unpack("<HHIIHH", fmt[:16])
+    if kind != 1: raise fail(f"unknown format: {kind}")
+    if ch == 0: raise fail("bad # of channels")
+    width = (bits + 7) // 8
+    if width not in (1, 2): raise MediaError(f"{width * 8}-bit WAV files are not supported yet", "use 16-bit PCM")
+    raw = raw[:len(raw) // (width * ch) * (width * ch)]   # a file cut short: the whole frames of it
     if width == 2:
         s = np.frombuffer(raw, "<i2").astype(np.float32) / 32768
-    elif width == 1:
-        s = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128) / 128
     else:
-        raise MediaError(f"{width * 8}-bit WAV files are not supported yet", "use 16-bit PCM")
+        s = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128) / 128
     return Audio(s.reshape(-1, ch), rate)
 
 def wav_bytes(a):
@@ -372,7 +385,7 @@ def read(p, quantize=None, key=None, sha512=None):
             raise MediaError(f"{p} is a folder")
         data = _sealed_bytes(p, path, key)
         if ext == ".wav":
-            return read_wav(io.BytesIO(data))
+            return read_wav(data)
         if ext == ".png":
             return read_png(data)
         if ext == ".safetensors":
@@ -386,7 +399,8 @@ def read(p, quantize=None, key=None, sha512=None):
     if sha512 is not None:
         return _read_checked(p, path, ext, quantize, sha512)
     if ext == ".wav":
-        return read_wav(path)
+        with open(path, "rb") as f:
+            return read_wav(f.read())
     if ext in (".png", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
         return read_image(path, ext)
     if ext == ".safetensors":
@@ -436,7 +450,7 @@ def _read_checked(p, path, ext, quantize, want):
     if hashlib.sha512(data).hexdigest() != want:
         raise MediaError(*NOT_CHECKED)
     if ext == ".wav":
-        return read_wav(io.BytesIO(data))
+        return read_wav(data)
     if ext == ".png":
         return read_png(data)
     if ext == ".onnx":

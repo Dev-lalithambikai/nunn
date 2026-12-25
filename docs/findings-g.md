@@ -44,3 +44,6 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 37 | read() of a text file with Windows line ends: the interpreter gave "\n", compiled code the "\r\n" that is there, so read(write(x)) was not x | fixed: as compiled; lines() takes both (tests/one_liners.txt) |
 | 38 | write() to a folder or to "", a WAV file cut short, a folder that may not be read: a Python traceback; compiled "(os error 21)" | fixed (one_liners.txt) |
 | 39 | from_bits(2^63), memory_used(1): a Python traceback | fixed (one_liners.txt) |
+| 40 | A picture file of 100 bytes that says it is 4294867189 x 1431689135 pixels ended a compiled program with a Rust panic (the sizes multiplied go past 64 bits); a PPM of 32 bytes gave an "image" of 4294967296 x 4294967296 without pixels | fixed (broken_input.py); on 32-bit processors smaller sizes were enough |
+| 41 | A damaged PNG or a WAV file cut short: a Python traceback from the interpreter; a sound cut in the middle of a value was refused interpreted and read compiled | fixed (broken_input.py) |
+| 42 | Compiled code does not look at a PNG's checksum, so a picture with one wrong byte is read; the interpreter refuses it | open, minor |
