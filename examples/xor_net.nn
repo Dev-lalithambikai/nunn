@@ -33,4 +33,4 @@ for epoch in 1..1500 {
 }
 print("the error fell to less than a hundredth:", last < first / 100)
 let out = sigmoid(sigmoid(X · W1 + b1) · W2 + b2)
-for i in 0..3 { print(X[i], "->", out[i][0] > 0.5, "wanted", Y[i][0] == 1) }
+for i in 0..3 { print(X[i], "wanted", Y[i][0] == 1, "learned", abs(out[i][0] - Y[i][0]) < 0.2) }
