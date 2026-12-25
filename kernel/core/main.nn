@@ -92,6 +92,7 @@ fn turns_b() {
 }
 fn wait_for_tasks() {
     while tasks_ready() > 0 { hw_wait() }
+    tasks_stop_waiting()
 }
 fn forget_tasks() {
     for id in 1..TASKS - 1 { task_set(id, T_STATE, 0) }
@@ -145,6 +146,36 @@ let honest = start_program(hw_attack(), hw_attack_end(), everything, 50, 14)
 check(thief != 0 and honest != 0, 12)
 wait_for_tasks()
 print("time: ended with", task_get(thief, T_CODE), "and", task_get(honest, T_CODE))
+forget_tasks()
+
+// A service and two petals that ask it; those two may not send to each other.
+let service = start_program(hw_talk(), hw_talk_end(), everything, 500, 0)
+let asks = start_program(hw_talk(), hw_talk_end(), everything, 500, service)
+let asks_too = start_program(hw_talk(), hw_talk_end(), everything, 500, service)
+check(service != 0 and asks != 0 and asks_too != 0, 13)
+for id in asks..asks_too {
+    messages_allow(id, service)
+    messages_allow(service, id)
+}
+wait_for_tasks()
+print("messages: ended with", task_get(service, T_CODE), task_get(asks, T_CODE), task_get(asks_too, T_CODE))
+forget_tasks()
+
+// One without the right to send, beside one that waits: nothing may reach it.
+let pushes = start_program(hw_attack(), hw_attack_end(), everything, 50, 23)
+let waits = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_RECEIVE, 50, 24)
+check(pushes != 0 and waits != 0, 14)
+wait_for_tasks()
+print("messages: without rights ended with", task_get(pushes, T_CODE), "and", task_get(waits, T_CODE))
+forget_tasks()
+
+// A page one petal may write and another only read, still there when the writer is gone.
+let writes = start_program(hw_attack(), hw_attack_end(), everything, 50, 25)
+let reads = start_program(hw_attack(), hw_attack_end(), everything, 50, 26)
+check(writes != 0 and reads != 0 and space_share(task_get(writes, T_SPACE), task_get(reads, T_SPACE)), 15)
+messages_allow(writes, reads)
+wait_for_tasks()
+print("shared memory: ended with", task_get(writes, T_CODE), "and", task_get(reads, T_CODE))
 forget_tasks()
 
 print("memory: all of it came back:", pages_free == all_pages)
