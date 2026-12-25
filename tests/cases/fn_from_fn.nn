@@ -22,8 +22,8 @@ print(all[0](2), all[1]())
 fn five(f) { return f(5) }
 fn five_more(x) {
     fn next() { return x + 5 }
-    let next2 = next
-    return next2()
+    let same = next
+    return same()
 }
 fn again() {
     let next = counter()     // the name it has inside counter()

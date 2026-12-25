@@ -49,10 +49,11 @@ fn shortest(from: text, goal: text) {
     return Way(done[goal], towns)
 }
 
+let speed = 55 km/h
 for pair in [["Chennai", "Madurai"], ["Bengaluru", "Puducherry"], ["Kochi", "Chennai"], ["Kochi", "Kochi"], ["Chennai", "Leh"]] {
     let way = shortest(pair[0], pair[1])
     if way == none { print("no road from", pair[0], "to", pair[1]) } else {
-        let hours = way.length / 55 km/h
+        let hours = way.length / speed
         print(way.length, "in", round(hours / 1 h, 1), "h:", join(way.towns, " > "))
     }
 }
