@@ -115,11 +115,11 @@ as the wall:
   start.
 - What a program prints carries its petal's number, and control characters are replaced.
 
-`programs/attack.nn` tries 22 ways out, to send and receive without the
-right, to write to a page it may only read, and to find pages that are not its own;
-`programs/greedy.s` is a file of 960 bytes that asks for 257 MiB. Not covered: attacks through the processor's
-caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every
-petal's tables, which an old Intel processor would leak), devices that write to memory by
+`programs/attack.nn` tries 22 ways out, to send and receive without the right, to write to a
+page it may only read, and to find pages that are not its own; `programs/greedy.s` is a file
+of 960 bytes that asks for 257 MiB. Not covered: attacks through the processor's caches
+and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every petal's
+tables, which an old Intel processor would leak), devices that write to memory by
 themselves (needs the IOMMU), and random placement of the kernel.
 
 ## From Linux to this, step by step
