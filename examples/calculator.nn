@@ -6,7 +6,7 @@ fn tokenize(src: text) -> list<Token> {
     var i = 0
     while i < len(src) {
         let c = src[i]
-        if c == " " { i = i + 1  continue }
+        if c == " " { i = i + 1 continue }
         if char_kind(c) == "number" {
             var n = ""
             while i < len(src) and (char_kind(src[i]) == "number" or src[i] == ".") {
@@ -18,7 +18,7 @@ fn tokenize(src: text) -> list<Token> {
         }
         if char_kind(c) == "letter" {
             var n = ""
-            while i < len(src) and char_kind(src[i]) == "letter" { n = n + src[i]  i = i + 1 }
+            while i < len(src) and char_kind(src[i]) == "letter" { n = n + src[i] i = i + 1 }
             push(out, Token("name", n))
             continue
         }
@@ -71,7 +71,7 @@ fn primary() -> f64 {
 
 fn power() -> f64 {
     let base = primary()
-    if peek() == "^" { next()  return base ^ power() }
+    if peek() == "^" { next() return base^power() }
     return base
 }
 

@@ -41,7 +41,7 @@ fn month(y: int, m: int, language: text) {
     for i in 1..weekday(Date(y, m, 1)) { line = line + "   " }
     for d in 1..days_in(y, m) {
         line = line + two(d) + " "
-        if weekday(Date(y, m, d)) == 6 { print(line)  line = "" }
+        if weekday(Date(y, m, d)) == 6 { print(line) line = "" }
     }
     if line != "" { print(line) }
 }

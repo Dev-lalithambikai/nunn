@@ -29,7 +29,7 @@ var skipped = 0
 let rows = lines(read("data/sales.csv"))
 for i in 1..len(rows) - 1 {
     let c = cells(rows[i])
-    if len(c) != 5 or c[3] == "" { skipped = skipped + 1  continue }
+    if len(c) != 5 or c[3] == "" { skipped = skipped + 1 continue }
     let d = split(c[0], "-")
     push(sales, Sale(d[0] + "-" + d[1], c[1], c[2], int(c[3]), float(c[4])))
 }

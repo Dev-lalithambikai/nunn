@@ -6,7 +6,7 @@ fn primes_to(n: int) -> list<int> {
     while i * i <= n {
         if is_prime[i] {
             var k = i * i
-            while k <= n { is_prime[k] = false  k = k + i }
+            while k <= n { is_prime[k] = false k = k + i }
         }
         i = i + 1
     }
@@ -78,6 +78,6 @@ print("the longest Collatz way below 1000 starts at", longest, "and has", known[
 
 var a = 0
 var b = 1
-for i in 1..90 { let c = a + b  a = b  b = c }
+for i in 1..90 { let c = a + b a = b b = c }
 print("Fibonacci 90:", a, "ratio", b / a)
 print(to_base(255, 2), to_base(255, 16), to_base(-1000, 7), -17 % 5, floor(-17 / 5))

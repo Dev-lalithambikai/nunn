@@ -1,5 +1,5 @@
 // Electricity by slabs, a loan in monthly parts, and splitting a bill among friends.
-let SLABS = [[100, 0.0], [200, 2.35], [500, 4.7], [∞, 6.3]]    // units up to, rupees a unit
+let SLABS = [[100, 0.0], [200, 2.35], [500, 4.7], [∞, 6.3]]  // units up to, rupees a unit
 
 fn electricity(units: f64) -> f64 {
     var cost = 0.0

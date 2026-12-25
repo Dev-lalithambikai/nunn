@@ -10,8 +10,8 @@ fn solve(a_in: list<list<f64>>, b_in: list<f64>) -> list<f64> {
             print("these points do not fix the curve")
             return []
         }
-        let row = a[col]  a[col] = a[pivot]  a[pivot] = row
-        let v = b[col]  b[col] = b[pivot]  b[pivot] = v
+        let row = a[col] a[col] = a[pivot] a[pivot] = row
+        let v = b[col] b[col] = b[pivot] b[pivot] = v
         for r in 0..n - 1 {
             if r != col {
                 let k = a[r][col] / a[col][col]

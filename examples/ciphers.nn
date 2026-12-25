@@ -34,7 +34,7 @@ fn crack(t: text) -> int {
     for by in 0..25 {
         var score = 0
         for c in lower(caesar(t, -by)) { if has("etaoin shr", c) { score = score + 1 } }
-        if score > most { most = score  best = by }
+        if score > most { most = score best = by }
     }
     return best
 }
@@ -58,7 +58,7 @@ fn unsqueeze(t: text) -> text {
         let c = t[i]
         var digits = ""
         i = i + 1
-        while i < len(t) and char_kind(t[i]) == "number" { digits = digits + t[i]  i = i + 1 }
+        while i < len(t) and char_kind(t[i]) == "number" { digits = digits + t[i] i = i + 1 }
         for k in 1..int(digits) { out = out + c }
     }
     return out
