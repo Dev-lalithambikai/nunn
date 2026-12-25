@@ -523,6 +523,8 @@ def write(p, value, key=None):
     folder = os.path.dirname(path)
     if os.path.isdir(path): raise MediaError(f"{p} is a folder")
     if "\0" in path: raise MediaError("a file's name cannot hold char(0)")
+    if os.path.lexists(path) and not os.path.isfile(path) and not os.path.islink(path):
+        raise MediaError(f"{p} is a device or socket, not a file")     # the new file would take its place
     try:
         if folder: os.makedirs(folder, exist_ok=True)
     except OSError: pass    # the file cannot be made either: that says why

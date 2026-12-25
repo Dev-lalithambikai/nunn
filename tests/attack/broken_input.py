@@ -6,7 +6,7 @@ package with a damaged nunn.json. The interpreter and nunnc must both answer wit
 
     python3 tests/attack/broken_input.py [--cuts 60]    # cuts: each of so many programs cut at 4 places
 """
-import argparse, pathlib, random, struct, subprocess, sys, tempfile, zlib
+import argparse, pathlib, random, signal, struct, subprocess, sys, tempfile, time, zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 NUNN = [sys.executable, str(ROOT / "interpreter" / "nunn.py")]
@@ -95,11 +95,25 @@ def main():
                 print(f"BAD: {what}, its output closed: status {status}, {err[-300:]}")
         for what, cmd in [(w, c + [str(f)]) for w, c in (("interpreted", NUNN), ("nunnc run", NUNNC)) for f in (long, short)] \
                          + [("native", [str(d / "long")]), ("native", [str(d / "short")])]:
+            if not pathlib.Path("/dev/full").is_char_device(): break    # only Linux has it
             checks += 1
             with open("/dev/full", "w") as full: r = subprocess.run(cmd, stdout=full, stderr=subprocess.PIPE)
             if r.returncode != 1 or r.stderr != b"Error: the output could not be written\n  Hint: is the disk full?\n":
                 bad += 1
                 print(f"BAD: {what}, onto a full disk: status {r.returncode}, {r.stderr[-300:]}")
+        # Ctrl-C ends a program that runs for ever, at once and quietly
+        loop = d / "loop.nn"
+        loop.write_text('print("go")\nwhile true { sleep(10 ms) }\n')
+        checks += 1
+        p = subprocess.Popen(NUNN + [str(loop)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        time.sleep(2)
+        p.send_signal(signal.SIGINT)
+        try: out, err = p.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill(); out, err = p.communicate()
+        if (p.returncode, out, err) != (130, b"go\n", b""):
+            bad += 1
+            print(f"BAD: interpreted, Ctrl-C: status {p.returncode}, {out}, {err[-300:]}")
         (d / "folder.nn").mkdir()
         check("a folder", d / "folder.nn", "it is a folder")
         check("no file", d / "nothing.nn", "there is no such file")

@@ -2492,6 +2492,11 @@ if __name__ == "__main__":
             status[0] = 1    # a mistake in Nunn itself: Python's report, but never "it went well"
             raise
     t = threading.Thread(target=_main)
-    t.start(); t.join()
+    t.daemon = True
+    t.start()
+    try: t.join()
+    except KeyboardInterrupt:   # Ctrl-C: end at once and quietly, as a compiled program does
+        sys.stdout.flush()
+        os._exit(130)           # 128 + SIGINT, as a shell shows it
     put_out("")
     sys.exit(status[0])

@@ -2359,6 +2359,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             if show(p).contains('\0') {
                 return Err(err("write(): a file's name cannot hold char(0)", line));
             }
+            if path.symlink_metadata().is_ok_and(|m| !m.is_file() && !m.is_symlink()) {
+                // the new file would take its place
+                return Err(err(format!("write(): {} is a device or socket, not a file", show(p)), line));
+            }
             let fail = |e: crate::media::MErr| terr((format!("write(): {}", e.0), e.1), line);
             // the file's bytes are made in memory, so a sealed file's plain bytes never
             // reach the disk

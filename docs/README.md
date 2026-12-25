@@ -3551,11 +3551,18 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     any more (`nunn prog.nn | head`) it ends without a word, status 141, as other programs
     do; on a full disk it says so, status 1. Native code said nothing and gave status 0,
     nunnc run panicked. nunnc run shows each line when it is printed, no longer all of them at
-    the end. A program's text cannot hold the character with the number 0 (write char(0)).
+    the end. A program's text cannot hold the character with the number 0 (write char(0)). Ctrl-C ends an interpreted
+    program at once, status 130; it ran on before. write() refuses a device or a socket: run
+    by root it put a file in the place of /dev/null.
 
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:
+    00. A while loop is stopped after 10 million passes, compiled too, where that takes a few
+       hundredths of a second. It was meant for beginners' endless loops, but it also ends
+       right programs: a simulation of 20 million steps, a service that runs for months.
+       Proposal: no limit in compiled programs, and none interpreted either now that Ctrl-C
+       works; or the limit only at the prompt.
     0. `let g = 9.8 m/s²  70 kg * g` is 70 kilogram-grams, not 686 N, without a word: after a
        number with a unit, `* g` is the unit gram even when g is a variable. It is what the
        grammar says, so it was left; it is also the first formula of every physics book.

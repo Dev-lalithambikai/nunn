@@ -78,6 +78,9 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 71 | A native program writing onto a full disk (`prog > file`) lost its output and said exit status 0; nunnc run a panic | fixed: "the output could not be written", status 1 (broken_input.py) |
 | 72 | nunnc run kept all its output until the program ended: a game showed nothing, a program that runs for ever filled the memory | fixed: each line goes out when it is printed |
 | 73 | The character with the number 0 in a program's text: cut off there in native code, printed by the others | fixed: a mistake in all three lexers, char(0) makes one (broken_input.py) |
+| 74 | Ctrl-C did not stop an interpreted program: a Python traceback, and the program ran on | fixed: it ends at once, status 130 (broken_input.py) |
+| 75 | `write("/dev/null", ...)` run by root put an ordinary file in the device's place, in all three | fixed: "is a device or socket, not a file" (one_liners.txt) |
+| 76 | A `while` loop is stopped after 10 million passes ("check that the loop condition eventually becomes false"), in native code after a few hundredths of a second: a simulation of 20 million steps, or a service that answered 10 million requests, ends with a mistake. for loops have no limit | open: a rule (docs/ir.md); first proposal in docs/README.md |
 
 The compiler written in Nunn against the Rust one, on 4,449 programs of tests/compare_random.py
 (1,650 random, all one-liners, 2,500 of the value programs): the same optimised IR for every one.
