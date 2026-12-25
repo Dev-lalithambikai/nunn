@@ -1,0 +1,2 @@
+import mods.troubles as t
+print(t.wrong())

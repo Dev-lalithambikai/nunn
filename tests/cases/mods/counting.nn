@@ -1,0 +1,6 @@
+// for fn_from_fn.nn
+var count: int = 0
+fn up(k: int) -> int {
+    count = count + k
+    return count
+}

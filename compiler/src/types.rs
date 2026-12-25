@@ -26,9 +26,9 @@ pub struct FnInfo {
     pub params: Vec<(String, Option<String>)>,
     pub ret: Option<String>,
     pub body: Vec<crate::ast::Stmt>,
-    /// how many scopes deep it was defined: a call re-checks its body only where those
-    /// scopes are still the ones it closed over
-    pub depth: usize,
+    /// the number of the scope it was defined in: a call re-checks its body only while that
+    /// scope is still there
+    pub scope: usize,
 }
 
 #[derive(Debug)]

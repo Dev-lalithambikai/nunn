@@ -3436,6 +3436,17 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     print(xs, grow()) showed the xs that grow() had changed. A function declared inside an if
     or a loop of the program itself may use the program's names, compiled too.
 
+233. Programs of several files (25 Dec 2026, agent G). A mistake in a function of a module was
+    shown with the module's line number and the program's name and text ("line 6" of a
+    program of 3 lines), by all three. A line is now passed on as module number x 1,048,576 +
+    line (compiler/src/error.rs), so no code generator changed: the runtime takes it apart
+    when it tells the mistake; the interpreter adds the file where the function is left. The
+    checker looked for the variables of a function by how deep it was defined, so one made by
+    another function (`fn two() { let tick = counter()  return tick() }`) or taken from a
+    module (`let up = c.up`) was refused: "'n' has not been declared". Scopes have numbers
+    now. That was the one false alarm found; some 40,000 random programs had none, because
+    none of them did this.
+
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:

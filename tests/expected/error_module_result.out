@@ -1,0 +1,2 @@
+Error in troubles.nn on line 8: the result of wrong() should be int but got text
+    8 | return from_json("\"a\"")

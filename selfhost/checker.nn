@@ -37,6 +37,7 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
 // or "_"]; future holds the names the block declares anywhere (a function body may use
 // them early); boundary is true for the first scope of a function body.
 var SC = []
+var N_SCOPES = 0       // counts the scopes made: a scope's last item says which it is, the same in copies of it
 var depth = 0
 
 var FNCTX = []         // the functions being checked, innermost last: [name, result type or "_", result types seen]
@@ -52,7 +53,7 @@ var CACHE = {}         // results already worked out: "fn|argument types" -> [ty
 var MODULES = {}       // path -> the module's type
 var LOADING = []       // modules being checked, for circular imports
 var RECS = []          // record types: [name, fields], a field is [name, declared type, default's type or none]
-var FNS = []           // functions: [name, params, result type or "_", body, depth]; a param is [name, type or "_"]
+var FNS = []           // functions: [name, params, result type or "_", body, its scope's number]; a param is [name, type or "_"]
 var MODS = []          // modules: [name, vars]
 var FILES = []         // the modules' file names, in the order of their numbers (1, 2, ...)
 
@@ -486,10 +487,11 @@ fn place_text(e: list) -> text {
 // ------------------------------------------------------------ scopes
 
 fn push_scope(future: map, boundary: bool) {
+    N_SCOPES = N_SCOPES + 1
     if len(SC) > depth {
-        SC[depth] = [{}, future, boundary]
+        SC[depth] = [{}, future, boundary, N_SCOPES]
     } else {
-        push(SC, [{}, future, boundary])
+        push(SC, [{}, future, boundary, N_SCOPES])
     }
     depth = depth + 1
 }
@@ -1124,7 +1126,7 @@ fn stmt(s: list) {
 }
 
 fn function(name: text, params: list, ret: text, contracts: list, body: list) {
-    push(FNS, [name, params, ret, body, depth])
+    push(FNS, [name, params, ret, body, SC[depth - 1][3]])
     // a function replaces any earlier value of its name, as in the interpreter
     declare(name, ["fn", len(FNS) - 1], false, "_")
     // contracts are worked out in the closure each time the task is called
@@ -1866,7 +1868,7 @@ fn call(line: int, f: list, args: list, named: list) -> list {
     if fk == "rectype" { return construct(ft[1], args, ats, named, kts, line) }
     if fk == "fn" {
         var closure = -1
-        if f[0] == "name" { closure = scope_of(f[2], ft[1]) }
+        if f[0] == "name" { closure = scope_of(ft[1]) }
         return call_fn(ft[1], closure, [args, ats], named, kts, line)
     }
     if fk == "builtin" { return builtin(ft[1], args, ats, named, kts, line) }
@@ -1930,16 +1932,12 @@ fn construct(rid: int, args: list, ats: list, named: list, kts: list, line: int)
     return ["rec", rid]
 }
 
-// How many scopes a function called by this name can see (its closure), when the name
-// still refers to the function defined in them; -1 otherwise.
-fn scope_of(name: text, fid: int) -> int {
+// How many scopes a function can see (its closure), when the scope it was defined in is
+// still there; -1 when another function made it and gave it back, or a module's.
+fn scope_of(fid: int) -> int {
     var i = depth - 1
     while i >= 0 {
-        if has(SC[i][0], name) {
-            let t = SC[i][0][name][0]
-            if t[0] == "fn" and t[1] == fid and i + 1 == FNS[fid][4] { return i + 1 }
-            return -1
-        }
+        if SC[i][3] == FNS[fid][4] { return i + 1 }
         i = i - 1
     }
     return -1

@@ -1,0 +1,33 @@
+// a function that another function made, or that a module has, called by another name: the
+// checker looked for its variables where it was called, and refused the program (decision 233)
+import mods.counting as c
+fn counter() {
+    var n = 0
+    fn next() {
+        n = n + 1
+        return n
+    }
+    return next
+}
+fn two() {
+    let tick = counter()
+    tick()
+    return tick()
+}
+print(two())
+let up = c.up
+print(up(3), c.count)
+let all = [c.up, counter()]
+print(all[0](2), all[1]())
+fn five(f) { return f(5) }
+fn five_more(x) {
+    fn next() { return x + 5 }
+    let next2 = next
+    return next2()
+}
+fn again() {
+    let next = counter()     // the name it has inside counter()
+    return next() + next()
+}
+print(again())
+print(five(c.up), five(five_more))

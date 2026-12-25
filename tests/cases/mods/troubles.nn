@@ -1,0 +1,12 @@
+// for error_module_fn.nn and the like
+fn call(f, x) { return f(x) }
+fn typed(x: int) -> int {
+    return call_later(x)
+}
+fn call_later(x) { return x / 0 }
+fn wrong() -> int {
+    return from_json("\"a\"")
+}
+fn nothing() -> int { print("n") }
+record R { x: int = from_json("\"s\"") }
+fn deep(n) { return deep(n + 1) }

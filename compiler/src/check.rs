@@ -37,6 +37,8 @@ struct Scope {
     future: HashSet<String>,
     /// The first scope of a function body; scopes outside it are its closure.
     boundary: bool,
+    /// Which scope this is, the same in copies of it (FnInfo.scope).
+    id: usize,
 }
 
 impl Scope {
@@ -65,6 +67,7 @@ pub struct Checker {
     /// > 0 while trying a loop body to find the types its variables settle on.
     silent: usize,
     errors: Vec<NunnError>,
+    n_scopes: usize,
     /// each module's file name and text, in the order of their numbers (1, 2, ...)
     files: Vec<(String, String)>,
     /// Untyped `var`s changed inside some function: their type depends on calls.
@@ -87,6 +90,7 @@ pub fn check_program(prog: &[Stmt], root: &Path) -> Result<(), NunnError> {
         silent: 0,
         errors: vec![],
         files: vec![],
+        n_scopes: 0,
         fn_assigned: HashSet::new(),
         root: root.to_path_buf(),
         instances: vec![],
@@ -245,7 +249,8 @@ impl Checker {
 
     // -------------------------------------------------------------- scopes
     fn push_scope(&mut self, body: &[Stmt], boundary: bool) {
-        self.scopes.push(Scope { vars: vec![], future: declared_names(body), boundary });
+        self.n_scopes += 1;
+        self.scopes.push(Scope { vars: vec![], future: declared_names(body), boundary, id: self.n_scopes });
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, declared: Option<String>) {
@@ -723,7 +728,7 @@ impl Checker {
             params: params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect(),
             ret: ret.clone(),
             body: body.to_vec(),
-            depth: self.scopes.len(),
+            scope: self.scopes.last().map_or(0, |s| s.id),
         });
         // a function replaces any earlier value of its name, as in the interpreter
         self.declare(name, Ty::Fn(info), false, None);
@@ -1529,7 +1534,7 @@ impl Checker {
                     Ty::RecType(r) => self.construct(&r, args, &ats, named, &kts, line),
                     Ty::Fn(info) => {
                         let closure = match f {
-                            Expr::Name(_, n) => self.scope_of(n, &info),
+                            Expr::Name(..) => self.scope_of(&info),
                             _ => None,
                         };
                         self.call_fn(&info, closure, args, &ats, named, &kts, line)
@@ -1589,18 +1594,10 @@ impl Checker {
         Ty::Rec(r.clone())
     }
 
-    /// How many scopes a function called by this name can see (its closure), when the
-    /// name still refers to the function defined in them.
-    fn scope_of(&self, name: &str, info: &Rc<FnInfo>) -> Option<usize> {
-        for (i, s) in self.scopes.iter().enumerate().rev() {
-            if let Some(v) = s.get(name) {
-                return match &v.ty {
-                    Ty::Fn(f) if Rc::ptr_eq(f, info) && i + 1 == info.depth => Some(i + 1),
-                    _ => None,
-                };
-            }
-        }
-        None
+    /// How many scopes a function can see (its closure), when the scope it was defined in is
+    /// still there: not when another function made it and gave it back, nor a module's.
+    fn scope_of(&self, info: &FnInfo) -> Option<usize> {
+        self.scopes.iter().rposition(|s| s.id == info.scope).map(|i| i + 1)
     }
 
     /// Checks a function's body again with the types of the values it is called with,
