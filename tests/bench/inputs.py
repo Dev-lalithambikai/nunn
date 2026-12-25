@@ -1,6 +1,7 @@
 """The inputs of the benchmark, made the same every time: inputs.py OUT [MODEL FOLDER]
 
-OUT/mat.safetensors   two 1024 x 1024 f32 matrices
+OUT/mat1024.safetensors, OUT/mat1000.safetensors   two square f32 matrices each: 1024 is
+                      a power of two, which is unkind to programs that walk down a column
 OUT/words.txt         a million words, 20,000 different ones, frequent ones far more often
 OUT/model/            without a model folder: a model with exactly the shape and file format
                       of SmolLM2-135M-Instruct and random weights. The arithmetic, and so
@@ -53,7 +54,8 @@ def random_model(folder):
 def main():
     out = pathlib.Path(sys.argv[1])
     rng = np.random.default_rng(1024)
-    tensors.write(out / "mat.safetensors", {k: rng.standard_normal((1024, 1024), "f4") for k in "ab"})
+    for n in (1024, 1000):
+        tensors.write(out / f"mat{n}.safetensors", {k: rng.standard_normal((n, n), "f4") for k in "ab"})
     r = random.Random(1)
     vocab = sorted({"".join(r.choices("abcdefghijklmnopqrstuvwxyz", k=r.randint(2, 10))) for _ in range(20000)})
     r.shuffle(vocab)

@@ -90,17 +90,19 @@ def tests(tmp, model):
     one = {"NUNN_THREADS": "1", "BENCH_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     cores = len(os.sched_getaffinity(0))
     many = {"BENCH_THREADS": str(cores)}     # Nunn and numpy use every core when not told
-    mat, ids, text = tmp / "mat.safetensors", tmp / "ids.txt", tmp / "words.txt"
+    ids, text = tmp / "ids.txt", tmp / "words.txt"
     t = {"hello": [("Python", py("hello"), {}), ("Rust", rs("hello"), {}), ("Nunn", nn("hello"), {})]}
     for f, a in (("nbody", BODY_STEPS), ("scalar", SCALAR_STEPS), ("words", text)):
         t[f] = [("Python", py(f, a), {}), ("Rust", rs(f, a), {}), ("Rust, target-cpu=native", rn(f, a), {}),
                 ("Nunn", nn(f, a), {})]
     t["words"].insert(1, ("Python, collections.Counter", py("words", text, "--counter"), {}))
-    t["matmul"], t["lm"] = [], []
+    t |= {"matmul1024": [], "matmul1000": [], "lm": []}
     for n, env in ((1, one), (cores, many)):
         w = f", {n} thread{'s' * (n > 1)}"
-        t["matmul"] += [("numpy" + w, py("matmul", mat), env), ("Rust" + w, rs("matmul", mat), env),
-                        ("Rust, target-cpu=native" + w, rn("matmul", mat), env), ("Nunn" + w, nn("matmul", mat), env)]
+        for size in ("1024", "1000"):
+            mat = tmp / f"mat{size}.safetensors"
+            t["matmul" + size] += [("numpy" + w, py("matmul", mat), env), ("Rust" + w, rs("matmul", mat), env),
+                                   ("Rust, target-cpu=native" + w, rn("matmul", mat), env), ("Nunn" + w, nn("matmul", mat), env)]
         t["lm"] += [("numpy with a KV cache" + w, py("lm", model, ids, NEW, 0), env),
                     ("Rust" + w, rs("lm", model, ids, NEW), env),
                     ("Rust, target-cpu=native" + w, rn("lm", model, ids, NEW), env),
@@ -114,11 +116,11 @@ def tests(tmp, model):
 
 def check(name, runs, tmp, model):
     """Stops unless every program gives the first one's answer."""
-    if name == "matmul":
+    if name.startswith("matmul"):
         for who, cmd, env in runs:
             run([*cmd, tmp / "c.safetensors"], env)
-            out = run([PY, HERE / "check_product.py", tmp / "mat.safetensors", tmp / "c.safetensors"], {})[0]
-            print(f"check matmul: {who}: {out.strip()}", flush=True)
+            out = run([PY, HERE / "check_product.py", cmd[-1], tmp / "c.safetensors"], {})[0]
+            print(f"check {name}: {who}: {out.strip()}", flush=True)
         return
     if name == "lm":
         eight = fields(run([PY, HERE / "lm.py", model, tmp / "ids.txt", NEW, 8], {})[0])["ids"]
@@ -175,11 +177,11 @@ def show(name, rows):
             n = len(open(TMP / "ids.txt").read().split())
             out.append(f"| {who} | {span([n / x['first'] for x in f], 1, 1)} | {span([(NEW - 1) / (x['all'] - x['first']) for x in f], 1, 2)} | "
                        f"{span([x['first'] for x in f])} | {span([r['wall'] - x['first'] - x['all'] for r, x in zip(rs, f)])} | {memory(rs)} |")
-    elif name == "matmul":
+    elif name.startswith("matmul"):
         out += ["| Program | Seconds | GFLOP/s |", "| --- | --- | --- |"]
         for who, rs in rows.items():
             xs = [r["fields"]["seconds"] for r in rs]
-            out.append(f"| {who} | {span(xs, 1, 4)} | {2 * 1024 ** 3 / mid(xs) / 1e9:.1f} |")
+            out.append(f"| {who} | {span(xs, 1, 4)} | {2 * int(name[6:]) ** 3 / mid(xs) / 1e9:.1f} |")
     else:
         ms = name == "hello"
         out += [f"| Program | {'Milliseconds' if ms else 'Seconds'} | Peak memory, MB |", "| --- | --- | --- |"]
@@ -212,7 +214,7 @@ def main():
             for _ in range(max(rounds, HELLO_RUNS) if name == "hello" else rounds):
                 for who, cmd, env in runs:
                     out, wall, mb = run(cmd, env)
-                    got = fields(out) if name in ("lm", "matmul") else {}
+                    got = fields(out) if name == "lm" or name.startswith("matmul") else {}
                     got.pop("ids", None)
                     rows[who].append({"wall": wall, "mb": mb, "fields": got})
             show(name, rows)
