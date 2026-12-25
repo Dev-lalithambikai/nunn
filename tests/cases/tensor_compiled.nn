@@ -8,7 +8,8 @@ print(W · x, softmax(W · x))
 let h = tensor([1.5, 2.25, 3.0], "f16")
 print(h * 3.1, sqrt(h), exp(h), h ^ 2.5)
 let n = tensor([100, 120, -128], "i8")
-print(n + 100, n * 2, abs(n), n / 3)          // whole numbers wrap, '/' gives decimals
+let wide = tensor(n, "i32")                   // 200 does not fit in i8, and that is a mistake (decision 300)
+print(wide + 100, wide * 2, abs(wide), n / 3, n % 100, n - n)   // '/' gives decimals
 var m = zeros(2, 2, "i32")
 m[0] = tensor([7, 8])
 m[1] = tensor([2.9, -2.9])                     // cut to whole numbers

@@ -846,7 +846,7 @@ BUILTINS = {
     "value": lambda q: q.amount() if isinstance(q, Quantity) else q,
     "unit": lambda q: q.unit_text() if isinstance(q, Quantity) else "", "sin": _inf(math.sin, math.nan), "cos": _inf(math.cos, math.nan),
     "tan": _inf(math.tan, math.nan), "log": lambda x: math.log(x), "exp": _inf(math.exp, math.inf), "floor": math.floor,
-    "ceil": math.ceil, "round": lambda x, n=0: round(x, n) if n else round(x),
+    "ceil": math.ceil, "round": lambda x, n=0: _inf(lambda y: round(y, n), math.copysign(math.inf, x))(x) if n and isinstance(x, float) else round(x, n) if n else round(x),
     "text": show, "int": int, "float": float, "type": type_name,
     "dot": _dot, "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
     "mean": lambda xs: (lambda t: (float(t) if isinstance(t, int) else t) / len(xs))(_sum(xs)),
@@ -2118,7 +2118,7 @@ class Interpreter:
             if op == "-": return a - b
             if op == "*": return a * b
             if op == "/": return a / b
-            if op == "^": return a ** b
+            if op == "^" and isinstance(a, Quantity): return a ** b
             if op == "<": return a < b
             if op == "<=": return a <= b
             if op == ">": return a > b

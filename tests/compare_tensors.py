@@ -7,7 +7,7 @@ compares the output exactly. Programs the checker stops are left to compare_chec
 
     python3 tests/compare_tensors.py [seed] [count] [--native]
 """
-import os, pathlib, random, subprocess, sys, tempfile
+import os, pathlib, random, re, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from native_target import BUILD, EXEC  # noqa: E402
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -85,8 +85,13 @@ def gen():
 
 bad = 0
 compared = 0
-for i in range(N):
-    t = gen()
+todo = []
+i = 0
+while i < N or todo:
+    if todo:
+        t = todo.pop()
+    else:
+        t, i = gen(), i + 1
     path = os.path.join(S, "ft.nn")
     open(path, "w").write(t)
     a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True)
@@ -99,6 +104,13 @@ for i in range(N):
     else:
         b = subprocess.run(["compiler/target/release/nunnc", "run", path], capture_output=True, text=True)
     compared += 1
+    # a mistake (a number that does not fit, say) ends a program: the lines after it are
+    # compared too, in the same program without that line
+    at = re.search(r"^Error on line (\d+):", a.stderr, re.M)
+    if at and t.splitlines()[int(at[1]) - 1].startswith("print("):
+        rest = t.splitlines()
+        del rest[int(at[1]) - 1]
+        todo.append("\n".join(rest) + "\n")
     if "cannot build" in b.stderr:
         print("SKIP", b.stderr.splitlines()[0])
         continue
