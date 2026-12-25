@@ -339,8 +339,9 @@ emulator shows no difference. So not now.
 mistakes of its own, of which 14 went unnoticed, and three things were wrong. The time above. A
 message stayed in the kernel's table after it was taken, until the next one came or the petal
 ended. And where the loader calls one address both memory and not memory, the page map could lie
-there: now it goes behind whatever is in the way, or the start is refused. Each has a test now,
-and 21 more mistakes are planted (93 in all, all caught). New tests run the kernel's own `trap.s`
+there: now it goes behind whatever is in the way, or the start is refused (1,000 random maps
+against a look at every place there could be). Each has a test now, and 21 more mistakes are
+planted (93 in all, all caught). New tests run the kernel's own `trap.s`
 as a Linux program (`tests/trap.nn`: without two lines in it, a petal that has set the direction
 flag makes the kernel clean backwards, over a neighbour's page) and petals above 1 GiB
 (`tests/above.nn`). `boot.s` no longer keeps what a loader may have left on: no `syscall`, no

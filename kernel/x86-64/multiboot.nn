@@ -70,7 +70,7 @@ fn in_the_way(map_at: int, map_end: int, start: int, end: int) -> int {
         let from = hw_peek64(at + 4)
         if hw_peek32(at + 20) != 1 and from >= 0 and from < end {
             let last = part_end(from, hw_peek64(at + 12))
-            if last > start and last > from { return last }
+            if last > start { return last }
         }
         at = at + hw_peek32(at) + 4
     }

@@ -118,7 +118,7 @@ MISTAKES = [
      "return hw_peek8(hw_and(entry, ADDRESS) + hw_and(at, 4095))", "return hw_peek8(hw_and(entry, 1073737728) + hw_and(at, 4095))"),
     ("above", "a page above 1 GiB comes back as one below it", PAGES,
      "    hw_poke8(page_map + page_of(at), left)\n", "    hw_poke8(page_map + hw_and(page_of(at), 262143), left)\n"),
-    ("multiboot_test", "the page map lies over what is not memory", LOADER, "            if last > start and last > from { return last }\n", ""),
+    ("multiboot_test", "the page map lies over what is not memory", LOADER, "            if last > start { return last }\n", ""),
     ("multiboot_test", "the page map lies over the loader's map", LOADER, "    if start < map_end and end > map_at { return map_end }\n", ""),
     ("multiboot_test", "only one thing can be in the page map's way", LOADER, "            while past != 0 {", "            if past != 0 {"),
     ("trap", "the kernel works with the flags a petal has set", "x86-64/trap.s",

@@ -90,6 +90,70 @@ entry(6 * MIB, 2 * MIB, 1)
 check(memory_start() and page_map == 7 * MIB, "in another part")
 check(free(7 * MIB + 4096) and not free(7 * MIB - 4096) and not free(7 * MIB), "the rest is as the loader said")
 
+// random maps of up to eight parts, against a look at every place there could be: the tables lie
+// in the first that is memory and nothing else, and only that is free, or there is none
+var seed = 20261225
+fn random(n: int) -> int {
+    seed = wrap_add(wrap_mul(seed, 6364136223846793005), 1442695040888963407)
+    return shift_right(seed, 33) % n
+}
+var froms = [0]
+var ends = [0]
+var kinds = [0]
+fn clear(start: int, end: int) -> bool {    // of the parts that are not memory
+    for i in 1..len(froms) - 1 {
+        if kinds[i] == 2 and froms[i] < ends[i] and start < ends[i] and end > froms[i] { return false }
+    }
+    return true
+}
+var refused = 0
+for n in 1..1000 {
+    var map_at = 40960
+    if random(2) == 0 { map_at = 4 * MIB + 4096 * random(20) + 8 * random(512) }
+    begin(map_at)
+    froms = [0]
+    ends = [0]
+    kinds = [0]
+    let top = [8, 16, 32][random(3)] * MIB  // the tables take one page, two or three
+    for i in 0..3 + random(5) {
+        var from = 4 * MIB + 4096 * random(20)
+        var length = 4096 * (1 + random(8))
+        var kind = 1 + random(2)
+        if random(3) == 0 { from = from + random(4096) }
+        if random(3) == 0 { length = length + random(4096) }
+        if i == 0 { from = top - 4096  length = 4096  kind = 1 }
+        entry(from, length, kind)
+        push(froms, from)
+        push(ends, from + length)
+        push(kinds, kind)
+    }
+    let map_end = map_at + 24 * entries
+    let size = pages_size(page_of(top))
+    var place = 0
+    for i in 1..len(froms) - 1 {
+        if kinds[i] == 1 and place == 0 {
+            var start = page_of(froms[i] + 4095) * 4096
+            if start < 4 * MIB + 4096 { start = 4 * MIB + 4096 }
+            while start + size <= ends[i] and not (clear(start, start + size) and (start >= map_end or start + size <= map_at)) { start = start + 4096 }
+            if start + size <= ends[i] { place = start }
+        }
+    }
+    check(memory_start() == (place != 0), "refused only when there is no place")
+    if place == 0 { refused = refused + 1  continue }
+    check(page_map == place and page_count == page_of(top), "the first place that is memory and nothing else")
+    for p in 1024..1056 {
+        let at = 4096 * p
+        var memory = p > 1024 and clear(at, at + 4096) and (at + 4096 <= place or at >= place + size)
+        if memory {
+            memory = false
+            for i in 1..len(froms) - 1 { if kinds[i] == 1 and froms[i] <= at and at + 4096 <= ends[i] { memory = true } }
+        }
+        check(free(at) == memory, "free is what is memory, whole pages of it, and nobody's")
+    }
+}
+check(refused > 50 and refused < 950, "both kinds of maps")
+print("multiboot: 1000 random maps, refused:", refused)
+
 begin(40960)
 check(not memory_start(), "an empty map")
 begin(40960)
