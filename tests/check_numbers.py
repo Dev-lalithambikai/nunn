@@ -523,6 +523,7 @@ def tensors():
     chk('tensor([-128, 127, 1.9, -1.9], "i8")', "[-128, 127, 1, -1]")
     for x, r in ((65519.0, 65504), (65520.0, "inf"), (2049, 2048), (2051, 2052)): chk(f'tensor([{x}], "f16")[0]', r)
     chk('sum(ones(100000, "f16"))', 100000), chk('ones(5000, "f16") · ones(5000, "f16")', 5000), chk('mean(ones(300, 300, "f16"))', 1)
+    for e in ("[[0.0], [[1]]]", "[[[1]], [2]]", "[[1, 2], [3]]", "[1, [2]]"): chk(f"tensor({e})", Told("rows of a tensor"))
     # 8 and 4 bits: each value within half a step of its scale (and f32's rounding)
     for b, top in ((8, 127), (4, 7)):
         for shape in ([1], [5], [2, 3], [1, 7], [3, 1], [4, 33]):

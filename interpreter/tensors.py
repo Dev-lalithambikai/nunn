@@ -91,14 +91,18 @@ def from_value(v, dtype=None):
     def check(x, level):
         if isinstance(x, list):
             lens = {len(y) if isinstance(y, list) else -1 for y in x}
-            if len(lens) > 1:
+            if len(lens) > 1 or level == rank:
                 raise TensorError("rows of a tensor must all be the same length",
                                   "e.g. tensor([[1, 2], [3, 4]])")
             for y in x: check(y, level + 1)
         elif isinstance(x, bool) or not isinstance(x, (int, float)):
             raise TensorError(f"a tensor can only hold numbers")
+        elif level != rank:   # [[1], [[2]]]
+            raise TensorError("rows of a tensor must all be the same length",
+                              "e.g. tensor([[1, 2], [3, 4]])")
     if not isinstance(v, list):
         raise TensorError("tensor() needs a list of numbers, e.g. tensor([[1, 2], [3, 4]])")
+    rank = depth(v)
     check(v, 0)
     if dtype is None:
         dtype = "f64"

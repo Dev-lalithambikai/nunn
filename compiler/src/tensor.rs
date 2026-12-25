@@ -642,7 +642,14 @@ pub fn from_value(v: &Value, dtype: Option<&Value>) -> TRes<Tensor> {
     let Value::List(items) = v else {
         return terr("tensor() needs a list of numbers, e.g. tensor([[1, 2], [3, 4]])");
     };
-    fn check(x: &Value) -> TRes<()> {
+    let mut rank = 0;
+    let mut first = v.clone();
+    while let Value::List(l) = first.clone() {
+        rank += 1;
+        first = l.borrow().first().cloned().unwrap_or(Value::None);
+    }
+    fn check(x: &Value, below: usize) -> TRes<()> {
+        let uneven = || terr_h("rows of a tensor must all be the same length", "e.g. tensor([[1, 2], [3, 4]])");
         match x {
             Value::List(l) => {
                 let l = l.borrow();
@@ -652,19 +659,20 @@ pub fn from_value(v: &Value, dtype: Option<&Value>) -> TRes<Tensor> {
                 }).collect();
                 lens.sort();
                 lens.dedup();
-                if lens.len() > 1 {
-                    return terr_h("rows of a tensor must all be the same length", "e.g. tensor([[1, 2], [3, 4]])");
+                if lens.len() > 1 || below == 0 {
+                    return uneven();
                 }
                 for y in l.iter() {
-                    check(y)?;
+                    check(y, below - 1)?;
                 }
                 Ok(())
             }
+            Value::Int(_) | Value::Float(_) if below > 0 => uneven(), // [[1], [[2]]]
             Value::Int(_) | Value::Float(_) => Ok(()),
             _ => terr("a tensor can only hold numbers"),
         }
     }
-    check(v)?;
+    check(v, rank)?;
     let dt = match dtype {
         None => F64,
         Some(d) => parse(d).ok_or_else(|| unknown(d))?,
