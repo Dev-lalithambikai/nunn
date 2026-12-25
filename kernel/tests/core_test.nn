@@ -88,6 +88,54 @@ for round in 1..6 {
 }
 print("core: spaces ok")
 
+// --- a page two spaces share ---
+fn flags_at(space: int) -> int { return bit_and(space_entry(space, SHARED_AT), bit_not(ADDRESS)) }
+for first in 0..1 {
+    let two = [space_new(kernel), space_new(kernel)]
+    let other = space_new(kernel)
+    check(space_share(two[0], two[1]), "shared")
+    check(bit_and(bit_xor(space_entry(two[0], SHARED_AT), space_entry(two[1], SHARED_AT)), ADDRESS) == 0, "one page")
+    check(flags_at(two[0]) == entry_flags(true, false) and flags_at(two[1]) == entry_flags(false, false), "one way")
+    check(space_entry(other, SHARED_AT) == 0, "nobody else sees it")
+    let page = bit_and(space_entry(two[0], SHARED_AT), ADDRESS)
+    hw_poke8(page + 9, 42)
+    check(not space_share(two[0], other) and not space_share(other, two[1]), "a place taken, on either side")
+    check(space_give(two[first]) and space_byte(two[1 - first], SHARED_AT + 9) == 42, "it outlives the first to end")
+    var out = [0]
+    for i in 1..200 {
+        let new = page_take()
+        check(new != page, "not given to another while it is held")
+        push(out, new)
+    }
+    for i in 1..200 { page_give(out[i]) }
+    check(space_give(two[1 - first]) and space_give(other) and pages_free == before, "and comes back once")
+    check(not page_give(page) and not page_share(page), "nobody holds it now")
+}
+let held_page = page_take()
+for i in 2..254 { check(page_share(held_page), "many holders") }
+check(not page_share(held_page), "but no more than a byte can count")
+for i in 1..254 { check(pages_free == before - 1 and page_give(held_page), "each gives it back") }
+check(pages_free == before and not page_give(held_page), "free after the last")
+check(not page_share(held_page + 1) and not page_share(-4096) and not page_share(1099511627776), "no such page")
+// too little memory at every step: refused, and nothing is lost
+var kept = [0]
+while pages_free > 10 { push(kept, page_take()) }
+for left in 0..8 {
+    let a = space_new(kernel)
+    let b = space_new(kernel)
+    var aside = [0]
+    while pages_free > left { push(aside, page_take()) }
+    // the page, and three tables for each of the two
+    check(space_share(a, b) == (left >= 7), "seven pages are needed")
+    space_give(a)
+    space_give(b)
+    for i in 1..len(aside) - 1 { page_give(aside[i]) }
+    check(pages_free == 10, "nothing lost when memory ran out")
+}
+for i in 1..len(kept) - 1 { page_give(kept[i]) }
+check(pages_free == before, "all back")
+print("core: shared pages ok")
+
 // --- the loader: a good file, then the same file damaged in every way ---
 let IMAGE = 5242880                         // above what the allocator has
 let IMAGE_SIZE = 8192 + 100

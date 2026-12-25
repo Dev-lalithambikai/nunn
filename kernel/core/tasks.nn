@@ -1,7 +1,7 @@
-// Tasks and whose turn it is. A record of 8 whole numbers for each, in one page. Task 0
+// Tasks and whose turn it is. A record of 16 whole numbers for each, in one page. Task 0
 // is the kernel itself; it goes on only when no other task can.
 let TASKS = 16
-let T_STATE = 0                             // 0 empty, 1 ready, 2 ended
+let T_STATE = 0                             // 0 empty, 1 ready, 2 ended, 3 waits
 let T_FRAME = 8                             // where it was interrupted
 let T_SPACE = 16                            // its page tables
 let T_RIGHTS = 24                           // calls of the gate it may make, a bit each
@@ -9,6 +9,10 @@ let T_TIME = 32                             // how long it has run (hw_time)
 let T_MOST = 40                             // how long it may (0: no limit)
 let T_NUMBER = 48                           // a number it is started with
 let T_CODE = 56                             // what it ended with
+let T_BOX = 64                              // a message that waits for it (messages.nn)
+let T_BOX_FROM = 72                         // and who sent that (0: there is none)
+let T_FROM = 80                             // who sent the last one it took
+let WAITS = 3                               // T_STATE of a task that waits for a message
 let STACK_SIZE = 16384
 let STACK_MARK = 5641957371852402           // at the end of each stack: still there?
 let KILLED = -1000                          // T_CODE of a task the kernel stopped
@@ -20,8 +24,8 @@ var kernel_space = 0
 var tick_time = 0                           // hw_time from one tick to the next
 var turn_began = 0
 
-fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 64 + field) }
-fn task_set(id: int, field: int, value: int) { hw_poke64(task_table + id * 64 + field, value) }
+fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 128 + field) }
+fn task_set(id: int, field: int, value: int) { hw_poke64(task_table + id * 128 + field, value) }
 
 // Starts a task; `start` is a program's address in `space`, or a kernel function when
 // space is the kernel's own. Gives its number, or 0 when all 16 places are taken.
@@ -37,6 +41,8 @@ fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -
             task_set(id, T_MOST, most_ticks * tick_time)
             task_set(id, T_NUMBER, number)
             task_set(id, T_CODE, 0)
+            task_set(id, T_BOX_FROM, 0)
+            task_set(id, T_FROM, 0)
             task_set(id, T_STATE, 1)
             return id
         }
@@ -53,16 +59,16 @@ fn tasks_ready() -> int {
 }
 
 // Ends the turn of the task that runs now, because the clock ticked, it gave way or it
-// ended, and gives the frame to go on with: the next ready task's, round robin. The task
+// ended or waits, and gives the frame to go on with: the next ready task's, round robin. The task
 // pays for the time it really had (the kernel's work for it too), however its turn ended,
-// and is stopped when it has used up what it may.
+// and is stopped when it has used up what it may, also when it ends each turn by waiting.
 fn next_turn(frame: int) -> int {
     let now = hw_time()
     let used = task_get(task_now, T_TIME) + now - turn_began
     turn_began = now
     task_set(task_now, T_TIME, used)
     let most = task_get(task_now, T_MOST)
-    if most > 0 and used >= most and task_get(task_now, T_STATE) == 1 {
+    if most > 0 and used >= most and task_get(task_now, T_STATE) != 2 {
         print("kernel: stopped petal", task_now, "- it used up its time")
         return task_end(frame, KILLED)
     }
@@ -90,9 +96,8 @@ fn switch_to(id: int) -> int {
     return task_get(id, T_FRAME)
 }
 
-// Ends the task whose turn it is, gives its memory back, and gives the next one's frame.
-fn task_end(frame: int, code: int) -> int {
-    let id = task_now
+// Ends a task and gives its memory back: the one whose turn it is, or any from the kernel.
+fn task_stop(id: int, code: int) {
     let space = task_get(id, T_SPACE)
     task_set(id, T_STATE, 2)
     task_set(id, T_CODE, code)
@@ -104,5 +109,20 @@ fn task_end(frame: int, code: int) -> int {
             hw_halt()
         }
     }
+}
+
+// Ends the task whose turn it is, and gives the next one's frame.
+fn task_end(frame: int, code: int) -> int {
+    task_stop(task_now, code)
     return next_turn(frame)
+}
+
+// When no task is ready, nobody is left to send what the others wait for.
+fn tasks_stop_waiting() {
+    for id in 1..TASKS - 1 {
+        if task_get(id, T_STATE) == WAITS {
+            print("kernel: stopped petal", id, "- it waits for a message nobody can send")
+            task_stop(id, KILLED)
+        }
+    }
 }

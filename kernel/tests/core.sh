@@ -11,5 +11,5 @@ try() { # NAME, the Nunn files read before tests/NAME.nn
     "out/$name"
 }
 try core_test x86-64/tables.nn core/pages.nn core/spaces.nn core/program.nn
-try tasks_test core/tasks.nn
+try tasks_test core/tasks.nn core/messages.nn
 try multiboot_test x86-64/tables.nn core/pages.nn x86-64/multiboot.nn
