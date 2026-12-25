@@ -377,13 +377,14 @@ fn whole_number(v: f64) -> bool { return float(int(v)) == v }
 // ------------------------------------------------------------ pre-passes
 
 // The names a block declares anywhere in it.
+// the names a block declares, each with its line
 fn declared_names(body: list) -> map {
     var out = {}
     for s in body {
         let k = s[0]
-        if k == "decl" { out[s[3]] = true }
-        if k == "fn" or k == "task" or k == "record" { out[s[2]] = true }
-        if k == "import" { out[s[3]] = true }
+        if k == "decl" { out[s[3]] = s[1] }
+        if k == "fn" or k == "task" or k == "record" { out[s[2]] = s[1] }
+        if k == "import" { out[s[3]] = s[1] }
     }
     return out
 }
@@ -539,6 +540,17 @@ fn lookup(name: text) -> list {
     }
     if has(BUILTIN_NAMES, name) { return [true, builtin_ty(name), false, "_"] }
     return [false, UNKNOWN, false, "_"]
+}
+
+// Is it declared further down, in this block or one around it in the same function?
+fn comes_later(name: text, line: int) -> bool {
+    var k = depth - 1
+    while k >= 0 {
+        if has(SC[k][1], name) and SC[k][1][name] > line { return true }
+        if SC[k][2] { return false }
+        k = k - 1
+    }
+    return false
 }
 
 // every name in sight, for "did you mean"
@@ -1564,6 +1576,7 @@ fn expr(e: list) -> list {
         var hint = "declare it first: let " + n + " = ..."
         if c != "" { hint = "did you mean '" + c + "'?" }
         hint = hb.habit(n, hint)
+        if comes_later(n, line) { hint = "it is declared further down: this line must come after it" }
         if has(SUMS, n + " " + line) {
             hint = "∑ adds only what comes right after its brackets: write ∑(" + n + " in ...) (" + n + " * 2)"
         }

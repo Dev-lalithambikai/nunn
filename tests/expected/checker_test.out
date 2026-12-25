@@ -16,7 +16,7 @@ Error on line 2: 'n' is given by the function or loop around it, so it cannot ch
 ok
 --
 Error on line 2: 'inside' has not been declared
-  Hint: did you mean 'inside'?
+  Hint: it is declared further down: this line must come after it
 --
 Error on line 2: 'xs' was declared with let, so it cannot change
   Hint: declare it with var xs = ... if it should change

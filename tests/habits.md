@@ -1045,3 +1045,24 @@ Error on line 1: 'assert' has not been declared
     1 | assert(1 + 1 == 2)
   Hint: write if not (a == b) { print("what is wrong") }
 ```
+
+```nunn
+print(area(2, 3))
+fn area(w, h) { return w * h }
+```
+
+```output
+Error on line 1: 'area' has not been declared
+    1 | print(area(2, 3))
+  Hint: it is declared further down: this line must come after it
+```
+
+```nunn
+let total = total + 1
+```
+
+```output
+Error on line 1: 'total' has not been declared
+    1 | let total = total + 1
+  Hint: declare it first: let total = ...
+```

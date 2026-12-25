@@ -73,6 +73,7 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 66 | `fn f(xs) { push(xs, 1) }`, `for i in ... { i = i + 1 }`: "'xs' was declared with let ... declare it with var", which nobody can do | fixed: "is given by the function or loop around it", hint var copy = xs (tests/habits.md) |
 | 67 | `let f = fn(x) ...`, `let k = if ...`, `assert(...)`: no hint, or "did you mean 'sqrt'?" | fixed: 9 hints (tests/habits.md) |
 | 68 | A long linked list (h = Node(i, [h])) is copied whole at each step interpreted: 50,000 take more than a minute, compiled an instant | open: as the interpreter is made |
+| 69 | `print(area(2, 3))` above `fn area`: "did you mean 'lower'?" and the like | fixed: "it is declared further down: this line must come after it" (tests/habits.md) |
 
 The compiler written in Nunn against the Rust one, on 4,449 programs of tests/compare_random.py
 (1,650 random, all one-liners, 2,500 of the value programs): the same optimised IR for every one.

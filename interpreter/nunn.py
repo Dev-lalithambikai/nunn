@@ -657,7 +657,12 @@ class ReturnSignal(Exception):
 class BreakSignal(Exception): pass
 class ContinueSignal(Exception): pass
 
+DECLARES = {"decl": 2, "fn": 2, "task": 2, "record": 2, "import": 3}   # which part of a statement is its name
+
 class Env:
+    body = ()       # the statements that run in it, for what is declared further down
+    is_fn = False   # the names of one call
+
     def __init__(self, parent=None):
         self.vars, self.mut, self.parent = {}, {}, parent
         self.types = {}  # declared types, kept so later changes are checked too
@@ -668,6 +673,16 @@ class Env:
             if name in env.vars: return env
             env = env.parent
         return None
+
+    def comes_later(self, name, line):
+        """Is it declared further down, in this block or one around it in the same function?"""
+        env = self
+        while env:
+            for st in env.body:
+                if st[0] in DECLARES and st[DECLARES[st[0]]] == name and st[1] > line: return True
+            if env.is_fn: return False
+            env = env.parent
+        return False
 
     def all_names(self):
         names, env = set(), self
@@ -1640,12 +1655,13 @@ class Interpreter:
             raise let_error(root[2], owner.mut[root[2]], line)
 
     def run(self, prog):
-        last = None
+        last, self.globals.body = None, prog
         for st in prog:
             last = self.exec(st, self.globals)
         return last
 
     def exec_block(self, body, env):
+        env.body = body
         for st in body:
             self.exec(st, env)
 
@@ -1928,6 +1944,8 @@ class Interpreter:
             if (e[2], line) in self.sums:
                 raise NunnError(f"'{e[2]}' has not been declared", line, "∑ adds only what comes right after "
                                 f"its brackets: write ∑({e[2]} in ...) ({e[2]} * 2)")
+            if env.comes_later(e[2], line):
+                raise NunnError(f"'{e[2]}' has not been declared", line, "it is declared further down: this line must come after it")
             if e[2] in HABITS:
                 raise NunnError(f"'{e[2]}' has not been declared", line, HABITS[e[2]])
             close = difflib.get_close_matches(e[2], env.all_names(), n=1)
@@ -2179,8 +2197,8 @@ class Interpreter:
         self.sources[id(env)] = os.path.basename(path), source_lines(src)
         self.loading.append(path)
         try:
-            for st in Parser(lex(src)).program():
-                self.exec(st, env)
+            env.body = Parser(lex(src)).program()
+            for st in env.body: self.exec(st, env)
         except NunnError as err:
             self.say_where(err, env)
             raise
@@ -2204,7 +2222,7 @@ class Interpreter:
             self.calls -= 1
 
     def _call_function(self, f, args, line):
-        inner = Env(f.closure)
+        inner = Env(f.closure); inner.is_fn = True
         for p, typ, a in zip(f.params, f.ptypes, args):
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()", place=True)
             inner.vars[p], inner.mut[p] = a, None

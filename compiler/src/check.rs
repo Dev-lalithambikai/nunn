@@ -36,7 +36,7 @@ struct Scope {
     vars: Vec<(String, Var)>,
     /// Names this block declares anywhere, so a function body may use them before
     /// they exist: it only runs when it is called.
-    future: HashSet<String>,
+    future: HashMap<String, usize>,
     /// The first scope of a function body; scopes outside it are its closure.
     boundary: bool,
     /// Which scope this is, the same in copies of it (FnInfo.scope).
@@ -114,15 +114,16 @@ pub fn check_program(prog: &[Stmt], root: &Path) -> Result<(), NunnError> {
 
 // ------------------------------------------------------------------ pre-passes
 
-fn declared_names(body: &[Stmt]) -> HashSet<String> {
-    let mut out = HashSet::new();
+/// The names a block declares, each with its line.
+fn declared_names(body: &[Stmt]) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
     for st in body {
         match st {
-            Stmt::Decl { name, .. } | Stmt::Fn { name, .. } | Stmt::Task { name, .. } | Stmt::Record { name, .. } => {
-                out.insert(name.clone());
+            Stmt::Decl { name, line, .. } | Stmt::Fn { name, line, .. } | Stmt::Task { name, line, .. } | Stmt::Record { name, line, .. } => {
+                out.insert(name.clone(), *line);
             }
-            Stmt::Import { alias, .. } => {
-                out.insert(alias.clone());
+            Stmt::Import { alias, line, .. } => {
+                out.insert(alias.clone(), *line);
             }
             _ => {}
         }
@@ -262,6 +263,12 @@ impl Checker {
         self.scopes.last_mut().unwrap().set(name, Var { ty, mutable, declared, given: false });
     }
 
+    /// Is it declared further down, in this block or one around it in the same function?
+    fn comes_later(&self, name: &str, line: usize) -> bool {
+        let first = self.scopes.iter().rposition(|s| s.boundary).unwrap_or(0);
+        self.scopes[first..].iter().any(|s| s.future.get(name).is_some_and(|l| *l > line))
+    }
+
     /// A parameter or a loop's variable.
     fn declare_given(&mut self, name: &str, ty: Ty, declared: Option<String>) {
         self.scopes.last_mut().unwrap().set(name, Var { ty, mutable: false, declared, given: true });
@@ -291,7 +298,7 @@ impl Checker {
                 };
                 return Some((ty, v.mutable, v.declared.clone()));
             }
-            if crossed && s.future.contains(name) {
+            if crossed && s.future.contains_key(name) {
                 return Some((Ty::Unknown, true, None));
             }
             if s.boundary {
@@ -310,7 +317,7 @@ impl Checker {
         for s in &self.scopes {
             names.extend(s.vars.iter().map(|(n, _)| n.clone()));
             if inside_fn {
-                names.extend(s.future.iter().cloned());
+                names.extend(s.future.keys().cloned());
             }
         }
         names.sort();
@@ -1167,6 +1174,7 @@ impl Checker {
                     let hint = match (habit(n), closest(n, &refs, 0.6)) {
                         _ if self.sums.contains(&(n.clone(), *line)) =>
                             format!("∑ adds only what comes right after its brackets: write ∑({} in ...) ({} * 2)", n, n),
+                        _ if self.comes_later(n, *line) => "it is declared further down: this line must come after it".into(),
                         (Some(h), _) => h.to_string(),
                         (_, Some(c)) => format!("did you mean '{}'?", c),
                         _ => format!("declare it first: let {} = ...", n),
