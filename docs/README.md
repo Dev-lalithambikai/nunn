@@ -3484,6 +3484,10 @@ in which they were missed:
     14. 1 == true is true, as in Python, while 1 + true is a mistake.
     15. Interpreted whole numbers have no limit, compiled ones 64 bits: a program can work
         while it is tried and stop when it is built.
+    16. random(): a decimal from 0 to 1, each equally often, and random(1..6). rand() gives the
+        bell curve, which nobody who writes a game expects; the guide has a dice to copy.
+    17. A field or variable that may be empty: `next: Node or none`. Today a record that points
+        to another of its kind (a linked list, a tree) needs a list of at most one.
 
 240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
     answers first, then time; the programs take turns; median and spread; every program

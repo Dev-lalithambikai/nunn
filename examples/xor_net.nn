@@ -2,9 +2,9 @@
 seed(3)
 let X = tensor([[0, 0], [0, 1], [1, 0], [1, 1]], "f64")
 let Y = tensor([[0.0], [1.0], [1.0], [0.0]])
-var W1 = rand(2, 8) * 2 - 1
+var W1 = rand(2, 8)
 var b1 = zeros(8)
-var W2 = rand(8, 1) * 2 - 1
+var W2 = rand(8, 1)
 var b2 = zeros(1)
 
 fn sigmoid(t) { return 1 / (1 + exp(-t)) }

@@ -900,8 +900,9 @@ pub fn check_index(len: usize, idx: &Value, line: usize) -> RtResult<usize> {
     };
     let n = len as i64;
     if !(-n <= *i && *i < n) {
-        return Err(err(format!("position {} is outside the list (it has {} items)", i, len), line)
-            .hint(format!("positions start at 0, so the last one is {}", n - 1)));
+        return Err(err(format!("position {} is outside the list (it has {} items)", i, len), line).hint(
+            if n == 0 { "it is empty: look at len(...) first".to_string() }
+            else { format!("positions start at 0, so the last one is {}", n - 1) }));
     }
     Ok(if *i < 0 { (*i + n) as usize } else { *i as usize })
 }

@@ -157,6 +157,9 @@ print(√16, 3 ≤ 4, 5 ≠ 5)
 Ranges include both ends: `1..10` is 1, 2, ... 10, as in mathematics. Every symbol has
 a typing-friendly form: `pi`, `sqrt(x)`, `<=`, `!=`.
 
+`∑` adds what comes right after its brackets, up to the next `*` or `+`, so put a product in
+brackets: `∑(i in items) (i.price * i.qty)`.
+
 ## 3. Lists and maps
 
 ```nunn
@@ -311,6 +314,30 @@ print(tick(), tick(), tick())
 
 ```output
 1 2 3
+```
+
+Chance: `rand(n)` gives n random numbers on the bell curve around 0 (most between -2 and 2),
+as science and AI want them, **not** from 0 to 1. Games want every number equally often;
+this short function makes one from 0 to 1 out of two of them. After `seed(7)` the same
+numbers come in every run, which makes a program easy to test.
+
+```nunn
+seed(7)
+fn chance() -> f64 {
+    let r = rand(2)
+    return exp(-(r[0]² + r[1]²) / 2)
+}
+fn dice() -> int { return floor(chance() * 6) + 1 }
+var times = [0, 0, 0, 0, 0, 0]
+for i in 1..6000 {
+    let d = dice()
+    times[d - 1] = times[d - 1] + 1
+}
+print(min(times) > 900, max(times) < 1100, sum(times))
+```
+
+```output
+true true 6000
 ```
 
 ## 6. Mistakes are explained

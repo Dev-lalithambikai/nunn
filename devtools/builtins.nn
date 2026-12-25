@@ -34,7 +34,7 @@ let LINES = [
     "zeros(rows, columns, ...): a tensor of zeros",
     "ones(rows, columns, ...): a tensor of ones",
     "eye(n): the n by n identity matrix",
-    "rand(rows, columns, ...): random numbers from 0 to 1; not for secrets (random_bytes is)",
+    "rand(rows, columns, ...): random numbers on the bell curve (mean 0, spread 1), not 0 to 1; not for secrets (random_bytes is)",
     "seed(n): makes rand() give the same numbers in every run",
     "reshape(tensor, sizes): the same numbers in another shape",
     "quantize(tensor, bits, per_row: false): in 8 or 4 bits a number, with one scale (or one a row)",

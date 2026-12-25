@@ -204,7 +204,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
     (sums and products modulo 2^64, where `+` and `*` stop with an overflow mistake). A
     shift must be 0 to 63. They exist for cryptography and binary formats (aios/lotus/).
     `random_bytes(n)` gives n bytes (0-255) from the operating system's random source,
-    for keys and nonces (`rand()` is for simulations, not secrets); `file_sha512(path)`
+    for keys and nonces (`rand()` is for simulations, not secrets: it gives numbers on the
+    bell curve, mean 0 and standard deviation 1); `file_sha512(path)`
     gives the SHA-512 of a file's bytes as hexadecimal text, at machine speed.
     `execute(argv)` or `execute(argv, input)` runs a program: argv is a list of text
     whose first item is the program's absolute path (no shell and no PATH search, so no

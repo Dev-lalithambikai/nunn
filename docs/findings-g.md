@@ -57,3 +57,10 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 50 | `counts["a"]["b"] = "x"` in a `map<text, map<text, int>>`, `p.grid[0][1] = "x"`, `push(p.m["a"], "x")`...: 7 of 13 ways to change something inside something typed were not checked compiled: the wrong value went in silently | fixed (one_liners.txt) |
 | 51 | `ps[next()].items[0] = 9` and `push(ps[next()].items, 7)`: next() ran twice, in all three | fixed (tests/cases/place_once.nn) |
 | 52 | Native code kept 16 bytes for ever at each push to a list in a typed record field | fixed (capi.rs, gn_v_field_type) |
+| 53 | CI of 0721ea3: `clock() < 5 s` false on a slow machine; examples/xor_net.nn changed by the test to end at exactly 1/2, where the last bit decides | fixed (the test programs, not the language) |
+| 54 | `rand()` gives the bell curve (mean 0), but the editor's help said "from 0 to 1" and the guide nothing: `floor(rand(1)[0] * 6)` is a dice that throws -9 and 8 | fixed (help, grammar, guide with a right dice, hints for random and randint); a `random()` from 0 to 1 is a proposal |
+| 55 | `∑(i in items) i.price * i.qty`: "'i' has not been declared, did you mean 'pi'?" | fixed: the hint says to put the product in brackets (tests/habits.md) |
+| 56 | `[][0]`: "positions start at 0, so the last one is -1" | fixed: "it is empty" (tests/habits.md) |
+| 57 | `9223372036854775807 / 1` wrong interpreted | agent N has fixed it (its finding 2) |
+| 58 | A linked list or tree: `next: Node` cannot be none, and a field needs a type, so there is no "Node or none"; a list of at most one works | open, a proposal |
+| 59 | print(["a\nb"]) shows the quotes escaped but the new line as a real one | open, minor |

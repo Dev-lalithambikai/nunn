@@ -63,6 +63,8 @@ struct FnCtx {
 
 pub struct Checker {
     scopes: Vec<Scope>,
+    /// The variables of the ∑ seen so far, each with its line, for the hint when one is used after it.
+    sums: std::collections::HashSet<(String, usize)>,
     fns: Vec<FnCtx>,
     /// > 0 while trying a loop body to find the types its variables settle on.
     silent: usize,
@@ -85,6 +87,7 @@ pub struct Checker {
 /// Checks a whole program. `root` is the program's folder, where imports start.
 pub fn check_program(prog: &[Stmt], root: &Path) -> Result<(), NunnError> {
     let mut c = Checker {
+        sums: Default::default(),
         scopes: vec![],
         fns: vec![],
         silent: 0,
@@ -1142,6 +1145,8 @@ impl Checker {
                     let names = self.all_names();
                     let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
                     let hint = match (habit(n), closest(n, &refs, 0.6)) {
+                        _ if self.sums.contains(&(n.clone(), *line)) =>
+                            format!("∑ adds only what comes right after its brackets: write ∑({} in ...) ({} * 2)", n, n),
                         (Some(h), _) => h.to_string(),
                         (_, Some(c)) => format!("did you mean '{}'?", c),
                         _ => format!("declare it first: let {} = ...", n),
@@ -1180,7 +1185,7 @@ impl Checker {
                 }
                 Ty::List(Box::new(Ty::Int))
             }
-            Expr::Sum(_, var, iter, body) => {
+            Expr::Sum(line, var, iter, body) => {
                 let it = self.expr(iter);
                 let item = match &it {
                     Ty::List(t) => (**t).clone(),
@@ -1192,6 +1197,7 @@ impl Checker {
                 self.declare(var, item, false, None);
                 let bt = self.expr(body);
                 self.scopes.pop();
+                self.sums.insert((var.clone(), *line));
                 match bt {
                     Ty::Int | Ty::F64 | Ty::Num | Ty::Qty(_) => bt,
                     _ => Ty::Unknown,

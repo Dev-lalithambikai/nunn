@@ -1558,6 +1558,7 @@ class Interpreter:
         # copies count against its memory), or len(xs) would take as long as copying xs
         self.lookers = {base.vars[k] for k in ("len", "has", "type")}
         self.globals = Env(base)
+        self.sums = set()  # (variable, line) of every ∑ worked out, for the hint when one is used after it
         self.regions = []  # active task regions, innermost last
         base.vars["memory_used"], base.mut["memory_used"] = self.memory_used, False
         base.vars["power_mode"], base.mut["power_mode"] = self.power_mode, False
@@ -1880,7 +1881,8 @@ class Interpreter:
                             "to copy a part, push() the items you want in a loop" if isinstance(idx, list) else None)
         if not -len(lst) <= idx < len(lst):
             raise NunnError(f"position {idx} is outside the list (it has {len(lst)} items)", line,
-                             f"positions start at 0, so the last one is {len(lst) - 1}")
+                             f"positions start at 0, so the last one is {len(lst) - 1}" if len(lst) else
+                             "it is empty: look at len(...) first")
 
     def truthy(self, v, line):
         if isinstance(v, bool): return v
@@ -1903,6 +1905,9 @@ class Interpreter:
         if kind == "name":
             owner = env.find(e[2])
             if owner: return owner.vars[e[2]]
+            if (e[2], line) in self.sums:
+                raise NunnError(f"'{e[2]}' has not been declared", line, "∑ adds only what comes right after "
+                                f"its brackets: write ∑({e[2]} in ...) ({e[2]} * 2)")
             if e[2] in HABITS:
                 raise NunnError(f"'{e[2]}' has not been declared", line, HABITS[e[2]])
             close = difflib.get_close_matches(e[2], env.all_names(), n=1)
@@ -1932,6 +1937,7 @@ class Interpreter:
             for item in self.loop_items(e[3], env, line, e[4]):
                 inner = Env(env); inner.vars[e[2]], inner.mut[e[2]] = item, False
                 total = self.binop("+", total, self.eval(e[4], inner), line)
+            self.sums.add((e[2], line))
             return total
         if kind == "index":
             return self.item_of(self.eval(e[2], env), self.eval(e[3], env), line)

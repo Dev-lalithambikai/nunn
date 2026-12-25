@@ -908,3 +908,35 @@ Error on line 2: expected a value but found '+'
     2 | + 2
   Hint: a line starting with + is a new statement: put the + at the end of the line before
 ```
+
+```nunn
+let prices = [2.5, 4.0]
+print(∑(p in prices) p * 1.18 + p)
+```
+
+```output
+Error on line 2: 'p' has not been declared
+    2 | print(∑(p in prices) p * 1.18 + p)
+  Hint: ∑ adds only what comes right after its brackets: write ∑(p in ...) (p * 2)
+```
+
+```nunn
+var waiting = []
+print(waiting[0])
+```
+
+```output
+Error on line 2: position 0 is outside the list (it has 0 items)
+    2 | print(waiting[0])
+  Hint: it is empty: look at len(...) first
+```
+
+```nunn
+let dice = randint(1, 6)
+```
+
+```output
+Error on line 1: 'randint' has not been declared
+    1 | let dice = randint(1, 6)
+  Hint: there is no such function yet: docs/guide.md, section 5, has a dice to copy (rand() gives numbers on the bell curve around 0)
+```
