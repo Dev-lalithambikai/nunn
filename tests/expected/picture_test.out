@@ -1,0 +1,24 @@
+stored: [5, 2, 3] [0, 17, 34, 51, 68, 85, 5, 22, 39, 61, 95, 129, 15, 49, 83, 122, 173, 224, 22, 56, 90, 138, 197, 1, 42, 93, 144, 209, 29, 195]
+fixed codes: [5, 2, 3] [0, 17, 34, 51, 85, 119, 5, 30, 56, 84, 130, 177, 15, 57, 100, 145, 208, 16, 15, 32, 49, 81, 115, 149, 20, 37, 54, 71, 88, 105]
+own codes: [12, 40, 1] [480, 40491]
+palette: [1, 6, 3] [255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 255, 0, 255, 0, 0]
+PPM: [1, 2, 3] [97, 98, 99, 120, 121, 122]
+PGM: [2, 3, 1] [97, 98, 99, 100, 101, 102]
+too many pixels: no, the picture is too large: 40 x 40, the most is 1000 pixels
+too few bytes: no, a damaged PPM picture
+not a picture: no, this is not a picture in a form that can be read (PNG, JPEG, PPM)
+nothing: no, this is not a picture in a form that can be read (PNG, JPEG, PPM)
+[] true
+[Zg==] true
+[Zm8=] true
+[Zm9v] true
+[Zm9vYg==] true
+[Zm9vYmE=] true
+[Zm9vYmFy] true
+[102] [] [] [] []
+made smaller: [1, 1, 1] [103]
+JPEG: true [20, 12, 3]
+[0, 0, [3, 217, 189]] true
+[5, 3, [60, 159, 178]] true
+[19, 11, [227, 0, 141]] true
+[10, 0, [120, 219, 129]] true

@@ -355,13 +355,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m pip install --quiet numpy || python3 -m pip install --quiet --break-system-packages numpy
+      # (Pillow makes the JPEGs of fuzz_picture.py)
+      - run: python3 -m pip install --quiet numpy pillow || python3 -m pip install --quiet --break-system-packages numpy pillow
       - run: cd compiler && cargo build --release
       - run: python3 tests/compare_qasm3.py --native
       - run: python3 tests/compare_gemma3.py --native
       - run: python3 tests/compare_vision.py --native
       - run: python3 tests/compare_service.py --native
       - run: sudo python3 tests/attack/service_privacy.py && python3 tests/attack/fuzz_service.py && sudo env PYTHONPATH="$(python3 -m site --user-site)" python3 tests/attack/fuzz_prefix.py
+      - run: sudo env PYTHONPATH="$(python3 -m site --user-site)" python3 tests/attack/fuzz_picture.py
+      - run: python3 tests/attack/fuzz_memory_key.py
   real-vision:
     # MiniMind-3V (Apache 2.0): the published vision encoder, projector and language model
     # on the project's own evaluation pictures, against numpy, and what it says of them
@@ -385,6 +388,22 @@ jobs:
           n=0; while read -r u; do n=$((n+1)); get pics/$n.in "$u"; echo "picture $n: $u"; done < urls
           python3 -c 'import glob; from PIL import Image; [Image.open(p).convert("RGB").save(p[:-2] + "png") for p in glob.glob("pics/*.in")]'
           python3 tests/check_real_vision.py lm enc pics/*.png
+      # the same model behind the AI service, asked by an app: the photos as they were
+      # published, through aios-ask, which sends the pixels alone (decisions 221, 223)
+      - run: |
+          for p in aios-ai aios-ask; do compiler/target/release/nunnc build aios/ai/$p.nn -o $p; done
+          mkdir -p see && mv lm see/MiniMind-3V && mv enc see/siglip2
+          ./aios-ai $PWD/run $PWD/see $PWD/aios/ai/notes.txt --memory $PWD/mem > service.log 2>&1 & pid=$!
+          for i in $(seq 600); do [ -S run/socket ] && break; sleep 0.5; done
+          said=0
+          for f in pics/*.in; do
+            t=$(date +%s.%N)
+            answer=$(base64 $f | ./aios-ask $PWD/run --picture - "Describe this picture.")
+            echo "$f ($(wc -c < $f) bytes, $(python3 -c "import time; print('%.1f s' % (time.time() - $t))")): $answer"
+            case $answer in ""|"("*|*"not read"*|*damaged*) ;; *) said=$((said + 1)) ;; esac
+          done
+          grep "pictures:\|chose" service.log; grep VmHWM /proc/$pid/status; kill $pid
+          [ $said -ge 1 ]
   real-longrope:
     # Phi-3's long rope on the real Phi-3-mini-128k-instruct (MIT, 3.8B weights): Nunn in
     # 8 bits against numpy's 8-bit model with the short and the long factors, and known

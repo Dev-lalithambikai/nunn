@@ -1,0 +1,62 @@
+{
+  "name": "nunn",
+  "displayName": "Nunn",
+  "description": "Colours, mistakes with hints while typing, definitions, signatures and formatting for the Nunn language",
+  "version": "0.1.0",
+  "publisher": "nunn-local",
+  "private": true,
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Snippets", "Formatters"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:nunn"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": { "supported": "limited", "description": "Colours and snippets only: the language server reads files from the disk." }
+  },
+  "contributes": {
+    "languages": [
+      { "id": "nunn", "aliases": ["Nunn", "நுண்"], "extensions": [".nn"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "nunn", "scopeName": "source.nunn", "path": "./syntaxes/nunn.tmLanguage.json" }
+    ],
+    "snippets": [
+      { "language": "nunn", "path": "./snippets/nunn.json" }
+    ],
+    "configuration": {
+      "title": "Nunn",
+      "properties": {
+        "nunn.home": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "The folder of the Nunn repository (with devtools/ in it). Needed only when this extension was copied out of it."
+        },
+        "nunn.command": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "machine",
+          "description": "The words that run a Nunn program, e.g. [\"python3\", \"/home/me/nunn/interpreter/nunn.py\"]. Empty: nunnc when it is built, else the interpreter."
+        }
+      }
+    },
+    "commands": [
+      { "command": "nunn.run", "title": "Nunn: Run this file", "icon": "$(play)" },
+      { "command": "nunn.test", "title": "Nunn: Run the tests in this file's folder" },
+      { "command": "nunn.restart", "title": "Nunn: Restart the language server" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "nunn.run", "when": "resourceLangId == nunn" }
+      ],
+      "commandPalette": [
+        { "command": "nunn.run", "when": "resourceLangId == nunn" },
+        { "command": "nunn.test", "when": "resourceLangId == nunn" }
+      ]
+    },
+    "configurationDefaults": {
+      "[nunn]": { "editor.tabSize": 4, "editor.insertSpaces": true }
+    }
+  }
+}

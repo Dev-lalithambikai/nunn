@@ -8,9 +8,7 @@
 // (/etc/aios/keys) holds the owner's public keys both must be signed (aios-sign), and are
 // read only as they were signed.
 //
-// The owner runs it on a file of his own. The AI service does not take pictures from apps
-// yet: a request would name a file, and the service must not open for one app what that
-// app may not read itself.
+// The owner runs it on a file of his own; apps ask the service (aios-ask --picture).
 import llama
 import vision
 import lotus.signing as sg

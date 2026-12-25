@@ -51,6 +51,7 @@ ln -s busybox "$FS/bin/sh"
 "$NUNNC" build "$ROOT/aios/ai/aios-ai.nn" -o "$FS/usr/local/bin/aios-ai"
 "$NUNNC" build "$ROOT/aios/ai/aios-ask.nn" -o "$FS/usr/local/bin/aios-ask"
 "$NUNNC" build "$ROOT/aios/lotus/aios-pin.nn" -o "$FS/usr/local/bin/aios-pin"
+"$NUNNC" build "$ROOT/aios/ai/aios-key.nn" -o "$FS/usr/local/bin/aios-key"
 # privileged actions behind the five Owner Gates (decision 152)
 "$NUNNC" build "$ROOT/aios/lotus/aios-owner.nn" -o "$FS/usr/local/bin/aios-owner"
 # training on the device (decisions 121-129): the tiny model, and LoRA for real models

@@ -1444,6 +1444,9 @@ class Interpreter:
             base.vars[k], base.mut[k] = v, False
         for k, f in BUILTINS.items():
             base.vars[k], base.mut[k] = _builtin(f, k), False
+        # built-ins that only look at a value: no copy is made for them outside a task (in one,
+        # copies count against its memory), or len(xs) would take as long as copying xs
+        self.lookers = {base.vars[k] for k in ("len", "has", "type")}
         self.globals = Env(base)
         self.regions = []  # active task regions, innermost last
         base.vars["memory_used"], base.mut["memory_used"] = self.memory_used, False
@@ -1839,7 +1842,8 @@ class Interpreter:
                 self.alloc(8, line)
                 lst.append(v)
                 return None
-            args = [self.own(a, self.eval(a, env), line) for a in e[3]]
+            looks = callable(f) and not self.regions and f in self.lookers
+            args = [self.eval(a, env) if looks else self.own(a, self.eval(a, env), line) for a in e[3]]
             kw = {k: self.own(n, self.eval(n, env), line) for k, n in named}
             if isinstance(f, RecordType):
                 return self.construct(f, args, kw, line)
@@ -2183,24 +2187,6 @@ def run_source(src, interp=None, path=None):
         if fresh:
             _sockets_reset()  # a program's sockets close when it ends, as a process's do
 
-def repl():
-    print("Nunn v0.1  -  type code, or 'exit' to quit")
-    interp, buf = Interpreter(), ""
-    while True:
-        try:
-            line = input("... " if buf else "nunn> ")
-        except EOFError:
-            print(); break
-        if not buf and line.strip() == "exit":
-            break
-        buf += line + "\n"
-        if buf.count("{") > buf.count("}"):
-            continue
-        result = run_source(buf, interp)
-        if result is not None and result is not NunnError:
-            print(show(result))
-        buf = ""
-
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
         with open(sys.argv[2], encoding="utf-8") as f:
@@ -2223,7 +2209,6 @@ def main():
         PROGRAM_ARGS.extend(sys.argv[2:])
         with open(sys.argv[1], encoding="utf-8") as f:
             sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is NunnError else 0)
-    repl()
 
 if __name__ == "__main__":
     # Code may be nested MAX_NEST levels deep, which takes more than Python's usual stack;
@@ -2231,6 +2216,10 @@ if __name__ == "__main__":
     import threading
     sys.setrecursionlimit(20000)
     threading.stack_size(512 * 1024 * 1024)
+    if len(sys.argv) == 1:      # no program: the prompt, which gives each entry such a thread
+        import prompt
+        prompt.main(sys.modules[__name__])
+        sys.exit(0)
     status = [0]
     def _main():
         if T.np is not None:
