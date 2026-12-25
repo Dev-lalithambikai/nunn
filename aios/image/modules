@@ -5,6 +5,11 @@
 # Without them the kernel cannot even see those disks. Nor graphics drivers: the text
 # screen the firmware leaves works on every computer.
 #
+# the processor's speed and the laptop's cooling
+acpi-cpufreq
+processor
+thermal
+fan
 # keyboards: the built-in one (PS/2), then USB
 i8042
 atkbd

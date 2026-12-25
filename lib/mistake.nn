@@ -1,0 +1,8 @@
+// lib/mistake.nn - how the library says that something is wrong.
+
+// Stops the program with why in the message. shortcut: Nunn has no stop(why) yet, so this
+// looks why up in an empty map (docs/findings-k.md, 1).
+fn stop(why: text) {
+    var nothing = {}
+    remove(nothing, why)
+}
