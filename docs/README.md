@@ -3093,14 +3093,21 @@ Key decisions so far:
     the drivers for the processor's speed and cooling, so a kernel without them stops the
     build; aios-report shows the speed. Not tried: any real keyboard.
 
-216. A stick that is not read whole (25 Dec 2026; tracker rows 28 and 38). The third menu line
-    failed on a BIOS in about one start of six on GitHub, also on main (24 Dec), and was taken
-    for slowness. It was not: the kernel ran 0.7 s and stopped with "Unable to mount root fs".
-    A read of the stick had failed, and GRUB, when `initrd` fails, starts the kernel without
-    it. It can happen on any menu line; the third reads ten times as much. The menu now starts
-    nothing that was not read whole: it reads everything again, three times in all, and then
-    says in plain words that the stick cannot be read. Tested with read errors made on purpose
-    (check_image.py, bios-badread): four that go away, and one that stays.
+216. A stick that is not read whole (25 Dec 2026; tracker rows 28 and 38). (a) The third menu
+    line failed on a BIOS in about one start of eight on GitHub, also on main (24 Dec), and was
+    taken for slowness. It was not: when the stick gives nothing for more than about 5 seconds,
+    the emulator's BIOS gives up and every later read fails; GRUB then starts the kernel
+    without the rest of AIOS, which stops with "Unable to mount root fs". Any menu line can
+    meet it; the third reads twenty times as much. (b) The menu now starts nothing that was not
+    read whole. It says in plain words that the stick could not be read, and Esc starts the
+    computer again, which finds the stick again. (c) Reading again without a new start was
+    tried and dropped: a BIOS that lost the stick answers no read, and after a read error that
+    goes away GRUB's second `linux` started a kernel without its command line, so without
+    libata.force=disable: it attached the computer's own disk (the emulated one; no stick was
+    ever given out with this). (d) Tested with read errors made on purpose (check_image.py):
+    bios-badread, 40 failing reads and then none; bios-stall, nothing for 20 seconds; and a
+    stick that is never readable. When the message comes up in the other BIOS tests, they do
+    what it says, at most twice, and print it.
 
 Naming (30 Nov 2026): the founder chose **Nunn** (நுண், "fine, precise"; the root of
 நுண்ணறிவு, intelligence, and நுண்கணிதம், calculus). Programs end in `.nn` (not `.nu`, which

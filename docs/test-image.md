@@ -99,14 +99,14 @@ changes Windows, but changing firmware settings can make it ask for that key.
    lines are for trouble (press the **down arrow** within the 5 seconds, then **Enter**):
    - the screen stays black, or it stops: the second line, **showing every message**
    - "THE AIOS STICK WAS NOT FOUND": the third line, **models copied into memory first**
-     (it can take 5 to 15 minutes on an old computer, or longer if the stick has to be read
-     again, and needs 3 GB of memory or more)
+     (it can take 5 to 15 minutes on an old computer, and needs 3 GB of memory or more)
    - every answer takes minutes: the fourth line, **the small AI model** (SmolLM2 instead of
      Bonsai: much quicker, but it is wrong more often)
 
-   "The stick was not read whole" can appear once or twice: wait, it reads again by itself. If
-   it then says that AIOS **could not be read from the stick**, use another USB port; if that
-   does not help, write the stick again (section 2) or use another stick.
+   If the screen says **AIOS could not be read from the stick**: leave the stick in and press
+   **Esc**. The computer starts again and shows the menu (choose the same line again). If the
+   message comes back, switch off and use another USB port; if that does not help, write the
+   stick again (section 2) or use another stick.
 
 **Leave the stick in** while AIOS runs: it reads the models from it.
 

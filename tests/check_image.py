@@ -235,9 +235,9 @@ SCREENS = {
     "uefi-line2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"screen +(?!VGA text)\w+"]),
     "bios-line4": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
     "uefi-line3": ("uefi", "q35", "xhci", "ps2", "nvme", [r"stick: not used"]),
-    # a stick with a read error that goes away: GRUB reads it all again (decision 216)
+    # a stick that cannot be read at first: the menu says so, and Esc starts again (decision 216)
     "bios-badread": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
-    # a stick that gives nothing for 20 seconds while GRUB reads
+    # one that gives nothing for 20 seconds: the BIOS gives up after 5, and finds it only at a new start
     "bios-stall": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
 }
 
@@ -279,38 +279,46 @@ def start_by_screen(name):
     try:
         # the second screen is open long before the model is loaded: read the first from there
         # (no key before GRUB has read the kernel and the initramfs: one would stop its countdown)
+        # (a BIOS start that says the stick could not be read: Esc, as it says, and once more, at most twice)
+        m.qmp("set-action", reboot="reset")
         begun, files = time.time(), sum((OUT / f).stat().st_size for f in ("vmlinuz", "aios.cpio.gz"))
-        said = []   # what GRUB said about reading the stick (a BIOS start)
-        def listen():
-            for row in re.findall(r"error: [^\0]{1,60}|The stick was not read whole[^\0]{1,20}", m.vga_text() if fw == "bios" and "second-screen-2" not in m.text() else ""):
-                if row.strip() not in said:
-                    said.append(row.strip())
-                    print(f"        {name}: after {time.time() - begun:.0f} s, {m.reads()['stick'][1]} bytes: {row.strip()}", flush=True)
-        stall = name == "bios-stall"
+        stall, again, before = name == "bios-stall", 0, 0
         down, patience = int(name[-1]) - 1 if "-line" in name else 0, 300
         if down == 2:
             # and the models: a BIOS reads USB 2 slowly (150 s, or 370 MB in 300 s, on two runners)
             files, patience = (OUT / "aios-usb.img").stat().st_size * 85 // 100, 1500
-        while m.reads()["stick"][1] < files and time.time() - begun < patience and "ExceptionData" not in m.text():
-            time.sleep(1)
-            listen()
+        line = down
+
+        def unread():
+            """Whether GRUB said the stick could not be read; then Esc was pressed."""
+            shown = m.vga_text() if fw == "bios" and again < 2 else ""
+            if "could not be read from the stick" not in shown:
+                return False
+            print(f"        {name}: after {time.time() - begun:.0f} s and {m.reads()['stick'][1] - before} bytes:", *re.findall(r"error: [^\0]{1,60}", shown), flush=True)
+            m.picture(f"screen-{name}-unread.png")
+            m.key("esc")
+            time.sleep(2)
+            return True
+        loaded, load_time = False, 0
+        while "second-screen-2" not in m.text() and time.time() - begun < (load_time + 456 if loaded else patience) and "ExceptionData" not in m.text():
+            time.sleep(5 if loaded else 1)
+            if unread():
+                again, before, begun, down, loaded = again + 1, m.reads()["stick"][1], time.time(), line, False
             if stall and m.reads()["stick"][1] > files // 2:
                 stall = False
                 for rate in (512, 0):
                     m.qmp("block_set_io_throttle", device="stick", bps=0, bps_rd=rate, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
                     time.sleep(20 if rate else 0)
-            if "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
+            if loaded:
+                m.key("alt", "f2")
+                m.type("echo second-screen-$((1+1)) >/dev/ttyS0\n")
+            elif "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
                 m.picture(f"screen-{name}-menu.png")
                 for k in ["down"] * down + ["ret"] * (down > 0):
                     m.key(k)
                 down = 0
-        loaded = m.reads()["stick"][1] >= files
-        load_time = time.time() - begun
-        while loaded and "second-screen-2" not in m.text() and time.time() - begun < load_time + max(456, patience):
-            time.sleep(5)   # (GRUB may be reading it all once more)
-            listen()
-            m.key("alt", "f2")
-            m.type("echo second-screen-$((1+1)) >/dev/ttyS0\n")
+            if not loaded and m.reads()["stick"][1] - before >= files:
+                loaded, load_time = True, time.time() - begun
         if "second-screen-2" not in m.text():
             m.picture(f"screen-{name}-stopped.png")
             print(f"        {name}: read {m.reads()['stick'][1]} bytes of the stick; the firmware's last words: {m.text()[-600:]!r}", flush=True)
@@ -319,8 +327,8 @@ def start_by_screen(name):
                 print("        on the screen:", *[r for r in (shown[i:i + 80].rstrip(" \0") for i in range(0, len(shown), 80)) if r], sep="\n        | ", flush=True)
             return None
         print(f"        {name}: the second screen answers after {time.time() - begun:.0f} s", flush=True)
-        if name == "bios-badread":
-            check(f"{name}: GRUB said that it reads the stick again", "(try 1 of 3)" in " ".join(said), f"{m.failed()} reads failed; {said}")
+        if name in ("bios-badread", "bios-stall"):
+            check(f"{name}: the menu said the stick could not be read, and Esc started again", again > 0, f"{m.failed()} reads failed")
         at_start = m.reads()["laptop"]
         while "=== AIOS: ready" not in m.text() and time.time() - begun < load_time + 1800:
             time.sleep(10)
@@ -393,7 +401,7 @@ def screens(names):
             time.sleep(2)
             said = m.vga_text()
         time.sleep(15)   # and it stays so
-        print(f"        {m.failed()} reads failed in three tries", flush=True)
+        print(f"        {m.failed()} reads failed", flush=True)
         said = m.vga_text()
         m.picture("screen-bad-stick.png")
         m.end()

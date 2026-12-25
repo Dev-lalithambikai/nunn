@@ -73,19 +73,20 @@ else
     set gfxpayload=keep
 fi
 # a read that fails must not start the kernel without the rest (GRUB alone would, and the
-# kernel then stops with "Unable to mount root fs"; decision 216): read it all once more
+# kernel then stops with "Unable to mount root fs"). Only a new start helps: a BIOS that
+# lost the stick does not find it again, and a second "linux" here started a kernel without
+# its command line, which looked at the computer's own disk (decision 216)
 function start_aios {
-    for try in 1 2 3; do
-        if linux /boot/vmlinuz console=tty0 \$words $COMMON; then
-            if initrd /boot/aios.cpio.gz \$files; then
-                boot
-            fi
+    if linux /boot/vmlinuz console=tty0 \$words $COMMON; then
+        if initrd /boot/aios.cpio.gz \$files; then
+            boot
         fi
-        echo "The stick was not read whole (try \$try of 3)."
-    done
+    fi
     echo "AIOS could not be read from the stick. Nothing on this computer was changed."
-    echo "Switch it off, put the stick in another USB port, and start again."
-    while true; do sleep 60; done
+    echo "Leave the stick in and press Esc: the computer starts again, with the menu."
+    echo "If this comes back, switch off and put the stick in another USB port."
+    sleep --interruptible 86400
+    reboot
 }
 menuentry "AIOS (the computer's own disk is not touched)" {
     echo "Starting AIOS..."
@@ -124,7 +125,7 @@ rm -f "$IMG"
 truncate -s "$((MIB + 2))M" "$IMG"
 printf 'label: dos\nstart=2048, size=%s, type=c, bootable\n' "$((MIB * 2048))" | sfdisk -q "$IMG"
 grub-mkimage -O i386-pc -p '(,msdos1)/boot/grub' -o "$OUT/core.img" \
-    biosdisk part_msdos fat normal linux echo test true cpuid sleep
+    biosdisk part_msdos fat normal linux echo test true cpuid sleep reboot
 [ "$(stat -c %s "$OUT/core.img")" -le $((2047 * 512)) ] || die "GRUB does not fit before the partition"
 dd if=/usr/lib/grub/i386-pc/boot.img of="$IMG" bs=440 count=1 conv=notrunc status=none
 dd if="$OUT/core.img" of="$IMG" bs=512 seek=1 conv=notrunc status=none
