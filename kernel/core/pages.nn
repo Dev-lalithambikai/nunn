@@ -1,5 +1,5 @@
 // The page allocator: which 4 KiB pages of memory are free. One byte a page:
-// 0 not ours (or not memory), 1 free, 2 handed out.
+// 0 not ours (or not memory), 1 free, 2 handed out, 3 to 255 shared: held 2 to 254 times.
 // shortcut: taking a page looks at the bytes one after another, from where the last
 // search ended; a list of free pages is faster and hides mistakes such as giving twice.
 var page_map = 0
@@ -58,12 +58,24 @@ fn page_take() -> int {
     return 0
 }
 
-// Takes a page back. False: it was not handed out, which is a mistake in the kernel.
+// One holder more for a page that is out: it is free again when each has given it back.
+// False: it is not out, or has 254 holders.
+fn page_share(at: int) -> bool {
+    let p = page_of(at)
+    if at < 0 or hw_and(at, 4095) != 0 or p >= page_count { return false }
+    let state = hw_peek8(page_map + p)
+    if state < 2 or state > 254 { return false }
+    hw_poke8(page_map + p, state + 1)
+    return true
+}
+
+// Takes a page back from one holder. False: it was not handed out, which is a mistake in the kernel.
 fn page_give(at: int) -> bool {
     let p = page_of(at)
     if hw_and(at, 4095) != 0 or p >= page_count { return false }
-    if hw_peek8(page_map + p) != 2 { return false }
-    hw_poke8(page_map + p, 1)
-    pages_free = pages_free + 1
+    let state = hw_peek8(page_map + p)
+    if state < 2 { return false }
+    hw_poke8(page_map + p, state - 1)
+    if state == 2 { pages_free = pages_free + 1 }
     return true
 }

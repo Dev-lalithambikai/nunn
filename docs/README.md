@@ -3205,6 +3205,17 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     steps against a model; six planted mistakes were caught. Known: one allowed sender can
     keep a petal's room full and shut out the others.
 
+205. Memory shared on purpose (25 Dec 2026; space_share in kernel/core/spaces.nn). The
+    kernel can show one page to two petals when it starts them: the first may write it, the
+    second only read it, neither may run it. Chosen: one way, because a page both can write
+    lets each change what the other has just checked, and two pages do for both directions;
+    decided by the kernel at the start, so there is no new call to attack; and the count of
+    holders kept in the page table's own byte (2 to 255: 1 to 254 holders), so a page comes
+    back exactly once, when its last holder ends. Giving a page back twice is still noticed
+    unless it is shared. Tested with either side ending first, too little memory at every
+    step and 254 holders; five planted mistakes were caught. In QEMU a petal reads what
+    another left after that one ended, and is stopped when it tries to write.
+
 220. One app cannot see another's questions (24 Dec 2026; tracker row 25). Decision 182 left
     a hole open: the AI service also took questions as files in /run/aios/ai/ask and left
     answers in /run/aios/ai/answers, and aios-ai.service made these open to every app
