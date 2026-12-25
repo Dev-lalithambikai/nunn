@@ -1,0 +1,130 @@
+// Every byte a page can have, with every call and every answer there is: what may happen to
+// a page is written here once more, as a table made from plain sentences, and the kernel's
+// own code must do exactly that. Then every pattern of free pages on a small map.
+let PAGE = 73728                            // the page all this is done to
+let WANT = 134217728                        // by byte and by what is said: the byte after; 0: refused
+fn is_petal(n: int) -> bool { return n >= 1 and n <= 15 }
+fn set(byte: int) {
+    pages_free = 0
+    if byte == FREE { pages_free = 1 }
+    hw_poke8(page_map + page_of(PAGE), byte)
+}
+fn left() -> int { return hw_peek8(page_map + page_of(PAGE)) }
+fn free_now() -> int { if left() == FREE { return 1 } else { return 0 } }
+
+pages_start(MACHINE, 19)
+
+// --- giving back ---
+hw_poke8(WANT + 256 * KERNEL + KERNEL, FREE)                // the kernel gives its own
+for p in 1..15 {
+    hw_poke8(WANT + 256 * p + p, FREE)                      // petal p a table of its own
+    hw_poke8(WANT + 256 * (17 * p) + 17 * p, FREE)          // and its own page
+    for q in 1..15 {
+        if q != p {                                         // a shared page stays with the other
+            hw_poke8(WANT + 256 * (16 * p + q) + 17 * p, 17 * q)
+            hw_poke8(WANT + 256 * (16 * p + q) + 17 * q, 17 * p)
+        }
+    }
+}
+var tried = 0
+var done = 0
+for byte in 0..255 {
+    for says in -300..600 {
+        step = tried
+        var want = 0
+        if says >= 0 and says < 256 { want = hw_peek8(WANT + 256 * byte + says) }
+        set(byte)
+        let good = page_give(PAGE, says)
+        rule(good == (want != 0), 1, 1000 * byte + says)
+        if good { rule(left() == want, 1, byte) } else { rule(left() == byte, 1, byte) }
+        rule(pages_free == free_now(), 8, byte)
+        tried = tried + 1
+        if good { done = done + 1 }
+        for at in 1..3 {                    // no page begins there, or there is none
+            set(byte)
+            rule(not page_give(PAGE + 1365 * at, says) and left() == byte, 1, byte)
+        }
+        rule(not page_give(19 * 4096, says) and not page_give(-4096, says), 1, byte)
+    }
+}
+print("giving back:", tried, "ways,", done, "allowed: 1 + 15 + 15 + 2 x 210 =", 451)
+rule(done == 451, 1, done)
+
+// --- sharing: only a petal's own page, only with one other petal ---
+tried = 0
+done = 0
+for byte in 0..255 {
+    for p in -20..40 {
+        for q in -20..40 {
+            step = tried
+            set(byte)
+            let good = page_share(PAGE, p, q)
+            rule(good == (is_petal(p) and is_petal(q) and p != q and byte == 17 * p), 3, byte)
+            if good { rule(left() == 16 * p + q, 3, byte) } else { rule(left() == byte, 3, byte) }
+            rule(pages_free == free_now(), 8, byte)
+            tried = tried + 1
+            if good { done = done + 1 }
+        }
+    }
+}
+rule(not page_share(PAGE + 8, 1, 2) and not page_share(19 * 4096, 1, 2) and not page_share(-4096, 1, 2), 3, 0)
+print("sharing:", tried, "ways,", done, "allowed: 15 x 14 =", 210)
+rule(done == 210, 3, done)
+
+// --- taking: only as a table, a page of its own or the kernel's, only a free page, and one
+// is found whenever there is one: every byte, every pattern of 10 pages, every start ---
+tried = 0
+done = 0
+for byte in 0..255 {
+    for says in -300..600 {
+        step = tried
+        set(byte)
+        hw_poke64(PAGE, 7)
+        hw_poke64(PAGE + 4088, 7)
+        let page = page_take(says)
+        let use = says == KERNEL or is_petal(says) or says % 17 == 0 and is_petal(hw_shr(says, 4)) and says == hw_and(says, 255)
+        rule(page == 0 or page == PAGE, 1, says)
+        rule((page != 0) == (use and byte == FREE), 1, 1000 * byte + says)
+        if page != 0 { rule(left() == says and hw_next(PAGE, 0) == 512, 6, says) } else { rule(left() == byte and hw_peek64(PAGE) == 7, 1, says) }
+        rule(pages_free == free_now(), 8, byte)
+        tried = tried + 1
+        if page != 0 { done = done + 1 }
+    }
+}
+print("taking:", tried, "ways,", done, "allowed: 1 + 15 + 15 =", 31)
+rule(done == 31, 1, done)
+tried = 0
+for size in 1..10 {
+    for pattern in 0..hw_shl(1, size) - 1 {
+        for start in 0..size - 1 {
+            step = tried
+            // the last `size` pages of a map that begins with 17 that are not ours
+            pages_start(MACHINE, 17 + size)
+            var free = 0
+            for n in 0..size - 1 {
+                hw_poke8(page_map + 17 + n, own(1 + n))
+                if hw_and(hw_shr(pattern, n), 1) != 0 {
+                    hw_poke8(page_map + 17 + n, FREE)
+                    free = free + 1
+                }
+            }
+            pages_free = free
+            page_next = 17 + start
+            while free > 0 {
+                cost_begin()
+                let page = page_take(own(15))
+                cost_end(1, 0, 0)
+                rule(page != 0 and page_kind(page) == own(15), 8, pattern)
+                rule(hw_and(hw_shr(pattern, page_of(page) - 17), 1) != 0, 1, pattern)
+                free = free - 1
+                rule(pages_free == free and page_next < page_count, 8, pattern)
+            }
+            cost_begin()
+            rule(page_take(own(15)) == 0, 1, pattern)
+            cost_end(0, 0, 0)
+            for n in 0..size - 1 { rule(page_kind(4096 * (17 + n)) != FREE, 8, pattern) }
+            tried = tried + 1
+        }
+    }
+}
+print("searching:", tried, "patterns of free pages and places to start, every free page found once")

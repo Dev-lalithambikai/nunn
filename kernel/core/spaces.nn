@@ -82,8 +82,9 @@ fn space_byte(space: int, at: int) -> int {
 let SHARED_AT = 550829555712                // SPACE_FROM + 1 GiB, far from what is loaded
 fn space_share(writer: int, reader: int) -> bool {
     let to_write = entry_free(writer, SHARED_AT)
+    if to_write == 0 { return false }
     let to_read = entry_free(reader, SHARED_AT)
-    if to_write == 0 or to_read == 0 { return false }
+    if to_read == 0 { return false }
     let first = space_owner(writer)
     let page = page_take(own(first))
     if page == 0 { return false }

@@ -1,22 +1,23 @@
 # Runs the kernel's own memory code, the same machine code, as a Linux program at full
-# speed (tests/fast.sh): memory from 1 MiB to 4 GiB is asked of Linux at exactly those
+# speed (tests/fast.sh): memory from 64 KiB to 4 GiB is asked of Linux at exactly those
 # addresses, so an address means the same as in the kernel.
     .text
-    .globl _start, putc, stop
+    .globl _start, putc, stop, hw_stop, hw_next, hw_same
 _start:
-    movl $9, %eax                               # mmap(1 MiB, 4 GiB - 1 MiB,
-    movl $0x100000, %edi
-    movl $0xFFF00000, %esi
+    movl $9, %eax                               # mmap(64 KiB, 4 GiB - 64 KiB,
+    movl $0x10000, %edi
+    movl $0xFFFF0000, %esi
     movl $3, %edx                               #   read and write,
     movl $0x104022, %r10d                       #   private, anonymous, no reserve, exactly there)
     movq $-1, %r8
     xorl %r9d, %r9d
     syscall
-    cmpq $0x100000, %rax
+    cmpq $0x10000, %rax
     jne stop
     call gn_f0
     xorl %edi, %edi
     jmp end
+hw_stop:                                        # a test failed
 stop:
     movl $1, %edi
 end:
@@ -31,5 +32,23 @@ putc:
     movl $1, %edx
     syscall
     popq %rdi
+    ret
+
+# Whole pages at once, for the tests' own checks.
+hw_next:                                        # (page, i) -> its first word that is not 0,
+    movq %rsi, %rax                             # from word i on; 512: there is none
+1:  cmpq $512, %rax
+    jae 2f
+    cmpq $0, (%rdi, %rax, 8)
+    jne 2f
+    incq %rax
+    jmp 1b
+2:  ret
+hw_same:                                        # (a, b, bytes, a multiple of 8) -> the same?
+    movq %rdx, %rcx
+    shrq $3, %rcx
+    xorl %eax, %eax                             # and equal, should there be nothing to compare
+    repe cmpsq
+    sete %al
     ret
     .section .note.GNU-stack,"",@progbits

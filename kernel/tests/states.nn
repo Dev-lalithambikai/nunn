@@ -1,0 +1,151 @@
+// Every state a tiny machine can reach: a few petals and pages, three places in each petal
+// (two beside each other, and SHARED_AT), every step there is in every order. From each
+// state found, each step is taken once by the kernel's own code; the rules are checked, and
+// a state not seen before is remembered. States that differ only in which page is which
+// count as one. And in each state every call that must be refused is made.
+let KEPT = 142606336                        // the state being tried, to come back to
+let STATES = 268435456                      // of each: its key, the state before, the step between
+let TABLE = 1073741824                      // by key: the state's number + 1
+let TABLE_SIZE = 16777213                   // a prime
+let MOST_STATES = 8000000
+var states = 0
+var moves = 0
+var refusals = 0
+
+fn key() -> int {
+    var k = 0
+    for p in 1..petals {
+        k = 2 * k
+        if m_get(p, M_SPACE) != 0 { k = k + 1 }
+        k = 4 * k + 2 * m_byte(p, M_TOP) + m_byte(p, M_GIB)
+        k = 8 * k + 4 * m_byte(p, M_GIB + 1) + 2 * m_byte(p, M_LARGE) + m_byte(p, M_LARGE + 8)
+        k = 1024 * k + 16 * m_byte(p, M_SHOWN + 64) + 4 * m_byte(p, M_SHOWN) + m_byte(p, M_SHOWN + 1)
+    }
+    return k
+}
+
+fn remember(before: int, move: int) {
+    let k = key()
+    var at = (k % 2147483647 * 48271 + hw_shr(k, 31) % 2147483647 * 69621) % TABLE_SIZE
+    while hw_peek64(TABLE + 8 * at) != 0 {
+        if hw_peek64(STATES + 24 * (hw_peek64(TABLE + 8 * at) - 1)) == k { return }
+        at = at + 1
+        if at == TABLE_SIZE { at = 0 }
+    }
+    if states == MOST_STATES {
+        print("FAILED: more states than this test has room for")
+        hw_stop()
+    }
+    hw_poke64(STATES + 24 * states, k)
+    hw_poke64(STATES + 24 * states + 8, before)
+    hw_poke64(STATES + 24 * states + 16, move)
+    states = states + 1
+    hw_poke64(TABLE + 8 * at, states)
+}
+
+// A step as a number: 256 * petal, and 0 start, 1 end, 2 + q share with petal q, or
+// 16 + 4 * place + how. False: it makes no sense now.
+fn take(move: int, only_ask: bool) -> bool {
+    let p = hw_shr(move, 8)
+    let what = hw_and(move, 255)
+    if (m_get(p, M_SPACE) == 0) != (what == 0) { return false }
+    if what > 1 and what < 16 {
+        if what == 2 or what - 2 > petals or m_get(what - 2, M_SPACE) == 0 { return false }
+    }
+    if only_ask { return true }
+    if what == 0 { new_space(p) }
+    if what == 1 { give_space(p) }
+    if what > 2 and what < 16 { share_page(p, what - 2) }
+    if what >= 16 {
+        var a = hw_shr(what - 16, 2)
+        if a == 2 { a = 64 }
+        let how = hw_and(what, 3)           // 0 to read, 1 to change, 2 to run, 3 both: refused
+        add_page(p, a, hw_and(how, 1) != 0, how > 1)
+    }
+    return true
+}
+
+// The way to a state again, from the start, by the kernel's own code.
+fn go_to(state: int, pages: int) {
+    if state == 0 { machine_start(pages) } else {
+        go_to(hw_peek64(STATES + 24 * state + 8), pages)
+        take(hw_peek64(STATES + 24 * state + 16), false)
+    }
+}
+
+// Every way to ask for what is not allowed now; nothing may change by it.
+fn refuse_all() {
+    let other = m_get(1, M_SPACE)
+    for n in 15..page_count {
+        let at = 4096 * n
+        let kind = page_kind(at)
+        let a = hw_shr(kind, 4)
+        let b = hw_and(kind, 15)
+        if kind != KERNEL { rule(not page_give(at, KERNEL), 1, n) }
+        rule(not page_give(at + 8, kind) and not page_give(at, FREE) and not page_give(at, 0), 1, n)
+        for p in 1..petals + 1 {
+            if kind != p { rule(not page_give(at, p), 1, n) }
+            if a == 0 or b == 0 or (a != p and b != p) { rule(not page_give(at, own(p)), 1, n) }
+            for q in 0..petals + 1 {
+                if kind != own(p) or q == p or q == 0 { rule(not page_share(at, p, q), 2, n) }
+            }
+            refusals = refusals + 2
+        }
+        if kind == 0 or kind > 15 {         // no petal's table: it is nobody's space
+            rule(space_add(at, SPACE_FROM + 8192, true, false) == 0 and not space_give(at), 2, n)
+            rule(not space_share(at, other), 2, n)
+        }
+    }
+    for p in 1..petals {
+        let space = m_get(p, M_SPACE)
+        if space != 0 {                     // outside its part, or in the middle of a page
+            rule(space_add(space, SPACE_FROM - 4096, true, false) == 0, 2, p)
+            rule(space_add(space, SPACE_END, true, false) == 0, 2, p)
+            rule(space_add(space, SPACE_FROM + 8, true, false) == 0, 2, p)
+            rule(space_add(space, 0, true, false) == 0 and space_add(space, -4096, true, false) == 0, 2, p)
+        }
+    }
+}
+
+fn explore(how_many: int, pages: int) {
+    petals = how_many
+    states = 0
+    moves = 0
+    hw_fill(TABLE, 0, 8 * TABLE_SIZE)
+    machine_start(pages)
+    all_rules()
+    remember(0, 0)
+    let size = machine_size(page_count)
+    var state = 0
+    while state < states {
+        go_to(state, pages)
+        rule(key() == hw_peek64(STATES + 24 * state), 0, state)
+        hw_copy(KEPT, MACHINE, size)
+        let next = page_next
+        let free = pages_free
+        let births_then = births
+        refuse_all()
+        rule(hw_same(KEPT, MACHINE, size) and pages_free == free, 0, state)
+        for p in 1..petals {
+            for what in 0..27 {
+                if take(256 * p + what, true) {
+                    take(256 * p + what, false)
+                    all_rules()
+                    moves = moves + 1
+                    remember(state, 256 * p + what)
+                    hw_copy(MACHINE, KEPT, size)            // and back
+                    page_next = next
+                    pages_free = free
+                    m_free = free
+                    births = births_then
+                }
+            }
+        }
+        state = state + 1
+    }
+    print("states:", petals, "petals,", pages, "pages:", states, "states,", moves, "steps, all rules hold")
+}
+explore(2, 9)
+explore(2, 12)
+explore(2, 18)
+explore(3, 12)
