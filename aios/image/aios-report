@@ -23,7 +23,7 @@ HAS=
 for f in avx512f avx2 avx sse4_2 sse4_1 ssse3; do
     case " $(cpu flags) " in *" $f "*) HAS=$f; break ;; esac
 done
-line "" "family $(cpu 'cpu family') model $(cpu model), newest instructions: ${HAS:-sse2}"
+line "" "family $(cpu 'cpu family') model $(cpu model), newest instructions: ${HAS:-sse2}, now at $(cpu 'cpu MHz' | cut -d. -f1) MHz"
 line memory "$(($(mem MemTotal) / 1024)) MB, free now $(($(mem MemAvailable) / 1024)) MB"
 line kernel "$(uname -r)"
 FB=$(sed 's/^[0-9]* //' /proc/fb 2>/dev/null | head -n 1)

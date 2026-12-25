@@ -16,20 +16,29 @@ There is no Wi-Fi, no desktop and no installer yet.
 memory or more. The oldest processors tried, in the emulator, are Intel's Core 2 Duo (2006)
 and AMD's Phenom (2007). A 32-bit processor gets a message that says so. Not tried: Macs.
 
-Status (24 Dec 2026): GitHub builds the image and starts it on emulated computers (workflow
+Status (25 Dec 2026): GitHub builds the image and starts it on emulated computers (workflow
 `laptop`): six older processors and a plain 64-bit one; 4, 3 and 2 GB; BIOS and UEFI, used
-through the screen and a built-in or USB keyboard; Secure Boot; and beside four kinds of
-disk, none of which was read once or changed. **No real laptop has tried it yet: you will
-be the first.**
+through the screen and a built-in or USB keyboard; Secure Boot; a stick that cannot
+be read at first, or at all; and beside four kinds of disk, none of which AIOS read once or
+changed. **No real laptop has tried it yet: you will be the first.**
 
 ## 1. Get the image
 
-1. On GitHub, open the repository Dev-lalithambikai/nunn, then **Actions**, the workflow
-   **laptop**, and the newest run on `main` where **every** job has a green tick.
-2. At the bottom of the run's page, under **Artifacts**, download **aios-usb-image**
-   (about 0.8 GB) and unzip it. You get `aios-usb.img` and `aios-usb.img.sha256`.
-3. Check the download is whole: the number in `aios-usb.img.sha256` must match
-   - Windows (PowerShell): `Get-FileHash aios-usb.img -Algorithm SHA256`
+Do this on any computer with internet; it need not be the old laptop.
+
+1. Sign in to GitHub in a browser (without signing in there is no download). Open the
+   repository Dev-lalithambikai/nunn, then **Actions**, then **laptop** in the list on the
+   left. In the list of runs, take the newest one that says `main` and has a **green tick**
+   (a red cross or a yellow dot: take an older one).
+2. At the bottom of the run's page, under **Artifacts**, click **aios-usb-image** (about
+   0.8 GB). GitHub deletes it 30 days after the run. (No **aios-usb-image**
+   there? Go back and take the next older green run.) Unzip it (Windows: right-click the
+   file, **Extract All**). You get `aios-usb.img` and `aios-usb.img.sha256`.
+3. Check the download is whole. Open `aios-usb.img.sha256` with Notepad: the long number in
+   it must be the same as the one you get here (capital or small letters do not matter)
+   - Windows: in the folder with `aios-usb.img`, hold Shift, right-click an empty place,
+     choose **Open PowerShell window here** (or **Open in Terminal**), and type
+     `Get-FileHash aios-usb.img -Algorithm SHA256`
    - Linux: `sha256sum aios-usb.img`
 
 You can also build it yourself on **Ubuntu 24.04** (newer Ubuntus may have packages that old
@@ -49,12 +58,14 @@ Use a stick of 2 GB or more, USB 3 if you have one. **Everything on the stick is
    erases another disk.
 3. **Boot selection**: SELECT, then `aios-usb.img`.
 4. Press **START**. If Rufus asks how to write the image, choose **Write in DD Image
-   mode** (not ISO mode). Wait until it says READY.
+   mode** (not ISO mode). Wait until it says READY, then remove the stick with Windows'
+   **Eject**.
 
 (balenaEtcher works too: Flash from file, Select target, Flash.)
 
 Windows then shows the stick as a drive called AIOS. Do not change or add files on it, and
-if Windows offers to format or repair it, say no.
+if Windows offers to format or repair it, say no. (To use the stick for other things again
+one day, format it with Rufus: Boot selection **Non bootable**.)
 
 ### On Linux
 
@@ -85,10 +96,19 @@ changes Windows, but changing firmware settings can make it ask for that key.
    recovery key above at hand, and on again afterwards. If the stick is not listed at all,
    try another USB port (a USB 2 one, black inside, if there is one).
    (An image that your own key signs from end to end: [secure-boot.md](secure-boot.md).)
-4. A menu appears for 5 seconds. The first line starts AIOS. The others are for trouble:
+4. A menu appears for 5 seconds. Do nothing: the first line starts AIOS by itself. The other
+   lines are for trouble. Within the 5 seconds press the **down arrow** (once for the second
+   line, twice for the third, three times for the fourth), then **Enter**:
    - the screen stays black, or it stops: the second line, **showing every message**
    - "THE AIOS STICK WAS NOT FOUND": the third line, **models copied into memory first**
      (it can take 5 to 15 minutes on an old computer, and needs 3 GB of memory or more)
+   - every answer takes minutes: the fourth line, **the small AI model** (SmolLM2 instead of
+     Bonsai: much quicker, but it is wrong more often)
+
+   If the screen says **AIOS could not be read from the stick**: leave the stick in and press
+   **Esc**. The computer starts again and shows the menu (choose the same line again). If the
+   message comes back, switch off and use another USB port; if that does not help, write the
+   stick again (section 2) or use another stick.
 
 **Leave the stick in** while AIOS runs: it reads the models from it.
 
@@ -109,11 +129,12 @@ After 10 to 60 seconds (longer from a slow stick or on an old BIOS):
     === AIOS: ready ===
 
 **The first answer takes the longest: one to two minutes on GitHub's fast machines, so expect
-several minutes on an old laptop.** It has not stopped. Meanwhile **Alt+F2** opens a second
-screen with a prompt, and **Alt+F1** goes back. Afterwards a prompt `aios:/#` waits for you.
+several minutes on an old laptop.** It has not stopped: a dot appears every ten seconds.
+Meanwhile **Alt+F2** opens a second screen with a prompt, and **Alt+F1** goes back (on some
+laptops hold **Fn** as well). Afterwards a prompt `aios:/#` waits for you.
 
 **Then type `aios-report`, press Enter, and photograph the whole screen.** It shows the
-laptop's model, processor, memory, BIOS or UEFI, Secure Boot, screen, keyboard, which disks
+laptop's model, processor and its speed now, memory, BIOS or UEFI, Secure Boot, screen, keyboard, which disks
 AIOS sees (only the stick), how long starting took, the model, its first answer and how long
 that took, and the last errors. It leaves out serial numbers and network addresses.
 
@@ -145,7 +166,11 @@ weights; each prints its loss as it goes and the seconds it took at the end:
 
 While `aios-tune` runs, `free -m` on the second screen (Alt+F2) shows the
 memory it takes. Please report both times, and whether either stopped with a message.
-    poweroff                        switch off; then take the stick out
+
+When you have finished, switch off, and then take the stick out. The laptop starts its own
+system again the next time:
+
+    poweroff
 
 Writing your own Nunn program: `vi /tmp/mine.nn` (i to type, Esc then :wq to save), then
 `nunnc run /tmp/mine.nn`. Everything you write is lost at power-off (it is all in memory), except what

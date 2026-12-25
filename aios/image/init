@@ -24,7 +24,11 @@ test_run() { grep -q aios.test /proc/cmdline; }
 # drivers, in the order the image was built with (decision 211)
 if [ -r /lib/aios-modules/order ]; then
     while read -r m; do
-        insmod "/lib/aios-modules/$m.ko" 2>> /run/aios/modules.txt || echo "driver $m did not load" >> /run/aios/modules.txt
+        # (hid: the plain driver takes every keyboard; Linux leaves many Microsoft, Cherry,
+        # Logitech and Apple ones to drivers of their own, which are not here; decision 215)
+        with=
+        [ "$m" = hid ] && with=ignore_special_drivers=1
+        insmod "/lib/aios-modules/$m.ko" $with 2>> /run/aios/modules.txt || echo "driver $m did not load" >> /run/aios/modules.txt
     done < /lib/aios-modules/order
 fi
 # control groups (v2), so each app petal gets a memory and process limit of its own
@@ -36,6 +40,9 @@ echo "=== AIOS: booted (Linux $(uname -r) on $(uname -m), $(grep -c ^processor /
 export ENV=/etc/aios/shell
 console() { while :; do setsid -c sh < "$1" > "$1" 2>&1; sleep 1; done; }
 if ! test_run; then
+    # an old laptop's harmless hardware errors would write over what is typed: they stay in
+    # dmesg and aios-report (the menu's second line, ignore_loglevel, still shows them all)
+    dmesg -n 1
     for t in 2 3; do
         [ -c /dev/tty$t ] && console /dev/tty$t &
     done
@@ -89,6 +96,13 @@ if [ -n "$STICK" ] && [ ! -e /usr/share/aios/models ]; then
         echo "Start again and choose the menu's third line (models copied into memory)."
     fi
 fi
+# the menu's line for a slow computer: only the smallest model
+if grep -q aios.small /proc/cmdline && [ -d /usr/share/aios/models ]; then
+    m=$(cd /usr/share/aios/models && du -sk -- */ | sort -n | sed -n '1s|^[0-9]*[[:space:]]*\(.*\)/$|\1|p')
+    mkdir -p "/run/aios/small/$m"
+    mount -o bind "/usr/share/aios/models/$m" "/run/aios/small/$m" && MODELS=/run/aios/small
+fi
+MODELS=${MODELS:-/usr/share/aios/models}
 # the owner's files, if aios-keep put some on the stick (decision 214)
 mkdir -p /root/files
 chmod 700 /root
@@ -106,22 +120,29 @@ aios-ai /run/aios/ai /usr/share/aios/ai/tiny.safetensors /usr/share/aios/ai/note
 # the service runs the tiny model, or, when there are real models, the largest one
 # that fits this machine's memory (the planner's rule, aios/ai/models.nn)
 MODEL=/usr/share/aios/ai/tiny.safetensors
-if [ -d /usr/share/aios/models ]; then
-    MODEL=/usr/share/aios/models
+if [ -d "$MODELS" ]; then
+    MODEL=$MODELS
     echo "checking and loading the model: this can take some minutes on an old computer"
     test_run || echo "(Alt+F2 opens a second screen to work in meanwhile, Alt+F1 comes back here)"
 fi
 # (umask: what the service writes, the agents' sealed notes, is its alone; decision 220)
 (umask 077; exec aios-ai /run/aios/ai "$MODEL" /usr/share/aios/ai/notes.txt) > /run/aios/ai.log 2>&1 &
 AI=$!
+# a dot every ten seconds, so that a long wait does not look like a crash
+dots() { test_run || { while sleep 10; do printf .; done & DOTS=$!; }; }
+no_dots() { test_run || { kill $DOTS; echo; }; }
+dots
 # until it listens, or stops; an hour at most
 while [ ! -S /run/aios/ai/socket ] && kill -0 $AI 2>/dev/null && [ "$(now)" -lt 3600 ]; do usleep 200000; done
+no_dots
 mark service
 grep -E "^(chose|no installed model|signatures|refused)" /run/aios/ai.log
-if [ "$MODEL" = /usr/share/aios/models ]; then
+if [ "$MODEL" = "$MODELS" ]; then
     echo "asking it: What is the capital of France?"
     T=$(now)
+    dots
     ANS=$(aios-ask 'What is the capital of France?')
+    no_dots
     echo "model answer: $ANS"
     echo "$(($(now) - T)) $(echo "$ANS" | wc -w) $ANS" > /run/aios/first-answer.txt
     # no answer: what the service said, and the kernel if it ran out of memory
