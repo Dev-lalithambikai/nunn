@@ -3428,6 +3428,12 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:
+    0. `let g = 9.8 m/s²  70 kg * g` is 70 kilogram-grams, not 686 N, without a word: after a
+       number with a unit, `* g` is the unit gram even when g is a variable. It is what the
+       grammar says, so it was left; it is also the first formula of every physics book.
+       Proposal: a mistake ("g is a unit here and also your variable: write 70 kg * (g)") when
+       a variable of that name is in sight and the sign is `*` or `·`; `/` stays, since 100
+       km/h is written everywhere. The guide warns of it meanwhile.
     1. sort(xs) (and by a function): both reports needed it and wrote their own loop.
     2. A part of a list or text: xs[1..3], which is a mistake today, so nothing would change.
     3. Reading the keyboard: input() or read_line(). Without it no program can ask anything.

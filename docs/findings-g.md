@@ -47,3 +47,6 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 40 | A picture file of 100 bytes that says it is 4294867189 x 1431689135 pixels ended a compiled program with a Rust panic (the sizes multiplied go past 64 bits); a PPM of 32 bytes gave an "image" of 4294967296 x 4294967296 without pixels | fixed (broken_input.py); on 32-bit processors smaller sizes were enough |
 | 41 | A damaged PNG or a WAV file cut short: a Python traceback from the interpreter; a sound cut in the middle of a value was refused interpreted and read compiled | fixed (broken_input.py) |
 | 42 | Compiled code does not look at a PNG's checksum, so a picture with one wrong byte is read; the interpreter refuses it | open, minor |
+| 43 | `22 m * min(3, 4)`: min was read as minutes ("a m·s is not a function") | fixed (one_liners.txt) |
+| 44 | `let g = 9.8 m/s²  print(70 kg * g)` prints 70 kg·g, not 686 N: a variable with a unit's name is silently the unit | open: as the grammar says; first proposal in docs/README.md, warned of in the guide |
+| 45 | A nested function, or one held in a variable, called with named values, `inner(b: 1, a: 2)`: the interpreter runs it, the compiler refuses it and says so | open |

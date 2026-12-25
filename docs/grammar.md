@@ -136,7 +136,10 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
 2. **Units after a number.** A known unit name directly after a number literal is
    part of it: `5 kg`, `3 km/h`, `4GB`. A unit expression continues across `/`, `*`
    or `·` only while the next token is also a unit, so `5 kg * 9.8 m/s²` is
-   `(5 kg) * (9.8 m/s²)`. Units never attach to a variable: write `x * 1 m`.
+   `(5 kg) * (9.8 m/s²)`. Units never attach to a variable: write `x * 1 m`. A unit's name
+   with `(` after it is a function: `5 m * min(a, b)`. A variable with a unit's name (`g`,
+   `m`, `h`, `s`, `t`...) is not seen there: `70 kg * g` is 70 kilogram-grams; write
+   `70 kg * (g)` or `g * 70 kg`.
 3. **Ranges are inclusive,** as in mathematics: `1..3` is `[1, 2, 3]`.
 4. **Conditions must be `true` or `false`.** `if 5 { }` is an error, not "true".
 5. **`let` never changes, `var` can.** That includes list items and `push`.

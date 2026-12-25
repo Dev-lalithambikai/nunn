@@ -536,6 +536,8 @@ impl Parser {
             if matches!(&nxt.kind, Kind::Op(s) if s == "/" || s == "*" || s == "·")
                 && !nxt.nl
                 && self.is_unit(self.peek_at(1))
+                // 5 m * min(a, b): the function, not minutes
+                && !(self.peek_at(2).kind == Kind::Op("(".into()) && !self.peek_at(2).nl)
             {
                 divide = self.next().text() == "/";
                 continue;

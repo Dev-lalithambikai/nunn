@@ -108,15 +108,30 @@ class Gen:
         return f"{t[1]}(" + ", ".join((f"{f}: " if i >= cut else "") + self.expr(ft, d - 1)
                                       for i, (f, ft) in enumerate(fields)) + ")"
 
+    def unseen(self, t):
+        """A value the checker knows nothing about; now and then of another type."""
+        t = self.r.choice(["int", "text", "bool", "f64"]) if self.r.random() < 0.1 else t
+        if t == "int": return f'from_json("{self.r.randint(-9, 99)}")'
+        if t == "f64": return f'from_json("{self.r.choice(["0.5", "-2.25", "1e3"])}")'
+        if t == "bool": return f'from_json("{self.r.choice(["true", "false"])}")'
+        if t == "text": return f'from_json("\\"{self.r.choice(["x", "தமிழ்", ""])}\\"")'
+        if t == ("list", "int"): return f'from_json("{[self.r.randint(-9, 99) for _ in range(self.r.randint(0, 3))]}")'
+        if t == ("map", "text", "int"): return 'from_json("{\\"a\\": 5, \\"k\\": -1}")'
+
     def expr(self, t, d=3):
         r = self.r
+        if r.random() < 0.04:
+            e = self.unseen(t)
+            if e: return e
         if d <= 0 or r.random() < 0.2:
             p = self.places(t) if r.random() < 0.75 else None
             return r.choice(p) if p else self.literal(t, d)
         fns = [f for f in self.fns if f[2] == t]
         if fns and r.random() < 0.25:
             f = r.choice(fns)
-            return f"{f[0]}(" + ", ".join(self.expr(a, d - 1) for a in f[1]) + ")"
+            cut = r.randint(0, len(f[1])) if r.random() < 0.3 else len(f[1])
+            return f"{f[0]}(" + ", ".join((f"{n}: " if i >= cut else "") + self.expr(a, d - 1)
+                                          for i, (n, a) in enumerate(zip(f[3], f[1]))) + ")"
         e = lambda u: self.expr(u, d - 1)
         some = lambda: self.type_(1)
         if t == "int":
@@ -133,6 +148,8 @@ class Gen:
                 lambda: f"find({e('text')}, {e('text')})",
                 lambda: (lambda x: f"({x} · {x})")(e(('list', 'int'))),
                 lambda: f"int({e('bool')})",
+                lambda: f"apply({r.choice(['abs', 'floor', 'ceil', 'round'])}, {e('int')})",
+                lambda: f"sum(each({r.choice(['abs', 'floor', 'round'] * 3 + ['text'] + [f[0] for f in self.fns if f[1:3] == (['int'], 'int')])}, {e(('list', 'int'))}))",
                 lambda: f"({r.randint(-9, 9)})^{r.randint(0, 5)}"])()
         if t == "f64":
             return r.choice([
@@ -151,6 +168,8 @@ class Gen:
                 lambda: f"join({e(('list', 'text'))}, {e('text')})",
                 lambda: f"replace({e('text')}, \"a\", {e('text')})",
                 lambda: f"type({e(some())})",
+                lambda: f"apply({r.choice(['text', 'upper', 'lower', 'type', 'trim'])}, {e('text')})",
+                lambda: f"join(each({r.choice(['text', 'lower', 'upper'])}, words({e('text')})), \"-\")",
                 lambda: f"{e('text')}[{r.randint(-2, 2)}]"])()
         if t == "bool":
             u = some()
@@ -246,8 +265,9 @@ class Gen:
         n, params, result = self.name("fn_"), [self.type_(1) for _ in range(r.randint(0, 3))], self.type_(1)
         names = [self.name() for _ in params]
         typed = r.random() < 0.5
-        self.out(f"fn {n}(" + ", ".join(p + (f": {self.text_of(t)}" if typed else "") for p, t in zip(names, params)) + ")"
-                 + (f" -> {self.text_of(result)}" if r.random() < 0.5 else "") + " {")
+        task = r.random() < 0.1
+        self.out(f"{'task' if task else 'fn'} {n}(" + ", ".join(p + (f": {self.text_of(t)}" if typed else "") for p, t in zip(names, params)) + ")"
+                 + (f" -> {self.text_of(result)}" if r.random() < 0.5 else "") + (" memory <= 100 MB" if task else "") + " {")
         self.scopes.append({p: (t, False) for p, t in zip(names, params)})
         inner = len(self.fns)
         for _ in range(r.randint(0, 4)): self.statement(False, result)
@@ -255,10 +275,12 @@ class Gen:
         self.scopes.pop()
         del self.fns[inner:]          # functions made inside are not seen outside
         self.out("}")
-        self.fns.append((n, params, result))
+        self.fns.append((n, params, result, names))
 
     def program(self):
         r = self.r
+        self.out("fn apply(f, x) { return f(x) }")
+        self.out("fn each(f, xs) { var out = []  for x in xs { push(out, f(x)) }  return out }")
         for _ in range(r.randint(0, 2)):
             n, fields = self.name("Rec"), [(self.name("f"), self.type_(1)) for _ in range(r.randint(1, 3))]
             self.out(f"record {n} {{ " + ", ".join(f"{f}: {self.text_of(t)}" for f, t in fields) + " }")

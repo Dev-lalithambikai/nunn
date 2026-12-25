@@ -505,7 +505,8 @@ class Parser:
                 self.next(); power = int(self.next().val)
             atoms.append((op, name, power))
             nxt = self.peek()
-            if nxt.kind == "op" and nxt.val in ("/", "*", "·") and not nxt.nl and self.is_unit(self.peek(1)):
+            if nxt.kind == "op" and nxt.val in ("/", "*", "·") and not nxt.nl and self.is_unit(self.peek(1)) \
+                    and not (self.peek(2).val == "(" and self.peek(2).kind == "op" and not self.peek(2).nl):   # 5 m * min(a, b)
                 op = "/" if self.next().val == "/" else "*"
                 continue
             return atoms

@@ -642,7 +642,8 @@ fn unit_atoms() -> list {
         }
         push(atoms, [divide, name, power])
         let nxt = peek()
-        if nxt.kind == "Op" and has(["/", "*", "·"], nxt.value) and not nxt.nl and is_unit(peek_at(1)) {
+        if nxt.kind == "Op" and has(["/", "*", "·"], nxt.value) and not nxt.nl and is_unit(peek_at(1))
+           and not (peek_at(2).kind == "Op" and peek_at(2).value == "(" and not peek_at(2).nl) {    // 5 m * min(a, b)
             divide = next().value == "/"
         } else {
             return atoms

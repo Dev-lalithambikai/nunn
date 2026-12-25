@@ -344,6 +344,20 @@ print(model < 6 GB, 6 GB - model)
 true 1.15 GB
 ```
 
+A unit's name right after a number, or after `*` or `/` behind another unit, is always the
+unit, even when a variable has the same name. Put such a variable first or in brackets:
+
+```nunn
+let g = 9.8 m/s²
+print(70 kg * (g), g * 70 kg)
+print(70 kg * g)
+```
+
+```output
+686 N 686 N
+70 kg·g
+```
+
 ## 8. Records
 
 ```nunn
