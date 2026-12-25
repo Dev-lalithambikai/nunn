@@ -195,6 +195,14 @@ def let_error(name, mut, line):
     return NunnError(f"'{name}' was declared with let, so it cannot change", line,
                      f"declare it with var {name} = ... if it should change")
 
+FITS = {"int": {int}, "f64": {int, float}, "f32": {int, float}, "text": {str}, "bool": {bool}, "list": {list}, "map": {dict}}
+
+def items_fit(items, typ):
+    """Do all of these surely have this type? False means: look closer (check_type)."""
+    if typ in FITS: return set(map(type, items)) <= FITS[typ]     # at the speed of C, for long lists
+    base, args = split_type(typ)
+    return base == "list" and len(args) == 1 and all(type(x) is list and items_fit(x, args[0]) for x in items)
+
 class Parser:
     def __init__(self, toks):
         self.t, self.p = toks, 0
@@ -750,7 +758,7 @@ def value_size(v):
     return 8
 
 _DEEP = (list, dict)
-_PLAIN = (int, float, str, type(None), Quantity)   # values copy_value returns as they are
+_PLAIN = {int, float, bool, str, type(None), Quantity}   # values copy_value returns as they are
 
 def same(a, b):
     """a == b. Python calls a list equal to itself without looking inside, even when it holds
@@ -765,10 +773,7 @@ def copy_value(v):
     """Value semantics: a binding gets its own copy, so changing it never changes another."""
     if isinstance(v, list):
         # a list of plain values (numbers, text) needs only a shallow copy
-        for x in v:
-            if isinstance(x, _DEEP) or not isinstance(x, _PLAIN):
-                return [copy_value(x) for x in v]
-        return v[:]
+        return v[:] if set(map(type, v)) <= _PLAIN else [copy_value(x) for x in v]
     if isinstance(v, dict): return {k: copy_value(x) for k, x in v.items()}
     if isinstance(v, Record): return Record(v.rtype, {k: copy_value(x) for k, x in v.fields.items()})
     if isinstance(v, (Tensor, Store)): return v.copy()
@@ -820,6 +825,7 @@ def _is_num(v): return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 def _items(xs, quantities):
     """The first item of a list that is not a number (or a quantity, where those will do)."""
+    if set(map(type, xs)) <= {int, float}: return     # the usual case, at the speed of C
     for i, x in enumerate(xs):
         if not (_is_num(x) or quantities and isinstance(x, Quantity)):
             raise TensorError(f"item {i} of the list is a {type_name(x)}, not a number")
@@ -1654,7 +1660,7 @@ class Interpreter:
             self.last_fresh = None
             return val
         val = copy_value(val)
-        self.alloc(heap_size(val), line)
+        if self.regions: self.alloc(heap_size(val), line)
         return val
 
     def check_mutable(self, node, env, line, what):
@@ -1911,7 +1917,7 @@ class Interpreter:
               "list": isinstance(val, list), "map": isinstance(val, dict)}.get(base, True)
         if not ok:
             raise NunnError(f"{who} should be {type_text(typ)} but got {type_name(val)}", line)
-        if base == "list" and args:  # list<T>: every item
+        if base == "list" and args and not items_fit(val, args[0]):  # list<T>: every item
             for i, item in enumerate(val):
                 self.check_type(item, args[0], f"{name}[{i}]", line, f"item {i} of {who}")
         if base == "map" and args:   # map<K, V>: every key and value
@@ -2003,7 +2009,7 @@ class Interpreter:
             if op == "or":
                 return self.truthy(self.eval(e[3], env), line) or self.truthy(self.eval(e[4], env), line)
             result = self.binop(op, self.eval(e[3], env), self.eval(e[4], env), line)
-            if isinstance(result, (list, str)):
+            if self.regions and isinstance(result, (list, str)):
                 self.alloc(heap_size(result) if isinstance(result, str) else 24 + 8 * len(result), line)
             return result
         if kind == "call":
