@@ -84,7 +84,7 @@ for round in 1..6 {
     check(space_add(space, SPACE_FROM + 4096 * 50, true, true) == 0, "nothing to change and run")
     check(space_give(space) and pages_free == before, "a space gives all its pages back")
 }
-check(space_new(kernel, 0) == 0 and space_new(kernel, 16) == 0 and space_new(kernel, -1) == 0, "no such petal")
+for who in [0, -1, 16, 17, 34, KERNEL, 255] { check(space_new(kernel, who) == 0, "no such petal") }
 check(space_add(kernel, SPACE_FROM, true, false) == 0 and not space_give(kernel), "the kernel's space is nobody's")
 print("core: spaces ok")
 

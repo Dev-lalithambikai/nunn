@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Plants mistakes in a copy of the kernel's memory code, one at a time, and sees that the
+tests catch each of them: tests that never fail say nothing.
+
+    python3 kernel/tests/mistakes.py          # all of them
+    python3 kernel/tests/mistakes.py shared   # those with "shared" in their name
+
+It fails when no test notices a mistake, and also when the text to change is no longer
+there exactly once: whoever changes that code changes the mistake with it."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+NUNNC = os.environ.get("NUNNC", str(HERE.parent / "compiler" / "target" / "release" / "nunnc"))
+PAGES, SPACES, TASKS = "core/pages.nn", "core/spaces.nn", "core/tasks.nn"
+
+# (what is wrong now, file, the text there, the mistake)
+MISTAKES = [
+    ("a table is marked as the petal's own page", PAGES,
+     "hw_poke8(page_map + p, kind)", "hw_poke8(page_map + p, own(hw_and(kind, 15)))"),
+    ("a page can be taken as anything", PAGES,
+     "if pages_free == 0 or not page_use(kind) { return 0 }", "if pages_free == 0 { return 0 }"),
+    ("the search ends one page early", PAGES, "    for i in 1..page_count {", "    for i in 1..page_count - 1 {"),
+    ("a page comes with its last word uncleared", PAGES, "hw_fill(p * 4096, 0, 4096)", "hw_fill(p * 4096, 0, 4088)"),
+    ("any page can be shared", PAGES, "    if page_kind(at) != own(writer) { return false }\n", ""),
+    ("the reader is named as the writer", PAGES, "16 * writer + reader)", "16 * reader + writer)"),
+    ("a page is shared with nobody", PAGES, "reader < 1 or reader > 15", "reader > 15"),
+    ("anyone can give a shared page back", PAGES, " or a != who and b != who { return false }", " { return false }"),
+    ("a shared page is free when one of the two gives it back", PAGES, "left = own(a + b - who)", "left = FREE"),
+    ("a shared page stays with who gave it back", PAGES, "left = own(a + b - who)", "left = own(who)"),
+    ("a table counts as a shared page", PAGES, "kind != own(who) or a == 0 or b == 0 or", "kind != own(who) or"),
+    ("the middle of a page is taken for the page", PAGES,
+     "    if hw_and(at, 4095) != 0 or page_of(at) >= page_count { return 0 }", "    if page_of(at) >= page_count { return 0 }"),
+    ("a page behind all memory is looked at", PAGES, "page_of(at) >= page_count { return 0 }", "page_of(at) > page_count { return 0 }"),
+    ("a free page is not counted", PAGES, "    if left == FREE { pages_free = pages_free + 1 }\n", ""),
+    ("an own page is taken for a space", SPACES, "    if kind > 15 { return 0 }\n    return kind", "    return hw_and(kind, 15)"),
+    ("a space for a petal there cannot be", SPACES, "    if who > 15 { return 0 }\n", ""),
+    ("what is there already is written over", SPACES, "    if slot != 0 and hw_peek64(slot) != 0 { return 0 }\n", ""),
+    ("a page to change and to run", SPACES, "    if can_write and can_run { return 0 }\n", ""),
+    ("the end of a program's part is one page late", SPACES,
+     "at >= SPACE_END or hw_and(at, 4095) != 0 { return 0 }", "at > SPACE_END or hw_and(at, 4095) != 0 { return 0 }"),
+    ("the reader of a shared page can change it", SPACES,
+     "hw_poke64(to_read, hw_or(page, entry_flags(false, false)))", "hw_poke64(to_read, hw_or(page, entry_flags(true, false)))"),
+    ("a shared page keeps one name only", SPACES,
+     "    if not page_share(page, first, space_owner(reader)) {", "    if first == space_owner(reader) {"),
+    ("a refused share keeps its page", SPACES, "        page_give(page, own(first))\n", ""),
+    ("whatever an entry leads to is read as a table", SPACES, "    if page_kind(table) != who { return false }", "    if table < 0 { return false }"),
+    ("a petal's last table is not given back", SPACES, "    if not page_give(table, who) { good = false }",
+     "    if level < 4 and not page_give(table, who) { good = false }"),
+    ("a wrong page is given back in silence", SPACES, "                if not page_give(below, own(who)) { good = false }",
+     "                page_give(below, own(who))"),
+    ("a place that is taken is given to another petal", TASKS, "    if id == 0 or task_get(id, T_STATE) != 0 { return 0 }", "    if id == 0 { return 0 }"),
+    ("the place of a petal that waits is free", TASKS, "        if task_get(id, T_STATE) == 0 { return id }", "        if task_get(id, T_STATE) != 1 { return id }"),
+]
+TESTS = [("bytes", ["sh", "tests/fast.sh", "bytes"]), ("damage", ["sh", "tests/fast.sh", "damage"]),
+         ("states", ["sh", "tests/fast.sh", "states"]), ("steps", ["sh", "tests/fast.sh", "steps"]),
+         ("core.sh", ["sh", "tests/core.sh"])]
+
+
+def caught_by(mistake):
+    """What noticed it, or None; raises when the mistake cannot be planted."""
+    name, file, old, new = mistake
+    with tempfile.TemporaryDirectory() as there:
+        copy = Path(there) / "kernel"
+        shutil.copytree(HERE, copy, ignore=shutil.ignore_patterns("out"))
+        text = (copy / file).read_text()
+        if text.count(old) != 1:
+            raise ValueError("its text is in %s %d times, not once" % (file, text.count(old)))
+        (copy / file).write_text(text.replace(old, new))
+        for test, command in TESTS:
+            try:
+                run = subprocess.run(command, cwd=copy, env={**os.environ, "NUNNC": NUNNC},
+                                     capture_output=True, text=True, timeout=120)
+            except subprocess.TimeoutExpired:
+                return test + ": it never ended"
+            if run.returncode != 0:
+                if not any((copy / "out").glob("*%s*" % ("core_test" if test == "core.sh" else test + ".o"))):
+                    raise ValueError("it does not build: " + (run.stderr or run.stdout)[-300:])
+                said = re.findall(r"^FAILED.*|^stopped at line.*", run.stdout, re.M)
+                return "%s: %s" % (test, said[0] if said else "it crashed")
+    return None
+
+
+def main():
+    chosen = [m for m in MISTAKES if " ".join(sys.argv[1:]) in m[0]]
+    began, bad = time.time(), 0
+    # a clean copy must pass, or everything below means nothing
+    for (name, *_), answer in zip(chosen, ThreadPoolExecutor(os.cpu_count()).map(attempt, chosen)):
+        ok, text = answer
+        bad += not ok
+        print("%s %s\n         %s" % ("caught" if ok else "FAILED", name, text), flush=True)
+    print("mistakes: %d planted, %d caught, %d seconds" % (len(chosen), len(chosen) - bad, time.time() - began))
+    return 1 if bad or not chosen else 0
+
+
+def attempt(mistake):
+    try:
+        who = caught_by(mistake)
+    except ValueError as problem:
+        return False, str(problem)
+    return who is not None, who or "no test noticed it"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

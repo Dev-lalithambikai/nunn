@@ -96,6 +96,9 @@ fn refuse_all() {
             rule(not space_share(at, other), 2, n)
         }
     }
+    for who in -300..300 {                  // there is no such petal
+        if who < 1 or who > 15 { rule(space_new(KERNEL_PAGE, who) == 0, 2, who) }
+    }
     for p in 1..petals {
         let space = m_get(p, M_SPACE)
         if space != 0 {                     // outside its part, or in the middle of a page

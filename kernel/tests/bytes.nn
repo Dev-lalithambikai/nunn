@@ -44,6 +44,8 @@ for byte in 0..255 {
             set(byte)
             rule(not page_give(PAGE + 1365 * at, says) and left() == byte, 1, byte)
         }
+        // behind the map lies something else, whatever it looks like
+        hw_poke8(page_map + 19, byte)
         rule(not page_give(19 * 4096, says) and not page_give(-4096, says), 1, byte)
     }
 }
@@ -67,6 +69,8 @@ for byte in 0..255 {
         }
     }
 }
+set(own(1))
+hw_poke8(page_map + 19, own(1))
 rule(not page_share(PAGE + 8, 1, 2) and not page_share(19 * 4096, 1, 2) and not page_share(-4096, 1, 2), 3, 0)
 print("sharing:", tried, "ways,", done, "allowed: 15 x 14 =", 210)
 rule(done == 210, 3, done)
