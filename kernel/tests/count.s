@@ -16,6 +16,14 @@ __wrap_hw_fill:
     jne 1f
     incq cleared(%rip)
 1:  jmp __real_hw_fill
+# and which page tables are used is remembered: a program may not say it to the processor.
+    .globl __wrap_hw_use_tables, hw_stacks
+__wrap_hw_use_tables:
+    movq %rdi, tables(%rip)
+    ret
+hw_stacks:                                      # room for the tasks' stacks (tasks.nn)
+    movl $0x8400000, %eax
+    ret
     .macro read name
     .globl hw_\name
 hw_\name:
@@ -25,9 +33,11 @@ hw_\name:
     read looks
     read words
     read cleared
+    read tables
     .bss
     .p2align 3
 looks: .skip 8
 words: .skip 8
 cleared: .skip 8
+tables: .skip 8
     .section .note.GNU-stack,"",@progbits
