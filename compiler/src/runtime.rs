@@ -2643,6 +2643,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             return call_builtin("round", &args[..1], line, out);
         }
+        "round" if matches!(args.first(), Some(Value::Bool(_))) => {
+            let whole = Value::Int(args[0].as_f64() as i64); // true is 1, as in arithmetic
+            return call_builtin("round", &[&[whole], &args[1..]].concat(), line, out);
+        }
         "round" => match args {
             // round(x, n) if n else round(x): a missing or "false" n means whole numbers
             [x] | [x, Value::None | Value::Bool(false) | Value::Int(0)] if x.is_num() => {
