@@ -24,7 +24,8 @@ Each was seen with the interpreter and nunnc of commit 1fe57cc; the library work
 3. A decimal in text with all its digits: `text(0.1 + 0.2)` is 0.3, so a number written to a
    file is not the one read back. lib/exact.nn searches for the digits, 100 times slower
    than the runtime could (Rust's `{}` prints exactly these).
-4. `sort(list)`: lib/lists.nn has one, written in Nunn; a built-in would be far faster.
+4. `sort(list)`: lib/lists.nn has one, written in Nunn; a built-in would be far
+   faster (20,000 numbers: 10 s in the interpreter, 0.1 s compiled, 0.005 s in Python).
 5. `<` between two texts ("'<' needs numbers, but got text"), so names cannot be put in
    order without going through their characters' numbers.
 6. Hints for Python's names of what lib/ has now (interpreter/habits.txt): `import datetime`

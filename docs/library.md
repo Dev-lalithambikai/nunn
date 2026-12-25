@@ -310,7 +310,8 @@ print(texts.lakhs(12345678), texts.thousands(12345678), texts.lakhs(texts.decima
 ## Lists
 
 `import lists` puts lists in order: numbers from the smallest, text by its characters'
-Unicode numbers.
+Unicode numbers. For long lists compile the program: 100,000 numbers take half a second
+there, while the interpreter needs about 10 seconds for 20,000.
 
 ```nunn
 import lists
