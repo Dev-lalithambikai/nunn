@@ -58,6 +58,7 @@ jobs:
       - run: python3 tests/compare_bonsai.py --native
       - run: sudo python3 tests/attack/fuzz_petal.py
       - run: python3 tests/attack/fuzz_lock.py
+      - run: python3 tests/attack/fuzz_files.py
       - run: python3 tests/attack/fuzz_owner.py
       - run: python3 tests/compare_pki.py --mutations 100 && python3 tests/compare_tls.py --internet
       - run: python3 tests/compare_qwen3.py --native && python3 tests/compare_moe.py --native
