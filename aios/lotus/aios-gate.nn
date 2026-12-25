@@ -19,7 +19,9 @@
 // request may take --patience seconds (default 60) in all: requests are served one at a
 // time, so a slow server must not keep the other apps, or the owner, waiting for ever.
 // Every request and decision is a line of folder/log.txt, a hash chain (gate.nn), written
-// before the data it allows leaves. At
+// before the data it allows leaves; after 2000 lines the log goes on in log-2.txt, then
+// log-3.txt ..., so that what an app costs does not grow with the log. Of requests that are
+// refused, each app gets 100 lines an hour (decision 254). At
 // start the log is verified and the rules are rebuilt from it; a log that does not verify
 // stops the gate (fail closed: nothing leaves) and says where it was changed.
 import gate as dg
@@ -150,13 +152,47 @@ fn without(xs: list, at: int) -> list {
 
 fn digit(c: int) -> bool { return c >= 48 and c <= 57 }
 
-let log_file = folder + "/log.txt"
-var lines = []
-if exists(log_file) {
-    for l in lines_of(read(log_file)) { push(lines, l) }
+let PART = 2000        // lines in one file of the log
+let REFUSED = 100      // lines an app gets for refused requests, each hour
+
+// The log's files, oldest first: log.txt, log-2.txt, log-3.txt ...
+fn part_name(n: int) -> text {
+    if n == 1 { return folder + "/log.txt" }
+    return folder + "/log-" + text(n) + ".txt"
 }
 
-let why = dg.verify(lines)
+var lines = []
+var part = 1           // the file being written
+var from = 0           // the number of lines in the files before it
+while part == 1 or exists(part_name(part)) {
+    from = len(lines)
+    if exists(part_name(part)) {
+        for l in lines_of(read(part_name(part))) { push(lines, l) }
+    }
+    part = part + 1
+}
+part = part - 1
+
+var why = dg.verify(lines)
+// a file taken out of the middle leaves the later ones over
+var parts = 1
+if exists(folder) {
+    for f in files(folder) {
+        if find(f, "log-") == 0 { parts = parts + 1 }
+    }
+}
+if why == "" and parts != part { why = "its file " + text(part + 1) + " is missing" }
+
+// The lines from `at` on.
+fn rest_of(xs: list, at: int) -> list {
+    var out = []
+    var i = at
+    while i < len(xs) {
+        push(out, xs[i])
+        i = i + 1
+    }
+    return out
+}
 if why != "" {
     print("the Data Gate's audit log was changed (" + why + "): nothing may leave until the owner looks at it")
 } else {
@@ -166,6 +202,8 @@ if why != "" {
     delete(folder + "/.ready")
     let server = listen(folder + "/socket")
     var saved = len(g.log)
+    // refused requests of each app: [when its hour began, how many]
+    var refused = {}
     // connections whose request has not been answered: [connection, uid, when it came]
     var conns = []
     while true {
@@ -194,6 +232,8 @@ if why != "" {
             if waiting(c) { line = receive(c) }
             let app = "uid-" + text(who)
             var answer = ""
+            let before = g
+            var refusal = true
             if len(line) > 8192 {
                 g = dg.record_line(g, "deny " + app + " bad-request too-long")
                 answer = "deny a request is at most 8192 characters"
@@ -206,8 +246,13 @@ if why != "" {
                 if r[0] == "allow" and not has(req, "error") and req["path"] != "" {
                     // on the disk before anything leaves: if the gate stops half way, the
                     // request is still in the log and a "once" is still used up
-                    write(log_file, join(g.log, "\n") + "\n")
+                    if saved - from >= PART {
+                        part = part + 1
+                        from = saved
+                    }
+                    write(part_name(part), join(rest_of(g.log, from), "\n") + "\n")
                     saved = len(g.log)
+                    refusal = false
                     let c = carry(req)
                     answer = c[0] + " " + c[1]
                     var note = "carried " + app + " to=" + req["to"] + " " + req["method"] + " " + dg.clean(dg.substring(req["path"], 0, 200))
@@ -249,12 +294,26 @@ if why != "" {
             } else {
                 answer = "error unknown command"
             }
+            // an app that is refused again and again does not fill the disk with it
+            if who != owner and refusal and find(answer, "deny") == 0 {
+                var r = [clock(), 0]
+                if has(refused, app) and clock() - refused[app][0] < 1 h { r = refused[app] }
+                r[1] = r[1] + 1
+                refused[app] = r
+                if r[1] == REFUSED {
+                    g = dg.record_line(before, "deny " + app + " refused " + text(REFUSED) + " times this hour: no more lines about it")
+                } else if r[1] > REFUSED { g = before }
+            }
             send(c, answer)
             close(c)
             served = served + 1
         }
         if len(g.log) != saved {
-            write(log_file, join(g.log, "\n") + "\n")
+            if saved - from >= PART {
+                part = part + 1
+                from = saved
+            }
+            write(part_name(part), join(rest_of(g.log, from), "\n") + "\n")
             saved = len(g.log)
         }
         if once and served > 0 { break }
