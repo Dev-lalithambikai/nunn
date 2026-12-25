@@ -5,18 +5,29 @@ should have happened, and whether it is fixed (with the test that failed before)
 
 | # | Found | Status |
 |---|---|---|
-| 1 | abs() of a list: message (decision 223) | open |
-| 2 | round() of a boolean: 1 or 0 interpreted, a mistake compiled (decision 223) | open |
-| 3 | floor, ceil, round of a whole number above 2^53: compiled gives another number (floor(9007199254740993) = 9007199254740992) | open |
-| 4 | floor, ceil, round, int of 10.0^300, ∞ and "not a number": compiled silently gives 9223372036854775807 or 0 | open |
-| 5 | min(5), max(5): a mistake interpreted, 5 compiled; min of a map: a key interpreted, the map compiled | open |
-| 6 | sum, mean, norm, argmax, min, max of a list holding a boolean, of "" and of a map: a value interpreted, a mistake compiled | open |
-| 7 | abs(true): 1 interpreted, a mistake compiled | open |
-| 8 | keys() of a list or text: a copy of it interpreted, a mistake compiled | open |
-| 9 | int("१२"), int("1_000"): 12 and 1000 interpreted, a mistake compiled | open |
-| 10 | sin, cos, tan of ∞: a mistake interpreted, nan compiled | open |
-| 11 | rand([1, 2]): makes a tensor interpreted and another one compiled | open |
-| 12 | -["a"], -[[1]], ∑ over text, tensor or a number, exp(1000), (10.0^300)², floor(∞), mean([]), values(5), argmax(map), a map asked for a list key, text[0] = ...: a Python traceback from the interpreter, and exit status 0 | open |
-| 13 | print(sqrt): a Python address interpreted | open |
+| 1 | abs() of a list: message (decision 223) | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 2 | round() of a boolean: 1 or 0 interpreted, a mistake compiled (decision 223) | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 3 | floor, ceil, round of a whole number above 2^53: compiled gives another number (floor(9007199254740993) = 9007199254740992) | left to agent N, who found it too (docs/findings-n.md) |
+| 4 | floor, ceil, round, int of 10.0^300, ∞ and "not a number": compiled silently gives 9223372036854775807 or 0 | left to agent N, who found it too (docs/findings-n.md) |
+| 5 | min(5), max(5): a mistake interpreted, 5 compiled; min of a map: a key interpreted, the map compiled | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 6 | sum, mean, norm, argmax, min, max of a list holding a boolean, of "" and of a map: a value interpreted, a mistake compiled | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 7 | abs(true): 1 interpreted, a mistake compiled | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 8 | keys() of a list or text: a copy of it interpreted, a mistake compiled | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 9 | int("१२"), int("1_000"): 12 and 1000 interpreted, a mistake compiled | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 10 | sin, cos, tan of ∞: a mistake interpreted, nan compiled | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 11 | rand([1, 2]): makes a tensor interpreted and another one compiled | not decided: the interpreter gives a message now, compiled code nan; agent N |
+| 12 | -["a"], -[[1]], ∑ over text, tensor or a number, exp(1000), (10.0^300)², floor(∞), mean([]), values(5), argmax(map), a map asked for a list key, text[0] = ...: a Python traceback from the interpreter, and exit status 0 | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 13 | print(sqrt): a Python address interpreted | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
 | 14 | A record type used as a value (type(P)): the compiler cannot build it | open |
-| 15 | Most "could not use those values" messages of the interpreter show Python's own words ('int' object is not iterable); compiled ones do not | open |
+| 15 | Most "could not use those values" messages of the interpreter show Python's own words ('int' object is not iterable); compiled ones do not | fixed (tests/compare_random.py --values, tests/cases/builtin_values.nn) |
+| 16 | `var xs: list<int> = [1]  fn change(v) { push(xs, v) }`: compiled code did not check the type a variable of the program was declared with when a function changed it (a text went into the list, a decimal into a text variable), and stopped with "could not settle the types" when it was a number | fixed (tests/cases/error_global_type.nn, typed_globals.nn) |
+| 17 | mean([1 km, 2 km]): 1.5 km interpreted, a mistake compiled | fixed (tests/cases/builtin_values.nn) |
+| 18 | A program that is not UTF-8, is a folder or is missing, a module that is not UTF-8: a Python traceback, and exit status 0; nunnc showed Rust's words | fixed (tests/attack/broken_input.py) |
+| 19 | `1..100000000000` as a list: a traceback interpreted, an abort or panic compiled | fixed (broken_input.py) |
+| 20 | `for i in 1..1000000000 { ... break }`: the interpreter made the whole list first (40 GB) | fixed (broken_input.py) |
+| 21 | A form feed or U+2028 in a program: the interpreter's messages showed another line than the one with the mistake | fixed (broken_input.py) |
+| 22 | A program that starts with a byte order mark (some Windows editors write one) was refused with an invisible character in the message | fixed in the three lexers (broken_input.py) |
+| 23 | A whole number of more than 4300 digits: a Python traceback | fixed (broken_input.py) |
+| 24 | trim, words, int, float compiled did not take U+001C to U+001F as spaces, chunks neither | fixed (compare_random.py) |
+| 25 | `m[true]` found the entry of 1 compiled and `has({1: 2}, true)` was true: a boolean is no key | fixed (builtin_values.nn) |
+| 26 | `10^10^10` interpreted runs for hours; compiled says it is too big | open |

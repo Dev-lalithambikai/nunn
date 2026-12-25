@@ -1042,7 +1042,17 @@ pub fn range(a: &Value, b: &Value, line: usize) -> RtResult<Value> {
         _ => None,
     };
     match (whole(a), whole(b)) {
-        (Some(x), Some(y)) => Ok(Value::list((x..=y).map(Value::Int).collect())),
+        (Some(x), Some(y)) => {
+            let n = (y as i128 - x as i128 + 1).max(0);
+            let mut list = Vec::new();
+            // checked here: a list too long for the memory must be a mistake, not a crash
+            if usize::try_from(n).map_or(true, |n| list.try_reserve_exact(n).is_err()) {
+                return Err(err(format!("this list would have {} items, more than the memory holds", n), line)
+                    .hint("a loop over the range itself needs no list: for i in 1..n { ... }"));
+            }
+            list.extend((x..=y).map(Value::Int));
+            Ok(Value::list(list))
+        }
         _ => Err(err("ranges need whole numbers, like 1..10", line)),
     }
 }

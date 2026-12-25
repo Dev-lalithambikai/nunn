@@ -115,13 +115,18 @@ class Tok:
     def __repr__(self):
         return f"{self.kind}:{self.val!r}"
 
+def source_lines(src):
+    """The lines as lex() counts them (Python's splitlines() also ends one at a form feed)."""
+    lines = src.split("\n")
+    return lines[:-1] if lines[-1] == "" else lines
+
 def lex(src):
     toks, i, line, nl = [], 0, 1, True
     while i < len(src):
         c = src[i]
         if c == "\n":
             line += 1; nl = True; i += 1; continue
-        if c in " \t\r":
+        if c in " \t\r" or i == 0 and c == "\ufeff":   # some editors start a file with this mark
             i += 1; continue
         if src.startswith("//", i):
             while i < len(src) and src[i] != "\n":
@@ -863,6 +868,7 @@ BUILTINS = {
     "tan": math.tan, "log": math.log, "exp": math.exp, "floor": math.floor,
     "ceil": math.ceil, "round": lambda x, n=0: _round(x, n),
     "text": show, "int": _int, "float": _float, "type": type_name,
+    "dot": None,    # Interpreter.dot: it is the operator ·
     "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
     "mean": lambda xs: sum(xs) / len(xs),
     "keys": lambda m: list(m), "values": lambda m: list(m.values()),
@@ -1508,6 +1514,10 @@ BUILTINS["execute"] = _execute
 
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
+def too_long(r, line):
+    return NunnError(f"this list would have {r.stop - r.start} items, more than the memory holds", line,
+                     "a loop over the range itself needs no list: for i in 1..n { ... }")
+
 class Interpreter:
     def __init__(self):
         base = Env()  # built-ins live one level up, so programs may reuse their names
@@ -1684,7 +1694,7 @@ class Interpreter:
                 except ContinueSignal: continue
             return None
         if kind == "for":
-            for item in self.loop_items(self.eval(st[3], env), line):
+            for item in self.loop_items(st[3], env, line):
                 inner = Env(env); inner.vars[st[2]], inner.mut[st[2]] = item, False
                 try: self.exec_block(st[4], inner)
                 except BreakSignal: break
@@ -1692,7 +1702,18 @@ class Interpreter:
             return None
         raise NunnError(f"unknown statement {kind}", line)
 
-    def loop_items(self, items, line):
+    def range_of(self, e, env):
+        """The numbers of a..b, both ends included as in mathematics, without a list of them."""
+        a, b = self.eval(e[2], env), self.eval(e[3], env)
+        if not isinstance(a, int) or not isinstance(b, int):
+            raise NunnError("ranges need whole numbers, like 1..10", e[1])
+        self.alloc(24 + 8 * max(0, b + 1 - a), e[1])
+        return range(a, b + 1)
+
+    def loop_items(self, e, env, line):
+        """What a loop goes through; a range is counted through, never made into a list."""
+        if e[0] == "range": return self.range_of(e, env)
+        items = self.eval(e, env)
         if isinstance(items, dict): return list(items)  # a map loops over its keys
         if isinstance(items, Tensor):
             return [T.index(items, i) for i in range(len(items))]  # a tensor loops over its rows
@@ -1832,15 +1853,12 @@ class Interpreter:
             self.alloc(24 + 8 * len(items), line)
             return items
         if kind == "range":
-            a, b = self.eval(e[2], env), self.eval(e[3], env)
-            if not all(isinstance(x, int) for x in (a, b)):
-                raise NunnError("ranges need whole numbers, like 1..10", line)
-            items = list(range(a, b + 1))  # inclusive, as in mathematics
-            self.alloc(24 + 8 * len(items), line)
-            return items
+            r = self.range_of(e, env)
+            try: return list(r)
+            except MemoryError: raise too_long(r, line)
         if kind == "sum":
-            items, total = self.eval(e[3], env), 0
-            for item in self.loop_items(items, line):
+            total = 0
+            for item in self.loop_items(e[3], env, line):
                 inner = Env(env); inner.vars[e[2]], inner.mut[e[2]] = item, False
                 total = self.binop("+", total, self.eval(e[4], inner), line)
             return total
@@ -2063,7 +2081,10 @@ class Interpreter:
         bad = packages.problem(path, self.root, data)
         if bad:
             raise NunnError(bad[0], line, bad[1])
-        src = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
+        try:
+            src = data.decode()
+        except UnicodeDecodeError:
+            raise NunnError(f"module '{name.split('.')[-1]}' is not UTF-8 text", line, "save the file as UTF-8")
         env = Env(self.base)
         self.loading.append(path)
         try:
@@ -2071,7 +2092,7 @@ class Interpreter:
                 self.exec(st, env)
         except NunnError as err:
             if err.file is None:
-                err.file, err.src = os.path.basename(path), src.splitlines()
+                err.file, err.src = os.path.basename(path), source_lines(src)
             raise
         finally:
             self.loading.pop()
@@ -2258,7 +2279,7 @@ def run_source(src, interp=None, path=None):
         SOCKET_ROOT[0] = interp.root
         if M is not None:
             M.ROOT = interp.root
-    lines = src.splitlines()
+    lines = source_lines(src)
     try:
         return interp.run(Parser(lex(src)).program())
     except NunnError as e:
@@ -2268,38 +2289,52 @@ def run_source(src, interp=None, path=None):
         print("Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case",
               file=sys.stderr)
         return NunnError
+    except MemoryError:
+        print("Error: the computer has no memory left for this program", file=sys.stderr)
+        return NunnError
     finally:
         if fresh:
             _sockets_reset()  # a program's sockets close when it ends, as a process's do
 
+def read_program(path):
+    """A program's text as it is in the file, or a message and exit status 2, as nunnc's."""
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            return f.read()
+    except OSError as e:
+        why = {FileNotFoundError: "there is no such file", IsADirectoryError: "it is a folder"}.get(type(e), e.strerror)
+    except UnicodeDecodeError:
+        why = "it is not UTF-8 text"
+    print(f"Error: cannot read {path}: {why}", file=sys.stderr)
+    sys.exit(2)
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
-        with open(sys.argv[2], encoding="utf-8") as f:
-            src = f.read()
+        src = read_program(sys.argv[2])
         try:
             Parser(lex(src)).program()
             print("ok")
         except NunnError as e:
-            print(e.pretty(src.splitlines()), file=sys.stderr)
+            print(e.pretty(source_lines(src)), file=sys.stderr)
             sys.exit(1)
         sys.exit(0)
     if len(sys.argv) > 2 and sys.argv[1] in ("--debug", "--trace"):
         import debug
         path = sys.argv[2]
         PROGRAM_ARGS.extend(sys.argv[3:])
-        with open(path, encoding="utf-8") as f:
-            watcher = debug.debugger(sys.modules[__name__], path, sys.argv[1] == "--trace")
-            sys.exit(1 if run_source(f.read(), watcher, path) is NunnError else 0)
+        src = read_program(path)
+        watcher = debug.debugger(sys.modules[__name__], path, sys.argv[1] == "--trace")
+        sys.exit(1 if run_source(src, watcher, path) is NunnError else 0)
     if len(sys.argv) > 1:
         PROGRAM_ARGS.extend(sys.argv[2:])
-        with open(sys.argv[1], encoding="utf-8") as f:
-            sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is NunnError else 0)
+        sys.exit(1 if run_source(read_program(sys.argv[1]), path=sys.argv[1]) is NunnError else 0)
 
 if __name__ == "__main__":
     # Code may be nested MAX_NEST levels deep, which takes more than Python's usual stack;
     # run on a thread with room for it, and pass its exit status on.
     import threading
     sys.setrecursionlimit(20000)
+    if hasattr(sys, "set_int_max_str_digits"): sys.set_int_max_str_digits(0)   # whole numbers have no limit
     threading.stack_size(512 * 1024 * 1024)
     if len(sys.argv) == 1:      # no program: the prompt, which gives each entry such a thread
         import prompt
@@ -2313,6 +2348,9 @@ if __name__ == "__main__":
             main()
         except SystemExit as e:
             status[0] = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        except BaseException:
+            status[0] = 1    # a mistake in Nunn itself: Python's report, but never "it went well"
+            raise
     t = threading.Thread(target=_main)
     t.start(); t.join()
     sys.stdout.flush()

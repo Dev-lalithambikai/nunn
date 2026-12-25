@@ -99,7 +99,13 @@ fn real_main() -> ExitCode {
     let src = match std::fs::read_to_string(&args[2]) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Error: cannot read {} ({})", args[2], e);
+            let why = match e.kind() {
+                std::io::ErrorKind::NotFound => "there is no such file".to_string(),
+                std::io::ErrorKind::IsADirectory => "it is a folder".to_string(),
+                std::io::ErrorKind::InvalidData => "it is not UTF-8 text".to_string(),
+                _ => e.to_string().split(" (os error").next().unwrap_or_default().to_string(),
+            };
+            eprintln!("Error: cannot read {}: {}", args[2], why);
             return ExitCode::from(2);
         }
     };

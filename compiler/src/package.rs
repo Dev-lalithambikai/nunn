@@ -46,7 +46,14 @@ fn read_manifest(folder: &Path) -> Option<Manifest> {
 /// checks the package's other files too. A program inside a package is its author's, at work
 /// on it, so that package's files are not checked.
 pub fn read_module(path: &Path, root: &Path, line: usize, all: bool) -> Result<Option<String>, NunnError> {
-    let Ok(src) = std::fs::read_to_string(path) else { return Ok(None) };
+    let src = match std::fs::read_to_string(path) {
+        Ok(src) => src,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            return Err(NunnError::new(format!("module '{}' is not UTF-8 text", name), line).hint("save the file as UTF-8"));
+        }
+        Err(_) => return Ok(None),
+    };
     let here = path.parent().and_then(|p| std::fs::canonicalize(p).ok());
     let (Some(here), Some(base)) = (here, path.file_name()) else { return Ok(Some(src)) };
     let Some(folder) = here.ancestors().find(|f| f.join(MANIFEST).exists()) else { return Ok(Some(src)) };

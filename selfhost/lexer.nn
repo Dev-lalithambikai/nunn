@@ -86,7 +86,7 @@ fn lex(source: text) -> list {
             i = i + 1
             continue
         }
-        if c == " " or c == "\t" or c == "\r" {
+        if c == " " or c == "\t" or c == "\r" or i == 0 and code(c) == 65279 {    // 65279: a mark some editors write first
             i = i + 1
             continue
         }

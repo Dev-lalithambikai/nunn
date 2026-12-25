@@ -118,7 +118,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
             i += 1;
             continue;
         }
-        if c == ' ' || c == '\t' || c == '\r' {
+        if c == ' ' || c == '\t' || c == '\r' || i == 0 && c == '\u{feff}' {   // (a mark some editors write first)
             i += 1;
             continue;
         }
