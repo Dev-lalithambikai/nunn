@@ -7,7 +7,7 @@ computer.
 
     cd compiler && cargo build --release && cd ..
     sh kernel/tests/core.sh          # its core as an ordinary program
-    sh kernel/tests/fast.sh          # its memory: every state of tiny machines, random steps; its trap entry
+    sh kernel/tests/fast.sh          # its memory: every state of tiny machines; its way in
     python3 kernel/tests/mistakes.py # mistakes planted in it: the tests must catch each
     sh kernel/build.sh               # kernel/out/kernel.elf
     python3 kernel/tests/run.py      # started in QEMU, its serial output checked
@@ -30,7 +30,7 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 
 | Part | Where | How |
 | --- | --- | --- |
-| Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode; what a loader left in the processor counts for nothing |
+| Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode; control registers and tables of our own, whatever the loader left |
 | Memory | `core/pages.nn` | 4 KiB pages; one byte each says what the page is and names who has it; a page that comes back is cleaned before anyone else gets it, at the clock's ticks or when the kernel has nothing else to do |
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs; a page may be shared, one way |
 | Programs | `core/program.nn` | loads ELF files, trusting no number in them, up to the petal's limit on memory; no page can be both changed and run |

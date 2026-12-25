@@ -167,9 +167,9 @@ that lead to a dirty page, and nothing of others is given away.
 
 *Tested* with the kernel's own machine code (`sh kernel/tests/fast.sh`): every byte with every
 call (1.4 million; 451 ways to give back, 210 to share and 62 to take a page are allowed, a free
-one or since step 3 a dirty one, all others refused); every state tiny machines can reach, random steps and planted mistakes (numbers
-under step 2, whose limits are part of the state); a hostile program in QEMU that asks the
-gate to read 1,520 places that are not its own.
+one or since step 3 a dirty one, all others refused); every state tiny machines can reach, random
+steps and planted mistakes (numbers under step 2, whose limits are part of the state); a hostile
+program in QEMU that asks the gate to read 1,520 places that are not its own.
 
 **2. A limit on memory for each petal** (rule 5), beside its limit on time, tables and shared
 pages counted, given when it is started. Attack: the 960-byte file; its neighbour must get
@@ -271,19 +271,20 @@ does, until step 4.)
 
 *A clean page is trusted* and not cleared again when it is given out. Clearing again would cost
 0.6 microseconds a page once more (taking a clean page costs 0.05 to 0.08, one that must be
-cleaned first 0.6 to 0.7). It would help only against a mistake that writes into a free page, and the same
-mistake can write into a page in use, where no clearing helps. So the tests look into every
-free page after every step instead, and in QEMU the kernel looks into all of its own memory.
-What was in memory before the kernel counts as dirty. A page table is cleaned only after the
-processor was given other tables, which empties what it remembers of them too (Intel's manual,
-volume 3, 4.10.4.1), so it cannot write its marks into a page that is clean already.
+cleaned first 0.6 to 0.7). It would help only against a mistake that writes into a free page, and
+the same mistake can write into a page in use, where no clearing helps. So the tests look into
+every free page after every step instead, and in QEMU the kernel looks into all of its own
+memory. What was in memory before the kernel counts as dirty. A page table is cleaned only after
+the processor was given other tables, which empties what it remembers of them too (Intel's
+manual, volume 3, 4.10.4.1), so it cannot write its marks into a page that is clean already.
 
-*What else a petal left behind,* not in its pages: (a) its registers, on the stack the kernel
-has for each petal: they stayed until another petal came to the same place, most of them
-longer. Now that stack is cleaned at the next tick, and before anyone else has the place.
-(b) The last message it was sent: now gone when it ends, or when it takes it. (c) Found by reading `trap.s`: four
-registers that 64-bit programs do not use (the segment registers DS, ES, FS and GS) were neither
-kept nor cleared, so one petal could leave a mark there for the next. Now every trap clears them.
+*What else a petal left behind,* not in its pages: (a) its registers, on the stack the kernel has
+for each petal: they stayed until another petal came to the same place, most of them longer. Now
+that stack is cleaned at the next tick, and before anyone else has the place. (b) The last
+message it was sent: now gone when it ends, or when it takes it. (c) Found by reading `trap.s`:
+four registers that 64-bit programs do not use (the segment registers DS, ES, FS and GS) were
+neither kept nor cleared, so one petal could leave a mark there for the next. Now every trap
+clears them.
 
 *Nobody pays for it:* the time of a slice is taken out of the turn it falls into, or a neighbour
 that leaves much behind would use up the time of whoever runs. *What stays:* what the petal gave
@@ -335,26 +336,28 @@ to be used at once is then 3.5 times slower, so there would be two ways to clean
 emulator shows no difference. So not now.
 
 *After a review* (25 Dec 2026) by a helper that had not seen the code before. It planted 17
-mistakes of its own, of which 14 went unnoticed, and three things were wrong. The time above. A message stayed in the kernel's
-table after it was taken, until the next one came or the petal ended. And where the loader calls
-one address both memory and not memory, the page map could lie there: now it goes behind whatever
-is in the way, or the start is refused. Each has a test now, and 21 more mistakes are planted
-(93 in all, all caught). New tests run the kernel's own `trap.s` as a Linux program
-(`tests/trap.nn`: without two lines in it, a petal that has set the direction flag makes the
-kernel clean backwards, over a neighbour's page) and petals above 1 GiB (`tests/above.nn`). `boot.s` now sets the processor up
-whole, whatever a loader left: no `syscall`, no `sysenter`, no breakpoints, and no local
-descriptor table. After a reset that table is said to be all memory from 0 to 64 KiB, so a
-program could ask the processor (`lar`, `lsl`, `verr`) what is there; the manual could not be
-opened from the build machine to read it again, and loading none is right either way.
+mistakes of its own, of which 14 went unnoticed, and three things were wrong. The time above. A
+message stayed in the kernel's table after it was taken, until the next one came or the petal
+ended. And where the loader calls one address both memory and not memory, the page map could lie
+there: now it goes behind whatever is in the way, or the start is refused. Each has a test now,
+and 21 more mistakes are planted (93 in all, all caught). New tests run the kernel's own `trap.s`
+as a Linux program (`tests/trap.nn`: without two lines in it, a petal that has set the direction
+flag makes the kernel clean backwards, over a neighbour's page) and petals above 1 GiB
+(`tests/above.nn`). `boot.s` no longer keeps what a loader may have left on: no `syscall`, no
+`sysenter`, no breakpoints, and no local descriptor table. After a reset that table is, as far as
+we know, all memory from 0 to 64 KiB, so a program could ask the processor (`lar`, `lsl`, `verr`)
+what is there; the manual could not be opened from the build machine to read it again, and
+loading none is right either way. Not looked at: what a loader leaves in the local interrupt
+controller and in the registers for memory types.
 
 *Not covered:* a line a petal prints holds the clock while it goes out (rule 10): 256 characters
-take about 22 ms on a real serial port (115,200 bits a second, 10 for each), more
-than two ticks, and whoever may print can do it again and again, though it pays with its own
-time. The emulator takes them at once. This waits for a serial port that is written to at the
-ticks, or by a petal of its own. How long a tick takes tells a careful neighbour that some petal has ended, and
-roughly how large it was. The stack for hardware errors (non-maskable interrupts) is not
-cleaned; none comes in the emulator. The HawkEye paper could not be opened from the build
-machine; only its idea is used, and every number here is our own.
+take about 22 ms on a real serial port (115,200 bits a second, 10 for each), more than two ticks,
+and whoever may print can do it again and again, though it pays with its own time. The emulator
+takes them at once. This waits for a serial port that is written to at the ticks, or by a petal
+of its own. How long a tick takes tells a careful neighbour that some petal has ended, and
+roughly how large it was. The stack for hardware errors (non-maskable interrupts) is not cleaned;
+none comes in the emulator. The HawkEye paper could not be opened from the build machine; only
+its idea is used, and every number here is our own.
 
 **4. A search with an end** (rule 10): the counts for every 2 MiB, blocks of its own for each
 petal. The counts are of free and of dirty pages, so the cleaner of step 3 passes over blocks
