@@ -78,6 +78,8 @@ hw_\name:
     place hello_end, hello_program_end
     place attack, attack_program
     place attack_end, attack_program_end
+    place talk, talk_program
+    place talk_end, talk_program_end
     place turns_a, nunn_turns_a
     place turns_b, nunn_turns_b
     place kernel_task_end, kernel_task_end
@@ -121,4 +123,7 @@ hello_program_end:
     .p2align 4
 attack_program: .incbin "attack.elf"
 attack_program_end:
+    .p2align 4
+talk_program:   .incbin "talk.elf"
+talk_program_end:
     .section .note.GNU-stack,"",@progbits

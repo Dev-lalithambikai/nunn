@@ -1,0 +1,27 @@
+// Two sides of a service. Started with the number 0 it is the service: it doubles what it
+// is sent, for whoever sent it. Started with another number, that is the service's petal,
+// and it asks three things.
+let service = hw_call(5, 0, 0)
+
+fn send(to: int, value: int) {
+    var answer = hw_call(6, to, value)
+    while answer == -2 {                    // the last one is not taken yet
+        hw_call(1, 0, 0)
+        answer = hw_call(6, to, value)
+    }
+    if answer != 0 { print("BROKEN: could not send to", to) }
+}
+
+if service == 0 {
+    for i in 1..6 {
+        let value = hw_call(7, 0, 0)
+        send(hw_call(8, 0, 0), value * 2)
+    }
+    print("answered 6 questions")
+} else {
+    for i in 1..3 {
+        send(service, i * 100)
+        let answer = hw_call(7, 0, 0)
+        print("asked", i * 100, "and petal", hw_call(8, 0, 0), "said", answer)
+    }
+}

@@ -4,7 +4,7 @@
     sh kernel/build.sh && python3 kernel/tests/run.py
 
 One start goes through every milestone (a line, memory, traps and clock, two tasks taking
-turns, programs in petals, 22 hostile programs); the others each make the kernel itself do
+turns, programs in petals, hostile programs, messages); the others each make the kernel itself do
 something wrong, which it must report instead of starting again in silence."""
 import re
 import subprocess
@@ -100,6 +100,14 @@ def whole_run(name, guards, **how):
     good &= expect(name + ": giving way early saves no time", lines, [
         r"^kernel: stopped petal 1 - it used up its time$", r"^kernel: stopped petal 1 - it used up its time$",
         r"^kernel: stopped petal 2 - it used up its time$", r"^time: ended with -1000 and -1000$"])
+    for petal in 2, 3:
+        good &= expect(name + ": petal %d asks the service" % petal, lines,
+                       [r"^\[%d\] asked %d and petal 1 said %d$" % (petal, n, 2 * n) for n in (100, 200, 300)]
+                       + [r"^messages: ended with 0 0 0$"])
+    good &= expect(name + ": no messages without the right", lines,
+                   [r"^\[1\] answered 6 questions$"] + [r"^\[1\] refused %d$" % k for k in range(1, 8)]
+                   + [r"^kernel: stopped petal 2 - it waits for a message nobody can send$",
+                      r"^messages: without rights ended with 0 and -1000$"])
     good &= expect(name + ": nothing is lost", lines, [r"^memory: all of it came back: true$", r"^kernel: done$"])
     return good
 

@@ -3,6 +3,8 @@
 // what it was given rights to when it was started. Answers -1 when refused.
 //   1 let the others go on   2 end (code)      always allowed
 //   3 print a line (address, length to 256)    4 the clock's ticks    5 my number
+//   6 send (petal, a whole number): messages.nn has the rights and the answers
+//   7 wait for a message and take it           8 which petal sent the last one I took
 let RIGHT_PRINT = 8                         // bit 3, for call 3
 let RIGHT_CLOCK = 16
 let RIGHT_NUMBER = 32
@@ -13,7 +15,14 @@ fn gate(frame: int, number: int, a: int, b: int) -> int {
         return next_turn(frame)
     }
     if number == 2 { return task_end(frame, a) }
+    if number == 7 and hw_and(task_get(task_now, T_RIGHTS), RIGHT_RECEIVE) != 0 {
+        return message_receive(frame)
+    }
     var answer = -1
+    if number == 6 { answer = message_send(a, b) }
+    if number == 8 and hw_and(task_get(task_now, T_RIGHTS), RIGHT_RECEIVE) != 0 {
+        answer = task_get(task_now, T_FROM)
+    }
     if number >= 3 and number <= 5 {
         if hw_and(task_get(task_now, T_RIGHTS), hw_shl(1, number)) != 0 {
             if number == 3 { answer = print_for(a, b) }
