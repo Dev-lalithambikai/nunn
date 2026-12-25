@@ -3202,7 +3202,7 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     next step). A petal over its time that ends each turn by waiting is stopped too: the
     old check looked only at tasks that were ready. Petals that wait when nobody can send
     are stopped. Tested with rights, limits, two that wait for each other and 20,000 random
-    steps against a model; five planted mistakes were caught. Known: one allowed sender can
+    steps against a model; six planted mistakes were caught. Known: one allowed sender can
     keep a petal's room full and shut out the others.
 
 220. One app cannot see another's questions (24 Dec 2026; tracker row 25). Decision 182 left
