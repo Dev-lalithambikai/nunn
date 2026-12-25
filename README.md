@@ -19,6 +19,7 @@ quantum machines.
 | `quantum/` | A quantum computer simulator written in Nunn, reading and writing OpenQASM 2.0 and 3, gate definitions, conditions and noise included (`quantum.nn`), and OpenQASM 3's classical code: variables, loops, arithmetic, if/else and while on measured bits (`qasm3.nn`) |
 | `aios/image/` | The bootable AIOS image's `/init` (`sh tools/make_image.sh` builds the image) |
 | `lib/` | Nunn's own library, importable from any program: dates and times, CSV files, statistics, text, sorting, linear algebra ([docs/library.md](docs/library.md)) |
+| `kernel/` | A small kernel of our own, in Nunn and assembly: an experiment for the QEMU emulator only, in no AIOS image (`docs/kernel.md`) |
 | `docs/` | Design notes and the formal grammar (`docs/grammar.md`) |
 | `compiler/` | `nunnc`, the Rust compiler (Phase 2): parser, type checker, Nunn IR, an IR machine and code generators for x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM, all checked against the interpreter |
 | `selfhost/` | The self-hosting compiler, written in Nunn, the whole compiler: lexer, parser, type checker, IR lowering, optimiser and code generation for every target the Rust compiler has: x86-64, ARM64, RISC-V, 32-bit x86 and 32-bit ARM (`lexer.nn`, `parser.nn`, `checker.nn`, `lower.nn`, `opt.nn`, `x86.nn`, `arm64.nn`, `riscv64.nn`, `i386.nn`, `armv7.nn`, driver `nunnc.nn`). It compiles itself: `sh tools/bootstrap.sh` |
@@ -133,12 +134,15 @@ python3 tests/attack/fuzz_memory_key.py          # attack lab: the agents' memor
 python3 tests/attack/fuzz_owner.py               # attack lab: Owner Gates: five TOTP codes open a privileged action once; replays, wrong codes, odd times and a damaged state open nothing
 python3 tests/attack/kernel_pin.py               # attack lab: images are built only from the pinned kernel; Secure Boot keys are never made in a repository
 python3 tests/attack/secure_boot.py OUT KEYS     # attack lab: Secure Boot in the emulator: only the image signed with the owner's key starts (docs/secure-boot.md)
+sh kernel/tests/core.sh                          # our own kernel's core as ordinary programs, against simple models
+sh kernel/build.sh && python3 kernel/tests/run.py   # ... started in QEMU: memory, clock, tasks, petals, hostile programs
 sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -initrd aios/image/out/aios.cpio.gz -append console=ttyS0 -nographic -m 1024
 ```
 
 New to Nunn? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every
 example is checked by `python3 tests/check_guide.py`. Tests, the formatter, the
-prompt and VS Code: **[docs/tools.md](docs/tools.md)**. Teaching models on your own
+prompt and VS Code: **[docs/tools.md](docs/tools.md)**. How fast Nunn is next to Rust and Python, measured:
+**[docs/benchmarks.md](docs/benchmarks.md)**. Teaching models on your own
 devices, and pooling devices for a bigger model: **[docs/on-device.md](docs/on-device.md)**.
 
 ## A taste of Nunn

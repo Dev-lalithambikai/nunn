@@ -1,0 +1,21 @@
+# AIOS's own kernel (kernel/, docs/kernel.md): built, its core tested as a program, then
+# started in the QEMU emulator, where its serial output is checked.
+name: kernel
+on:
+  push:
+    branches: [main, 'wip/**']
+    paths: ['kernel/**', '.github/workflows/kernel.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd compiler && cargo build --release
+      - run: sh kernel/tests/core.sh
+      - run: sh kernel/build.sh
+      - run: sudo apt-get update -q && sudo apt-get install -y -q qemu-system-x86
+      - run: python3 kernel/tests/run.py

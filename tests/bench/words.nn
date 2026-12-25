@@ -1,0 +1,34 @@
+// The ten most used words of a text file: words FILE
+fn before(a: text, b: text) -> bool {
+    var i = 0
+    while i < len(a) and i < len(b) {
+        if code(a[i]) != code(b[i]) { return code(a[i]) < code(b[i]) }
+        i = i + 1
+    }
+    return len(a) < len(b)
+}
+
+fn count_words(path: text) {
+    var count = {}
+    for line in lines(lower(read(path))) {
+        for w in split(line, " ") {
+            if has(count, w) { count[w] = count[w] + 1 } else { count[w] = 1 }
+        }
+    }
+    print(len(count))
+    // Nunn has no sort of its own yet: the best word left, ten times
+    for k in 1..10 {
+        var best = ""
+        var most = 0
+        for w in keys(count) {
+            let n = count[w]
+            if n > most or (n == most and before(w, best)) {
+                best = w
+                most = n
+            }
+        }
+        print(best, most)
+        count[best] = 0
+    }
+}
+count_words(args()[0])

@@ -1,0 +1,17 @@
+// aios/ai/llama.nn on a model folder: lm FOLDER IDS N BITS (IDS: a file of token ids in
+// one line; BITS: 0 for f32, 8 for 8-bit weights). Prints the seconds of a run that gives
+// one token, of a run that gives N, and the N ids. (No tokenizer: the ids are the input.)
+import llama
+
+let a = args()
+let m = llama.load_bits(a[0], int(a[3]))
+var ids = []
+for w in split(trim(read(a[1])), " ") { push(ids, int(w)) }
+let t0 = clock()
+let one = llama.run(m, ids, 1)
+let t1 = clock()
+let out = llama.run(m, ids, int(a[2]))
+let t2 = clock()
+print("first", value(t1 - t0))
+print("all", value(t2 - t1))
+print("ids", out)

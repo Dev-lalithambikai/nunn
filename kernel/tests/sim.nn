@@ -1,0 +1,58 @@
+// Memory and bits as ordinary Nunn, so the parts of the kernel that are not tied to the
+// processor can be tested as an ordinary program (tests/core.sh). Memory is a map of
+// 8-byte words; touching anything outside [0, SIM_SIZE) ends the test.
+let SIM_SIZE = 8388608
+var readable = SIM_SIZE                     // a test may close what is behind this
+var words = {0: 0}
+
+fn mistake(what: text) {
+    print("FAILED:", what)
+    let stop = [0][1]                       // a mistake, so the test ends here
+}
+
+fn hw_and(a: int, b: int) -> int { return bit_and(a, b) }
+fn hw_or(a: int, b: int) -> int { return bit_or(a, b) }
+fn hw_shl(a: int, count: int) -> int { return shift_left(a, count) }
+fn hw_shr(a: int, count: int) -> int { return shift_right(a, count) }
+fn hw_peek64(at: int) -> int {
+    if at < 0 or at > readable - 8 { mistake("read outside memory") }
+    if at % 8 == 0 {
+        if has(words, at) { return words[at] }
+        return 0
+    }
+    return bit_or(hw_peek32(at), shift_left(hw_peek32(at + 4), 32))
+}
+fn hw_peek8(at: int) -> int {
+    let place = at % 8
+    return bit_and(shift_right(hw_peek64(at - place), 8 * place), 255)
+}
+fn hw_peek16(at: int) -> int { return hw_peek8(at) + 256 * hw_peek8(at + 1) }
+fn hw_peek32(at: int) -> int { return hw_peek16(at) + 65536 * hw_peek16(at + 2) }
+fn hw_poke64(at: int, value: int) {
+    if at < 0 or at > SIM_SIZE - 8 or at % 8 != 0 { mistake("wrote outside memory") }
+    words[at] = value
+}
+fn hw_poke8(at: int, value: int) {
+    let place = at % 8
+    let rest = bit_and(hw_peek64(at - place), bit_not(shift_left(255, 8 * place)))
+    hw_poke64(at - place, bit_or(rest, shift_left(value, 8 * place)))
+}
+fn hw_poke16(at: int, value: int) {
+    hw_poke8(at, bit_and(value, 255))
+    hw_poke8(at + 1, shift_right(value, 8))
+}
+fn hw_fill(at: int, value: int, count: int) {
+    if value != 0 or at % 8 != 0 { mistake("a fill the test does not know") }
+    if count > 0 {
+        for i in 0..shift_right(count + 7, 3) - 1 {
+            if at + 8 * i < 0 or at + 8 * i > SIM_SIZE - 8 { mistake("filled outside memory") }
+            if has(words, at + 8 * i) { words[at + 8 * i] = 0 }
+        }
+    }
+}
+fn hw_copy(into: int, from: int, count: int) {
+    if count < 0 or count > 4096 { mistake("a copy of more than a page") }
+    if count > 0 {
+        for i in 0..count - 1 { hw_poke8(into + i, hw_peek8(from + i)) }
+    }
+}

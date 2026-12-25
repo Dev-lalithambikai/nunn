@@ -414,11 +414,13 @@ def texts(folder):
     except (OSError, subprocess.CalledProcessError, ValueError):
         version, parted = "0", []
     if float(version) >= 15.1:
-        # (a vowel sign and then a virama is no writing in any language, and versions differ on it)
-        odd = re.compile("[\u093e-\u094c\u09be-\u09cc\u0c3e-\u0c4c\u0d3e-\u0d4c\u0901-\u0903\u0d02\u0982\u0c02\ufe0f\u20e3🏽\u0301][\u200d]*[\u094d\u09cd\u0c4d\u0d4d]|"
-                         "[\u094d\u09cd\u0c4d\u0d4d]\u200d?[\u093e-\u094d\u0c3e-\u0c4d\u0d3e-\u0d4d\u09be-\u09cd\u0901-\u0903\u0d02\u0982\u0c02\ufe0f🏽\u0301\u0bcd\u0bbf]")
+        # (a virama after or before another sign is no writing in any language, and Unicode's versions differ on it)
+        def odd(t):
+            plain = t.replace("\u200d", "")
+            signs = [unicodedata.category(c)[0] == "M" for c in plain] + [False]
+            return any(c in "\u094d\u09cd\u0acd\u0b4d\u0c4d\u0d4d" and (signs[i + 1] or i > 0 and signs[i - 1]) for i, c in enumerate(plain))
         for t, want in zip(mixed, parted):
-            if odd.search(t): continue
+            if odd(t): continue
             cases.append((["letters", t], f"{shown(want)} {len(want)} {one_line(''.join(want[::-1]))}"))
     else:
         print(f"(letters: no node with Unicode 15.1 here ({version}); only the known ones are checked)")
