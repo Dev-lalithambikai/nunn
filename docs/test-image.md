@@ -24,12 +24,20 @@ be the first.**
 
 ## 1. Get the image
 
-1. On GitHub, open the repository Dev-lalithambikai/nunn, then **Actions**, the workflow
-   **laptop**, and the newest run on `main` where **every** job has a green tick.
-2. At the bottom of the run's page, under **Artifacts**, download **aios-usb-image**
-   (about 0.8 GB) and unzip it. You get `aios-usb.img` and `aios-usb.img.sha256`.
-3. Check the download is whole: the number in `aios-usb.img.sha256` must match
-   - Windows (PowerShell): `Get-FileHash aios-usb.img -Algorithm SHA256`
+Do this on any computer with internet; it need not be the old laptop.
+
+1. Sign in to GitHub in a browser (without signing in there is no download). Open the
+   repository Dev-lalithambikai/nunn, then **Actions**, then **laptop** in the list on the
+   left. In the list of runs, take the newest one that says `main` and has a **green tick**
+   (a red cross or a yellow dot: take an older one).
+2. At the bottom of the run's page, under **Artifacts**, click **aios-usb-image** (about
+   0.8 GB). GitHub deletes it 30 days after the run. Unzip it (Windows: right-click the
+   file, **Extract All**). You get `aios-usb.img` and `aios-usb.img.sha256`.
+3. Check the download is whole. Open `aios-usb.img.sha256` with Notepad: the long number in
+   it must be the same as the one you get here (capital or small letters do not matter)
+   - Windows: in the folder with `aios-usb.img`, hold Shift, right-click an empty place,
+     choose **Open PowerShell window here** (or **Open in Terminal**), and type
+     `Get-FileHash aios-usb.img -Algorithm SHA256`
    - Linux: `sha256sum aios-usb.img`
 
 You can also build it yourself on **Ubuntu 24.04** (newer Ubuntus may have packages that old
@@ -49,12 +57,14 @@ Use a stick of 2 GB or more, USB 3 if you have one. **Everything on the stick is
    erases another disk.
 3. **Boot selection**: SELECT, then `aios-usb.img`.
 4. Press **START**. If Rufus asks how to write the image, choose **Write in DD Image
-   mode** (not ISO mode). Wait until it says READY.
+   mode** (not ISO mode). Wait until it says READY, then remove the stick with Windows'
+   **Eject**.
 
 (balenaEtcher works too: Flash from file, Select target, Flash.)
 
 Windows then shows the stick as a drive called AIOS. Do not change or add files on it, and
-if Windows offers to format or repair it, say no.
+if Windows offers to format or repair it, say no. (To use the stick for other things again
+one day, format it with Rufus: Boot selection **Non bootable**.)
 
 ### On Linux
 
@@ -85,10 +95,12 @@ changes Windows, but changing firmware settings can make it ask for that key.
    recovery key above at hand, and on again afterwards. If the stick is not listed at all,
    try another USB port (a USB 2 one, black inside, if there is one).
    (An image that your own key signs from end to end: [secure-boot.md](secure-boot.md).)
-4. A menu appears for 5 seconds. The first line starts AIOS. The others are for trouble:
+4. A menu appears for 5 seconds. Do nothing: the first line starts AIOS by itself. The other
+   lines are for trouble (press the **down arrow** within the 5 seconds, then **Enter**):
    - the screen stays black, or it stops: the second line, **showing every message**
    - "THE AIOS STICK WAS NOT FOUND": the third line, **models copied into memory first**
-     (it can take 5 to 15 minutes on an old computer, and needs 3 GB of memory or more)
+     (it can take 5 to 15 minutes on an old computer, or longer if the stick has to be read
+     again, and needs 3 GB of memory or more)
    - every answer takes minutes: the fourth line, **the small AI model** (SmolLM2 instead of
      Bonsai: much quicker, but it is wrong more often)
 
@@ -152,7 +164,11 @@ weights; each prints its loss as it goes and the seconds it took at the end:
 
 While `aios-tune` runs, `free -m` on the second screen (Alt+F2) shows the
 memory it takes. Please report both times, and whether either stopped with a message.
-    poweroff                        switch off; then take the stick out
+
+When you have finished, switch off, and then take the stick out. The laptop starts its own
+system again the next time:
+
+    poweroff
 
 Writing your own Nunn program: `vi /tmp/mine.nn` (i to type, Esc then :wq to save), then
 `nunnc run /tmp/mine.nn`. Everything you write is lost at power-off (it is all in memory), except what
