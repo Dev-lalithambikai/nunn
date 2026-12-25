@@ -3192,6 +3192,19 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     numbers 2 and 3 and not the 1 and 2 the test asks for. The script was put right, not
     the test.
 
+204. Messages between petals (25 Dec 2026; kernel/core/messages.nn). Three calls: send a
+    whole number to a petal, wait for one, and ask who sent the last. The right to send
+    names one petal and one direction, is given when petals are started, and the sender's
+    name comes from the kernel. Chosen: room for one message in each petal, and a sender
+    that is told "full" and tries again, because a sender that waits could be held for ever
+    by a hostile receiver; numbers of 0 or more only, so an answer below 0 is always the
+    kernel's; and one number, not text, because larger things belong in shared memory (the
+    next step). A petal over its time that ends each turn by waiting is stopped too: the
+    old check looked only at tasks that were ready. Petals that wait when nobody can send
+    are stopped. Tested with rights, limits, two that wait for each other and 20,000 random
+    steps against a model; six planted mistakes were caught. Known: one allowed sender can
+    keep a petal's room full and shut out the others.
+
 220. One app cannot see another's questions (24 Dec 2026; tracker row 25). Decision 182 left
     a hole open: the AI service also took questions as files in /run/aios/ai/ask and left
     answers in /run/aios/ai/answers, and aios-ai.service made these open to every app
@@ -3380,6 +3393,16 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 284. The prompt is its own file (interpreter/prompt.py): history, lines that go on, Ctrl-C,
     Tab, `:v` and `:s`. It is in Python, because reading what is typed is not in Nunn. A
     name can be declared again there, and only there: at a prompt one corrects oneself.
+
+240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
+    answers first, then time; the programs take turns; median and spread; every program
+    starts with a clean environment, because this one held numpy to one thread and old
+    kernels through OPENBLAS_NUM_THREADS and OPENBLAS_CORETYPE. The matrix product is the
+    mean of ten (one is too short for two threads), at 1024 and also at 1000, because 1024
+    is a size at which Nunn's own column walk is at its worst.
+241. Without the network the language model is a stand-in with SmolLM2-135M-Instruct's
+    shape and random weights, and docs/benchmarks.md says so. Speed and memory carry over,
+    text does not. `--model FOLDER` runs the real one.
 
 300. A whole number that does not fit is a mistake in tensors too (25 Dec 2026, agent N;
     docs/findings-n.md). Plain whole numbers were always told ("too big for 64 bits"), but

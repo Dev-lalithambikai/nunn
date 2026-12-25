@@ -33,12 +33,13 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs |
 | Programs | `core/program.nn` | loads ELF files, trusting no number in them; no page can be both changed and run |
 | Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each |
-| Asking | `core/gate.nn` | one gate, five calls, a right for each |
+| Asking | `core/gate.nn` | one gate, eight calls, a right for each |
+| Messages | `core/messages.nn` | one whole number from a petal to another it was given the right to send to |
 | Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped |
 
 Left out: every device but a serial port and the timer, files, the network, more than one
-core, messages between programs, starting programs from outside (the two test programs are
-inside the kernel file), memory above 4 GiB, and decimals or vector registers in programs
+core, starting programs from outside (the three test programs are inside the kernel
+file), memory above 4 GiB, and decimals or vector registers in programs
 (using them is a fault, so nothing can leak from one program to another through them).
 
 Everything about x86-64 is in `kernel/x86-64/`. ARM64 and RISC-V get a folder each with
@@ -84,6 +85,12 @@ as the wall:
   processor's time counter (a fine clock helps attacks through the caches).
 - **Rights are given at the start.** Each task has one bit for each call it may make. A
   petal without the right to print is refused, whatever it runs.
+- **Petals talk only where the kernel allowed it.** A right to send names one petal and
+  goes one way. The receiver learns from the kernel, not from the sender, who sent a
+  message. A petal has room for one message; to a full one the sender is told to try
+  again, so nobody waits for a petal that will not take its messages. A petal that waits
+  gets no turns; when nobody is left who could send, the kernel stops it. One allowed
+  sender can keep the room full and so shut out the others: not solved yet.
 - **The kernel never follows a program's address.** It looks each one up in the program's
   own tables and reads the page at the kernel's address for it. On processors with SMEP
   and SMAP, following one by mistake is a fault too.
@@ -92,7 +99,7 @@ as the wall:
   counter, so giving way just before the clock ticks saves nothing.
 - What a program prints carries its petal's number, and control characters are replaced.
 
-`programs/attack.nn` tries 22 ways out. Not covered: attacks through the processor's
+`programs/attack.nn` tries 22 ways out, and to send and receive without the right. Not covered: attacks through the processor's
 caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every
 petal's tables, which an old Intel processor would leak), devices that write to memory by
 themselves (needs the IOMMU), and random placement of the kernel.
@@ -102,7 +109,7 @@ themselves (needs the IOMMU), and random placement of the kernel.
 Linux stays until each step is better than what it replaces, for the founder to decide.
 
 1. **Now**: an experiment in the emulator, beside AIOS.
-2. **Useful alone**: messages between petals, memory shared on purpose, several cores, a
+2. **Useful alone**: messages between petals (done, one number each), memory shared on purpose, several cores, a
    memory manager so that ordinary Nunn (text, lists, maps) runs in a petal.
 3. **One petal with one job**: under AIOS on Linux, a virtual machine that runs our kernel
    with a single sensitive part inside, such as the Owner Gates or the key store. Linux

@@ -140,7 +140,8 @@ sh tools/make_image.sh && qemu-system-x86_64 -kernel aios/image/out/vmlinuz -ini
 
 New to Nunn? Start with **[docs/guide.md](docs/guide.md)**, a short tour in which every
 example is checked by `python3 tests/check_guide.py`. Tests, the formatter, the
-prompt and VS Code: **[docs/tools.md](docs/tools.md)**. Teaching models on your own
+prompt and VS Code: **[docs/tools.md](docs/tools.md)**. How fast Nunn is next to Rust and Python, measured:
+**[docs/benchmarks.md](docs/benchmarks.md)**. Teaching models on your own
 devices, and pooling devices for a bigger model: **[docs/on-device.md](docs/on-device.md)**.
 
 ## A taste of Nunn
