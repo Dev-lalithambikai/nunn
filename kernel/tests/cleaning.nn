@@ -1,0 +1,80 @@
+// The cleaner (pages_clean) by itself. Every pattern of pages in use, free and dirty, from
+// every place it can go on at, with every amount of work; calls.nn says what it must do. Then
+// how long a page can wait at most, with a hostile petal that makes others dirty meanwhile.
+var tried = 0
+fn arrange(size: int, pattern: int) {       // the last `size` pages of a map that begins with
+    pages_start(MACHINE, 17 + size)         // 17 that are not ours; two bits of the pattern a page
+    m_dirty = 0
+    for n in 0..size - 1 {
+        let what = hw_and(hw_shr(pattern, 2 * n), 3)
+        hw_fill(4096 * (17 + n), 255, 4096)
+        hw_poke8(page_map + 17 + n, own(1 + n))
+        if what == 1 {
+            hw_poke8(page_map + 17 + n, FREE)
+            hw_fill(4096 * (17 + n), 0, 4096)
+            pages_free = pages_free + 1
+        }
+        if what == 2 {
+            hw_poke8(page_map + 17 + n, DIRTY)
+            m_dirty = m_dirty + 1
+        }
+    }
+    pages_dirty = m_dirty
+}
+fn try_all(size: int) {
+    for pattern in 0..hw_shl(1, 2 * size) - 1 {
+        if hw_and(hw_and(pattern, hw_shr(pattern, 1)), 341) != 0 { continue }    // there is no 3
+        for start in 0..size - 1 {
+            for slice in 0..95 {
+                // 1 to 32 looks; one page more, and two; and all of it
+                var work = 1 + slice
+                if slice > 31 { work = 33 + slice }         // 65 to 96
+                if slice > 63 { work = 66 + slice }         // 130 to 161
+                if slice == 95 { work = 1000 }
+                arrange(size, pattern)
+                clean_next = 17 + start
+                step = tried
+                clean_some(work)
+                rule(pages_dirty == m_dirty and pages_left() == pages_free + m_dirty, 6, work)
+                // whatever had an owner still has what it wrote
+                for n in 17..page_count - 1 {
+                    if hw_and(hw_peek8(page_map + n), 15) != 0 { rule(hw_peek64(4096 * n + 4088) == -1, 1, n) }
+                }
+                tried = tried + 1
+            }
+        }
+    }
+}
+for size in 1..5 { try_all(size) }
+print("cleaning:", tried, "slices of every kind: each dirty page it comes by is clean, nothing else changes")
+
+// All pages of a machine are dirty but one, which its owner gives back behind the cleaner, the
+// worst place; and after each slice someone makes every page dirty again that is clean: how
+// many slices is it until that one is clean? At most (looks for one round + 64 for each page
+// there is) / work, rounded up.
+fn waits(pages: int, work: int, hostile: bool) -> int {
+    let slow = 17 + hw_shr(pages, 11)       // the page that waits, just passed by; behind the map
+    pages_start(MACHINE, slow + pages)
+    pages_add(4096 * slow, 4096 * (slow + pages))
+    rule(pages_dirty == pages and slow >= page_of(MACHINE + pages_size(slow + pages) + 4095), 0, pages)
+    clean_next = page_after(slow)
+    var slices = 0
+    while hw_peek8(page_map + slow) == DIRTY {
+        pages_clean(work)
+        slices = slices + 1
+        // each page is cleaned once at most before that one
+        rule(slices * work < page_count + 64 * pages + work, 10, slices)
+        if hostile and hw_peek8(page_map + slow) == DIRTY {
+            for n in slow + 1..page_count - 1 {
+                if hw_peek8(page_map + n) == FREE {
+                    hw_poke8(page_map + n, DIRTY)
+                    pages_free = pages_free - 1
+                    pages_dirty = pages_dirty + 1
+                }
+            }
+        }
+    }
+    return slices
+}
+for pages in 1..60 { for work in 1..200 { waits(pages, work, true)  waits(pages, work, false) } }
+print("waiting: all of 20,000 pages dirty, 1,000 looks a slice:", waits(20000, 1000, false), "slices; made dirty again after each:", waits(20000, 1000, true))

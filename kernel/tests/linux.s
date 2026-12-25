@@ -43,8 +43,10 @@ hw_next:                                        # (page, i) -> its first word th
     jnz 2f
     movdqu (%rdi, %rax, 8), %xmm0
     movdqu 16(%rdi, %rax, 8), %xmm1
-    por 32(%rdi, %rax, 8), %xmm0
-    por 48(%rdi, %rax, 8), %xmm1
+    movdqu 32(%rdi, %rax, 8), %xmm2
+    movdqu 48(%rdi, %rax, 8), %xmm3
+    por %xmm2, %xmm0
+    por %xmm3, %xmm1
     por %xmm1, %xmm0
     pxor %xmm1, %xmm1
     pcmpeqb %xmm1, %xmm0
