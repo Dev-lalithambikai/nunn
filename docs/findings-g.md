@@ -54,3 +54,6 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 47 | A mistake inside a module's function was told with the module's line number but the program's name and text, in all three | fixed (tests/cases/error_module_fn.nn, error_called_back.nn, error_module_result.nn) |
 | 48 | A module or a record type as a value (`print(c)`, `type(Box)`): the compiler refuses it and says so | open (as 14) |
 | 49 | `tensor([[0.0], [[1]], [1.0]])` (one item nested deeper than the others): compiled code read it as if it were flat; the interpreter only said "could not use those values" | fixed (one_liners.txt) |
+| 50 | `counts["a"]["b"] = "x"` in a `map<text, map<text, int>>`, `p.grid[0][1] = "x"`, `push(p.m["a"], "x")`...: 7 of 13 ways to change something inside something typed were not checked compiled: the wrong value went in silently | fixed (one_liners.txt) |
+| 51 | `ps[next()].items[0] = 9` and `push(ps[next()].items, 7)`: next() ran twice, in all three | fixed (tests/cases/place_once.nn) |
+| 52 | Native code kept 16 bytes for ever at each push to a list in a typed record field | fixed (capi.rs, gn_v_field_type) |

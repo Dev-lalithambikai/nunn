@@ -395,13 +395,16 @@ pub unsafe extern "C" fn gn_v_setfield(o: V, name: *const c_char, v: V, line: i6
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_field_type(o: V, name: *const c_char) -> *const c_char {
     let Value::Rec(r) = get(o) else { return std::ptr::null() };
-    let table = &*std::ptr::addr_of!(RECORDS);
-    let f = text(name);
-    match table.0[r.rtype].1.iter().find(|(n, _)| n == f) {
-        Some((_, t)) => CString::new(t.as_str()).unwrap().into_raw(),
-        None => std::ptr::null(),
-    }
+    // worked out once for each record type and place in the program (its name is a constant)
+    let known = FIELD_TYPES.get().get_or_insert_with(Default::default);
+    known.entry((r.rtype, name as usize)).or_insert_with(|| {
+        let table = &*std::ptr::addr_of!(RECORDS);
+        let f = text(name);
+        let (_, t) = table.0[r.rtype].1.iter().find(|(n, _)| n == f.trim_end_matches("[]"))?;
+        CString::new(crate::types::type_inside(t, f)?).ok()
+    }).as_ref().map_or(std::ptr::null(), |t| t.as_ptr())
 }
+static FIELD_TYPES: Single<Option<std::collections::HashMap<(usize, usize), Option<CString>>>> = Single(std::cell::UnsafeCell::new(None));
 
 /// The program's folder, where file paths start.
 /// The command line of a native program: argv[1..] become args().

@@ -93,6 +93,7 @@ var RESTART_KEY = ""
 var FORCED = {}          // variables known to need val: their keys
 var FUNCS = []           // by function number; 0 is the main program's top level (none until lowered)
 var SIGS = []            // [name, params [[name, declared or "_", IR type]], result type or "_", result IR type] or none
+var AT_FIELD = []        // [record, field] that place() went through last (container_type)
 var GLOBALS = []         // [name, IR type, declared type or "_"]
 var RECORDS = []         // [name, fields [[name, type, default function or -1]]]
 var MODULES = []         // namespaces of the modules lowered so far
@@ -1342,6 +1343,7 @@ fn declared_type(e: list) -> text {
         if d == "_" { return "_" }
         let parts = split_type(d)
         if parts[0] == "list" and len(parts) == 2 { return parts[1] }
+        if parts[0] == "map" and len(parts) == 3 { return parts[2] }
         return "_"
     }
     return "_"
@@ -1354,22 +1356,15 @@ fn place_text(e: list) -> text {
     return "it"
 }
 
-// The declared type of a list or map that is changed in place, and how the place is named
-// in messages: [type or "_", record field [register, name] or [], place], or none. A
-// record field's type is looked up while running.
-fn container_type(e: list) {
+// The declared type of a list or map that is changed in place, and how the place is named in
+// messages: [type or "_", [record, field] or [], place]. A record field's type is looked up
+// while running: `at` is the record and the field that place() went through last, "grid[]"
+// for an item of it.
+fn container_type(e: list, at: list) {
     let place = "'" + place_text(e) + "'"
     let d = declared_type(e)
     if d != "_" { return [d, [], place] }
-    if e[0] == "field" {
-        let ot = expr(e[2])
-        if not ok() {
-            // the place was lowered once already, so this cannot fail; stay quiet
-            return none
-        }
-        let o = boxed(ot[0], ot[1], 0)
-        return ["_", [o, e[3]], place]
-    }
+    if len(at) > 0 { return ["_", at, place] }
     return none
 }
 
@@ -1401,12 +1396,13 @@ fn assign(line: int, target: list, value: list) {
     } else if k == "index" {
         let ot = place(target[2])
         if not ok() { return }
+        let at = AT_FIELD
         let o = boxed(ot[0], ot[1], line)
         let it = expr(target[3])
         if not ok() { return }
         let i = boxed(it[0], it[1], line)
         let v = boxed(r, t, line)
-        let item = container_type(target[2])
+        let item = container_type(target[2], at)
         var grows = -1
         if TASKS {
             grows = reg("bool")
@@ -1997,8 +1993,11 @@ fn place(e: list) -> list {
     if e[0] == "index" {
         let x = place(e[2])
         if not ok() { return NONE_RT }
+        var at = AT_FIELD
+        if len(at) > 0 { at[1] = at[1] + "[]" }
         let i = expr(e[3])
         if not ok() { return NONE_RT }
+        AT_FIELD = at
         let vx = boxed(x[0], x[1], line)
         let vi = boxed(i[0], i[1], line)
         return konst("val", ["callb", 0, "index_mut", [vx, vi], line])
@@ -2007,9 +2006,11 @@ fn place(e: list) -> list {
         let ot = place(e[2])
         if not ok() { return NONE_RT }
         let o = boxed(ot[0], ot[1], line)
+        AT_FIELD = [o, e[3]]
         let k = konst("val", ["constv", 0, ["text", e[3]]])[0]
         return konst("val", ["callb", 0, "field_mut", [o, k], line])
     }
+    AT_FIELD = []
     return expr(e)
 }
 
@@ -2020,12 +2021,13 @@ fn push_call(line: int, args: list) -> list {
     }
     let lt = place(args[0])
     if not ok() { return NONE_RT }
+    let at = AT_FIELD
     let l = boxed(lt[0], lt[1], line)
     let vt = expr(args[1])
     if not ok() { return NONE_RT }
     let rv = owned(vt[0], vt[1], args[1], line)
     let v = boxed(rv, vt[1], line)
-    let item = container_type(args[0])
+    let item = container_type(args[0], at)
     emit(["push", l, v, item, line])
     charge(["fixed", 8], -1, line)
     return konst("val", ["constv", 0, ["none"]])

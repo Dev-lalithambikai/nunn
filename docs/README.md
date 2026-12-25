@@ -3447,6 +3447,15 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     now. That was the one false alarm found; some 40,000 random programs had none, because
     none of them did this.
 
+234. A place that changes is worked out once, with its type (25 Dec 2026, agent G). In
+    `ps[next()].items[0] = 9` next() ran twice, in all three: once to find the place and once
+    to look up what type items has. And compiled code did not check the type inside a map or
+    behind a record's field (`counts["a"]["b"] = "x"` in a map<text, map<text, int>>,
+    `p.grid[0][1] = "x"`), nor of a program's typed variable that a function changes: a wrong
+    value went in silently, and stopped the program somewhere else or never. The compiler now
+    keeps the record it went through and names the way on from it ("grid[]", an item of
+    grid), so the code generators did not change.
+
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:

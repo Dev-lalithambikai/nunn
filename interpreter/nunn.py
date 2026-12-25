@@ -1663,12 +1663,13 @@ class Interpreter:
                 obj.fields[target[3]] = self.check_field_type(obj.rtype, target[3], val, line)
             else:
                 self.check_mutable(target, env, line, "changing an item")
-                lst, idx = self.eval(target[2], env), self.eval(target[3], env)
+                lst, declared = self.place(target[2], env)
+                idx = self.eval(target[3], env)
                 if isinstance(lst, Tensor):
                     try: T.set_index(lst, idx, val)
                     except TensorError as err: raise NunnError(err.msg, line, err.hint)
                     return None
-                base, args = split_type(self.declared_type(target[2], env) or "")
+                base, args = split_type(declared or "")
                 where = f"'{self.place_text(target[2])}'"
                 if isinstance(lst, dict):
                     self.check_key(idx, line)
@@ -1778,23 +1779,36 @@ class Interpreter:
                              "loop over a list, text or range like 1..10")
         return items
 
-    def declared_type(self, node, env):
-        """The declared type of a place that can change (a variable, an item, a field),
-        or None when it has none: xs -> list<f64>, xs[0] -> f64, m["k"] -> int."""
-        if node[0] == "name":
-            owner = env.find(node[2])
-            return owner.types.get(node[2]) if owner else None
+    def place(self, node, env):
+        """A place that can change (a variable, an item, a field): its value, and its declared
+        type or None: xs -> list<f64>, xs[0] -> f64, m["k"] -> int. Worked out together, so
+        that next() in xs[next()].items[0] = 1 runs once."""
         if node[0] == "index":
-            base, args = split_type(self.declared_type(node[2], env) or "")
-            if base == "list" and args: return args[0]
-            if base == "map" and args: return args[1]
-            return None
+            obj, typ = self.place(node[2], env)
+            value = self.item_of(obj, self.eval(node[3], env), node[1])
+            base, args = split_type(typ or "")
+            return value, args[-1] if args and base in ("list", "map") else None
         if node[0] == "field":
-            obj = self.eval(node[2], env)
-            if isinstance(obj, Record):
-                for fname, ftype, _ in obj.rtype.fields:
-                    if fname == node[3]: return ftype
-        return None
+            obj, _ = self.place(node[2], env)
+            types = {f: t for f, t, _ in obj.rtype.fields} if isinstance(obj, Record) else {}
+            return self.field_of(obj, node[3], node[1]), types.get(node[3])
+        owner = env.find(node[2]) if node[0] == "name" else None
+        return self.eval(node, env), owner.types.get(node[2]) if owner else None
+
+    def item_of(self, lst, idx, line):
+        if isinstance(lst, Tensor):
+            try: return T.index(lst, idx)
+            except TensorError as err: raise NunnError(err.msg, line, err.hint)
+        if isinstance(lst, dict):
+            if not is_key(idx) or idx not in lst:
+                by_text = {str(k): k for k in lst}
+                close = difflib.get_close_matches(str(idx), list(by_text), n=1)
+                raise NunnError(f"{show_inner(idx)} is not in the map", line,
+                                 f"did you mean {show_inner(by_text[close[0]])}?" if close
+                                 else "check first with has(map, key)")
+            return lst[idx]
+        self.check_index(lst, idx, line)
+        return lst[idx]
 
     def place_text(self, node):
         """A place as written, for messages: xs, p.items, grid[…]."""
@@ -1920,20 +1934,7 @@ class Interpreter:
                 total = self.binop("+", total, self.eval(e[4], inner), line)
             return total
         if kind == "index":
-            lst, idx = self.eval(e[2], env), self.eval(e[3], env)
-            if isinstance(lst, Tensor):
-                try: return T.index(lst, idx)
-                except TensorError as err: raise NunnError(err.msg, line, err.hint)
-            if isinstance(lst, dict):
-                if not is_key(idx) or idx not in lst:
-                    by_text = {str(k): k for k in lst}
-                    close = difflib.get_close_matches(str(idx), list(by_text), n=1)
-                    raise NunnError(f"{show_inner(idx)} is not in the map", line,
-                                     f"did you mean {show_inner(by_text[close[0]])}?" if close
-                                     else "check first with has(map, key)")
-                return lst[idx]
-            self.check_index(lst, idx, line)
-            return lst[idx]
+            return self.item_of(self.eval(e[2], env), self.eval(e[3], env), line)
         if kind == "un":
             v = self.eval(e[3], env)
             if e[2] == "not": return not self.truthy(v, line)
@@ -1985,11 +1986,11 @@ class Interpreter:
                 if len(e[3]) != 2:
                     raise NunnError("push() takes a list and a value", line, "e.g. push(items, 5)")
                 self.check_mutable(e[3][0], env, line, "push()")
-                lst = self.eval(e[3][0], env)
+                lst, declared = self.place(e[3][0], env)
                 if not isinstance(lst, list):
                     raise NunnError(f"push() needs a list, not a {type_name(lst)}", line)
                 v = self.own(e[3][1], self.eval(e[3][1], env), line)
-                base, args = split_type(self.declared_type(e[3][0], env) or "")
+                base, args = split_type(declared or "")
                 if base == "list" and args:
                     v = self.check_type(v, args[0], "", line,
                                         f"the item pushed onto '{self.place_text(e[3][0])}'")

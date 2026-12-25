@@ -125,7 +125,7 @@ print(read("bad.json"))
 print(from_json(read("bad.json")))
 delete("nofile")
 delete("d")
-print(files("nofolder"))
+print(files("never"))
 print(files("bom.csv"))
 print(exists("d"), exists(""), exists("a\nb"), exists(char(0)))
 print(read("a" + char(0)))
@@ -134,7 +134,7 @@ print(read(5))
 write("x2.txt", "a\r\nb\n")  print(len(read("x2.txt")), lines(read("x2.txt")))
 write("x3.json", {"a": [1, 2.5, none]})
 write("x3.csv", "க,1\n") print(read("x3.csv"))
-print(read("x3.xyz"))
+print(read("never.xyz"))
 write("x3.xyz", "a") print(read("x3.xyz"))
 write("x3", "a") print(read("x3"))
 print(execute(["/bin/echo", "hi"]))
@@ -284,3 +284,17 @@ print("total: " + [1, 2])
 print(tensor([[0.0], [[1]], [1.0]]))
 print(tensor([[[1, 2]], [[3]]]), 1)
 print(tensor([]), tensor([[], []]), tensor([[[1], [2]], [[3], [4]]]))
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") mm["a"]["b"] = bad
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") mm["a"] = {"q": bad}
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") ml["a"][0] = bad
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") push(ml["a"], bad)
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") lm[0]["a"] = bad
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") lm[0]["z"] = bad
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") p.grid[0][0] = bad
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") push(p.grid[0], bad)
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") push(p.grid, [bad])
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") p.m["a"][0] = bad
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") push(p.m["a"], bad)
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") p.m["c"] = [bad]
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") p.grid[0] = [bad]
+record P { grid: list<list<int>>, m: map<text, list<int>> } var p = P([[1, 2], [3]], {"a": [1]}) var mm: map<text, map<text, int>> = {"a": {"b": 1}} var ml: map<text, list<int>> = {"a": [1]} var lm: list<map<text, int>> = [{"a": 1}] let bad = from_json("\"x\"") p.grid[1][0] = 5  push(p.m["a"], 6)  mm["a"]["c"] = 7  print(p, mm)

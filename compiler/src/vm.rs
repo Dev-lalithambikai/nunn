@@ -401,7 +401,8 @@ impl<'a> Vm<'a> {
         let (o, f) = c.field_of.as_ref()?;
         let Value::Rec(r) = Self::val(regs, *o) else { return None };
         let rec = &self.m.records[r.rtype];
-        rec.fields.iter().find(|(n, _, _)| n == f).map(|(_, t, _)| (t.clone(), c.place.clone()))
+        let (_, t, _) = rec.fields.iter().find(|(n, _, _)| n == f.trim_end_matches("[]"))?;
+        Some((crate::types::type_inside(t, f)?, c.place.clone()))
     }
 
     fn unbox(v: &Value, check: &Option<TypeCheck>, line: usize) -> RtResult<R> {

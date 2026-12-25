@@ -98,6 +98,8 @@ struct Lowerer {
     globals: Vec<Global>,
     /// the declared types of globals that have one: functions check their changes too
     global_types: HashMap<usize, String>,
+    /// the record and field that place() went through last (container_type)
+    at_field: Option<(Reg, String)>,
     records: Vec<RecordType>,
     /// the namespace being lowered, and every module's when it is done
     ns: Ns,
@@ -365,6 +367,7 @@ impl Lowerer {
             sigs: vec![None],
             globals: vec![],
             global_types: HashMap::new(),
+            at_field: None,
             records: vec![],
             ns: Ns::default(),
             modules: vec![],
@@ -1174,35 +1177,19 @@ impl Lowerer {
         match e {
             Expr::Name(_, n) => self.find(n).and_then(|s| s.declared),
             Expr::Index(_, x, _) => {
-                let d = self.declared_type(x)?;
-                match split_type(&d) {
-                    ("list", args) if args.len() == 1 => Some(args[0].clone()),
-                    _ => None,
-                }
+                crate::types::item_type(&self.declared_type(x)?)
             }
             _ => None,
         }
     }
 
-    /// The declared type of a list or map that is changed in place, and how the
-    /// place is named in messages. A record field's type is looked up while running.
-    fn container_type(&mut self, e: &Expr, value: Reg) -> Option<Container> {
+    /// The declared type of a list or map that is changed in place, and how the place is
+    /// named in messages. A record field's type is looked up while running: `at` is the
+    /// record and the field that place() went through last, "grid[]" for an item of it.
+    fn container_type(&mut self, e: &Expr, at: Option<(Reg, String)>) -> Option<Container> {
         let place = format!("'{}'", Self::place_text(e));
-        if let Some(d) = self.declared_type(e) {
-            return Some(Container { typ: Some(d), field_of: None, place });
-        }
-        if let Expr::Field(_, obj, f) = e {
-            let _ = value;
-            let (o, ot) = self.expr_quiet(obj).ok()?;
-            let o = self.boxed(o, ot, 0);
-            return Some(Container { typ: None, field_of: Some((o, f.clone())), place });
-        }
-        None
-    }
-
-    /// An expression that was already lowered once (a place): lower it again to read it.
-    fn expr_quiet(&mut self, e: &Expr) -> LResult<(Reg, IrTy)> {
-        self.expr(e)
+        let typ = self.declared_type(e);
+        (typ.is_some() || at.is_some()).then(|| Container { field_of: if typ.is_some() { None } else { at }, typ, place })
     }
 
     fn place_text(e: &Expr) -> String {
@@ -1233,11 +1220,12 @@ impl Lowerer {
             }
             Expr::Index(_, obj, idx) => {
                 let (o, ot) = self.place(obj)?;
+                let at = self.at_field.take();
                 let o = self.boxed(o, ot, line);
                 let (i, it) = self.expr(idx)?;
                 let i = self.boxed(i, it, line);
                 let v = self.boxed(r, t, line);
-                let item = self.container_type(obj, o);
+                let item = self.container_type(obj, at);
                 let grows = if self.tasks {
                     let g = self.b.reg(IrTy::Bool);
                     self.b.emit(Inst::NewKey(g, o, i));
@@ -1753,17 +1741,23 @@ impl Lowerer {
         match e {
             Expr::Index(line, x, i) => {
                 let (rx, tx) = self.place(x)?;
+                let at = self.at_field.take().map(|(o, f)| (o, f + "[]"));
                 let (ri, ti) = self.expr(i)?;
+                self.at_field = at;
                 let (vx, vi) = (self.boxed(rx, tx, *line), self.boxed(ri, ti, *line));
                 Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "index_mut", vec![vx, vi], *line)))
             }
             Expr::Field(line, obj, name) if self.member(obj, name).is_none() => {
                 let (o, ot) = self.place(obj)?;
                 let o = self.boxed(o, ot, *line);
+                self.at_field = Some((o, name.clone()));
                 let (k, _) = self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::text(name)));
                 Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "field_mut", vec![o, k], *line)))
             }
-            _ => self.expr(e),
+            _ => {
+                self.at_field = None;
+                self.expr(e)
+            }
         }
     }
 
@@ -1772,11 +1766,12 @@ impl Lowerer {
             return unsupported("this push()", line);
         }
         let (rl, tl) = self.place(&args[0])?;
+        let at = self.at_field.take();
         let l = self.boxed(rl, tl, line);
         let (rv, tv) = self.expr(&args[1])?;
         let rv = self.owned(rv, tv, &args[1], line);
         let v = self.boxed(rv, tv, line);
-        let item = self.container_type(&args[0], l);
+        let item = self.container_type(&args[0], at);
         self.b.emit(Inst::Push(l, v, item, line));
         self.charge(ChargeKind::Fixed(8), None, line);
         Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)))
