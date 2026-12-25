@@ -3317,6 +3317,12 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     never closed, a row of another length and two columns of one name are mistakes (rows()
     reads the last two). Numbers are written with all their digits (lib/exact.nn).
 
+274. Statistics (lib/statistics.nn, 25 Dec 2026). `deviation` and `variance` are of a sample
+    (n - 1), as Python's; `..._of_all` divide by n, and the names say which. Quantiles are
+    numpy's and Excel's. Sums keep what each addition rounds off, so values near each other
+    and far from 0 keep 12 digits of their variance. Numbers may have units. Sorting is in
+    lib/lists.nn, a sixth module, as statistics and tables need it and Nunn has none.
+
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the
     language when it changes. devtools/source.nn adds what the compiler throws away:

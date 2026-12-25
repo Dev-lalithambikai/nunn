@@ -7,7 +7,8 @@ has an example.
     python3 tests/check_library.py [module ...]     # e.g. dates; all of them without one
     SEED=7 CASES=3000 python3 tests/check_library.py
 """
-import calendar, csv, datetime as dt, hashlib, io, json, math, os, pathlib, random, re, shutil, struct, subprocess, sys, tempfile
+import calendar, collections, csv, datetime as dt, hashlib, io, json, math, os, pathlib, random, re, shutil, statistics, struct, subprocess, sys, tempfile
+from fractions import Fraction
 from zoneinfo import ZoneInfo
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -266,7 +267,109 @@ def csv_files(folder):
     ])
 
 
-MODULES = {"dates": dates, "csv": csv_files}
+# ------------------------------------------------------------ statistics, lists
+STATISTICS = """import statistics as st
+import lists
+fn exactly(xs) {
+    var out = []
+    for x in xs { push(out, text(bits(x * 1.0))) }
+    return join(out, " ")
+}
+for c in from_json(read("cases.json")) {
+    if c[0] == "one" {
+        let xs = c[1]
+        print(exactly([st.median(xs), st.quantile(xs, c[2]), st.variance(xs), st.deviation(xs), st.variance_of_all(xs), st.deviation_of_all(xs)]),
+              exactly(st.quartiles(xs)))
+    } else if c[0] == "two" {
+        let l = st.line(c[1], c[2])
+        print(exactly([st.covariance(c[1], c[2]), st.correlation(c[1], c[2]), l["slope"], l["intercept"]]))
+    } else if c[0] == "means" { print(exactly([st.geometric_mean(c[1]), st.harmonic_mean(c[1]), st.weighted_mean(c[1], c[2])])) }
+    else if c[0] == "normal" { print(exactly([st.normal_density(c[1], c[2], c[3]), st.normal_below(c[1], c[2], c[3]), st.normal_point(c[4], c[2], c[3])])) }
+    else if c[0] == "often" { print(st.mode(c[1]), st.modes(c[1]), st.counts(c[1])) }
+    else if c[0] == "steps" {
+        var n = []
+        for h in st.histogram(c[1], c[2]) { push(n, h["count"]) }
+        print(n)
+    } else if c[0] == "sort" { print(lists.sorted(c[1]), lists.order(c[1]), lists.reversed(c[1])) }
+    else { print(lists.sorted_by(c[1], "k")) }
+}
+"""
+
+
+def statistic(folder):
+    import numpy
+    cases = []
+
+    def many(n):
+        kind = RNG.randrange(5)
+        if kind == 0: return [RNG.randint(-20, 20) for _ in range(n)]
+        if kind == 1: return [RNG.gauss(0, 1) for _ in range(n)]
+        if kind == 2: return [1e9 + RNG.random() for _ in range(n)]          # near each other, far from 0
+        if kind == 3: return [RNG.uniform(-1, 1) * 10 ** RNG.randint(-6, 6) for _ in range(n)]
+        return [round(RNG.uniform(0, 100), 2) for _ in range(n)]
+    for _ in range(CASES):
+        n = RNG.choice([2, 3, 4, 5, 10, 60])
+        xs, ys, p = many(n), many(n), RNG.choice([0, 1, 0.5, 0.9, RNG.random()])
+        size = max(map(abs, xs))
+        quarters = statistics.quantiles(xs, n=4, method="inclusive")
+        spread = [statistics.variance(xs), statistics.stdev(xs), statistics.pvariance(xs), statistics.pstdev(xs)]
+        cases.append((["one", xs, p], [(statistics.median(xs), size), (float(numpy.quantile(xs, p)), size)]
+                      + [(v, 0) for v in spread] + [(q, size) for q in quarters]))
+        if len(set(xs)) > 1 and len(set(ys)) > 1:
+            # worked out in fractions: Python's own covariance loses digits when values are near each other
+            fx, fy = [Fraction(x) for x in xs], [Fraction(y) for y in ys]
+            mx, my = sum(fx) / n, sum(fy) / n
+            xy = sum((x - mx) * (y - my) for x, y in zip(fx, fy))
+            xx, yy = sum((x - mx) ** 2 for x in fx), sum((y - my) ** 2 for y in fy)
+            r, slope = float(xy) / math.sqrt(xx) / math.sqrt(yy), xy / xx
+            steep = math.sqrt(yy / xx)
+            cases.append((["two", xs, ys], [(float(xy / (n - 1)), 100 * math.sqrt(xx * yy)), (r, 100), (float(slope), 100 * steep),
+                                            (float(my - slope * mx), max(map(abs, ys)) + 100 * size * steep)]))
+        up, weights = [abs(x) + 0.01 for x in xs], [RNG.random() + 0.001 for _ in xs]
+        cases.append((["means", up, weights], [(statistics.geometric_mean(up), 0), (statistics.harmonic_mean(up), 0), (statistics.fmean(up, weights), 0)]))
+        d = statistics.NormalDist(RNG.uniform(-5, 5), RNG.uniform(0.1, 9))
+        x, p = d.mean + d.stdev * RNG.uniform(-9, 9), RNG.choice([RNG.random(), 10 ** RNG.uniform(-12, -1)])
+        z = (d.mean - x) / d.stdev / math.sqrt(2)
+        cases.append((["normal", x, d.mean, d.stdev, p], [(d.pdf(x), 0), (math.erfc(z) / 2, 0), (d.inv_cdf(p), abs(d.mean) + 9 * d.stdev)]))
+        few = [RNG.choice(["a", "b", "அ", "", "7"]) for _ in range(n)] if RNG.random() < 0.5 else [RNG.randint(1, 4) for _ in range(n)]
+        plain = lambda v: shown(v) if isinstance(v, list) else str(v)   # noqa: E731
+        cases.append((["often", few], f"{statistics.mode(few)} {plain(statistics.multimode(few))} {shown(dict(collections.Counter(few)))}"))
+        steps = RNG.randint(1, 7)
+        if len(set(xs)) > 1:
+            cases.append((["steps", xs, steps], plain([int(k) for k in numpy.histogram(xs, steps)[0]])))
+        some = ["".join(RNG.choice("abAB தமி👩é") for _ in range(RNG.randint(0, 3))) for _ in range(RNG.randint(0, 9))]
+        some = some if RNG.random() < 0.5 else [RNG.randint(-9, 9) for _ in range(RNG.randint(0, 20))]
+        cases.append((["sort", some], f"{plain(sorted(some))} {plain(sorted(range(len(some)), key=some.__getitem__))} {plain(some[::-1])}"))
+        table = [{"k": RNG.randint(1, 4), "n": k} for k in range(RNG.randint(0, 6))]
+        cases.append((["by", table], plain(sorted(table, key=lambda e: e["k"]))))
+
+    def same(got, want):
+        if isinstance(want, str):
+            return got == want
+        values = [struct.unpack("d", struct.pack("q", int(b)))[0] for b in got.split()]
+        # want: (value, the size of the numbers it came from): rounding those can change it
+        return len(values) == len(want) and all(
+            math.isclose(g, w, rel_tol=2e-12, abs_tol=4e-15 * size) for g, (w, size) in zip(values, want))
+    compare(folder, "statistics_cases", STATISTICS, cases, same)
+    mistakes(folder, "statistics", [
+        ("statistics.median([])", "a median needs at least 1 value(s), not 0"),
+        ("statistics.variance([1])", "a variance needs at least 2 value(s), not 1"),
+        ("statistics.quantile([1, 2], 90)", "the part must be from 0 to 1, not 90; the 90th percentile is 0.9"),
+        ("statistics.correlation([1, 2], [1])", "the lists must be as long as each other, not 2 and 1"),
+        ("statistics.correlation([1, 2], [3, 3])", "a list of equal values has no correlation"),
+        ("statistics.line([1, 1], [3, 4])", "the x values are all equal"),
+        ("statistics.geometric_mean([1, -1])", "a geometric mean needs numbers above 0, not -1"),
+        ("statistics.harmonic_mean([1, 0])", "a harmonic mean needs numbers above 0, not 0"),
+        ("statistics.weighted_mean([1, 2], [1, -1])", "the weights add up to 0"),
+        ("statistics.histogram([1, 2], 0)", "a histogram needs at least 1 step, not 0"),
+        ("statistics.normal_point(1, 0, 1)", "the part must be between 0 and 1, not 1"),
+        ("statistics.normal_below(1, 0, 0)", "the deviation must be above 0, not 0"),
+    ])
+
+
+# a name here: what is checked, and the files of lib/ that docs/library.md must show
+MODULES = {"dates": dates, "csv": csv_files, "statistics": statistic}
+ALSO = {"statistics": ["lists"]}
 
 
 # ------------------------------------------------------------ the package, the documentation
@@ -344,7 +447,7 @@ def main():
             work = d / ("work_" + name)
             work.mkdir()
             MODULES[name](work)
-        documentation(d, names)
+        documentation(d, names + [m for n in names for m in ALSO.get(n, [])])
         for f in sorted(LIB.glob("*.nn")):
             if run([NUNNC, "check", str(f)]).strip() != "ok":
                 wrong(f"nunnc check lib/{f.name}: " + run([NUNNC, "check", str(f)]))

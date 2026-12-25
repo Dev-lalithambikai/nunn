@@ -141,3 +141,85 @@ print(csv.from_rows_with([["1,5", "2"]], ";"))
 1,5;2
 
 ```
+
+## Statistics
+
+`import statistics`. The mean is built in: `mean(xs)`. The rest takes numbers with units too:
+the median of lengths is a length.
+
+```nunn
+import statistics
+let marks = [71, 88, 64, 95, 88, 52]
+print(mean(marks), statistics.median(marks), statistics.mode(marks))
+print(statistics.modes([1, 1, 2, 2, 3]), statistics.counts(["yes", "no", "yes"]))
+print(statistics.quartiles(marks), statistics.quantile(marks, 0.9))        // the 90th percentile
+print(statistics.deviation(marks), statistics.variance(marks))             // of a sample: divided by n - 1
+print(statistics.deviation_of_all(marks), statistics.variance_of_all(marks))
+print(statistics.median([3 km, 800 m, 1.2 km]))
+```
+
+```output
+76.33333333 79.5 88
+[1, 2] {"yes": 2, "no": 1}
+[65.75, 79.5, 88] 91.5
+16.69331203 278.6666667
+15.23883927 232.2222222
+1.2 km
+```
+
+Two lists together, other means, and how values are spread:
+
+```nunn
+import statistics
+let hours = [1, 2, 3, 4, 5]
+let marks = [52, 60, 61, 75, 79]
+print(statistics.correlation(hours, marks), statistics.covariance(hours, marks))
+let l = statistics.line(hours, marks)
+print(l["slope"] * 6 + l["intercept"], "expected after 6 hours")
+print(statistics.weighted_mean([80, 60], [3, 1]))
+print(statistics.geometric_mean([1.1, 1.3]), statistics.harmonic_mean([40 km/h, 60 km/h]) to km/h)
+for step in statistics.histogram(marks, 3) { print(step["from"], "to", step["to"], "-", step["count"]) }
+```
+
+```output
+0.9707723986 17.25
+86.1 expected after 6 hours
+75
+1.195826074 48 km/h
+52 to 61 - 2
+61 to 70 - 1
+70 to 79 - 2
+```
+
+The normal distribution, with a mean and a standard deviation:
+
+```nunn
+import statistics
+print(statistics.normal_below(60, 50, 10))         // the part of all values below 60
+print(statistics.normal_point(0.9, 50, 10))        // the value with nine tenths below it
+print(statistics.normal_density(50, 50, 10))       // the height of the bell curve
+```
+
+```output
+0.8413447461
+62.81551566
+0.03989422804
+```
+
+## Lists
+
+`import lists` puts lists in order: numbers from the smallest, text by its characters'
+Unicode numbers.
+
+```nunn
+import lists
+print(lists.sorted([3, 1, 2]), lists.sorted(["Meena", "Arun", "Divya"]))
+print(lists.sorted_by([{"name": "Divya", "marks": 88}, {"name": "Arun", "marks": 71}], "marks"))
+print(lists.reversed(lists.sorted([3, 1, 2])), lists.order([30, 10, 20]))      // order: the positions
+```
+
+```output
+[1, 2, 3] ["Arun", "Divya", "Meena"]
+[{"name": "Arun", "marks": 71}, {"name": "Divya", "marks": 88}]
+[3, 2, 1] [1, 2, 0]
+```
