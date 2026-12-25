@@ -14,15 +14,27 @@ var page_map = 0
 var page_count = 0
 var pages_free = 0
 var page_next = 0
+// Behind the map two numbers for each petal, and for the kernel at 0: how many pages name
+// it, and the most it may have. A petal's most is also promised to it, so always:
+//   pages_free = pages_spare + for every petal (most - held) + pages shared by two
+// and a petal that has less than its most always gets a page, whatever the others do.
+var page_books = 0
+var pages_spare = 0                         // promised to nobody yet
 
 fn page_of(at: int) -> int { return hw_shr(at, 12) }
+
+// The map and the books for `count` pages, in bytes.
+fn pages_size(count: int) -> int { return hw_and(count + 7, -8) + 256 }
 
 fn pages_start(map_at: int, count: int) {
     page_map = map_at
     page_count = count
     pages_free = 0
     page_next = 0
-    hw_fill(map_at, 0, count)
+    hw_fill(map_at, 0, pages_size(count))
+    page_books = map_at + pages_size(count) - 256
+    pages_spare = 0
+    hw_poke64(page_books + 8, count)        // the kernel has no limit until pages_ready()
 }
 
 // Memory that may be used, [from, end): only pages wholly inside it.
@@ -49,6 +61,27 @@ fn pages_remove(from: int, end: int) {
     }
 }
 
+// The start is over: from here on the kernel takes no page for itself, and what is free can
+// be promised to petals.
+fn pages_ready() {
+    hw_poke64(page_books + 8, page_held(0))
+    pages_spare = pages_free
+}
+
+fn page_held(who: int) -> int { return hw_peek64(page_books + 16 * who) }
+fn page_most(who: int) -> int { return hw_peek64(page_books + 16 * who + 8) }
+fn page_held_add(who: int, more: int) { hw_poke64(page_books + 16 * who, page_held(who) + more) }
+
+// From now on petal `who` may have `most` pages, its tables and shared pages counted: never
+// more, and these for certain. 0 ends it. False: so many are not left to promise, or it has
+// more already.
+fn pages_promise(who: int, most: int) -> bool {
+    if who < 1 or who > 15 or most < page_held(who) or most - page_most(who) > pages_spare { return false }
+    pages_spare = pages_spare - most + page_most(who)
+    hw_poke64(page_books + 16 * who + 8, most)
+    return true
+}
+
 // What a page can be taken for: KERNEL, a petal's number (a table of it) or own(petal).
 fn own(who: int) -> int { return 17 * who }
 fn page_use(kind: int) -> bool {
@@ -62,10 +95,11 @@ fn page_kind(at: int) -> int {
     return hw_peek8(page_map + page_of(at))
 }
 
-// A page filled with zeros, so nothing passes from one program to another; 0 = no more.
-// At worst page_count looks and one page cleared.
+// A page filled with zeros, so nothing passes from one program to another; 0 = no more for
+// this one. At worst page_count looks and one page cleared.
 fn page_take(kind: int) -> int {
-    if pages_free == 0 or not page_use(kind) { return 0 }
+    let who = hw_and(kind, 15)
+    if pages_free == 0 or not page_use(kind) or page_held(who) >= page_most(who) { return 0 }
     for i in 1..page_count {
         let p = page_next
         page_next = page_next + 1
@@ -73,6 +107,7 @@ fn page_take(kind: int) -> int {
         if hw_peek8(page_map + p) == FREE {
             hw_poke8(page_map + p, kind)
             pages_free = pages_free - 1
+            page_held_add(who, 1)
             hw_fill(p * 4096, 0, 4096)
             return p * 4096
         }
@@ -80,11 +115,12 @@ fn page_take(kind: int) -> int {
     return 0
 }
 
-// A petal's own page gets a second holder, who may only read it. One look.
+// A petal's own page gets a second holder, who may only read it and pays for it too. One look.
 fn page_share(at: int, writer: int, reader: int) -> bool {
     if writer < 1 or writer > 15 or reader < 1 or reader > 15 or reader == writer { return false }
-    if page_kind(at) != own(writer) { return false }
+    if page_kind(at) != own(writer) or page_held(reader) >= page_most(reader) { return false }
     hw_poke8(page_map + page_of(at), 16 * writer + reader)
+    page_held_add(reader, 1)
     return true
 }
 
@@ -94,9 +130,9 @@ fn page_share(at: int, writer: int, reader: int) -> bool {
 fn page_give(at: int, kind: int) -> bool {
     if not page_use(kind) { return false }
     let is = page_kind(at)
+    let who = hw_and(kind, 15)
     var left = FREE
     if is != kind {
-        let who = hw_and(kind, 15)
         let a = hw_shr(is, 4)
         let b = hw_and(is, 15)
         if kind != own(who) or a == 0 or b == 0 or a != who and b != who { return false }
@@ -104,5 +140,6 @@ fn page_give(at: int, kind: int) -> bool {
     }
     hw_poke8(page_map + page_of(at), left)
     if left == FREE { pages_free = pages_free + 1 }
+    page_held_add(who, -1)
     return true
 }

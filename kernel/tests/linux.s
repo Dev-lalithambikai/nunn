@@ -51,4 +51,11 @@ hw_same:                                        # (a, b, bytes, a multiple of 8)
     repe cmpsq
     sete %al
     ret
+
+# The hostile file of 960 bytes that wants 257 MiB, the same bytes as in the kernel.
+    .globl hw_greedy
+hw_greedy:
+    leaq greedy_program(%rip), %rax
+    ret
+    .include "programs/greedy.s"
     .section .note.GNU-stack,"",@progbits

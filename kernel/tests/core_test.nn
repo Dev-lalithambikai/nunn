@@ -56,9 +56,10 @@ print("core: pages ok")
 // --- spaces against a map of address -> page ---
 let kernel = page_take(KERNEL)
 hw_poke64(kernel, 4096 + TABLE_ENTRY)       // stands for the kernel's own part
+pages_ready()
 let before = pages_free
 for round in 1..6 {
-    let space = space_new(kernel, round)
+    let space = space_new(kernel, round, before)
     var shown = {0: 0}
     for step in 1..60 {
         // near each other and far apart, some outside a program's part
@@ -84,15 +85,16 @@ for round in 1..6 {
     check(space_add(space, SPACE_FROM + 4096 * 50, true, true) == 0, "nothing to change and run")
     check(space_give(space) and pages_free == before, "a space gives all its pages back")
 }
-for who in [0, -1, 16, 17, 34, KERNEL, 255] { check(space_new(kernel, who) == 0, "no such petal") }
+for who in [0, -1, 16, 17, 34, KERNEL, 255] { check(space_new(kernel, who, 9) == 0, "no such petal") }
 check(space_add(kernel, SPACE_FROM, true, false) == 0 and not space_give(kernel), "the kernel's space is nobody's")
 print("core: spaces ok")
 
 // --- a page two spaces share ---
 fn flags_at(space: int) -> int { return bit_and(space_entry(space, SHARED_AT), bit_not(ADDRESS)) }
 for first in 0..1 {
-    let two = [space_new(kernel, 1), space_new(kernel, 2)]
-    let other = space_new(kernel, 3)
+    let two = [space_new(kernel, 1, 20), space_new(kernel, 2, 20)]
+    let other = space_new(kernel, 3, 20)
+    check(pages_promise(4, 200), "pages for one that takes them without a space")
     check(space_share(two[0], two[1]), "shared")
     check(bit_and(bit_xor(space_entry(two[0], SHARED_AT), space_entry(two[1], SHARED_AT)), ADDRESS) == 0, "one page")
     check(flags_at(two[0]) == entry_flags(true, false) and flags_at(two[1]) == entry_flags(false, false), "one way")
@@ -103,15 +105,17 @@ for first in 0..1 {
     check(space_give(two[first]) and space_byte(two[1 - first], SHARED_AT + 9) == 42, "it outlives the first to end")
     var out = [0]
     for i in 1..200 {
-        let new = page_take(KERNEL)
-        check(new != page, "not given to another while it is held")
+        let new = page_take(own(4))
+        check(new != 0 and new != page, "not given to another while it is held")
         push(out, new)
     }
-    for i in 1..200 { page_give(out[i], KERNEL) }
+    for i in 1..200 { page_give(out[i], own(4)) }
+    check(pages_promise(4, 0), "all back")
     check(space_give(two[1 - first]) and space_give(other) and pages_free == before, "and comes back once")
     check(not page_give(page, own(1)) and not page_give(page, own(2)) and not page_share(page, 1, 2), "nobody holds it now")
 }
 // every two petals can hold a page, no third one can, and each gives it back once
+for a in 1..15 { check(pages_promise(a, 2), "room for two pages") }
 for a in 1..15 {
     for b in 1..15 {
         let held_page = page_take(own(a))
@@ -131,23 +135,19 @@ for a in 1..15 {
 let held_page = page_take(own(1))
 check(not page_share(held_page + 1, 1, 2) and not page_share(-4096, 1, 2) and not page_share(1099511627776, 1, 2), "no such page")
 page_give(held_page, own(1))
-// too little memory at every step: refused, and nothing is lost
-var kept = [0]
-while pages_free > 10 { push(kept, page_take(KERNEL)) }
-for left in 0..8 {
-    let a = space_new(kernel, 1)
-    let b = space_new(kernel, 2)
-    var aside = [0]
-    while pages_free > left { push(aside, page_take(KERNEL)) }
-    // the page, and three tables for each of the two
-    check(space_share(a, b) == (left >= 7), "seven pages are needed")
-    space_give(a)
-    space_give(b)
-    for i in 1..len(aside) - 1 { page_give(aside[i], KERNEL) }
-    check(pages_free == 10, "nothing lost when memory ran out")
+for a in 1..15 { check(pages_promise(a, 0), "none has any left") }
+// too small a limit at every step, for either: refused, and nothing is lost
+for first in 1..7 {
+    for second in 1..7 {
+        let a = space_new(kernel, 1, first)
+        let b = space_new(kernel, 2, second)
+        // the top table, three tables and the page, counted for each of the two
+        check(space_share(a, b) == (first >= 5 and second >= 5), "five pages for each")
+        check(page_held(1) <= first and page_held(2) <= second, "never more than its limit")
+        check(space_give(a) and space_give(b), "all given back")
+        check(pages_free == before and pages_spare == before, "nothing lost at a limit")
+    }
 }
-for i in 1..len(kept) - 1 { page_give(kept[i], KERNEL) }
-check(pages_free == before, "all back")
 print("core: shared pages ok")
 
 // --- the loader: a good file, then the same file damaged in every way ---
@@ -178,7 +178,7 @@ fn good_image() {
 }
 fn try_load() -> bool {
     let free = pages_free
-    let space = space_new(kernel, 15)
+    let space = space_new(kernel, 15, free)
     let start = program_load(IMAGE, IMAGE_SIZE, space)
     if start != 0 {
         check(entry_runs(space_entry(space, start)), "it starts where it may run")
@@ -193,7 +193,7 @@ fn try_load() -> bool {
 }
 readable = IMAGE + IMAGE_SIZE + 4            // reading past the file ends the test
 good_image()
-let space = space_new(kernel, 1)
+let space = space_new(kernel, 1, 100)
 check(program_load(IMAGE, IMAGE_SIZE, space) == CODE_AT + 8, "a good program is loaded")
 check(space_byte(space, CODE_AT + 9) == 195 and space_byte(space, CODE_AT + 4096 + 99) == 42, "its bytes")
 check(space_byte(space, CODE_AT + 4096 + 100) == 0 and space_byte(space, CODE_AT + 4096 + 8191) == 0, "zeros after them")
@@ -242,27 +242,17 @@ for n in 1..700 {
 check(loaded > 20 and loaded < 600, "some damaged files are harmless, most are refused")
 print("core: damaged programs refused:", 700 - loaded, "harmless:", loaded)
 
-// --- too little memory at every step: refused, and every page comes back ---
+// --- too small a limit at every step: refused, and every page comes back ---
 good_image()
-let plenty = pages_free
-var held = 0
-while pages_free > 0 {
-    let page = page_take(KERNEL)
-    hw_poke64(page, held)
-    held = page
+let free = pages_free
+var enough = 0
+for most in 1..40 {
+    let space = space_new(kernel, 1, most)
+    let start = program_load(IMAGE, IMAGE_SIZE, space)
+    check(page_held(1) <= most, "never more than its limit")
+    if start != 0 { enough = enough + 1 } else { check(page_held(1) == most, "refused only at its limit") }
+    check(space_give(space) and pages_free == free, "pages back when the limit was reached")
 }
-var enough = false
-for free in 0..40 {
-    if pages_free > 0 {
-        let space = space_new(kernel, 1)
-        let have = pages_free
-        let start = program_load(IMAGE, IMAGE_SIZE, space)
-        if start != 0 { enough = true }
-        check(space_give(space) and pages_free == free, "pages back when memory ran out")
-    }
-    let next = hw_peek64(held)
-    page_give(held, KERNEL)
-    held = next
-}
-check(enough, "forty pages are enough")
+// one page of code, two of data, 16 of stack and five tables
+check(enough == 40 - 23, "24 pages are enough")
 print("core: ok")

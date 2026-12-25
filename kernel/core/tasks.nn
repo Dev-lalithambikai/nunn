@@ -27,11 +27,11 @@ var turn_began = 0
 fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 128 + field) }
 fn task_set(id: int, field: int, value: int) { hw_poke64(task_table + id * 128 + field, value) }
 
-// The first place no task has, or 0 when all 15 are taken. A program needs it before its
-// first page: every page it gets carries this number.
+// The first place no task has, with every page of the one before given back, or 0 when all
+// 15 are taken. A program needs it before its first page: all it gets carry this number.
 fn task_place() -> int {
     for id in 1..TASKS - 1 {
-        if task_get(id, T_STATE) == 0 { return id }
+        if task_get(id, T_STATE) == 0 and page_most(id) == 0 { return id }
     }
     return 0
 }
@@ -56,6 +56,29 @@ fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -
     task_set(id, T_FROM, 0)
     task_set(id, T_STATE, 1)
     return id
+}
+
+// Puts a program file into a petal of its own and starts it: it may make the calls in
+// `rights`, run for `most_ticks`, and have `most_pages`, which it is sure to get. Gives its
+// number, or 0 when it was refused; then nothing of it is left.
+fn petal_start(image: int, size: int, rights: int, most_ticks: int, most_pages: int, number: int) -> int {
+    let place = task_place()
+    let space = space_new(kernel_space, place, most_pages)
+    if space == 0 { return 0 }
+    let start = program_load(image, size, space)
+    var id = 0
+    if start != 0 { id = task_new(start, space, rights, most_ticks, number) }
+    if id == 0 { space_end(place, space) }
+    return id
+}
+
+// Gives back all the memory of petal `id`. If that fails, a mistake in the kernel could let
+// another petal see it, so the kernel stops.
+fn space_end(id: int, space: int) {
+    if not space_give(space) {
+        print("kernel: the memory of task", id, "was damaged")
+        hw_halt()
+    }
 }
 
 fn tasks_ready() -> int {
@@ -112,10 +135,7 @@ fn task_stop(id: int, code: int) {
     if space != kernel_space {
         hw_use_tables(kernel_space)
         task_set(id, T_SPACE, kernel_space)
-        if not space_give(space) {
-            print("kernel: the memory of task", id, "was damaged")
-            hw_halt()
-        }
+        space_end(id, space)
     }
 }
 

@@ -72,6 +72,7 @@ fn all_rules() {
     }
     var free = 0
     var kernels = 0
+    var shared = 0
     var all = 0
     for n in 0..page_count - 1 {
         let kind = hw_peek8(page_map + n)
@@ -84,11 +85,22 @@ fn all_rules() {
         if b != 0 {
             rule(a <= petals and b <= petals, 1, n)
             hw_poke64(NAMED + 8 * b, hw_peek64(NAMED + 8 * b) + 1)
-            if a != 0 and a != b { hw_poke64(NAMED + 8 * a, hw_peek64(NAMED + 8 * a) + 1) }
+            if a != 0 and a != b {
+                hw_poke64(NAMED + 8 * a, hw_peek64(NAMED + 8 * a) + 1)
+                shared = shared + 1
+            }
         }
     }
-    for p in 1..petals { rule(hw_peek64(NAMED + 8 * p) == m_get(p, M_HELD), 5, p) }
-    rule(kernels == 1, 7, kernels)
+    var promised = 0                        // and not taken yet
+    for p in 1..petals {
+        let held = page_held(p)
+        rule(held == hw_peek64(NAMED + 8 * p) and held == m_get(p, M_HELD), 5, p)
+        rule(held <= page_most(p) and page_most(p) == m_get(p, M_MOST), 5, p)
+        promised = promised + page_most(p) - held
+    }
+    rule(kernels == 1 and page_held(0) == 1 and page_most(0) == 1, 7, kernels)
     rule(all == total, 8, all)
     rule(free == pages_free and free == m_free, 8, free)
+    // every promise can be kept: a shared page was paid for twice
+    rule(pages_spare == m_spare and free == pages_spare + promised + shared, 5, free)
 }

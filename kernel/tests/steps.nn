@@ -44,7 +44,9 @@ fn run(with: int, pages: int, many: int, ends: int) {    // `ends` of 100 steps 
     machine_start(pages)
     for i in 1..many {
         let p = 1 + random(15)
-        if m_get(p, M_SPACE) == 0 { new_space(p) } else {
+        if m_get(p, M_SPACE) == 0 {
+            new_space(p, random(2 + hw_shr(pages, 3)))      // sometimes more than is left
+        } else {
             let what = random(100)
             if what < 10 { nonsense() }
             if what >= 10 and what < 20 {
@@ -54,7 +56,7 @@ fn run(with: int, pages: int, many: int, ends: int) {    // `ends` of 100 steps 
             if what >= 20 and what < 20 + ends { give_space(p) }
             if what >= 20 + ends { add_page(p, random_place(), random(2) == 0, random(4) == 0) }
         }
-        rule(pages_free == m_free, 8, pages_free)
+        rule(pages_free == m_free and pages_spare == m_spare, 8, pages_free)
         if i % 8 == 0 { all_rules() }
         tried = tried + 1
     }

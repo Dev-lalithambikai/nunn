@@ -26,6 +26,7 @@ var born = 0                                // the number written into each page
 var births = 0
 var total = 0                               // all the pages there are: this never changes
 var m_free = 0                              // the free ones, says the model
+var m_spare = 0                             // and those promised to nobody
 fn machine_start(pages: int) {
     let count = 18 + pages
     model = count * 4096
@@ -35,8 +36,10 @@ fn machine_start(pages: int) {
     pages_add(KERNEL_PAGE, model)
     total = pages + 1
     m_free = pages
+    m_spare = pages
     births = 0
     hw_poke64(page_take(KERNEL), 4096 + TABLE_ENTRY)
+    pages_ready()
 }
 fn machine_size(count: int) -> int { return born + 8 * count - MACHINE }
 
@@ -45,6 +48,7 @@ fn machine_size(count: int) -> int { return born + 8 * count - MACHINE }
 let M_SPACE = 0                             // its top table, or 0
 let M_HELD = 8                              // pages counted for it, tables too
 let M_TABLES = 16                           // how many of them are tables
+let M_MOST = 24                             // and how many it was promised
 let M_TOP = 64                              // a byte for each table it can have: one for all,
 let M_GIB = 72                              // one for each GiB
 let M_LARGE = 128                           // and one for each 2 MiB
@@ -57,8 +61,9 @@ fn m_put(p: int, field: int, value: int) { hw_poke8(model + 1024 * p + field, va
 fn place(a: int) -> int {
     return SPACE_FROM + hw_shr(a, 6) * 1073741824 + hw_and(hw_shr(a, 3), 7) * LARGE_PAGE + hw_and(a, 7) * 4096
 }
-fn m_page(p: int) -> bool {                 // one page more for petal p, if there is one
-    if m_free == 0 { return false }
+fn m_page(p: int) -> bool {                 // one page more for petal p, if it may
+    if m_get(p, M_HELD) >= m_get(p, M_MOST) { return false }
+    rule(m_free > 0, 5, p)                  // what was promised is there, whatever the others did
     m_free = m_free - 1
     m_set(p, M_HELD, m_get(p, M_HELD) + 1)
     return true
@@ -97,13 +102,18 @@ fn new_page(page: int) {                    // zeros when it comes; then a numbe
 }
 
 // --- the steps ---
-fn new_space(p: int) {
+fn new_space(p: int, most: int) {
     step = step + 1
-    let want = m_page(p)
-    if want { m_set(p, M_TABLES, 1) }
+    let want = most > 0 and most <= m_spare
+    if want {
+        m_spare = m_spare - most
+        m_set(p, M_MOST, most)
+        m_set(p, M_TABLES, 1)
+        m_page(p)
+    }
     cost_begin()
-    let space = space_new(KERNEL_PAGE, p)
-    cost_end(1, 0, 1)
+    let space = space_new(KERNEL_PAGE, p, most)
+    cost_end(1, 0, 8)
     rule((space != 0) == want, 0, p)
     m_set(p, M_SPACE, space)
 }
@@ -122,7 +132,7 @@ fn add_page(p: int, a: int, can_write: bool, can_run: bool) {
     let space = m_get(p, M_SPACE)
     cost_begin()
     let page = space_add(space, place(a), can_write, can_run)
-    cost_end(taken, 5, 4)
+    cost_end(taken, 5, 4 + 3 * (taken + 1))
     rule((page != 0) == want, 0, a)
     if want { new_page(page) }
 }
@@ -131,7 +141,7 @@ fn share_page(p: int, q: int) {
     step = step + 1
     let held = m_get(p, M_HELD) + m_get(q, M_HELD)
     let places = m_tables(p, 64) and m_byte(p, M_SHOWN + 64) == 0 and m_tables(q, 64) and m_byte(q, M_SHOWN + 64) == 0
-    let want = places and p != q and m_page(p)
+    let want = places and p != q and m_get(q, M_HELD) < m_get(q, M_MOST) and m_page(p)
     if want {
         m_set(q, M_HELD, m_get(q, M_HELD) + 1)
         m_put(p, M_SHOWN + 64, 16 + q)
@@ -142,7 +152,7 @@ fn share_page(p: int, q: int) {
     let reader = m_get(q, M_SPACE)
     cost_begin()
     let done = space_share(writer, reader)
-    cost_end(taken, 12, 8)
+    cost_end(taken, 12, 8 + 3 * taken + 4)
     rule(done == want, 0, p)
     if want { new_page(hw_and(space_entry(writer, SHARED_AT), ADDRESS)) }
 }
@@ -154,6 +164,7 @@ fn give_space(p: int) {
     let space = m_get(p, M_SPACE)
     let shown = m_byte(p, M_SHOWN + 64)
     m_free = m_free + held
+    m_spare = m_spare + m_get(p, M_MOST)
     if shown > 3 {                          // the other has it for itself from now on, as it was
         m_free = m_free - 1
         m_put(hw_and(shown, 15), M_SHOWN + 64, 3 - hw_shr(shown, 4))
@@ -161,6 +172,6 @@ fn give_space(p: int) {
     hw_fill(model + 1024 * p, 0, 1024)
     cost_begin()
     let good = space_give(space)
-    cost_end(0, 1 + tables + held, 512 * tables)
+    cost_end(0, 1 + tables + held, 512 * tables + held + 3)
     rule(good, 0, p)
 }

@@ -1,8 +1,8 @@
 // What the memory code costs and what a hostile program can take today (tests/fast.sh cost;
 // the plan is docs/kernel-memory.md). Beats are the processor's; nothing here can fail.
+fn hw_greedy() -> int { return 0 }
 let MAP_AT = 1048576
 let COUNT = 1048576                         // 4 GiB
-let IMAGE = 2097152
 let GIB = 1073741824
 fn fresh() {
     pages_start(MAP_AT, COUNT)
@@ -35,38 +35,26 @@ clear_all()
 print("clearing 256 MiB, page by page:", clear_all())
 
 // a program file of 960 bytes that asks for 16 parts of 16 MiB, all over its space
-hw_poke64(IMAGE, 1179403647 + hw_shl(258, 32))
-hw_poke64(IMAGE + 16, 2 + 65536 * PROGRAM_MACHINE)
-hw_poke64(IMAGE + 32, 64)
-hw_poke64(IMAGE + 48, hw_shl(56, 48))
-hw_poke64(IMAGE + 56, 16)
-for i in 0..15 {
-    let header = IMAGE + 64 + 56 * i
-    let at = SPACE_FROM + (2 + 2 * i) * GIB - 8388608 + 4096
-    var flags = 6                           // read and write; the first: read and run
-    if i == 0 { flags = 5 }
-    hw_poke64(header, 1 + hw_shl(flags, 32))
-    hw_poke64(header + 16, at)
-    hw_poke64(header + 40, PROGRAM_MOST)
-    if i == 0 { hw_poke64(IMAGE + 24, at) }
-}
 fresh()
 let kernel = page_take(KERNEL)
 hw_poke64(kernel, 4096 + TABLE_ENTRY)
+pages_ready()
 let all = pages_free
-let first = space_new(kernel, 1)
-let t0 = hw_time()
-let loaded = program_load(IMAGE, 960, first) != 0
-let t1 = hw_time()
-print("one file of 960 bytes, loaded:", loaded, "pages:", all - pages_free, "beats:", t1 - t0)
-var petals = 1
-for i in 2..15 {
-    if program_load(IMAGE, 960, space_new(kernel, i)) != 0 { petals = petals + 1 }
+fn load(limit: int) {
+    let space = space_new(kernel, 1, limit)
+    let t0 = hw_time()
+    let loaded = program_load(hw_greedy(), 960, space) != 0
+    let t1 = hw_time()
+    print("one file of 960 bytes, limit", limit, "- loaded:", loaded, "pages:", all - pages_free, "beats:", t1 - t0)
+    let t2 = hw_time()
+    let back = space_give(space)
+    print("  it gives its memory back:", back, "beats:", hw_time() - t2)
 }
-print("petals like it:", petals, "take", all - pages_free, "of", all, "pages")
-let secret = hw_and(space_entry(first, PROGRAM_STACK), ADDRESS)
+load(all)
+load(all)
+load(64)
+let first = space_new(kernel, 1, 64)
+let secret = space_add(first, SPACE_FROM, true, false)
 hw_poke64(secret, 20261225)
-let t2 = hw_time()
-let back = space_give(first)
-print("one gives its memory back:", back, "beats:", hw_time() - t2)
-print("its secret is still in memory:", hw_peek64(secret) == 20261225)
+space_give(first)
+print("a petal's secret is still in memory after it:", hw_peek64(secret) == 20261225)

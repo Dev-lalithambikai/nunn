@@ -16,6 +16,13 @@ var answers = {0: 0}                        // what the gate answered, by frame
 fn frame_answer(frame: int, value: int) { answers[frame] = value }
 fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
 fn space_owner(space: int) -> int { return round(space / 100000) }     // spaces here are 100000 * petal
+var promised = 0                            // the petal that still has pages
+fn page_most(who: int) -> int { if who == promised { return 9 } else { return 0 } }
+fn space_new(kernel: int, who: int, most: int) -> int {
+    if who == 0 or most == 0 { return 0 }
+    return 100000 * who
+}
+fn program_load(image: int, size: int, space: int) -> int { return image }       // 0: refused
 fn space_give(space: int) -> bool {
     check(tables == kernel_space, "a space given back while in use")
     given = given + 1
@@ -98,6 +105,20 @@ for state in 1..3 {
     task_set(1, T_STATE, state)
     check(task_place() == 2 and task_new(1, 100000, 0, 0, 0) == 0, "ready, ended or waiting: still taken")
 }
+
+begin()
+promised = 1
+check(task_place() == 2, "a place is free when the last page of the one before is back")
+promised = 0
+
+// a program file: a place, a space with its limit, then the program; or nothing at all
+given = 0
+check(petal_start(77, 1, 5, 3, 24, 9) == 1 and task_get(1, T_SPACE) == 100000, "started")
+check(task_get(1, T_RIGHTS) == 5 and task_get(1, T_MOST) == 300 and task_get(1, T_NUMBER) == 9, "with what it may")
+check(petal_start(0, 1, 5, 3, 24, 9) == 0 and given == 1 and task_place() == 2, "a bad file leaves nothing")
+check(petal_start(77, 1, 5, 3, 0, 9) == 0 and given == 1 and task_place() == 2, "nor one without memory")
+for id in 2..15 { check(petal_start(77, 1, 5, 3, 24, 9) == id, "15 petals") }
+check(petal_start(77, 1, 5, 3, 24, 9) == 0 and given == 1, "no 16th petal")
 
 // messages: rights first
 fn send(to: int, value: int) -> int { return message_send(to, value) }

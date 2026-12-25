@@ -1,8 +1,9 @@
-// Every state a tiny machine can reach: a few petals and pages, three places in each petal
-// (two beside each other, and SHARED_AT), every step there is in every order. From each
-// state found, each step is taken once by the kernel's own code; the rules are checked, and
-// a state not seen before is remembered. States that differ only in which page is which
-// count as one. And in each state every call that must be refused is made.
+// Every state a tiny machine can reach: a few petals and pages, three sizes a petal can be
+// promised, three places in each petal (two beside each other, and SHARED_AT), every step
+// there is in every order. From each state found, each step is taken once by the kernel's
+// own code; the rules are checked, and a state not seen before is remembered. States that
+// differ only in which page is which count as one. And in each state every call that must
+// be refused is made.
 let KEPT = 142606336                        // the state being tried, to come back to
 let STATES = 268435456                      // of each: its key, the state before, the step between
 let TABLE = 1073741824                      // by key: the state's number + 1
@@ -10,13 +11,14 @@ let TABLE_SIZE = 16777213                   // a prime
 let MOST_STATES = 8000000
 var states = 0
 var moves = 0
-var refusals = 0
+var small = 0                               // the three sizes
+var middle = 0
+var large = 0
 
 fn key() -> int {
     var k = 0
     for p in 1..petals {
-        k = 2 * k
-        if m_get(p, M_SPACE) != 0 { k = k + 1 }
+        k = 32 * k + m_get(p, M_MOST)       // 0: there is no such petal
         k = 4 * k + 2 * m_byte(p, M_TOP) + m_byte(p, M_GIB)
         k = 8 * k + 4 * m_byte(p, M_GIB + 1) + 2 * m_byte(p, M_LARGE) + m_byte(p, M_LARGE + 8)
         k = 1024 * k + 16 * m_byte(p, M_SHOWN + 64) + 4 * m_byte(p, M_SHOWN) + m_byte(p, M_SHOWN + 1)
@@ -43,19 +45,21 @@ fn remember(before: int, move: int) {
     hw_poke64(TABLE + 8 * at, states)
 }
 
-// A step as a number: 256 * petal, and 0 start, 1 end, 2 + q share with petal q, or
-// 16 + 4 * place + how. False: it makes no sense now.
+// A step as a number: 256 * petal, and 1 to 3 start with that size, 4 end, 8 + q share with
+// petal q, or 16 + 4 * place + how. False: it makes no sense now.
 fn take(move: int, only_ask: bool) -> bool {
     let p = hw_shr(move, 8)
     let what = hw_and(move, 255)
-    if (m_get(p, M_SPACE) == 0) != (what == 0) { return false }
-    if what > 1 and what < 16 {
-        if what == 2 or what - 2 > petals or m_get(what - 2, M_SPACE) == 0 { return false }
+    if what == 0 or (m_get(p, M_SPACE) == 0) != (what < 4) { return false }
+    if what > 4 and what < 16 {
+        if what < 9 or what - 8 > petals or m_get(what - 8, M_SPACE) == 0 { return false }
     }
     if only_ask { return true }
-    if what == 0 { new_space(p) }
-    if what == 1 { give_space(p) }
-    if what > 2 and what < 16 { share_page(p, what - 2) }
+    if what == 1 { new_space(p, small) }
+    if what == 2 { new_space(p, middle) }
+    if what == 3 { new_space(p, large) }
+    if what == 4 { give_space(p) }
+    if what > 8 and what < 16 { share_page(p, what - 8) }
     if what >= 16 {
         var a = hw_shr(what - 16, 2)
         if a == 2 { a = 64 }
@@ -89,7 +93,6 @@ fn refuse_all() {
             for q in 0..petals + 1 {
                 if kind != own(p) or q == p or q == 0 { rule(not page_share(at, p, q), 2, n) }
             }
-            refusals = refusals + 2
         }
         if kind == 0 or kind > 15 {         // no petal's table: it is nobody's space
             rule(space_add(at, SPACE_FROM + 8192, true, false) == 0 and not space_give(at), 2, n)
@@ -97,11 +100,15 @@ fn refuse_all() {
         }
     }
     for who in -300..300 {                  // there is no such petal
-        if who < 1 or who > 15 { rule(space_new(KERNEL_PAGE, who) == 0, 2, who) }
+        if who < 1 or who > 15 { rule(space_new(KERNEL_PAGE, who, 1) == 0 and not pages_promise(who, 0), 2, who) }
     }
     for p in 1..petals {
         let space = m_get(p, M_SPACE)
-        if space != 0 {                     // outside its part, or in the middle of a page
+        rule(not pages_promise(p, m_get(p, M_MOST) + m_spare + 1), 5, p)        // more than there is
+        rule(not pages_promise(p, m_get(p, M_HELD) - 1), 5, p)                  // less than it has
+        rule(space_new(KERNEL_PAGE, p, -1) == 0, 5, p)
+        if space != 0 {                     // its place is taken; outside its part; not a page
+            rule(space_new(KERNEL_PAGE, p, 1) == 0 and space_new(KERNEL_PAGE, p, large) == 0, 5, p)
             rule(space_add(space, SPACE_FROM - 4096, true, false) == 0, 2, p)
             rule(space_add(space, SPACE_END, true, false) == 0, 2, p)
             rule(space_add(space, SPACE_FROM + 8, true, false) == 0, 2, p)
@@ -110,8 +117,11 @@ fn refuse_all() {
     }
 }
 
-fn explore(how_many: int, pages: int) {
+fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
     petals = how_many
+    small = a
+    middle = b
+    large = c
     states = 0
     moves = 0
     hw_fill(TABLE, 0, 8 * TABLE_SIZE)
@@ -126,9 +136,10 @@ fn explore(how_many: int, pages: int) {
         hw_copy(KEPT, MACHINE, size)
         let next = page_next
         let free = pages_free
+        let spare = pages_spare
         let births_then = births
         refuse_all()
-        rule(hw_same(KEPT, MACHINE, size) and pages_free == free, 0, state)
+        rule(hw_same(KEPT, MACHINE, size) and pages_free == free and pages_spare == spare, 0, state)
         for p in 1..petals {
             for what in 0..27 {
                 if take(256 * p + what, true) {
@@ -140,15 +151,16 @@ fn explore(how_many: int, pages: int) {
                     page_next = next
                     pages_free = free
                     m_free = free
+                    pages_spare = spare
+                    m_spare = spare
                     births = births_then
                 }
             }
         }
         state = state + 1
     }
-    print("states:", petals, "petals,", pages, "pages:", states, "states,", moves, "steps, all rules hold")
+    print("states:", petals, "petals,", pages, "pages, promised", a, b, "or", c, "each:", states, "states,", moves, "steps, all rules hold")
 }
-explore(2, 9)
-explore(2, 12)
-explore(2, 18)
-explore(3, 12)
+explore(2, 12, 5, 7, 12)
+explore(2, 18, 6, 9, 12)
+explore(3, 15, 4, 5, 6)

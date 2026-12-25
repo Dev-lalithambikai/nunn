@@ -112,6 +112,9 @@ def whole_run(name, guards, **how):
                    [r"^\[2\] read 512 shared numbers, their sum is %d$" % sum(i * i for i in range(512)),
                     r"^kernel: stopped petal 2 - it did", r"is where it was, fault 14 error 7$",
                     r"^0x8040000000 is the address it wanted$", r"^shared memory: ended with 0 and -1000$"])
+    good &= expect(name + ": a petal gets no more memory than it may, and all it was promised", lines,
+                   [r"^memory limits: too large and started: 0 - pages of their neighbour: 64$",
+                    r"^\[1\] hello, my number is 10$", r"^\[1\] goodbye, my number is still 10$"])
     good &= expect(name + ": a petal sees only its own pages", lines,
                    [r"^\[1\] looked at 1520 places, saw 0$", r"^kinds of pages: ended with 0$"])
     good &= expect(name + ": nothing is lost", lines, [r"^memory: all of it came back: true$", r"^kernel: done$"])

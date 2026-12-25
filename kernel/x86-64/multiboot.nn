@@ -8,7 +8,7 @@ fn memory_start() -> bool {
     if hw_and(hw_peek32(info), 64) == 0 { return false }    // it gave a memory map
     let map_end = hw_peek32(info + 48) + hw_peek32(info + 44)
     let kernel_end = page_of(hw_kernel_end() + 4095) * 4096
-    // how far memory goes, and a place for the allocator's own table after the kernel
+    // how far memory goes, and a place for the allocator's own tables after the kernel
     var most = 0
     var at = hw_peek32(info + 48)
     while at < map_end {
@@ -20,6 +20,7 @@ fn memory_start() -> bool {
         at = at + hw_peek32(at) + 4
     }
     let count = page_of(most)
+    let size = pages_size(count)
     var place = 0
     at = hw_peek32(info + 48)
     while at < map_end {
@@ -28,8 +29,8 @@ fn memory_start() -> bool {
             var start = page_of(from + 4095) * 4096
             if start < kernel_end { start = kernel_end }
             // the loader's map may lie right behind the kernel, and is still needed
-            if start < map_end and start + count > hw_peek32(info + 48) { start = page_of(map_end + 4095) * 4096 }
-            if place == 0 and start + count <= part_end(from, hw_peek64(at + 12)) { place = start }
+            if start < map_end and start + size > hw_peek32(info + 48) { start = page_of(map_end + 4095) * 4096 }
+            if place == 0 and start + size <= part_end(from, hw_peek64(at + 12)) { place = start }
         }
         at = at + hw_peek32(at) + 4
     }
@@ -51,7 +52,7 @@ fn memory_start() -> bool {
     }
     pages_remove(0, 1048576)                // the first MiB: firmware and old devices
     pages_remove(LARGE_PAGE, kernel_end)
-    pages_remove(place, place + count)
+    pages_remove(place, place + size)
     return true
 }
 

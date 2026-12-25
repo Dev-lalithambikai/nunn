@@ -21,10 +21,9 @@ task_set(0, T_STATE, 1)
 task_set(0, T_SPACE, kernel_space)
 
 fn check(good: bool, number: int) {
-    if not good {
-        print("kernel: self-check", number, "FAILED")
-        hw_halt()
-    }
+    if good { return }
+    print("kernel: self-check", number, "FAILED")
+    hw_halt()
 }
 
 // Pages: every one can be taken, is zero, is ours alone, and comes back.
@@ -50,10 +49,12 @@ fn check_pages() {
     check(not page_give(LARGE_PAGE, KERNEL) and not page_give(all_pages * 4096 * 4096, KERNEL), 6)
 }
 check_pages()
-// and nobody can give back what is not theirs, or have a page as what it is not
+// nobody can give back what is not theirs, or have a page as what it is not
 check(not page_give(task_table, 1) and not page_give(kernel_space, own(1)), 7)
-check(page_take(FREE) == 0 and space_new(kernel_space, 0) == 0 and not space_give(kernel_space), 7)
+check(page_take(FREE) == 0 and space_new(kernel_space, 0, 1) == 0 and not space_give(kernel_space), 7)
 print("memory: every page taken and given back")
+pages_ready()                               // the kernel has all it will ever have
+check(page_take(KERNEL) == 0 and pages_spare == all_pages, 9)
 
 // What the kernel must notice about itself (tests/run.py asks for these one by one).
 if test == 1 { print("read address 8:", hw_peek64(8)) }
@@ -108,14 +109,9 @@ check(task_get(a, T_CODE) == 0 and task_get(b, T_CODE) == 0, 8)
 forget_tasks()
 
 // Programs, each in a petal of its own.
+let PAGES = 64                              // 256 KiB, enough for each of these programs
 fn start_program(image: int, end: int, rights: int, most_ticks: int, number: int) -> int {
-    let space = space_new(kernel_space, task_place())
-    if space == 0 { return 0 }
-    let start = program_load(image, end - image, space)
-    var id = 0
-    if start != 0 { id = task_new(start, space, rights, most_ticks, number) }
-    if id == 0 { check(space_give(space), 9) }
-    return id
+    return petal_start(image, end - image, rights, most_ticks, PAGES, number)
 }
 let everything = RIGHT_PRINT + RIGHT_CLOCK + RIGHT_NUMBER
 
@@ -181,9 +177,20 @@ wait_for_tasks()
 print("shared memory: ended with", task_get(writes, T_CODE), "and", task_get(reads, T_CODE))
 forget_tasks()
 
+// A file of 960 bytes that wants 257 MiB, again and again, beside a petal that must get all its pages.
+let neighbour = start_program(hw_hello(), hw_hello_end(), everything, 500, 10)
+var greedy = 0
+for i in 1..30 { if start_program(hw_greedy(), hw_greedy_end(), everything, 50, 0) != 0 { greedy = greedy + 1 } }
+check(neighbour != 0 and space_new(kernel_space, task_place(), pages_spare + 1) == 0, 17)
+while space_add(task_get(neighbour, T_SPACE), SPACE_FROM + 4096 * page_held(neighbour), true, false) != 0 { }
+print("memory limits: too large and started:", greedy, "- pages of their neighbour:", page_held(neighbour))
+wait_for_tasks()
+check(task_get(neighbour, T_CODE) == 0, 18)
+forget_tasks()
+
 // One that looks everywhere in its part for a page that is not its own.
 let looks = start_program(hw_attack(), hw_attack_end(), everything, 50, 27)
-check(looks != 0, 17)
+check(looks != 0, 19)
 wait_for_tasks()
 print("kinds of pages: ended with", task_get(looks, T_CODE))
 forget_tasks()

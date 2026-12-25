@@ -6,9 +6,10 @@
 let SPACE_FROM = 549755813888
 let SPACE_END = 1099511627776
 
-// A new space for petal `who` (1 to 15) with nothing in it but the kernel; 0 = no memory.
-fn space_new(kernel_space: int, who: int) -> int {
-    if who > 15 { return 0 }
+// A new space for petal `who` (1 to 15) with nothing in it but the kernel, and the promise of
+// `most` pages. 0: so many are not left to promise, or its place still belongs to another.
+fn space_new(kernel_space: int, who: int, most: int) -> int {
+    if who < 1 or who > 15 or page_most(who) != 0 or not pages_promise(who, most) { return 0 }
     let space = page_take(who)
     if space != 0 { hw_poke64(space, hw_peek64(kernel_space)) }
     return space
@@ -40,7 +41,7 @@ fn entry_at(space: int, at: int, make: bool) -> int {
 }
 
 // Where an entry that shows nothing yet can be written. 0: not a petal's space, outside the
-// program's part, something is there already, or no memory for the tables.
+// program's part, something is there already, or its tables would be more than its most.
 fn entry_free(space: int, at: int) -> int {
     if space_owner(space) == 0 { return 0 }
     if at < SPACE_FROM or at >= SPACE_END or hw_and(at, 4095) != 0 { return 0 }
@@ -50,7 +51,7 @@ fn entry_free(space: int, at: int) -> int {
 }
 
 // A new page of zeros at an address of a petal, its own; gives the kernel's address for it.
-// 0: no such place (entry_free), no memory, or it could be both changed and run.
+// 0: no such place (entry_free), more than its most, or it could be both changed and run.
 fn space_add(space: int, at: int, can_write: bool, can_run: bool) -> int {
     if can_write and can_run { return 0 }
     let slot = entry_free(space, at)
@@ -78,7 +79,7 @@ fn space_byte(space: int, at: int) -> int {
 
 // A new page that two programs see at SHARED_AT: the first may change it, the second may
 // only read it, and neither may run it. It outlives whichever ends first. False: one of
-// them has something there already, or no memory; then neither sees anything new.
+// them has something there already, or as much as it may; then neither sees anything new.
 let SHARED_AT = 550829555712                // SPACE_FROM + 1 GiB, far from what is loaded
 fn space_share(writer: int, reader: int) -> bool {
     let to_write = entry_free(writer, SHARED_AT)
@@ -116,9 +117,10 @@ fn table_give(table: int, level: int, who: int) -> bool {
     return good
 }
 
-// Gives back every page of a space, tables included. It must not be in use. False: something
-// in it was not this petal's (that is left as it is), which is a mistake in the kernel.
+// Gives back every page of a space, tables included, and with the last one the promise, so
+// the petal's place can be another's. It must not be in use. False: something in it was not
+// this petal's (that is left as it is) or something of it is lost: a mistake in the kernel.
 fn space_give(space: int) -> bool {
     let who = space_owner(space)
-    return who != 0 and table_give(space, 1, who)
+    return who != 0 and table_give(space, 1, who) and pages_promise(who, 0)
 }

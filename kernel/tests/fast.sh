@@ -9,7 +9,7 @@ nunnc=${NUNNC:-../compiler/target/release/nunnc}
 m=x86-64
 mkdir -p out
 for f in tests/linux tests/count $m/cpu $m/runtime; do cc -c $f.s -o "out/fast_$(basename $f).o"; done
-for name in ${*:-bytes damage states steps}; do
+for name in ${*:-bytes promises damage limit states steps}; do
     help="tests/model.nn tests/rules.nn"
     count="out/fast_count.o --wrap=hw_peek8 --wrap=hw_peek64 --wrap=hw_fill"
     [ "$name" != cost ] || help= count=
