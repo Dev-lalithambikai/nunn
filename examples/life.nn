@@ -1,5 +1,5 @@
 // Conway's game of life on a torus: a glider and a blinker.
-let WIDTH = 16
+let WIDTH = 12
 let HEIGHT = 8
 
 fn empty() -> list<list<int>> {
@@ -54,13 +54,13 @@ fn show(w: list<list<int>>) {
 fn alive(w: list<list<int>>) -> int { return sum(∑(row in w) row) }
 
 var world = put(empty(), ".#.\n..#\n###", 1, 0)
-world = put(world, "###", 10, 4)
+world = put(world, "###", 7, 1)
 let start = world
 show(world)
-for generation in 1..64 {
+for generation in 1..16 {
     let old = world
     world = next(world)
-    if generation == 4 or generation == 64 {
+    if generation == 4 or generation == 12 {
         print("generation", generation)
         show(world)
     }

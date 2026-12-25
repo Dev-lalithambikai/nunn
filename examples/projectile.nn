@@ -25,7 +25,7 @@ fn fly(speed: Speed, degrees: f64, with_drag: bool) -> list {
     var b = Ball(0 m, 1 m, speed * cos(a), speed * sin(a))
     var t = 0 s
     var top = b.y
-    let dt = 5 ms
+    let dt = 20 ms
     while b.y > 0 m {
         b = step(b, dt, with_drag)
         t = t + dt
@@ -48,7 +48,7 @@ for degrees in [30, 45, 60] {
 // the best angle, to the degree
 var best = 0
 var far = 0 m
-for d in 36..46 {
+for d in 39..43 {
     let x = fly(speed, d, true)[0]
     if x > far {
         far = x

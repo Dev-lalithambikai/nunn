@@ -73,8 +73,8 @@ for n in [360, 97, 1001, 2^20, 999999] { print(n, "=", as_product(factors(n))) }
 for n in 1..500 { if is_perfect(n) { print(n, "is perfect") } }
 
 var longest = 1
-for n in 1..3000 { if collatz(n) > collatz(longest) { longest = n } }
-print("the longest Collatz way below 3000 starts at", longest, "and has", known[longest], "numbers")
+for n in 1..1000 { if collatz(n) > collatz(longest) { longest = n } }
+print("the longest Collatz way below 1000 starts at", longest, "and has", known[longest], "numbers")
 
 var a = 0
 var b = 1

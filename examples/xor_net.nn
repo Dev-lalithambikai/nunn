@@ -15,10 +15,10 @@ fn sum_rows(t) {
     return total
 }
 
-let rate = 1.0
+let rate = 2.0
 var first = none
 var last = 0.0
-for epoch in 1..3000 {
+for epoch in 1..1500 {
     let h = sigmoid(X · W1 + b1)
     let out = sigmoid(h · W2 + b2)
     let miss = out - Y

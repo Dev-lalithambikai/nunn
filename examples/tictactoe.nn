@@ -53,7 +53,7 @@ fn show(b: list<text>) {
 
 var board: list<text> = []
 for i in 1..9 { push(board, " ") }
-var plans = [0, 1, 5, 7, 8, 2, 3, 4, 6]    // a careless player takes the first free one of these
+var plans = [4, 1, 5, 7, 8, 2, 3, 0, 6]    // a careless player takes the first free one of these
 var turn = "x"
 while winner(board) == "" and len(free(board)) > 0 {
     var move = -1
@@ -65,7 +65,7 @@ while winner(board) == "" and len(free(board)) > 0 {
 show(board)
 print("winner:", winner(board), "after looking at", len(seen), "positions")
 
-board = [" ", " ", " ", " ", " ", " ", " ", " ", " "]
+board = [" ", " ", " ", " ", "x", " ", "o", " ", " "]    // the usual first two moves
 turn = "x"
 while winner(board) == "" and len(free(board)) > 0 { board[best_move(board, turn)] = turn  turn = other(turn) }
 show(board)
