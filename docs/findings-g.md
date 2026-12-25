@@ -64,3 +64,7 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 57 | `9223372036854775807 / 1` wrong interpreted | agent N has fixed it (its finding 2) |
 | 58 | A linked list or tree: `next: Node` cannot be none, and a field needs a type, so there is no "Node or none"; a list of at most one works | open, a proposal |
 | 59 | print(["a\nb"]) shows the quotes escaped but the new line as a real one | open, minor |
+| 60 | `let a = 5  fn a(x) { ... }`: a(1) ran the function interpreted, "int is not a function" compiled. Two functions of one name: the last one interpreted, "cannot build yet" compiled | fixed: "'a' is already declared here" in all three, decision 235 (tests/habits.md) |
+| 61 | `fn f(x, x)`: accepted by all three, the first value was lost without a word | fixed: "parameter 'x' appears twice in f()" (tests/habits.md) |
+| 62 | `fn f(a: bank.Account)`: "unknown type 'bank', did you mean 'bool'?" | fixed: the hint says to write Account (tests/habits.md, guide section 14) |
+| 63 | "not a int", "a int is not a function" | open, minor: the word before int, image and audio |

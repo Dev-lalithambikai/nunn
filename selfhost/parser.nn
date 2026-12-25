@@ -259,7 +259,9 @@ fn parse_type() -> text {
     let name = ident("a type")
     if ERR != "" { return "" }
     if has(LOWER, name[0]) and not has(SCALAR_TYPES, name) {
-        fail("unknown type '" + name + "'", line, type_hint(name))
+        var hint = type_hint(name)
+        if at(".") { hint = "a record of another file is written by its own name: Account, not bank.Account" }
+        fail("unknown type '" + name + "'", line, hint)
         return ""
     }
     if not at("<") { return name }
@@ -362,8 +364,15 @@ fn statement() -> list {
         if not expect("(", "") { return NIL }
         var params = []
         while not at(")") {
+            let pline = peek().line
             let pname = ident("a parameter name")
             if ERR != "" { return NIL }
+            for p in params {
+                if p[0] == pname {
+                    fail("parameter '" + pname + "' appears twice in " + name + "()", pline, "")
+                    return NIL
+                }
+            }
             let ty = opt_type()
             if ERR != "" { return NIL }
             push(params, [pname, ty])

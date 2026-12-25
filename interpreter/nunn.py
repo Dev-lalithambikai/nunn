@@ -259,6 +259,8 @@ class Parser:
                 difflib.get_close_matches(name, sorted(SCALAR_TYPES) + sorted(TYPE_ALIASES), n=1, cutoff=0.5)
             close = [TYPE_ALIASES.get(c, c) for c in close]
             raise NunnError(f"unknown type '{name}'", tok.line,
+                             "a record of another file is written by its own name: Account, not bank.Account"
+                             if self.at(".") else
                              f"did you mean '{close[0]}'?" if close else
                              "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name")
         if not self.at("<"):
@@ -323,7 +325,10 @@ class Parser:
             self.expect("(")
             params, ptypes, ret = [], [], None
             while not self.at(")"):
+                pline = self.peek().line
                 params.append(self.ident("a parameter name"))
+                if params[-1] in params[:-1]:
+                    raise NunnError(f"parameter '{params[-1]}' appears twice in {name}()", pline)
                 ptypes.append(None)
                 if self.at(":"):
                     self.next(); ptypes[-1] = self.parse_type()
@@ -1688,6 +1693,8 @@ class Interpreter:
                     val = self.check_type(val, args[0], "", line, f"item {idx} of {where}")
                 lst[idx] = val
             return None
+        if kind in ("fn", "task") and st[2] in env.vars:
+            raise NunnError(f"'{st[2]}' is already declared here", line, "give one of the two another name")
         if kind == "fn":
             env.vars[st[2]], env.mut[st[2]] = Function(st[2], st[3], st[4], env, st[5], st[6]), False
             return None

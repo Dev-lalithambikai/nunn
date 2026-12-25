@@ -940,3 +940,44 @@ Error on line 1: 'randint' has not been declared
     1 | let dice = randint(1, 6)
   Hint: there is no such function yet: docs/guide.md, section 5, has a dice to copy (rand() gives numbers on the bell curve around 0)
 ```
+
+```nunn
+fn largest(xs: list<bank.Account>) { return xs[0] }
+```
+
+```output
+Error on line 1: unknown type 'bank'
+    1 | fn largest(xs: list<bank.Account>) { return xs[0] }
+  Hint: a record of another file is written by its own name: Account, not bank.Account
+```
+
+```nunn
+fn area(r) { return r * r }
+fn area(w, h) { return w * h }
+```
+
+```output
+Error on line 2: 'area' is already declared here
+    2 | fn area(w, h) { return w * h }
+  Hint: give one of the two another name
+```
+
+```nunn
+let area = 5
+fn area(w, h) { return w * h }
+```
+
+```output
+Error on line 2: 'area' is already declared here
+    2 | fn area(w, h) { return w * h }
+  Hint: give one of the two another name
+```
+
+```nunn
+fn add(a, a) { return a + a }
+```
+
+```output
+Error on line 1: parameter 'a' appears twice in add()
+    1 | fn add(a, a) { return a + a }
+```

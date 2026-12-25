@@ -3485,6 +3485,14 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     keeps the record it went through and names the way on from it ("grid[]", an item of
     grid), so the code generators did not change.
 
+235. One name, one meaning, for functions too (25 Dec 2026, agent G). `let`, `var`, `record`
+    and `import` refused a name already declared in the same block; `fn` and `task` replaced
+    it without a word. Interpreted, the later one won; compiled, `let a = 5  fn a(x) ...` kept
+    the 5 and two functions were "cannot be built yet". Both are the mistake "already declared
+    here" now, and so is a parameter named twice. Only the prompt lets a name be declared again
+    (229). rand() gives the bell curve, as numpy's standard_normal, and always did; the
+    editor's help said 0 to 1, so the help, the guide and the grammar now say what it is.
+
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:

@@ -621,6 +621,9 @@ print(round(area.circle(2), 2))
 12.57
 ```
 
+A record of another file is made with the file's name, `bank.Account("Asha")`, but as a type
+it is written by its own: `fn close(a: Account)`.
+
 To share that folder, pack it: give it a name, a version and a licence.
 
 ```sh

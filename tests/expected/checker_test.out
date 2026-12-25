@@ -36,7 +36,7 @@ Error on line 1: 'i' was declared with let, so it cannot change
   Hint: declare it with var i = ... if it should change
 --
 Error on line 1: 'i' has not been declared
-  Hint: did you mean 'pi'?
+  Hint: ∑ adds only what comes right after its brackets: write ∑(i in ...) (i * 2)
 --
 Error on line 1: 'y' has not been declared
   Hint: declare it first: let y = ...

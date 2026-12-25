@@ -1056,9 +1056,9 @@ fn stmt(s: list) {
     } else if k == "assign" {
         assign(line, s[2], s[3])
     } else if k == "fn" {
-        function(s[2], s[3], s[4], [], s[5])
+        function(line, s[2], s[3], s[4], [], s[5])
     } else if k == "task" {
-        function(s[2], s[3], s[4], s[5], s[6])
+        function(line, s[2], s[3], s[4], s[5], s[6])
     } else if k == "record" {
         let name = s[2]
         if has(SC[depth - 1][0], name) {
@@ -1126,9 +1126,12 @@ fn stmt(s: list) {
     }
 }
 
-fn function(name: text, params: list, ret: text, contracts: list, body: list) {
+fn function(line: int, name: text, params: list, ret: text, contracts: list, body: list) {
+    if has(SC[depth - 1][0], name) {
+        fail("'" + name + "' is already declared here", line, "give one of the two another name")
+        return
+    }
     push(FNS, [name, params, ret, body, SC[depth - 1][3]])
-    // a function replaces any earlier value of its name, as in the interpreter
     declare(name, ["fn", len(FNS) - 1], false, "_")
     // contracts are worked out in the closure each time the task is called
     push_scope({}, true)

@@ -160,6 +160,7 @@ impl Parser {
                     .map(|c| TYPE_ALIASES.iter().find(|(k, _)| *k == c).map(|(_, v)| *v).unwrap_or(c))
             });
             let hint = match suggestion {
+                _ if self.at(".") => "a record of another file is written by its own name: Account, not bank.Account".into(),
                 Some(s) => format!("did you mean '{}'?", s),
                 None => "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name".into(),
             };
@@ -253,7 +254,11 @@ impl Parser {
             self.expect("(", None)?;
             let mut params = Vec::new();
             while !self.at(")") {
+                let pline = self.peek().line;
                 let pname = self.ident("a parameter name")?;
+                if params.iter().any(|p: &Param| p.name == pname) {
+                    return Err(NunnError::new(format!("parameter '{}' appears twice in {}()", pname, name), pline));
+                }
                 let mut ty = None;
                 if self.at(":") {
                     self.next();

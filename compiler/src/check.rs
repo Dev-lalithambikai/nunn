@@ -724,8 +724,12 @@ impl Checker {
         }
     }
 
-    fn function(&mut self, _line: usize, name: &str, params: &[Param], ret: &Option<String>,
+    fn function(&mut self, line: usize, name: &str, params: &[Param], ret: &Option<String>,
                 contracts: &[Contract], body: &[Stmt]) {
+        if self.scopes.last().unwrap().get(name).is_some() {
+            self.err(NunnError::new(format!("'{}' is already declared here", name), line).hint("give one of the two another name"));
+            return;
+        }
         let info = Rc::new(FnInfo {
             name: name.to_string(),
             params: params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect(),
@@ -733,7 +737,6 @@ impl Checker {
             body: body.to_vec(),
             scope: self.scopes.last().map_or(0, |s| s.id),
         });
-        // a function replaces any earlier value of its name, as in the interpreter
         self.declare(name, Ty::Fn(info), false, None);
         // contracts are worked out in the closure each time the task is called
         self.scopes.push(Scope { boundary: true, ..Default::default() });
