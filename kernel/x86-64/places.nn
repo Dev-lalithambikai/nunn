@@ -1,0 +1,18 @@
+// Addresses the assembly and the linker know (trap.s).
+fn hw_stubs() -> int { return 0 }
+fn hw_idt() -> int { return 0 }
+fn hw_tss() -> int { return 0 }
+fn hw_stacks() -> int { return 0 }
+fn hw_text_end() -> int { return 0 }
+fn hw_kernel_end() -> int { return 0 }
+fn hw_boot_magic() -> int { return 0 }
+fn hw_boot_info() -> int { return 0 }
+fn hw_hello() -> int { return 0 }
+fn hw_hello_end() -> int { return 0 }
+fn hw_attack() -> int { return 0 }
+fn hw_attack_end() -> int { return 0 }
+fn hw_talk() -> int { return 0 }
+fn hw_talk_end() -> int { return 0 }
+fn hw_turns_a() -> int { return 0 }
+fn hw_turns_b() -> int { return 0 }
+fn hw_kernel_task_end() -> int { return 0 }

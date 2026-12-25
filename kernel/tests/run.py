@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Starts the kernel in the QEMU emulator and reads what it writes on the serial port.
+
+    sh kernel/build.sh && python3 kernel/tests/run.py
+
+One start goes through every milestone (a line, memory, traps and clock, two tasks taking
+turns, programs in petals, hostile programs, messages); the others each make the kernel itself do
+something wrong, which it must report instead of starting again in silence."""
+import re
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+KERNEL = HERE / "out" / "kernel.elf"
+failed = 0
+
+
+def start(cpu="max", memory="128M", test=0, seconds=60, extra=()):
+    """The kernel's lines, until it stops, is silent for good, or the time is up."""
+    command = ["qemu-system-x86_64", "-cpu", cpu, "-m", memory, "-kernel", str(KERNEL),
+               "-append", "test=%d" % test, "-display", "none", "-monitor", "none",
+               "-serial", "stdio", "-no-reboot", "-net", "none", *extra]
+    qemu = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    timer = threading.Timer(seconds, qemu.kill)
+    timer.start()
+    lines = []
+    for raw in qemu.stdout:
+        lines.append(raw.decode("ascii", "replace").rstrip())
+        # the last thing it says, whichever way it ends
+        if re.search(r"^kernel: done|FAILED|BROKEN|is the address it wanted|fault 8 |^stopped at", lines[-1]) \
+                and not any("stopped petal" in x for x in lines[-3:]):
+            break
+    late = not timer.is_alive()
+    timer.cancel()
+    qemu.kill()
+    qemu.wait()
+    if late:
+        lines.append("(nothing more in %d seconds)" % seconds)
+    return lines
+
+
+def expect(name, lines, wanted, forbidden=("BROKEN", "FAILED")):
+    """Every pattern in `wanted` must match a line, each after the one before."""
+    global failed
+    at, missing = 0, None
+    for pattern in wanted:
+        while at < len(lines) and not re.search(pattern, lines[at]):
+            at += 1
+        if at == len(lines):
+            missing = pattern
+            break
+        at += 1
+    bad = [x for x in lines if any(f in x for f in forbidden)]
+    if missing or bad:
+        failed += 1
+        print("FAILED %s: %s" % (name, "no line like /%s/ in its place" % missing if missing else bad[0]))
+        print("\n".join("    " + x for x in lines))
+    else:
+        print("ok     %s" % name)
+    return not (missing or bad)
+
+
+# how each hostile program (programs/attack.nn) must end: the fault that stopped it
+FAULTS = {1: "14", 2: "14", 3: "14", 4: "13", 5: "13", 6: "13", 7: "14", 8: "14", 9: "13", 10: "1[23]",
+          11: "6", 12: "14", 13: "14", 18: "14", 19: "6", 20: "1", 21: "13"}
+
+
+def whole_run(name, guards, **how):
+    lines = start(**how)
+    good = expect(name + ": it starts", lines, [r"^AIOS kernel"])
+    good &= expect(name + ": memory", lines, [
+        r"^guards of the processor in use: %s$" % guards, r"^memory: \d+ pages of 4 KiB free$",
+        r"^memory: every page taken and given back$"])
+    good &= expect(name + ": the clock ticks", lines, [r"^clock: 10 ticks came: true$"])
+    good &= expect(name + ": two tasks take turns", lines, [r"^tasks: 1 and 2 took turns: 5 and [45]$|"
+                                                           r"^tasks: 1 and 2 took turns: [45] and 5$"])
+    # each petal's lines in its order, the two mixed: neither waited for the other's end
+    own = [r"hello, my number is %d$", r"turn 1 sum of squares to 100 is 338350$", r"turn 2 .* is 2686700$",
+           r"turn 3 .* is 9045050$", r"goodbye, my number is still %d$"]
+    for petal in 1, 2:
+        good &= expect(name + ": program %d" % petal, lines,
+                       [r"^\[%d\] " % petal + (x % (petal + 6) if "%d" in x else x) for x in own]
+                       + [r"^programs: ended with 0 and 0$"])
+    good &= expect(name + ": two programs take turns", lines, [r"^\[1\] hello", r"^\[2\] hello", r"^\[1\] goodbye"])
+    wanted = []
+    for n in range(1, 22):
+        if n in FAULTS:
+            wanted += [r"^kernel: stopped petal 1 - it did", r"is where it was, fault %s error" % FAULTS[n]]
+        if n == 14:
+            wanted.append(r"^kernel: stopped petal 1 - it used up its time$")
+        if n == 15:
+            wanted += [r"^\[1\] refused %d$" % k for k in range(1, 9)]
+        if n == 17:
+            wanted.append(r"^\[1\] stopped at line \d+: this whole number is too big")
+        wanted.append(r"^attack %d ended with %s - the kernel goes on$" % (n, {15: "0", 16: "-1", 17: "1"}.get(n, "-1000")))
+    wanted += [r"^\[1\] hello, my number is 9$", r"^a good program still runs after them$"]
+    good &= expect(name + ": hostile programs are stopped, the kernel goes on", lines, wanted)
+    good &= expect(name + ": giving way early saves no time", lines, [
+        r"^kernel: stopped petal 1 - it used up its time$", r"^kernel: stopped petal 1 - it used up its time$",
+        r"^kernel: stopped petal 2 - it used up its time$", r"^time: ended with -1000 and -1000$"])
+    for petal in 2, 3:
+        good &= expect(name + ": petal %d asks the service" % petal, lines,
+                       [r"^\[%d\] asked %d and petal 1 said %d$" % (petal, n, 2 * n) for n in (100, 200, 300)]
+                       + [r"^messages: ended with 0 0 0$"])
+    good &= expect(name + ": no messages without the right", lines,
+                   [r"^\[1\] answered 6 questions$"] + [r"^\[1\] refused %d$" % k for k in range(1, 8)]
+                   + [r"^kernel: stopped petal 2 - it waits for a message nobody can send$",
+                      r"^messages: without rights ended with 0 and -1000$"])
+    good &= expect(name + ": nothing is lost", lines, [r"^memory: all of it came back: true$", r"^kernel: done$"])
+    return good
+
+
+def main():
+    if not whole_run("processor with guards", "true"):
+        # what the processor did, for whoever reads this on a build machine
+        log = HERE / "out" / "qemu.log"
+        start(seconds=20, extra=("-d", "int,cpu_reset,guest_errors", "-D", str(log)))
+        print("the emulator's log of interrupts, its start and end:")
+        text = log.read_text(errors="replace").splitlines()
+        print("\n".join(text[:150] + ["..."] + text[-150:] if len(text) > 300 else text))
+    whole_run("plain processor", "false", cpu="qemu64")
+    whole_run("8 MiB of memory", "true", memory="8M")
+    whole_run("4 GiB of memory", "true", memory="4G", seconds=300)
+    fault = r"^kernel: a fault in the kernel itself, stopping$"
+    for n, name, wanted in [
+        (1, "the kernel follows an address never set", [fault, r"fault 14 error 0$", r"^0x8 is the address"]),
+        (2, "the kernel writes over its own code", [fault, r"fault 14 error 3$"]),
+        (3, "the kernel runs data", [fault, r"fault 14 error 17$"]),
+        (4, "the kernel's stack is gone", [fault, r"fault 8 error 0$"]),
+        (5, "a sum in the kernel is too big", [r"^stopped at line \d+: this whole number is too big for 64 bits$"]),
+    ]:
+        lines = start(test=n, seconds=30)
+        expect("reported: " + name, lines, wanted)
+    # a processor without 64 bits is told apart, not crashed on
+    expect("a 32-bit processor", start(cpu="qemu32", seconds=5), [r"^This processor has no 64-bit mode"])
+    print("kernel: %s" % ("%d FAILED" % failed if failed else "all tests passed"))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

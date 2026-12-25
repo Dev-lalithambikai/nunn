@@ -1,0 +1,58 @@
+// The gate: the only way out of a petal. A program puts a number and two values in
+// registers and traps; everything it says is checked here, and what it may ask for is
+// what it was given rights to when it was started. Answers -1 when refused.
+//   1 let the others go on   2 end (code)      always allowed
+//   3 print a line (address, length to 256)    4 the clock's ticks    5 my number
+//   6 send (petal, a whole number): messages.nn has the rights and the answers
+//   7 wait for a message and take it           8 which petal sent the last one I took
+let RIGHT_PRINT = 8                         // bit 3, for call 3
+let RIGHT_CLOCK = 16
+let RIGHT_NUMBER = 32
+
+fn gate(frame: int, number: int, a: int, b: int) -> int {
+    if number == 1 {
+        frame_answer(frame, 0)
+        return next_turn(frame)
+    }
+    if number == 2 { return task_end(frame, a) }
+    if number == 7 and hw_and(task_get(task_now, T_RIGHTS), RIGHT_RECEIVE) != 0 {
+        return message_receive(frame)
+    }
+    var answer = -1
+    if number == 6 { answer = message_send(a, b) }
+    if number == 8 and hw_and(task_get(task_now, T_RIGHTS), RIGHT_RECEIVE) != 0 {
+        answer = task_get(task_now, T_FROM)
+    }
+    if number >= 3 and number <= 5 {
+        if hw_and(task_get(task_now, T_RIGHTS), hw_shl(1, number)) != 0 {
+            if number == 3 { answer = print_for(a, b) }
+            if number == 4 { answer = clock_ticks }
+            if number == 5 { answer = task_get(task_now, T_NUMBER) }
+        }
+    }
+    frame_answer(frame, answer)
+    return frame
+}
+
+// Prints a program's line after its petal's number, so it cannot pass for the kernel;
+// what is not plain ASCII becomes '?', so it cannot steer the terminal either.
+fn print_for(at: int, length: int) -> int {
+    let space = task_get(task_now, T_SPACE)
+    if length < 0 or length > 256 { return -1 }
+    if at < SPACE_FROM or at >= SPACE_END { return -1 }
+    // all of it must be the program's before any of it is printed
+    for i in 0..length - 1 {
+        if space_byte(space, at + i) < 0 { return -1 }
+    }
+    hw_putc(91)                             // [
+    if task_now > 9 { hw_putc(49) }
+    hw_putc(48 + task_now % 10)
+    hw_putc(93)                             // ]
+    hw_putc(32)
+    for i in 0..length - 1 {
+        let c = space_byte(space, at + i)
+        if c < 32 or c > 126 { hw_putc(63) } else { hw_putc(c) }
+    }
+    hw_putc(10)
+    return length
+}

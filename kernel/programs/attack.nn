@@ -1,0 +1,64 @@
+// A hostile program: its number says what it tries. Whatever it is, the kernel must stop
+// this program (or refuse the call) and go on. A line with "BROKEN" means it got through.
+let what = hw_call(5, 0, 0)
+let KERNEL_CODE = 2097152
+let KERNEL_DATA = 4194304
+let MY_CODE = 549760008192
+let MY_STACK = 549757911040
+
+fn deeper(n: int) -> int { return deeper(n + 1) + 1 }
+
+fn refused(name: int, answer: int) {
+    if answer == -1 { print("refused", name) } else { print("BROKEN: the gate answered", answer) }
+}
+
+if what == 1 { print("BROKEN: read", hw_peek64(KERNEL_CODE)) }
+if what == 2 { hw_poke64(KERNEL_DATA, 0)  print("BROKEN: wrote to the kernel") }
+if what == 3 { hw_jump(KERNEL_CODE)  print("BROKEN: ran the kernel's code") }
+if what == 4 { hw_wait()  print("BROKEN: switched interrupts") }
+if what == 5 { hw_out8(1016, 66)  print("BROKEN: wrote to a device") }
+if what == 6 { hw_use_tables(0)  print("BROKEN: changed the page tables") }
+if what == 7 { hw_poke64(MY_CODE, 0)  print("BROKEN: changed its own code") }
+if what == 8 { hw_jump(MY_STACK)  print("BROKEN: ran its data") }
+if what == 9 { hw_fake_timer()  print("BROKEN: made a timer interrupt") }
+if what == 10 { hw_bad_stack()  print("BROKEN: went on without a stack") }
+if what == 11 { hw_sse()  print("BROKEN: used shared registers") }
+if what == 12 { print("BROKEN: no end to the stack", deeper(0)) }
+if what == 13 { print("BROKEN: read address 0:", hw_peek64(0)) }
+if what == 14 { for i in 0..9000000000000000000 { } }
+if what == 15 {
+    refused(1, hw_call(3, KERNEL_CODE, 8))              // print the kernel's memory
+    refused(2, hw_call(3, MY_STACK - 4, 8))             // half of it is not ours
+    refused(3, hw_call(3, MY_CODE, 1000000000000))
+    refused(4, hw_call(3, MY_CODE, -1))
+    refused(5, hw_call(3, -1, 1))
+    refused(6, hw_call(3, 9223372036854775807, 2))
+    refused(7, hw_call(99, 0, 0))
+    refused(8, hw_call(-1, 0, 0))
+}
+if what == 16 {
+    // started without the right to print: say so with the number it ends with
+    hw_call(2, hw_call(3, MY_CODE, 8), 0)
+}
+if what == 17 { var n = 9223372036854775807  n = n + what  print("BROKEN: overflow", n) }
+if what == 18 { hw_poke64(MY_STACK + 65536, 0)  print("BROKEN: wrote past its stack") }
+if what == 19 { hw_fast_call()  print("BROKEN: a second way into the kernel") }
+if what == 21 { print("BROKEN: read the processor's clock", hw_time()) }
+if what == 22 {                             // steals time: never there when the clock ticks
+    while true {
+        for i in 1..500000 { }
+        hw_call(1, 0, 0)
+    }
+}
+if what == 23 {                             // petal 1, without the right to send or receive
+    hw_call(1, 0, 0)                        // petal 2 waits by now
+    refused(1, hw_call(6, 2, 1))            // it
+    refused(2, hw_call(6, 1, 1))            // itself
+    refused(3, hw_call(6, 0, 1))            // the kernel
+    refused(4, hw_call(6, 66, 1))           // 2 again, if only its last 6 bits counted
+    refused(5, hw_call(6, -1, 1))
+    refused(6, hw_call(7, 0, 0))            // wait for a message
+    refused(7, hw_call(8, 0, 0))
+}
+if what == 24 { print("BROKEN: a message came:", hw_call(7, 0, 0)) }
+if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }

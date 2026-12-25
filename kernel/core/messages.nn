@@ -1,0 +1,44 @@
+// Messages between petals: one whole number, 0 or more, so an answer below 0 is always the
+// gate's. Each task has room for one that waits. Who may send to whom is decided when they
+// are started (messages_allow), and who sent a message is the kernel's word, not the
+// sender's.
+let RIGHT_RECEIVE = 128                     // bit 7, for calls 7 and 8
+let RIGHT_SEND = 65536                      // bit 16 + n: to task n (n is 1 to 15)
+let FULL = -2                               // the other has not taken the last one yet
+// shortcut: a right names a place in the table, not a program, so places are given again
+// only when all tasks are gone (forget_tasks); else a new petal would inherit old senders.
+
+fn messages_allow(from: int, to: int) {
+    task_set(from, T_RIGHTS, hw_or(task_get(from, T_RIGHTS), hw_shl(RIGHT_SEND, to)))
+    task_set(to, T_RIGHTS, hw_or(task_get(to, T_RIGHTS), RIGHT_RECEIVE))
+}
+
+// 0 when it was sent, FULL to try again later, -1 when it cannot be. Never waits.
+fn message_send(to: int, value: int) -> int {
+    if to < 1 or to >= TASKS or value < 0 { return -1 }
+    if hw_and(task_get(task_now, T_RIGHTS), hw_shl(RIGHT_SEND, to)) == 0 { return -1 }
+    if task_get(to, T_STATE) == WAITS {     // it goes on with the message as its answer
+        frame_answer(task_get(to, T_FRAME), value)
+        task_set(to, T_FROM, task_now)
+        task_set(to, T_STATE, 1)
+        return 0
+    }
+    if task_get(to, T_STATE) != 1 { return -1 }
+    if task_get(to, T_BOX_FROM) != 0 { return FULL }
+    task_set(to, T_BOX, value)
+    task_set(to, T_BOX_FROM, task_now)
+    return 0
+}
+
+// Takes the message that is there, or lets the others go on until one comes.
+fn message_receive(frame: int) -> int {
+    let from = task_get(task_now, T_BOX_FROM)
+    if from == 0 {
+        task_set(task_now, T_STATE, WAITS)
+        return next_turn(frame)
+    }
+    task_set(task_now, T_FROM, from)
+    task_set(task_now, T_BOX_FROM, 0)
+    frame_answer(frame, task_get(task_now, T_BOX))
+    return frame
+}

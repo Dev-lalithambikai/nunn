@@ -3144,6 +3144,67 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     a position today), sorting a list, default values for parameters (records have them),
     and reading a line the user types.
 
+200. A kernel of our own, the first foundation (24 Dec 2026; tracker sheet AIOS, "Own kernel
+    components"). kernel/ is a small x86-64 kernel that runs in the QEMU emulator only; it
+    is in no AIOS image and Linux is replaced nowhere. docs/kernel.md has the design, how
+    AIOS could move to it step by step, and why that is a work of years. It starts from a
+    Multiboot loader, hands out and takes back memory pages, reports faults, has a clock of
+    100 ticks a second, lets tasks take turns whether they give way or not, and runs
+    programs in petals: address spaces of their own with one gate out and a right for each
+    call. Chosen: Multiboot, because QEMU starts such a file by itself (starting from UEFI
+    comes with the first real use); the whole kernel at the physical addresses of memory,
+    programs from 512 GiB on, because the kernel then never needs a program's address; and
+    traps as the only way to change tasks, so there is one piece of code for it.
+
+201. The kernel is Nunn and assembly, with nunnc unchanged (24 Dec 2026). nunnc's code for
+    int and bool needs about 15 runtime functions; kernel/x86-64/runtime.s has them with
+    nothing under them, and kernel/bare.py adapts the assembly nunnc prints (functions
+    named hw_... become processor instructions, copies to decimal registers go). Lists,
+    maps, kept text and decimals do not link, so they cannot slip in. No Rust, no C, no
+    outside crate. A compiler target of its own was the alternative; it would have to be
+    kept in the Nunn-written compiler too, for no gain yet. Worth doing in nunnc one day,
+    for all of Nunn: bit_and and its kind on whole numbers as one instruction, and
+    hexadecimal numbers.
+
+202. How the kernel is tested (24 Dec 2026). What gives the processor no orders (pages,
+    address spaces, the program loader, the loader's memory map) runs as an ordinary
+    program against simple models with random work, damaged program files and too little
+    memory (kernel/tests/core.sh); planted mistakes were caught. The rest runs in QEMU in
+    the workflow kernel (kernel/tests/run.py): with and without the processor's guards
+    (SMEP, SMAP, UMIP), with 8 MiB, 128 MiB and 4 GiB of memory, 22 hostile programs, and
+    five mistakes of the kernel itself that must be reported. The first start in QEMU
+    showed one fault in the kernel: the table of pages went over the loader's command line,
+    which lies right behind the kernel; it could have gone over the loader's memory map
+    too. Not covered: attacks through caches and guessing (Spectre and its kind), several
+    cores, real machines.
+
+203. Time in the kernel (24 Dec 2026). A second look at the kernel found two holes, both
+    closed. (a) A program could read the processor's time counter (rdtsc) without the right
+    to the clock; it is now closed to programs (CR4.TSD), so trying is a fault. (b) Whoever
+    ran when the clock ticked paid for the whole tick, so a program that always gave way
+    just before was never charged and never stopped. Each turn is now charged when it ends,
+    however it ends, with the time it really had by that same counter, the kernel's work for
+    it included; a budget is given in ticks and measured against the clock at the start.
+    kernel/tests/tasks_test.nn tests turns, charges and limits with a clock it moves itself;
+    in QEMU a thief of time beside an honest endless program must be stopped first.
+    That check failed at first (found 25 Dec 2026): the scheduler was right, the thief went
+    first, but core/main.nn had not cleared away the program before it, so the two had the
+    numbers 2 and 3 and not the 1 and 2 the test asks for. The script was put right, not
+    the test.
+
+204. Messages between petals (25 Dec 2026; kernel/core/messages.nn). Three calls: send a
+    whole number to a petal, wait for one, and ask who sent the last. The right to send
+    names one petal and one direction, is given when petals are started, and the sender's
+    name comes from the kernel. Chosen: room for one message in each petal, and a sender
+    that is told "full" and tries again, because a sender that waits could be held for ever
+    by a hostile receiver; numbers of 0 or more only, so an answer below 0 is always the
+    kernel's; and one number, not text, because larger things belong in shared memory (the
+    next step). A petal over its time that ends each turn by waiting is stopped too: the
+    old check looked only at tasks that were ready. Petals that wait when nobody can send
+    are stopped. Tested with rights, limits, two that wait for each other and 20,000 random
+    steps against a model; six planted mistakes were caught. Known: one allowed sender can
+    keep a petal's room full and shut out the others.
+
 220. One app cannot see another's questions (24 Dec 2026; tracker row 25). Decision 182 left
     a hole open: the AI service also took questions as files in /run/aios/ai/ask and left
     answers in /run/aios/ai/answers, and aios-ai.service made these open to every app
@@ -3380,3 +3441,12 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     true (decisions 110, 222): whoever has the disk can guess PINs without limit, reset the
     count, or put back an older state; deleting is not erasing on flash storage; and after a
     duress PIN the agents' memory is visibly empty.
+240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
+    answers first, then time; the programs take turns; median and spread; every program
+    starts with a clean environment, because this one held numpy to one thread and old
+    kernels through OPENBLAS_NUM_THREADS and OPENBLAS_CORETYPE. The matrix product is the
+    mean of ten (one is too short for two threads), at 1024 and also at 1000, because 1024
+    is a size at which Nunn's own column walk is at its worst.
+241. Without the network the language model is a stand-in with SmolLM2-135M-Instruct's
+    shape and random weights, and docs/benchmarks.md says so. Speed and memory carry over,
+    text does not. `--model FOLDER` runs the real one.

@@ -1,0 +1,77 @@
+// What the loader tells the kernel. Source: the Multiboot specification 0.6.96, section 3.3.
+let MOST_MEMORY = 4294967296                // shortcut: memory above 4 GiB is not used yet
+
+// Reads the loader's memory map into the page allocator. False: there is none to use.
+fn memory_start() -> bool {
+    if hw_boot_magic() != 732803074 { return false }        // a Multiboot loader
+    let info = hw_boot_info()
+    if hw_and(hw_peek32(info), 64) == 0 { return false }    // it gave a memory map
+    let map_end = hw_peek32(info + 48) + hw_peek32(info + 44)
+    let kernel_end = page_of(hw_kernel_end() + 4095) * 4096
+    // how far memory goes, and a place for the allocator's own table after the kernel
+    var most = 0
+    var at = hw_peek32(info + 48)
+    while at < map_end {
+        let from = hw_peek64(at + 4)
+        if hw_peek32(at + 20) == 1 and from >= 0 and from < MOST_MEMORY {
+            let end = part_end(from, hw_peek64(at + 12))
+            if end > most { most = end }
+        }
+        at = at + hw_peek32(at) + 4
+    }
+    let count = page_of(most)
+    var place = 0
+    at = hw_peek32(info + 48)
+    while at < map_end {
+        let from = hw_peek64(at + 4)
+        if hw_peek32(at + 20) == 1 and from >= 0 and from < MOST_MEMORY {
+            var start = page_of(from + 4095) * 4096
+            if start < kernel_end { start = kernel_end }
+            // the loader's map may lie right behind the kernel, and is still needed
+            if start < map_end and start + count > hw_peek32(info + 48) { start = page_of(map_end + 4095) * 4096 }
+            if place == 0 and start + count <= part_end(from, hw_peek64(at + 12)) { place = start }
+        }
+        at = at + hw_peek32(at) + 4
+    }
+    if place == 0 { return false }
+    pages_start(place, count)
+    for pass in 1..2 {
+        at = hw_peek32(info + 48)
+        while at < map_end {
+            let from = hw_peek64(at + 4)
+            if from >= 0 and from < MOST_MEMORY {
+                let end = part_end(from, hw_peek64(at + 12))
+                let usable = hw_peek32(at + 20) == 1
+                // where parts overlap, the one that is not memory wins
+                if pass == 1 and usable { pages_add(from, end) }
+                if pass == 2 and not usable { pages_remove(from, end) }
+            }
+            at = at + hw_peek32(at) + 4
+        }
+    }
+    pages_remove(0, 1048576)                // the first MiB: firmware and old devices
+    pages_remove(LARGE_PAGE, kernel_end)
+    pages_remove(place, place + count)
+    return true
+}
+
+fn part_end(from: int, length: int) -> int {
+    if length < 0 or length > MOST_MEMORY - from { return MOST_MEMORY }
+    return from + length
+}
+
+// The number after "test=" on the loader's command line, or 0 (tests/run.py). To be
+// read before memory_start(): QEMU leaves the line right behind the kernel.
+fn test_number() -> int {
+    let info = hw_boot_info()
+    if hw_and(hw_peek32(info), 4) == 0 { return 0 }
+    var at = hw_peek32(info + 16)
+    for i in 0..1000 {
+        if hw_peek8(at) == 0 { return 0 }
+        if hw_peek32(at) == 1953719668 and hw_peek8(at + 4) == 61 {     // "test" "="
+            return hw_peek8(at + 5) - 48
+        }
+        at = at + 1
+    }
+    return 0
+}
