@@ -825,9 +825,6 @@ fn float_op(op: &str, dt: DType, x: f64, y: f64) -> TRes<f64> {
     if y == 0.0 && (op == "/" || op == "%") {
         return zero_div();
     }
-    if op == "^" && x == 0.0 && y < 0.0 {
-        return zero_div();
-    }
     if op == "^" {
         // worked out in f64 by the C library, then rounded: the same on every machine
         let r = x.powf(y);
@@ -872,10 +869,6 @@ fn int_op(op: &str, dt: DType, x: i64, y: i64) -> TRes<i64> {
             (if m != 0 && ((m < 0) != (y < 0)) { m + y } else { m }) as i128
         }
         _ => {
-            if y < 0 {
-                return terr_h("whole numbers in a tensor cannot be raised to a negative power",
-                              "make it decimal first, e.g. tensor(t, \"f64\")");
-            }
             // beyond +-1, a power of 64 or more is past every type
             let e = if x.abs_diff(0) > 1 { y.min(64) as u32 } else { (y % 2) as u32 + 2 * (y > 1) as u32 };
             match a.checked_pow(e) {
@@ -1027,6 +1020,19 @@ pub fn elementwise(op: &str, a: &Value, b: &Value) -> TRes<Value> {
             _ => n.unwrap(),
         }
     };
+    if op == "^" {
+        // these come before a value that does not fit or is not a real number, wherever they stand
+        for k in 0..total {
+            let (x, y) = (at(&ta, &na, &pa, k), at(&tb, &nb, &pb, k));
+            if y.f() < 0.0 && !dt.is_float() {
+                return terr_h("whole numbers in a tensor cannot be raised to a negative power",
+                              "make it decimal first, e.g. tensor(t, \"f64\")");
+            }
+            if x.f() == 0.0 && y.f() < 0.0 {
+                return terr("division by zero inside a tensor");
+            }
+        }
+    }
     let mut vals = Vec::with_capacity(total);
     for k in 0..total {
         let (x, y) = (at(&ta, &na, &pa, k), at(&tb, &nb, &pb, k));

@@ -45,3 +45,4 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 27. **`let c = 2 π` gives c = 2, without a word, in all three**: `π` is read as a second statement on the line. fixed (306)
 28. `5 m^-1` was 0.2 1/m (read as `(5 m)^-1`), so `5 m·s^-1` was 0.2, not 5 m/s; `4 m^0.5` was 4 without a unit. fixed (302)
 29. cos(6381956970095103 * 2^797), the decimal nearest to a multiple of pi/2: the C library is 8 units in the last place away. The only such case found. No action.
+30. The same bits on every processor (tests/check_numbers.py in CI): i686 against the interpreter on x86-64: `+ - * / %`, sqrt, rounding, sums, units and tensors the same to the last bit; 11 of 2,145 results of sin, cos, tan, exp, log and `^` have another last digit (all within 1 unit in the last place; tan 2). The reason is the C library (14).
