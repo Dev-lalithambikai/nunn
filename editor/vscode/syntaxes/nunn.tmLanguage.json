@@ -129,7 +129,7 @@
       "name": "support.type.nunn"
     },
     "number": {
-      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)(?:[ \\t]*((?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*(?:-\\s*)?\\d+|[²³])?(?:\\s*[/*·×÷]\\s*(?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*(?:-\\s*)?\\d+|[²³])?)*))?",
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_])(\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)(?:[ \\t]*((?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*(?:-\\s*)?\\d+(?:\\.\\d+)?|[²³])?(?:\\s*[/*·×÷]\\s*(?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*(?:-\\s*)?\\d+(?:\\.\\d+)?|[²³])?)*))?",
       "captures": {
         "1": {
           "name": "constant.numeric.nunn"
@@ -162,7 +162,7 @@
           "name": "support.constant.nunn"
         },
         {
-          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(to)[ \\t]+((?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*(?:-\\s*)?\\d+|[²³])?(?:\\s*[/*·×÷]\\s*(?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*(?:-\\s*)?\\d+|[²³])?)*)",
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_])(to)[ \\t]+((?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*(?:-\\s*)?\\d+(?:\\.\\d+)?|[²³])?(?:\\s*[/*·×÷]\\s*(?:GHz|MHz|kHz|Hz|KiB|MiB|GiB|TiB|KB|MB|GB|TB|kWh|Wh|kPa|Pa|kJ|kW|kg|km|cm|mm|nm|mg|mol|min|mL|ms|day|cd|m|g|s|h|A|K|L|N|J|W|C|V|B)(?!(?:[\\p{L}\\p{M}_]|(?![²³])\\p{N}))(?:\\s*\\^\\s*(?:-\\s*)?\\d+(?:\\.\\d+)?|[²³])?)*)",
           "captures": {
             "1": {
               "name": "keyword.operator.word.nunn"

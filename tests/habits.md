@@ -293,7 +293,7 @@ struct P { x: f64 }
 ```
 
 ```output
-Error on line 1: 'struct' has not been declared
+Error on line 1: Nunn has no 'struct'
     1 | struct P { x: f64 }
   Hint: write record Name { field: type }; functions work on records from outside
 ```
@@ -305,7 +305,7 @@ class P {
 ```
 
 ```output
-Error on line 1: 'class' has not been declared
+Error on line 1: Nunn has no 'class'
     1 | class P {
   Hint: write record Name { field: type }; functions work on records from outside
 ```
@@ -315,7 +315,7 @@ from math import sqrt
 ```
 
 ```output
-Error on line 1: 'from' has not been declared
+Error on line 1: Nunn has no 'from'
     1 | from math import sqrt
   Hint: write import name, then name.thing; maths, tensors, text and files need no import
 ```
@@ -696,7 +696,7 @@ impl P {
 ```
 
 ```output
-Error on line 1: 'impl' has not been declared
+Error on line 1: Nunn has no 'impl'
     1 | impl P {
   Hint: Nunn has no methods: write a function that takes the record, fn area(r: Rect) { ... }
 ```
@@ -793,7 +793,7 @@ let x = 5 as f64
 ```
 
 ```output
-Error on line 1: 'as' has not been declared
+Error on line 1: Nunn has no 'as'
     1 | let x = 5 as f64
   Hint: convert with int(x), float(x) or text(x)
 ```
