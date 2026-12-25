@@ -813,6 +813,8 @@ def _builtin(fn, name):
         except ZeroDivisionError:
             raise NunnError("division by zero", line, "check the divisor is not 0 before dividing")
         except (TypeError, ValueError, OverflowError) as e:
+            if name in ("sqrt", "log"):
+                e = "math domain error"   # Python 3.14 has other words
             raise NunnError(f"{name}() could not use those values ({e})", line)
     return wrapped
 
@@ -821,14 +823,18 @@ def _dot(a, b):
         raise NunnError(f"vectors must be the same length for · (got {len(a)} and {len(b)})")
     return sum(x * y for x, y in zip(a, b))
 
+def _plain_number(x): return isinstance(x, (int, float)) and not isinstance(x, bool)
+
 def _sum(xs):
     """The sum, with the part each addition rounds away kept apart and added at the end
     (Neumaier), so that [1e16, 1, -1e16] gives 1. Written out because Python's own sum()
     does this only from 3.12 on."""
     xs = list(xs)
-    if not any(isinstance(x, float) for x in xs) or not all(isinstance(x, (int, float)) for x in xs):
+    if not any(isinstance(x, float) for x in xs) or not all(map(_plain_number, xs)):
         t = 0
-        for x in xs: t = t + x
+        for x in xs:
+            if not _plain_number(x) and not isinstance(x, Quantity): raise BadArgs()
+            t = t + x
         return t
     s, lost = 0.0, 0.0
     for x in map(float, xs):
@@ -838,6 +844,7 @@ def _sum(xs):
     return s + lost if math.isfinite(lost) else s
 
 def _norm(xs):
+    if not all(map(_plain_number, list(xs))): raise BadArgs()
     xs = [float(x) for x in xs]
     s = _sum([x * x for x in xs])
     top = max(map(abs, xs), default=0.0)
