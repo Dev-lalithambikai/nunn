@@ -84,3 +84,60 @@ print(dates.unix_now() > 1700000000, dates.now("India").zone, dates.today("India
 1798203600 1970-01-01T05:30:00+05:30
 true India true
 ```
+
+## CSV files
+
+`import csv`. CSV files are tables as spreadsheets save them. A table is a list of maps, one
+for each row, named by the file's first row; every value is text until you ask for numbers.
+Values in quotes, with commas, new lines and quotes in them, are read as Excel writes them.
+
+```nunn
+import csv
+csv.save("marks.csv", [{"name": "Divya", "marks": 88}, {"name": "Arun \"Ace\" K", "marks": 71.5}])
+let marks = csv.load("marks.csv")
+print(marks[1]["name"], csv.column(marks, "marks"))
+print(mean(csv.numbers(marks, "marks")))
+delete("marks.csv")
+```
+
+```output
+Arun "Ace" K ["88", "71.5"]
+79.75
+```
+
+Without a file: `table` reads text, `from_table` writes it. `rows` and `from_rows` work with
+plain lists, for files without names in the first row or with rows of different lengths.
+
+```nunn
+import csv
+let t = csv.table("city,people\nChennai,\"1,15,03,293\"\n")
+print(t[0]["people"], csv.is_number(t[0]["people"]), csv.is_number("-2.5e3"))
+print(csv.from_table([{"city": "Madurai", "note": "temples, food"}]))
+print(csv.rows("a,b\nc\n"))
+print(csv.from_rows([[1, 0.1, none], ["x", true, "y"]]))
+```
+
+```output
+1,15,03,293 false true
+city,note
+Madurai,"temples, food"
+
+[["a", "b"], ["c"]]
+1,0.1,
+x,true,y
+
+```
+
+Another sign between the values: `;` in much of Europe, a tab in .tsv files.
+
+```nunn
+import csv
+print(csv.rows_with("a;b", ";"), csv.table_with("x\ty\n1\t2", "\t"))
+print(csv.from_rows_with([["1,5", "2"]], ";"))
+```
+
+```output
+[["a", "b"]] [{"x": "1", "y": "2"}]
+1,5;2
+
+```

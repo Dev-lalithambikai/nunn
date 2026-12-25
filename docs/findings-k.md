@@ -2,6 +2,13 @@
 
 Each was seen with the interpreter and nunnc of commit 1fe57cc; the library works around it.
 
+## Mistakes
+
+1. **`read("a.txt")` gives other text compiled than interpreted** when the file's lines end
+   in `\r\n` or `\r` (every file saved on Windows): the interpreter makes them `\n`, nunnc
+   (run and build) keeps them. One of the two is right; keeping them is the honest one,
+   making them `\n` the convenient one. lib/csv.nn does it itself.
+
 ## Missing, in the order the library wanted them
 
 1. `stop("why")`: ending with a mistake in one's own words, shown on the line that called
@@ -9,6 +16,9 @@ Each was seen with the interpreter and nunnc of commit 1fe57cc; the library work
    map` stands after them, and the line shown is not the user's (docs/findings-l.md, 1).
 2. The date and time: `clock()` starts at 0 with the program. lib/dates.nn runs the system's
    `date` command; on Windows there is no way at all.
+3. A decimal in text with all its digits: `text(0.1 + 0.2)` is 0.3, so a number written to a
+   file is not the one read back. lib/exact.nn searches for the digits, 100 times slower
+   than the runtime could (Rust's `{}` prints exactly these).
 
 ## For agent M (installing Nunn)
 

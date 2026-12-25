@@ -7,7 +7,7 @@ has an example.
     python3 tests/check_library.py [module ...]     # e.g. dates; all of them without one
     SEED=7 CASES=3000 python3 tests/check_library.py
 """
-import calendar, datetime as dt, hashlib, json, os, pathlib, random, re, shutil, subprocess, sys, tempfile
+import calendar, csv, datetime as dt, hashlib, io, json, math, os, pathlib, random, re, shutil, struct, subprocess, sys, tempfile
 from zoneinfo import ZoneInfo
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -22,8 +22,8 @@ BAD = 0
 def wrong(what):
     global BAD
     BAD += 1
-    if BAD <= 30:
-        print("WRONG:", what)
+    if BAD <= 12:
+        print("WRONG:", what[:600])
 
 
 def run(cmd, cwd=None):
@@ -171,7 +171,102 @@ def dates(folder):
     ])
 
 
-MODULES = {"dates": dates}
+# ------------------------------------------------------------ CSV
+CSV = r"""import csv
+import exact
+fn one_line(t) { return replace(replace(text(t), "\n", "⏎"), "\r", "␍") }
+for c in from_json(read("cases.json")) {
+    if c[0] == "rows" { print(one_line(csv.rows_with(c[1], c[2]))) }
+    else if c[0] == "write" { print(one_line(csv.from_rows_with(c[1], c[2]))) }
+    else if c[0] == "table" {
+        let t = csv.table(c[1])
+        print(one_line(t), one_line(csv.from_table(t)))
+    } else if c[0] == "file" {
+        csv.save("saved.csv", csv.load(c[1]))
+        print(one_line(csv.load(c[1])), csv.load("saved.csv") == csv.load(c[1]))
+    } else if c[0] == "number" { print(csv.is_number(c[1])) }
+    else { print(exact.digits(c[1])) }
+}
+"""
+
+
+def shown(v):
+    """A list or map of text as Nunn prints it, on one line."""
+    if isinstance(v, list): return "[" + ", ".join(map(shown, v)) + "]"
+    if isinstance(v, dict): return "{" + ", ".join(f"{shown(k)}: {shown(x)}" for k, x in v.items()) + "}"
+    return '"' + one_line(v).replace('"', '\\"') + '"' if isinstance(v, str) else str(v)
+
+
+def one_line(t): return t.replace("\n", "⏎").replace("\r", "␍")
+
+
+def python_rows(t, sep=","):
+    return [r for r in csv.reader(io.StringIO(t, newline=""), delimiter=sep) if r]
+
+
+def python_text(rows, sep=",", **how):
+    out = io.StringIO(newline="")
+    csv.writer(out, delimiter=sep, **how).writerows(rows)
+    return out.getvalue()
+
+
+def is_float(t):
+    return bool(re.fullmatch(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?", t))
+
+
+def csv_files(folder):
+    def cell(): return "".join(RNG.choice(["a", "B", "7", " ", ",", ";", '"', '""', "\n", "\r\n", "\t", "தமிழ்", "हि", "👩‍🌾", "é"])
+                               for _ in range(RNG.choice([0, 1, 1, 2, 3, 6])))
+    cases, seps = [], [",", ";", "\t", "|"]
+    for i in range(CASES):
+        sep, wide = RNG.choice(seps), RNG.randint(1, 4)
+        data = [[cell() for _ in range(wide)] for _ in range(RNG.randint(1, 5))]
+        written = python_text(data, sep, quoting=RNG.choice([csv.QUOTE_ALL, csv.QUOTE_MINIMAL]), lineterminator=RNG.choice(["\n", "\r\n"]))
+        cases.append((["rows", written, sep], shown(data)))
+        # any text at all, where Python finds every quote closed
+        junk = "".join(RNG.choice(["a", "b c", ",", ",", '"', '"', '""', "\n", "\r\n", "\r", " "]) for _ in range(RNG.randint(0, 14)))
+        if python_rows(junk + "\nZZ\n")[-1] == ["ZZ"]:
+            cases.append((["rows", junk, ","], shown(python_rows(junk))))
+        cases.append((["write", data, sep], ("write", data, sep)))
+        names = [f"n{k} {cell()}" for k in range(wide)]
+        entries = [dict(zip(names, row)) for row in data]
+        t = python_text([names] + data)
+        cases.append((["table", t], ("table", [names] + data, shown(entries) + " ")))
+        if i % 10 == 0:
+            (folder / f"file{i}.csv").write_bytes(RNG.choice([b"", b"\xef\xbb\xbf"]) + t.encode())
+            # read() makes every end of line in a text file "\n"
+            cases.append((["file", f"file{i}.csv"], (shown(entries) + " true").replace("␍⏎", "⏎").replace("␍", "⏎")))
+        t = "".join(RNG.choice("0123456789.+-eE x") for _ in range(RNG.randint(0, 5)))
+        cases.append((["number", t], yes(is_float(t))))
+        x = RNG.choice([RNG.random(), RNG.uniform(-1e6, 1e6), round(RNG.uniform(0, 1e5), 2), struct.unpack("d", RNG.randbytes(8))[0],
+                        RNG.randint(-10**15, 10**15) / 7, 5e-324, 1.7976931348623157e308, 0.1 + 0.2, 1e15, 1e16, 1e22, 1e23, -0.0001])
+        if math.isfinite(x):
+            cases.append((["exact", x], ("exact", x)))
+
+    def same(got, want):
+        if isinstance(want, str):
+            return got == want
+        back = got.replace("⏎", "\n").replace("␍", "\r")
+        if want[0] == "write":
+            return python_rows(back, want[2]) == want[1]
+        if want[0] == "table":
+            return back.startswith(want[2].replace("⏎", "\n").replace("␍", "\r")) and python_rows(back[len(want[2].replace("⏎", "\n")):]) == want[1]
+        digits = [re.sub("[^0-9]", "", t.split("e")[0]).strip("0") for t in (got, repr(want[1]))]
+        return float(got) == want[1] and (len(digits[0]) <= len(digits[1]) or abs(want[1]) < 1e-307)
+    compare(folder, "csv_cases", CSV, cases, same)
+    mistakes(folder, "csv", [
+        ('csv.rows("a,b\\n\\"c,d")', "the quote that opens in row 2 is never closed"),
+        ('csv.table("a,b\\n1,2\\n3")', "row 3 has 1 values, but the first row names 2 columns"),
+        ('csv.table("a,a\\n1,2")', "two columns are both named 'a'"),
+        ('csv.rows_with("a", ", ")', "the separator of a CSV file is one character"),
+        ('csv.column(csv.table("a,b\\n1,2"), "c")', "there is no column 'c'; the columns are a, b"),
+        ('csv.numbers(csv.table("a,b\\n1,2\\n1,two"), "b")', "'two' in column 'b', row 3, is not a number"),
+        ('csv.from_table([{"a": 1}, {"b": 1}])', "entry 2 of the table has no 'a'"),
+        ('csv.from_table([{"a": 1}, {"a": 1, "b": 1}])', "entry 2 of the table has names the first has not"),
+    ])
+
+
+MODULES = {"dates": dates, "csv": csv_files}
 
 
 # ------------------------------------------------------------ the package, the documentation

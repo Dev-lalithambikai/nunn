@@ -3310,6 +3310,13 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     1941-42 and 1942-45; no single time before 1906), UTC too, every other zone by its
     offset. The time now comes from the system's `date` command, else from Linux's /proc.
 
+273. CSV (lib/csv.nn, 25 Dec 2026). A table is a list of maps named by the first row, every
+    value text; `numbers(table, name)` asks for decimals and names the row that has none.
+    No type is guessed: a phone number or a PIN code that starts with 0 stays as written.
+    Quotes follow Python's reader; three things are stricter, as silence loses data: a quote
+    never closed, a row of another length and two columns of one name are mistakes (rows()
+    reads the last two). Numbers are written with all their digits (lib/exact.nn).
+
 280. The tools for programmers are in devtools/, written in Nunn (24 Dec 2026). They import
     selfhost/'s lexer, parser and checker instead of having their own, so they follow the
     language when it changes. devtools/source.nn adds what the compiler throws away:
