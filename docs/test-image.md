@@ -16,11 +16,11 @@ There is no Wi-Fi, no desktop and no installer yet.
 memory or more. The oldest processors tried, in the emulator, are Intel's Core 2 Duo (2006)
 and AMD's Phenom (2007). A 32-bit processor gets a message that says so. Not tried: Macs.
 
-Status (24 Dec 2026): GitHub builds the image and starts it on emulated computers (workflow
+Status (25 Dec 2026): GitHub builds the image and starts it on emulated computers (workflow
 `laptop`): six older processors and a plain 64-bit one; 4, 3 and 2 GB; BIOS and UEFI, used
-through the screen and a built-in or USB keyboard; Secure Boot; and beside four kinds of
-disk, none of which was read once or changed. **No real laptop has tried it yet: you will
-be the first.**
+through the screen and a built-in or USB keyboard; Secure Boot; a stick that cannot
+be read at first, or at all; and beside four kinds of disk, none of which AIOS read once or
+changed. **No real laptop has tried it yet: you will be the first.**
 
 ## 1. Get the image
 
@@ -31,7 +31,8 @@ Do this on any computer with internet; it need not be the old laptop.
    left. In the list of runs, take the newest one that says `main` and has a **green tick**
    (a red cross or a yellow dot: take an older one).
 2. At the bottom of the run's page, under **Artifacts**, click **aios-usb-image** (about
-   0.8 GB). GitHub deletes it 30 days after the run. Unzip it (Windows: right-click the
+   0.8 GB). GitHub deletes it 30 days after the run. (No **aios-usb-image**
+   there? Go back and take the next older green run.) Unzip it (Windows: right-click the
    file, **Extract All**). You get `aios-usb.img` and `aios-usb.img.sha256`.
 3. Check the download is whole. Open `aios-usb.img.sha256` with Notepad: the long number in
    it must be the same as the one you get here (capital or small letters do not matter)
@@ -96,7 +97,8 @@ changes Windows, but changing firmware settings can make it ask for that key.
    try another USB port (a USB 2 one, black inside, if there is one).
    (An image that your own key signs from end to end: [secure-boot.md](secure-boot.md).)
 4. A menu appears for 5 seconds. Do nothing: the first line starts AIOS by itself. The other
-   lines are for trouble (press the **down arrow** within the 5 seconds, then **Enter**):
+   lines are for trouble. Within the 5 seconds press the **down arrow** (once for the second
+   line, twice for the third, three times for the fourth), then **Enter**:
    - the screen stays black, or it stops: the second line, **showing every message**
    - "THE AIOS STICK WAS NOT FOUND": the third line, **models copied into memory first**
      (it can take 5 to 15 minutes on an old computer, and needs 3 GB of memory or more)
