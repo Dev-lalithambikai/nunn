@@ -746,8 +746,9 @@ pub fn quick_binop(op: [u8; 2], a: &Value, b: &Value) -> Option<Value> {
             });
         }
         (Value::Float(x), Value::Float(y)) => (*x, *y),
-        (Value::Int(x), Value::Float(y)) => (*x as f64, *y),
-        (Value::Float(x), Value::Int(y)) => (*x, *y as f64),
+        // (a whole number past 2^53 changes when it becomes a decimal)
+        (Value::Int(x), Value::Float(y)) if x.unsigned_abs() <= 1 << 53 => (*x as f64, *y),
+        (Value::Float(x), Value::Int(y)) if y.unsigned_abs() <= 1 << 53 => (*x, *y as f64),
         (Value::Text(x), Value::Text(y)) => {
             return match &op {
                 b"+\0" => Some(join_texts(x, y)),

@@ -428,6 +428,9 @@ pub(crate) fn lazy_regs(f: &Func, live: &[bool]) -> HashMap<Reg, Origin> {
     let mut lazy: HashMap<Reg, Origin> = HashMap::new();
     let mut def_count: HashMap<Reg, usize> = HashMap::new();
     let insts: Vec<&Inst> = f.blocks.iter().enumerate().filter(|(b, _)| live[*b]).flat_map(|(_, bl)| &bl.insts).collect();
+    for w in insts.iter().flat_map(|i| writes(i)) {
+        *def_count.entry(w).or_default() += 1;
+    }
     for inst in &insts {
         let d = match inst {
             Inst::ConstV(d, Value::Text(s)) => Some((*d, Origin::Text(s.to_string()))),
@@ -446,14 +449,13 @@ pub(crate) fn lazy_regs(f: &Func, live: &[bool]) -> HashMap<Reg, Origin> {
             _ => None,
         };
         if let Some((d, o)) = d {
-            lazy.insert(d, o);
-        }
-        for w in writes(inst) {
-            *def_count.entry(w).or_default() += 1;
+            // a register written more than once is a variable: keep it real (and so what is
+            // worked out from it)
+            if def_count[&d] == 1 && !f.params.contains(&d) {
+                lazy.insert(d, o);
+            }
         }
     }
-    // a register written more than once is a variable: keep it real
-    lazy.retain(|r, _| def_count.get(r).copied().unwrap_or(0) == 1 && !f.params.contains(r));
     loop {
         let before = lazy.len();
         let mut drop: HashSet<Reg> = HashSet::new();

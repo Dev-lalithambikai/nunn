@@ -45,6 +45,7 @@ jobs:
       - run: python3 tests/compare_tasks.py
       - run: python3 tests/compare_stores.py
       - run: python3 tests/compare_closures.py
+      - run: python3 tests/compare_lists.py --count 120
       - run: python3 tests/check_guide.py && python3 tests/check_habits.py && python3 tests/check_packages.py && python3 tests/check_debug.py
       - run: python3 tests/compare_opt.py --native
       - run: python3 tests/compare_selfhost.py --native && python3 tests/compare_selfhost.py
@@ -98,6 +99,7 @@ jobs:
       - run: NUNN_TARGET=i686 python3 tests/compare_tasks.py
       - run: NUNN_TARGET=i686 python3 tests/compare_stores.py --native
       - run: NUNN_TARGET=i686 python3 tests/compare_closures.py --native
+      - run: NUNN_TARGET=i686 python3 tests/compare_lists.py --count 60
       - run: NUNN_TARGET=i686 python3 tests/compare_opt.py --native
       - run: NUNN_TARGET=i686 python3 tests/compare_selfhost.py --native
       - run: NUNN_TARGET=i686 python3 tests/compare_chars.py
@@ -116,6 +118,7 @@ jobs:
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_tasks.py
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_stores.py --native
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_closures.py --native
+      - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_lists.py --count 60
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_opt.py --native
       - run: NUNN_TARGET=armv7 NUNN_EXEC=qemu-arm python3 tests/compare_selfhost.py --native
   riscv64:
@@ -133,6 +136,7 @@ jobs:
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_tasks.py
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_stores.py --native
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_closures.py --native
+      - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_lists.py --count 60
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_opt.py --native
       - run: NUNN_TARGET=riscv64 NUNN_EXEC=qemu-riscv64 python3 tests/compare_selfhost.py --native
   image:

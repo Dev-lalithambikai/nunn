@@ -1782,11 +1782,11 @@ fn binary(line: int, op: text, a: list, b: list) -> list {
     } else if ta == "bool" and tb == "bool" and (op == "==" or op == "!=") {
         return konst("bool", ["cmpb", 0, op, ra, rb])
     }
-    if numbers and (ta == "f64" or tb == "f64") and (cmp or has(["+", "-", "*", "/"], op)) {
-        // a decimal and a number that may be whole: worked out in decimals either way
+    if numbers and (ta == "f64" or tb == "f64") and has(["+", "-", "*", "/"], op) {
+        // a decimal and a number that may be whole: worked out in decimals either way (but
+        // not compared: a whole number past 2^53 would change)
         let fa = as_decimal(ra, ta, line)
         let fb = as_decimal(rb, tb, line)
-        if cmp { return konst("bool", ["cmpf", 0, op, fa, fb]) }
         return konst("f64", ["binf", 0, op, fa, fb, line])
     }
     let va = boxed(ra, ta, line)
@@ -1844,8 +1844,8 @@ fn sum(line: int, var_name: text, iter: list, body: list) -> list {
     return [total, "val"]
 }
 
-// The built-ins the code generators work out on a machine number (MATH in x86.nn).
-let MATH = ["sqrt", "sin", "cos", "tan", "exp", "log", "floor", "ceil"]
+// The built-ins that take a number as a decimal.
+let OF_DECIMALS = ["sqrt", "sin", "cos", "tan", "exp", "log"]
 let WORD_OPS = ["bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "wrap_add", "wrap_mul"]
 
 // A built-in that is one operation on two machine whole numbers: bit_and(a, b), and
@@ -1906,7 +1906,7 @@ fn call(line: int, f: list, args: list, named: list) -> list {
                 for a in all {
                     var rt = expr(a)
                     if not ok() { return NONE_RT }
-                    if rt[1] == "val" and has(MATH, n) {
+                    if rt[1] == "val" and has(OF_DECIMALS, n) {
                         if sure(rt[0], "val") == [0, "f64"] { rt = [as_decimal(rt[0], "val", line), "f64"] }
                     }
                     numbers = numbers and is_number(sure(rt[0], rt[1]))

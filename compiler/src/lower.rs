@@ -1630,12 +1630,10 @@ impl Lowerer {
         } else if ta == IrTy::Bool && tb == IrTy::Bool && (sop == "==" || sop == "!=") {
             return Ok(self.konst(IrTy::Bool, |d| Inst::CmpB(d, sop, ra, rb)));
         }
-        if numbers && (ta == IrTy::F64 || tb == IrTy::F64) && (cmp || ["+", "-", "*", "/"].contains(&sop)) {
-            // a decimal and a number that may be whole: worked out in decimals either way
+        if numbers && (ta == IrTy::F64 || tb == IrTy::F64) && ["+", "-", "*", "/"].contains(&sop) {
+            // a decimal and a number that may be whole: worked out in decimals either way (but
+            // not compared: a whole number past 2^53 would change)
             let (fa, fb) = (self.as_decimal(ra, ta, line), self.as_decimal(rb, tb, line));
-            if cmp {
-                return Ok(self.konst(IrTy::Bool, |d| Inst::CmpF(d, sop, fa, fb)));
-            }
             return Ok(self.konst(IrTy::F64, |d| Inst::BinF(d, sop, fa, fb, line)));
         }
         let (va, vb) = (self.boxed(ra, ta, line), self.boxed(rb, tb, line));
@@ -1737,7 +1735,8 @@ impl Lowerer {
                     let all: Vec<&Expr> = args.iter().chain(named.iter().map(|(_, e)| e)).collect();
                     for a in all {
                         let (mut r, mut t) = self.expr(a)?;
-                        if t == IrTy::Val && self.sure(r, t) == "f64" && crate::x86::MATH.contains(b) {
+                        let decimal = ["sqrt", "sin", "cos", "tan", "exp", "log"].contains(b);
+                        if decimal && t == IrTy::Val && self.sure(r, t) == "f64" {
                             (r, t) = (self.as_decimal(r, t, line), IrTy::F64);
                         }
                         numeric &= t == IrTy::I64 || t == IrTy::F64;

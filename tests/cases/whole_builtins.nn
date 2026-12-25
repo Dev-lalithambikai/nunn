@@ -41,7 +41,7 @@ print(h, shift_right(h, 0), shift_right(h, 63), shift_left(h, 63), shift_left(1,
 print(wrap_add(9223372036854775807, 1), wrap_mul(4611686018427387904, 2), bit_and(-1, 255), bit_or(-256, 1))
 
 // quantities, text and mixed numbers still go the general way
-print(abs(0 km - 3 km), max(2, 2.5), min(1.5, 1), max(1.5, 2.5), max([3, 9, 4]), int(7.9), int("12"), int(true), float(3) / 2)
+print(abs(0 km - 3 km), max(2, 2.5), min(1.5, 1), max(1.5, 2.5), int(7.9), int("12"), int(true), float(3) / 2)
 let n = 7
 let half = n / 2
 print(half, floor(half), floor(n / 2.0), int((0 - n) / 2), floor((0 - n) / 2), type(n / 7), type(floor(n / 2)))

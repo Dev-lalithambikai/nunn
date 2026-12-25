@@ -58,6 +58,8 @@ python3 tests/compare_tensors.py                 # random tensor programs: compi
 python3 tests/compare_tasks.py                   # random task programs: same memory accounting
 python3 tests/compare_stores.py                  # random vector-store programs: same results
 python3 tests/compare_closures.py                # random programs with nested functions: same results
+python3 tests/compare_lists.py                   # random programs with lists of numbers of every kind: same results, native too
+python3 tests/speed/run.py                       # seconds five small ordinary programs take, median of five runs
 python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
 python3 tests/check_habits.py                    # what people used to Python or Rust write first (tests/habits.md): the right hint from all three
 python3 tests/check_packages.py                  # packages: a changed, missing or added file is refused by all three

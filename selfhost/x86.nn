@@ -432,9 +432,23 @@ fn lazy_regs(params: list, blocks: list, live: list) -> map {
         b = b + 1
     }
     var lazy = {}
+    // a register written more than once is a variable: keep it real (and so what is worked
+    // out from it)
     var def_count = {}
     for inst in insts {
+        for w in writes(inst) {
+            if has(def_count, w) {
+                def_count[w] = def_count[w] + 1
+            } else {
+                def_count[w] = 1
+            }
+        }
+    }
+    for inst in insts {
         let k = inst[0]
+        var once = false
+        for w in writes(inst) { once = def_count[w] == 1 and not has(params, w) }
+        if not once { continue }
         if k == "constv" and inst[2][0] == "text" {
             lazy[inst[1]] = ["text", inst[2][1]]
         } else if k == "constv" and inst[2][0] == "none" {
@@ -454,20 +468,7 @@ fn lazy_regs(params: list, blocks: list, live: list) -> map {
                 lazy[inst[1]] = ["native"]
             }
         }
-        for w in writes(inst) {
-            if has(def_count, w) {
-                def_count[w] = def_count[w] + 1
-            } else {
-                def_count[w] = 1
-            }
-        }
     }
-    // a register written more than once is a variable: keep it real
-    var kept = {}
-    for r in keys(lazy) {
-        if has(def_count, r) and def_count[r] == 1 and not has(params, r) { kept[r] = lazy[r] }
-    }
-    lazy = kept
     while true {
         let before = len(lazy)
         var drop = {}
