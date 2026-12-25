@@ -1,0 +1,85 @@
+// The loader's memory map: what memory_start() makes of good, odd and overlapping maps.
+var info = 0
+fn hw_boot_info() -> int { return info }
+fn hw_boot_magic() -> int { return 732803074 }
+fn hw_kernel_end() -> int { return 4194304 + 100 }
+fn check(good: bool, what: text) {
+    if not good { mistake(what) }
+}
+let MIB = 1048576
+var entries = 0
+fn put64(at: int, value: int) {
+    for i in 0..7 { hw_poke8(at + i, bit_and(shift_right(value, 8 * i), 255)) }
+}
+fn begin(map_at: int) {
+    info = 36864
+    entries = 0
+    hw_poke64(info, 64)
+    hw_poke64(info + 40, 0)
+    put64(info + 44, 4294967296 * map_at)
+}
+fn entry(from: int, length: int, kind: int) {
+    let map_at = hw_peek32(info + 48)
+    let at = map_at + 24 * entries
+    put64(at, 20)
+    put64(at + 4, from)
+    put64(at + 12, length)
+    put64(at + 20, kind)
+    entries = entries + 1
+    put64(info + 44, 24 * entries + 4294967296 * map_at)
+}
+fn free(at: int) -> bool { return hw_peek8(page_map + page_of(at)) == 1 }
+
+// the usual one, with a hole and memory above 4 GiB
+fn usual(map_at: int) {
+    begin(map_at)
+    entry(0, 654336, 1)
+    entry(983040, 65536, 2)
+    entry(MIB, 7 * MIB - 131072, 1)
+    entry(8 * MIB - 131072, 131072, 2)
+    entry(4294967296, 1024 * MIB, 1)
+}
+usual(40960)
+check(memory_start(), "a good map")
+check(page_count == 2016, "memory ends before the reserved part")
+check(page_map == 4194304 + 4096, "the table is right behind the kernel")
+check(not free(0) and not free(MIB - 4096) and free(MIB), "the first MiB is left alone")
+check(free(2 * MIB - 4096) and not free(2 * MIB) and not free(4 * MIB), "the kernel is not free")
+check(not free(page_map) and free(page_map + 4096), "nor the table")
+let count = pages_free
+check(count == 2016 - 256 - 512 - 1 - 1, "how many pages")
+
+// the map itself right behind the kernel: the table must not go over it
+usual(4194304 + 4096 + 8)
+check(memory_start() and page_map == 4194304 + 2 * 4096, "the table goes behind the map")
+check(pages_free == count, "and the map's page is used afterwards")
+
+// parts that overlap: what is not memory wins; lengths that lie
+begin(40960)
+entry(0, -1, 1)
+check(memory_start() and page_count == 1048576, "a length without end stops at 4 GiB")
+begin(40960)
+entry(MIB, 7 * MIB, 1)
+entry(5 * MIB + 10, 10, 2)
+entry(6 * MIB, 0, 2)
+entry(-4096, 8192, 1)
+check(memory_start() and not free(5 * MIB) and free(5 * MIB + 4096) and free(6 * MIB), "a page partly reserved")
+
+begin(40960)
+check(not memory_start(), "an empty map")
+begin(40960)
+entry(0, 654336, 1)
+check(not memory_start(), "no memory behind the kernel")
+hw_poke64(info, 0)
+check(not memory_start(), "no map at all")
+
+// the test number on the command line
+begin(40960)
+hw_poke64(info, 68)
+hw_poke64(info + 16, 45056)
+hw_poke64(45056, 7310503719406481003)       // "k.elf te"
+hw_poke64(45056 + 8, 859665523)             // "st=3"
+check(hw_peek8(45056) == 107 and test_number() == 3, "test=3")
+hw_poke64(info, 64)
+check(test_number() == 0, "no command line")
+print("multiboot: ok")

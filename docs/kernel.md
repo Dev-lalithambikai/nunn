@@ -1,0 +1,140 @@
+# A kernel of our own
+
+AIOS runs on Ubuntu's Linux kernel. This is the design of the small kernel in `kernel/`
+that could one day take its place, and a plain account of how far away that is. It runs
+in the QEMU emulator only. It is in no AIOS image, and it must not be started on a real
+computer.
+
+    cd compiler && cargo build --release && cd ..
+    sh kernel/tests/core.sh          # its core as an ordinary program
+    sh kernel/build.sh               # kernel/out/kernel.elf
+    python3 kernel/tests/run.py      # started in QEMU, its serial output checked
+
+## What a kernel must do
+
+1. **Start**: take the processor over from the firmware in a known state.
+2. **Memory**: know which memory exists, hand it out and take it back.
+3. **Traps**: be the one place the processor goes to when a program faults, a device
+   calls or a program asks for something.
+4. **Turns**: share the processor between tasks, also with one that will not give way.
+5. **Walls**: let a program see its own memory and nothing else.
+6. **A way to ask**: calls by which programs get what they may have.
+7. **Devices**: disk, screen, keyboard, network, power. By far the largest part.
+8. **Files and the network**, on top of the devices.
+
+## What ours does, and leaves out
+
+It does 1 to 6 for one processor core, in the smallest form that can be tested:
+
+| Part | Where | How |
+| --- | --- | --- |
+| Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode |
+| Memory | `core/pages.nn` | 4 KiB pages, one byte of bookkeeping each; every page is cleared before it is given out |
+| Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs |
+| Programs | `core/program.nn` | loads ELF files, trusting no number in them; no page can be both changed and run |
+| Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each |
+| Asking | `core/gate.nn` | one gate, eight calls, a right for each |
+| Messages | `core/messages.nn` | one whole number from a petal to another it was given the right to send to |
+| Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped |
+
+Left out: every device but a serial port and the timer, files, the network, more than one
+core, starting programs from outside (the three test programs are inside the kernel
+file), memory above 4 GiB, and decimals or vector registers in programs
+(using them is a fault, so nothing can leak from one program to another through them).
+
+Everything about x86-64 is in `kernel/x86-64/`. ARM64 and RISC-V get a folder each with
+the same functions: start, trap entry, page table bits (`tables.nn`), frame, clock, and
+the processor's instructions (`cpu.s`). `core/` does not change: both have the same
+four-level page tables of 512 entries, with other bits.
+
+## Nunn with no operating system under it
+
+`nunnc` turns whole numbers and true/false into plain machine code. Everything else calls
+a runtime written for Linux (`compiler/src/runtime.rs`, `compiler/runtime/nunn_rt.c`),
+which needs the C library for memory, files, threads and printing. What was found:
+
+- A program that uses only `int` and `bool`, functions, loops, globals and `print` needs
+  about 15 small runtime functions. `x86-64/runtime.s` has them in some 100 lines.
+- Text can be printed, not kept. Lists, maps, records, decimals and tensors need a memory
+  manager under them and are not there: a kernel file that uses one **does not link**, so
+  this cannot be got wrong unnoticed.
+- `bit_and` and the other bit built-ins answer with a value of the big runtime, even for
+  whole numbers. The kernel has its own (`hw_and`...). Making nunnc emit one instruction
+  for them would help all of Nunn, the cryptography most.
+- Nunn cannot read an address or give a processor instruction. Those are functions whose
+  names start with `hw_`: one instruction or a few each, in `x86-64/cpu.s`.
+- The compiled code copies results into a decimal register too. The kernel must not touch
+  those; `kernel/bare.py`, 40 lines between nunnc and the assembler, takes the copy out.
+- Nunn has no hexadecimal numbers, so addresses are written in decimal with a comment.
+- Nunn's own checks stay on in the kernel: a sum that overflows stops it with the line.
+
+So the compiler is unchanged, there is no Rust or C in the kernel, and everything that
+decides something is in Nunn; the assembly is the start, the trap entry and exit, and
+single instructions.
+
+## How programs are kept apart
+
+This is the Lotus's plan (each app in its petal, one gate out) with the processor itself
+as the wall:
+
+- **A petal is an address space.** A program's page tables show its own code, data and
+  stack. The kernel's memory is in the same tables, marked as closed to programs. Other
+  petals are not there at all, so there is nothing to attack them with.
+- **One gate.** The only way out is one trap instruction with a number and two values.
+  Programs have no access to device ports, other processor tables or the
+  processor's time counter (a fine clock helps attacks through the caches).
+- **Rights are given at the start.** Each task has one bit for each call it may make. A
+  petal without the right to print is refused, whatever it runs.
+- **Petals talk only where the kernel allowed it.** A right to send names one petal and
+  goes one way. The receiver learns from the kernel, not from the sender, who sent a
+  message. A petal has room for one message; to a full one the sender is told to try
+  again, so nobody waits for a petal that will not take its messages. A petal that waits
+  gets no turns; when nobody is left who could send, the kernel stops it. One allowed
+  sender can keep the room full and so shut out the others: not solved yet.
+- **The kernel never follows a program's address.** It looks each one up in the program's
+  own tables and reads the page at the kernel's address for it. On processors with SMEP
+  and SMAP, following one by mistake is a fault too.
+- **Limits.** A petal has a time budget; when it is used up, the petal is stopped and its
+  memory taken back. It pays for the time it really had, by the processor's own time
+  counter, so giving way just before the clock ticks saves nothing.
+- What a program prints carries its petal's number, and control characters are replaced.
+
+`programs/attack.nn` tries 22 ways out, and to send and receive without the right. Not covered: attacks through the processor's
+caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every
+petal's tables, which an old Intel processor would leak), devices that write to memory by
+themselves (needs the IOMMU), and random placement of the kernel.
+
+## From Linux to this, step by step
+
+Linux stays until each step is better than what it replaces, for the founder to decide.
+
+1. **Now**: an experiment in the emulator, beside AIOS.
+2. **Useful alone**: messages between petals (done, one number each), memory shared on purpose, several cores, a
+   memory manager so that ordinary Nunn (text, lists, maps) runs in a petal.
+3. **One petal with one job**: under AIOS on Linux, a virtual machine that runs our kernel
+   with a single sensitive part inside, such as the Owner Gates or the key store. Linux
+   does the devices, and a hole in Linux programs does not reach the keys as easily. This
+   is the first step with a real use, and needs only simple virtual devices (virtio).
+4. **The other way round**: our kernel starts first, and Linux runs in a petal of its own
+   to drive the devices. Needs the processor's virtualisation and the IOMMU.
+5. **Drivers one by one** in petals of their own, for one chosen machine.
+
+## Why this is a work of years
+
+- **Drivers.** Most of Linux's tens of millions of lines are drivers. One laptop needs its
+  storage, USB, keyboard, screen, Wi-Fi, sound, battery and sleep, many without public
+  manuals; a graphics driver alone is years of work for a team. The next laptop
+  differs. Step 4 exists because of this.
+- **Several cores.** Every part here assumes one. Correct code for many is hard to write
+  and harder to test.
+- **Files that survive a power cut**, and a network stack that survives the internet.
+- **Speed.** AI on AIOS needs every core, large pages and vector registers; Linux has had
+  thirty years of tuning.
+- **Trust.** A kernel is safe because many people attacked it for a long time. Ours has
+  its own tests and nothing else.
+
+## Sources
+
+Intel 64 and IA-32 Architectures Software Developer's Manual, volume 3; the Multiboot
+specification 0.6.96; the ELF-64 object file format; the 8259A, 8254 and 16550 data
+sheets. No code was taken from another kernel or a tutorial.
