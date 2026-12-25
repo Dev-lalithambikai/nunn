@@ -192,8 +192,9 @@ middle of a petal's work.
 | Adding up what the file asks for, before loading | for files only, not for memory asked for later (step 5) | 16 headers |
 
 The price: what is promised and not used lies idle. `pages_promise` can lower a limit to what
-the petal has, which step 7 will need. The kernel has a limit as well: what it had when the
-start was over (rule 7).
+the petal has, which step 7 will need; letting a petal use idle memory above its promise would
+take a second number for each, not before that step. The kernel has a limit as well: what it
+had when the start was over (rule 7).
 
 *The attack* (`tests/limit.nn`, `programs/greedy.s`): 1 GiB, the 960-byte file in 14 petals,
 and a neighbour that needs 100,000 pages. Before: three files were loaded, the neighbour got
