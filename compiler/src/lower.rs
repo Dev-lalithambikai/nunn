@@ -92,6 +92,8 @@ struct Ns {
 
 struct Lowerer {
     forced: HashSet<String>,
+    /// The parameters of the nested functions, by the key of the variable each is in.
+    nested: HashMap<String, Vec<String>>,
     /// by function number; function 0 is the main program's top level
     funcs: Vec<Option<Func>>,
     sigs: Vec<Option<FnSig>>,
@@ -367,6 +369,7 @@ impl Lowerer {
     fn new(forced: HashSet<String>, root: &std::path::Path) -> Self {
         Lowerer {
             forced: forced.clone(),
+            nested: HashMap::new(),
             funcs: vec![None],
             sigs: vec![None],
             globals: vec![],
@@ -529,6 +532,7 @@ impl Lowerer {
         };
         // its own name first, so its body can call it
         let own_slot = self.new_slot(name, IrTy::Val, None, line);
+        self.nested.insert(own_slot.key.clone(), params.iter().map(|p| p.name.clone()).collect());
         let mut used = names_used(body);
         if let Some(cs) = contracts {
             // a task's contracts are worked out where it was defined: they may use local names
@@ -1581,16 +1585,32 @@ impl Lowerer {
                 }
             }
         }
-        if !named.is_empty() {
+        // the parameters are known when f is the name of a nested function
+        let params = match f {
+            Expr::Name(_, n) if !named.is_empty() => self.find(n).and_then(|s| self.nested.get(&s.key).cloned()),
+            _ => None,
+        };
+        if !named.is_empty() && params.is_none() {
             return unsupported("named values for this call", line);
         }
         let (rf, tf) = self.expr(f)?;
         let vf = self.boxed(rf, tf, line);
         let mut regs = vec![];
-        for a in args {
+        for a in args.iter().chain(named.iter().map(|(_, a)| a)) {
             let (r, t) = self.expr(a)?;
             let r = self.owned(r, t, a, line);
             regs.push(self.boxed(r, t, line));
+        }
+        if let Some(params) = params {
+            // worked out in the order they are written, given in the order of the parameters
+            let given = regs.split_off(args.len());
+            for p in params.iter().skip(args.len()) {
+                let Some(j) = named.iter().position(|(k, _)| k == p) else { break };
+                regs.push(given[j]);
+            }
+            if regs.len() != params.len() || given.len() != params.len() - args.len() {
+                return unsupported("this call (its values do not match the function)", line);
+            }
         }
         Ok(self.konst(IrTy::Val, |d| Inst::CallVal(d, vf, regs, line)))
     }

@@ -49,7 +49,7 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 42 | Compiled code does not look at a PNG's checksum, so a picture with one wrong byte is read; the interpreter refuses it | open, minor |
 | 43 | `22 m * min(3, 4)`: min was read as minutes ("a m·s is not a function") | fixed (one_liners.txt) |
 | 44 | `let g = 9.8 m/s²  print(70 kg * g)` prints 70 kg·g, not 686 N: a variable with a unit's name is silently the unit | open: as the grammar says; first proposal in docs/README.md, warned of in the guide |
-| 45 | A nested function, or one held in a variable, called with named values, `inner(b: 1, a: 2)`: the interpreter runs it, the compiler refuses it and says so | open |
+| 45 | A nested function called with named values, `inner(b: 1, a: 2)`: the interpreter runs it, the compiler refused it and said so | fixed (tests/cases/nested_named_args.nn); a function held in another variable is still refused |
 | 46 | `fn two() { let tick = counter()  return tick() }`, or `let up = module.up`, then `up(3)`: nunnc refused a right program ("'n' has not been declared"): the checker looked for the function's variables where it was called | fixed (tests/cases/fn_from_fn.nn) |
 | 47 | A mistake inside a module's function was told with the module's line number but the program's name and text, in all three | fixed (tests/cases/error_module_fn.nn, error_called_back.nn, error_module_result.nn) |
 | 48 | A module or a record type as a value (`print(c)`, `type(Box)`): the compiler refuses it and says so | open (as 14) |

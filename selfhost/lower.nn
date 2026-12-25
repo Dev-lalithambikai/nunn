@@ -91,6 +91,7 @@ var L_HINT = ""
 var RESTART_KEY = ""
 
 var FORCED = {}          // variables known to need val: their keys
+var NESTED = {}          // the parameters of the nested functions, by the key of the variable each is in
 var FUNCS = []           // by function number; 0 is the main program's top level (none until lowered)
 var SIGS = []            // [name, params [[name, declared or "_", IR type]], result type or "_", result IR type] or none
 var AT_FIELD = []        // [record, field] that place() went through last (container_type)
@@ -440,6 +441,7 @@ fn fresh(e: list) -> bool {
 // module is in FUNCS, GLOBALS and RECORDS) or the mistake as `nunnc ir` shows it.
 fn lower_program(prog: list, root: text) -> text {
     FORCED = {}
+    NESTED = {}
     var tries = 0
     while tries < 200 {
         reset(root)
@@ -642,6 +644,9 @@ fn nested_fn_or_task(line: int, s: list) {
     if not ok() { return }
     // its own name first, so its body can call it
     let own_slot = new_slot(name, "val", "_", line)
+    var names = []
+    for p in params { push(names, p[0]) }
+    NESTED[own_slot[4]] = names
     var used = names_used(body)
     if is_task {
         // a task's contracts are worked out where it was defined: they may use local names
@@ -1755,7 +1760,13 @@ fn call(line: int, f: list, args: list, named: list) -> list {
             }
         }
     }
-    if len(named) > 0 {
+    // the parameters are known when f is the name of a nested function
+    var params = none
+    if len(named) > 0 and f[0] == "name" {
+        let slot = find_slot(f[2])
+        if len(slot) > 0 and has(NESTED, slot[4]) { params = NESTED[slot[4]] }
+    }
+    if len(named) > 0 and params == none {
         unsupported("named values for this call", line)
         return NONE_RT
     }
@@ -1768,6 +1779,24 @@ fn call(line: int, f: list, args: list, named: list) -> list {
         if not ok() { return NONE_RT }
         let r = owned(rt[0], rt[1], a, line)
         push(regs, boxed(r, rt[1], line))
+    }
+    if params != none {
+        // worked out in the order they are written, given in the order of the parameters
+        var given = {}
+        for p in named {
+            let rt = expr(p[1])
+            if not ok() { return NONE_RT }
+            let r = owned(rt[0], rt[1], p[1], line)
+            given[p[0]] = boxed(r, rt[1], line)
+        }
+        for i in len(args)..len(params) - 1 {
+            if not has(given, params[i]) { break }
+            push(regs, given[params[i]])
+        }
+        if len(regs) != len(params) or len(given) != len(params) - len(args) {
+            unsupported("this call (its values do not match the function)", line)
+            return NONE_RT
+        }
     }
     return konst("val", ["callv", 0, vf, regs, line])
 }
