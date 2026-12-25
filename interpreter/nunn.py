@@ -131,11 +131,21 @@ def lex(src):
             j = i
             while j < len(src) and (src[j] in DIGITS or src[j] == "_"):
                 j += 1
+            whole = True
             if j < len(src) - 1 and src[j] == "." and src[j + 1] in DIGITS:
-                j += 1
+                j, whole = j + 1, False
                 while j < len(src) and src[j] in DIGITS:
                     j += 1
-                toks.append(Tok("num", float(src[i:j].replace("_", "")), line, nl))
+            power = re.compile(r"[eE][+-]?([0-9]+)").match(src, j)   # 6.022e23, 1e-9
+            if power:
+                j, whole = power.end(), False
+                if len(power[1].lstrip("0")) > 3 or int(power[1]) > 400:
+                    raise NunnError("the power of ten in a number must be from -400 to 400", line)
+            if not whole:
+                v = float(src[i:j].replace("_", ""))
+                if v == math.inf:
+                    raise NunnError("this number is too large", line, "the largest decimal is about 1.8e308")
+                toks.append(Tok("num", v, line, nl))
             else:
                 toks.append(Tok("num", int(src[i:j].replace("_", "")), line, nl))
             i, nl = j, False; continue
@@ -169,6 +179,7 @@ def lex(src):
 
 # ============================================================ parser -> tuples
 # Each node is a tuple: (kind, line, ...fields)
+ONLY_A_RESULT = {"sqrt", "sin", "cos", "tan", "log", "exp", "abs", "floor", "ceil", "round", "sum", "mean", "min", "max", "norm"}
 MAX_NEST = 256   # how deeply code may be nested (Parser.deeper)
 MAX_CALLS = 899  # how many calls may be inside each other
 
@@ -288,6 +299,18 @@ class Parser:
         return name + ("<" + ",".join(args) + ">" if args else "")
 
     def statement(self):
+        """One statement. What follows a statement on its line must be another one: `let c = 2 π`
+        would otherwise be c = 2 and a π that nobody asked for."""
+        tok, after = self.peek(), self.p > 0 and self.t[self.p - 1].val != "{"
+        st = self.one_statement()
+        if st[0] == "expr" and after and not tok.nl:
+            e = st[2]
+            if e[0] != "call" or e[2][0] == "name" and e[2][2] in ONLY_A_RESULT:
+                raise NunnError(f"{tok.found()} does not belong to what comes before it on this line", tok.line,
+                                 "to multiply, write *, e.g. 2 * π; a new statement goes on its own line")
+        return st
+
+    def one_statement(self):
         tok = self.peek()
         line = tok.line
         if self.at("record"):

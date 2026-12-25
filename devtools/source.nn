@@ -37,6 +37,15 @@ fn piece_end(i: int, kind: text) -> int {
             j = j + 1
             while j < n and has(lx.DIGITS, CS[j]) { j = j + 1 }
         }
+        if j < n and (CS[j] == "e" or CS[j] == "E") {   // 6.022e23, 1e-9
+            var k = j + 1
+            if k < n and (CS[k] == "+" or CS[k] == "-") { k = k + 1 }
+            if k < n and has(lx.DIGITS, CS[k]) { j = k }
+            while j == k and k < n and has(lx.DIGITS, CS[k]) {
+                j = j + 1
+                k = k + 1
+            }
+        }
     } else if kind == "Str" {
         while j < n and CS[j] != "\"" and CS[j] != "\n" {
             if CS[j] == "\\" and j + 1 < n and CS[j + 1] != "\n" { j = j + 1 }

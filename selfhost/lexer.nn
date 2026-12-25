@@ -69,6 +69,38 @@ fn starts_with(i: int, s: text) -> bool {
     return true
 }
 
+// Where the power of ten that starts at i ends (e23 in 6.022e23), or i when none does.
+fn power_end(i: int) -> int {
+    let n = len(SRC)
+    if i >= n or SRC[i] != "e" and SRC[i] != "E" { return i }
+    var from = i + 1
+    if from < n and (SRC[from] == "+" or SRC[from] == "-") { from = from + 1 }
+    var j = from
+    while j < n and has(DIGITS, SRC[j]) { j = j + 1 }
+    if j == from { return i }
+    return j
+}
+
+// digits (with a point) times ten to the power, still written out plainly
+fn move_point(digits: text, power: int) -> text {
+    let parts = split(digits, ".")
+    var all = parts[0] + parts[1]
+    var at = len(parts[0]) + power
+    while at < 1 {
+        all = "0" + all
+        at = at + 1
+    }
+    while len(all) <= at { all = all + "0" }
+    var out = ""
+    var k = 0
+    for c in all {
+        if k == at { out = out + "." }
+        out = out + c
+        k = k + 1
+    }
+    return out
+}
+
 fn lex(source: text) -> list {
     HINT = ""
     SRC = []
@@ -101,12 +133,37 @@ fn lex(source: text) -> list {
                 if SRC[j] != "_" { digits = digits + SRC[j] }
                 j = j + 1
             }
+            var is_whole = true
             if j + 1 < n and SRC[j] == "." and has(DIGITS, SRC[j + 1]) {
+                is_whole = false
                 digits = digits + "."
                 j = j + 1
                 while j < n and has(DIGITS, SRC[j]) {
                     digits = digits + SRC[j]
                     j = j + 1
+                }
+            }
+            let end = power_end(j)     // 6.022e23, 1e-9
+            if end > j {
+                var power = 0
+                for k in j + 1..end - 1 {
+                    if has(DIGITS, SRC[k]) and power <= 400 { power = power * 10 + int(SRC[k]) }
+                }
+                if power > 400 {
+                    push(toks, Token("Error", "the power of ten in a number must be from -400 to 400", line, nl))
+                    return toks
+                }
+                if SRC[j + 1] == "-" { power = -power }
+                if is_whole { digits = digits + ".0" }
+                digits = move_point(digits, power)
+                is_whole = false
+                j = end
+            }
+            if not is_whole {
+                if float(digits) == ∞ {
+                    HINT = "the largest decimal is about 1.8e308"
+                    push(toks, Token("Error", "this number is too large", line, nl))
+                    return toks
                 }
                 push(toks, Token("Float", digits, line, nl))
             } else {

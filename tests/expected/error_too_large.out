@@ -1,0 +1,3 @@
+Error on line 1: this number is too large
+    1 | let a = 2e308
+  Hint: the largest decimal is about 1.8e308

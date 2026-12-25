@@ -11,7 +11,8 @@ Notation (EBNF): `{ x }` = zero or more, `[ x ]` = optional, `a | b` = either,
 
 ```ebnf
 comment     = "//" { any character except newline } ;
-NUMBER      = digit { digit | "_" } [ "." digit { digit } ] ;      (* 1_000, 3.14 *)
+NUMBER      = digit { digit | "_" } [ "." digit { digit } ] [ power ] ;   (* 1_000, 3.14, 6.022e23 *)
+power       = ( "e" | "E" ) [ "+" | "-" ] digit { digit } ;        (* times ten to the power; always a decimal *)
 STRING      = '"' { character | escape } '"' ;                     (* one line only *)
 escape      = "\n" | "\t" | "\r" | "\" any ;
 IDENT       = start { letter | number | mark | "_" } ;
@@ -111,7 +112,7 @@ entry          = expression ":" expression ;
 summation      = "∑" "(" IDENT "in" expression ")" unary ;
 
 unit           = unit_atom { ( "/" | "*" | "·" ) unit_atom } ;
-unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
+unit_atom      = UNIT [ "²" | "³" | "^" [ "-" ] NUMBER ] ;       (* a whole number: m^2, s^-1 *)
 ```
 
 | Level | Operators | Example |
@@ -133,6 +134,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" NUMBER ] ;
    - `+` or `-` at the start of a line begins a new statement (`let y = 5` then `-3` on the next line are two statements).
    - `(` or `[` at the start of a line never continues the previous line as a call or index.
    - A unit or `to` must be on the same line as the number or expression it belongs to.
+   - A second statement on a line must do something: `let c = 2 π` is a mistake (write
+     `2 * π`), not c = 2 and then π. `f(1) print(2)` is two statements.
 2. **Units after a number.** A known unit name directly after a number literal is
    part of it: `5 kg`, `3 km/h`, `4GB`. A unit expression continues across `/`, `*`
    or `·` only while the next token is also a unit, so `5 kg * 9.8 m/s²` is

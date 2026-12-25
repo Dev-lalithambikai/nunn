@@ -1,0 +1,16 @@
+// Numbers as mathematics has them (decisions 300-307; tests/check_numbers.py checks far more).
+let h = 6.62607015e-34
+let c = 3e8
+print(h * c, 1.5e-3, 1E+5, 0e9, 12_000e-3, 1e23, 5e-324, 1.7976931348623157e308, 2e0 == 2)
+print(3e3 km, 1e-3 m to mm, 5 m^-1, 5 m·s^-1 to m/s, 20 mg / 4 mL to g/L)
+print(value(7 cm) == 7, floor(value(29 cm)), 0.1 m + 0.2 m <= 0.3 m, 0.1 m + 0.2 m > 0.3 m)
+fn compare(a: int, b: f64) { return [a < b, a == b, a > b] }
+print(compare(9007199254740993, 9007199254740992.0), compare(1, 1.5), 9007199254740993 / 1, 9223372036854775807 / 7)
+fn down(x: f64) -> int { return floor(x) }
+fn up(x: f64) -> int { return ceil(x) }
+fn raise_to(x: f64, y: f64) -> f64 { return x ^ y }
+print(down(-2.5), up(-2.5), down(9.2e18), raise_to(-2.0, 3.0), raise_to(10.0, 400.0), round(2.675, 2), round(1250, -2))
+print(sum([1e16, 1.0, -1e16]), norm([3e200, 4e200]), max([1.0, 0.0 * ∞, 3.0]), mean([1, 2]))
+print(sum(ones(100000, "f16")), ones(5000, "f16") · ones(5000, "f16"), exp(tensor([12], "i8")), sum(tensor([100, 100], "i8")))
+if c > 2 { print("same line") print("another call") }
+print(raise_to(-8.0, 0.5))

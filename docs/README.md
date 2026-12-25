@@ -3424,19 +3424,25 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     large is infinite, as for `*`. `round(x, n)` rounds the decimal's exact value (2.675 is a
     little less than it looks: 2.67).
 
-306. **Open, for the founder:** four questions of taste about numbers. (a) *How many digits print
+306. Numbers with a power of ten: `6.022e23`, `1e-9`. `let dt = 1e-6` was accepted and gave 1:
+    the line was read as `let dt = 1` and then `e - 6`, with e = 2.718... Of the two repairs,
+    a mistake or what everybody means by it, the second. It is always a decimal, and one too
+    large for a decimal is a mistake. The same trap stood open for `let c = 2 π`, `2x` and `2 sin(t)`
+    (c = 2, and a π nobody asked for). So what follows a statement on the same line must be
+    a statement that does something: a value alone, or a call to a function that only gives a
+    result (sin, sqrt, sum...), is a mistake that says to write `*`. `f(1) print(2)` stays.
+    Not caught: `let y = 2 f(x)` with one's own f, which may do something.
+
+307. **Open, for the founder:** three questions of taste about numbers. (a) *How many digits print
     shows.* It shows 10, so 0.1 + 0.2 shows 0.3 but 12345678901.5 shows 1.23456789e+10, and
     text(x) read back is not x. Options: as now; the shortest digits that read back the same
     (Python, Rust, JavaScript: 0.30000000000000004); as now for print, plus a way to ask,
-    say `text(x, digits: 17)`. Recommended: the last. (b) *Powers of ten in programs.* `6.022e23`
-    cannot be written; one writes 6.022 * 10^23, whose last digits are rounded twice (and
-    10^23 does not fit in a whole number: 10.0^23). Recommended: allow `6.022e23`, `1e-9`.
-    (c) *The last digit of sin, cos, tan, exp, log and `^`.* They come from the C library, within
+    say `text(x, digits: 17)`. Recommended: the last. (b) *The last digit of sin, cos, tan, exp, log and `^`.* They come from the C library, within
     1 unit in the last place of the truth, but about 1 answer in 1000 has another last digit
     on a processor with other instructions, and on another system's library. Everything else
     gives the same bits on all five processors. Our own versions would give the same bits
     everywhere; they cost some 300 lines and some speed. Recommended: only if reproducing
-    results to the last bit matters for papers or for pooled devices. (d) *Temperatures.* Only
+    results to the last bit matters for papers or for pooled devices. (c) *Temperatures.* Only
     kelvin: `C` is coulomb, and there is no way to write 20 °C. A temperature scale with
     another zero is not a unit; a function `celsius(20)` giving 293.15 K would be the
     simplest.

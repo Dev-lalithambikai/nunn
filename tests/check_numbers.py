@@ -256,8 +256,14 @@ def printing():
             if "." not in long: long += ".0"
             chk(f"bits({long})", x)          # every digit written in the program
             chk(f"bits({repr(x) if 'e' not in repr(x) else long})", x)
+        e = f"{abs(x):.16e}"
+        chk(f"bits({e})", abs(x)), chk(f"bits({e.replace('e', 'E')} m / 1 m)", abs(x))
         whole = x == math.floor(x) and abs(x) < 1e15
         chk(f"text({f(x)})", str(int(x)) if whole else f"{x:.10g}")
+    chk("1.5e-3 == 0.0015 and 1e6 == 1000000 and 3e8 m/s == 300000 km/s", True), chk("type(1e3)", "f64")
+    for e in ("2 π", "2x", "1.5 e", "2 sin(1)"):    # none of these is a number with something left over
+        chk(f"0)\nlet x = 3.0\nlet y = {e}\nprint(y", Told("does not belong"))
+    chk("1e309", Told("too large")), chk("1e-9999", Told("power of ten"))
     # halfway between two decimals: to the even one; a digit more decides
     chk("bits(9007199254740993.0)", 9007199254740992.0), chk("bits(9007199254740993.00000000000000000001)", 9007199254740994.0)
 

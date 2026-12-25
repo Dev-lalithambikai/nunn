@@ -1,0 +1,12 @@
+1.987821045e-25 0.0015 100000 0 12 1e+23 4.940656458e-324 1.797693135e+308 true
+3000 km 1 mm 5 m^-1 5 m/s 5 g/L
+true 29 true false
+[false, false, true] [true, false, false] 9007199254740993 1317624576693539401
+-3 -2 9200000000000000000 -8 inf 2.67 1200
+1 5e+200 nan 1.5
+100000 5000 [162754.7914] 200
+same line
+another call
+Error on line 11: a negative number can only be raised to whole-number powers
+    11 | fn raise_to(x: f64, y: f64) -> f64 { return x ^ y }
+  Hint: the result would not be a real number

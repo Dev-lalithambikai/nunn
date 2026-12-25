@@ -7,18 +7,18 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 
 ## 1. Whole numbers and decimals
 
-1. `int(10.0^19)`, `floor(10.0^300)`, `ceil`, `round`: a decimal too big for 64 bits silently became 9223372036854775807 (vm) or -9223372036854775808 (native floor/ceil). Right: a mistake is reported (interp gives the exact whole number). open
-2. `9007199254740993 / 1` = 9007199254740992 and `9223372036854775807 / 7` = 1317624576693539328 in interp (right: ...993 and ...401): the quotient went through a decimal. vm and native right. open
-3. `9007199254740993 == 9007199254740992.0` true, `>` false in vm and native: the whole number was rounded to a decimal before comparing. interp right. open
-4. `(-8.0) ^ 0.5` prints a complex number `(1.73e-16+2.82j)` in interp, `nan` in vm/native; `sqrt(-8.0)` is a mistake in all. open
-5. `0 ^ -1`, `0.0 ^ -1`: interp "division by zero", vm/native `inf`; `1 / 0.0` is a mistake everywhere. open
-6. `round(2.675, 2)`: 2.68 in vm/native; the decimal is 2.67499999999999982..., so 2.67 (interp). `round(1.5, 400)` nan in vm/native. open
-7. `sum([10.0^16, 1.0, -(10.0^16)])`: interp 1 (Python >= 3.12 adds with compensation; older Pythons do not), vm/native 0. open
-8. `(-9223372036854775807 - 1) / -1` and `% -1`: `nunnc run` panics. native right. open
-9. `exp(710)`, `10.0 ^ 400`, `mean([])`, `sin(infinity)`: Python errors come out of interp. vm/native `inf`, `inf`, a proper mistake, `nan`. open
-10. `-6.0 % 3.0` is -0.0 in vm/native, 0.0 in interp (Python's sign rule). open
-11. `norm([10.0^200, 10.0^200])` = inf (right: 1.414e200), `norm([3e-200, 4e-200])` = 0 (right: 5e-200), all three. open
-12. `max([1.0, nan, 3.0])` = 3 but `min([nan, 3.0])` = nan: with "not a number" in a list the answer depends on the order (tensors always give nan). `max(9007199254740992.0, 9007199254740993)` picks the smaller in vm/native. open
+1. `int(10.0^19)`, `floor(10.0^300)`, `ceil`, `round`: a decimal too big for 64 bits silently became 9223372036854775807 (vm) or -9223372036854775808 (native floor/ceil). Right: a mistake is reported (interp gives the exact whole number). fixed
+2. `9007199254740993 / 1` = 9007199254740992 and `9223372036854775807 / 7` = 1317624576693539328 in interp (right: ...993 and ...401): the quotient went through a decimal. vm and native right. fixed
+3. `9007199254740993 == 9007199254740992.0` true, `>` false in vm and native: the whole number was rounded to a decimal before comparing. interp right. fixed
+4. `(-8.0) ^ 0.5` prints a complex number `(1.73e-16+2.82j)` in interp, `nan` in vm/native; `sqrt(-8.0)` is a mistake in all. fixed
+5. `0 ^ -1`, `0.0 ^ -1`: interp "division by zero", vm/native `inf`; `1 / 0.0` is a mistake everywhere. fixed
+6. `round(2.675, 2)`: 2.68 in vm/native; the decimal is 2.67499999999999982..., so 2.67 (interp). `round(1.5, 400)` nan in vm/native. fixed
+7. `sum([10.0^16, 1.0, -(10.0^16)])`: interp 1 (Python >= 3.12 adds with compensation; older Pythons do not), vm/native 0. fixed
+8. `(-9223372036854775807 - 1) / -1` and `% -1`: `nunnc run` panics. native right. fixed
+9. `exp(710)`, `10.0 ^ 400`, `mean([])`, `sin(infinity)`: Python errors come out of interp. vm/native `inf`, `inf`, a proper mistake, `nan`. fixed
+10. `-6.0 % 3.0` is -0.0 in vm/native, 0.0 in interp (Python's sign rule). fixed
+11. `norm([10.0^200, 10.0^200])` = inf (right: 1.414e200), `norm([3e-200, 4e-200])` = 0 (right: 5e-200), all three. fixed
+12. `max([1.0, nan, 3.0])` = 3 but `min([nan, 3.0])` = nan: with "not a number" in a list the answer depends on the order (tensors always give nan). `max(9007199254740992.0, 9007199254740993)` picks the smaller in vm/native. fixed
 
 ## 2. sin, cos, tan, exp, log, power
 
@@ -28,20 +28,20 @@ State words: **fixed** (with a test in tests/check_numbers.py), **open**, **tast
 ## 3. Units
 
 15. All 43 units have their published values. No action.
-16. `value(7 cm) == 7` is false (7.000000000000001), `floor(value(29 cm))` = 28: 7 cm is stored as 7 * 0.01 m and divided again. All three. open
-17. `value(1 g/mL to kg/L) == 1` is false: the scale of a compound unit is rounded at every step. All three. open
-18. `0.1 m + 0.2 m == 0.3 m` is true (== on quantities allows 1e-12) and `0.1 m + 0.2 m > 0.3 m` is true too. All three. open
+16. `value(7 cm) == 7` is false (7.000000000000001), `floor(value(29 cm))` = 28: 7 cm is stored as 7 * 0.01 m and divided again. All three. fixed
+17. `value(1 g/mL to kg/L) == 1` is false: the scale of a compound unit is rounded at every step. All three. fixed
+18. `0.1 m + 0.2 m == 0.3 m` is true (== on quantities allows 1e-12) and `0.1 m + 0.2 m > 0.3 m` is true too. All three. fixed
 19. `mean([1 km, 5 m])`: 0.5025 km in interp, a mistake in vm/native. open
 
 ## 4. Tensors
 
-20. Whole-number tensors overflow without a word, all three: `tensor([100, 100], "i8") · tensor([100, 100], "i8")` = 32 (right: 20000), `tensor([100], "i8") * 2` = -56, `sum(tensor([9223372036854775807, 1], "i64"))` = -9223372036854775808, `2 ^ tensor([100], "i64")` = 0, `abs(tensor([-128], "i8"))` = -128. Plain whole numbers are told ("too big for 64 bits"). open
-21. Changing the type wraps silently: `tensor(tensor([300.7]), "i8")` = 44, `t[0] = 300` on an i8 tensor = 44 in vm/native (a Python crash in interp), `let t: Vector<i8, 2> = tensor([300, 1.5])` = [44, 1]; `tensor([10.0^19], "i64")` is told by interp and is 9223372036854775807 in vm/native; `tensor(tensor([10.0^10]), "i32")` differs between interp and compiled. open
-22. `sum(ones(100000, "f16"))` = inf, `sum(ones(300, 300, "f16"))` = inf (right: 100000, 90000): a sum is a plain number but was rounded to the tensor's type. f32 sums keep 7 digits of a 16-digit answer. All three. open
-23. `sqrt(tensor([2], "i8"))` = 1.4140625 and `exp(tensor([12], "i8"))` = inf (right: 162754.79): i8 tensors were worked out in f16. All three. open
-24. `max(tensor([]))`: none, `argmax(tensor([]))`: 0 in vm/native; a mistake in interp. `quantize(tensor([]), 8)`, `softmax(tensor([]))`: a Python message in interp. open
-25. `0 / tensor([0.0])` = nan silently (`1 / tensor([0.0])` is a mistake); `tensor([-8.0]) ^ 0.5` = nan silently (sqrt is a mistake). All three. open
-26. **`let x = 1.5e-3` gives x = 1.5, without a word, in all three**: read as `let x = 1.5` and then `e - 3` (e is 2.718...) on the same line. `let dt = 1e-6` is 1. open
-27. **`let c = 2 π` gives c = 2, without a word, in all three**: `π` is read as a second statement on the line. open
+20. Whole-number tensors overflow without a word, all three: `tensor([100, 100], "i8") · tensor([100, 100], "i8")` = 32 (right: 20000), `tensor([100], "i8") * 2` = -56, `sum(tensor([9223372036854775807, 1], "i64"))` = -9223372036854775808, `2 ^ tensor([100], "i64")` = 0, `abs(tensor([-128], "i8"))` = -128. Plain whole numbers are told ("too big for 64 bits"). fixed
+21. Changing the type wraps silently: `tensor(tensor([300.7]), "i8")` = 44, `t[0] = 300` on an i8 tensor = 44 in vm/native (a Python crash in interp), `let t: Vector<i8, 2> = tensor([300, 1.5])` = [44, 1]; `tensor([10.0^19], "i64")` is told by interp and is 9223372036854775807 in vm/native; `tensor(tensor([10.0^10]), "i32")` differs between interp and compiled. fixed
+22. `sum(ones(100000, "f16"))` = inf, `sum(ones(300, 300, "f16"))` = inf (right: 100000, 90000): a sum is a plain number but was rounded to the tensor's type. f32 sums keep 7 digits of a 16-digit answer. All three. fixed
+23. `sqrt(tensor([2], "i8"))` = 1.4140625 and `exp(tensor([12], "i8"))` = inf (right: 162754.79): i8 tensors were worked out in f16. All three. fixed
+24. `max(tensor([]))`: none, `argmax(tensor([]))`: 0 in vm/native; a mistake in interp. `quantize(tensor([]), 8)`, `softmax(tensor([]))`: a Python message in interp. fixed
+25. `0 / tensor([0.0])` = nan silently (`1 / tensor([0.0])` is a mistake); `tensor([-8.0]) ^ 0.5` = nan silently (sqrt is a mistake). All three. fixed
+26. **`let x = 1.5e-3` gives x = 1.5, without a word, in all three**: read as `let x = 1.5` and then `e - 3` (e is 2.718...) on the same line. `let dt = 1e-6` is 1. fixed (306)
+27. **`let c = 2 π` gives c = 2, without a word, in all three**: `π` is read as a second statement on the line. fixed (306)
 28. `5 m^-1` was 0.2 1/m (read as `(5 m)^-1`), so `5 m·s^-1` was 0.2, not 5 m/s; `4 m^0.5` was 4 without a unit. fixed (302)
 29. cos(6381956970095103 * 2^797), the decimal nearest to a multiple of pi/2: the C library is 8 units in the last place away. The only such case found. No action.

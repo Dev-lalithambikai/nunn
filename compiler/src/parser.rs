@@ -35,6 +35,9 @@ pub struct Parser {
 /// in a chain. Deeper is a mistake, so no program can exhaust a parser's or an evaluator's
 /// stack; interpreter/nunn.py and selfhost/parser.nn count the same places.
 pub const MAX_NEST: usize = 256;
+/// What a call to these gives is all they do.
+const ONLY_A_RESULT: &[&str] = &["sqrt", "sin", "cos", "tan", "log", "exp", "abs", "floor", "ceil", "round", "sum", "mean",
+                                 "min", "max", "norm"];
 
 impl Parser {
     pub fn new(toks: Vec<Tok>) -> Self {
@@ -212,7 +215,26 @@ impl Parser {
         Ok(if args.is_empty() { name } else { format!("{}<{}>", name, args.join(",")) })
     }
 
+    /// One statement. What follows a statement on its line must be another one: `let c = 2 π`
+    /// would otherwise be c = 2 and a π that nobody asked for.
     fn statement(&mut self) -> Result<Stmt> {
+        let tok = self.peek().clone();
+        let after = self.p > 0 && !matches!(&self.t[self.p - 1].kind, Kind::Op(s) if s == "{");
+        let st = self.one_statement()?;
+        if let (Stmt::Expr { expr, .. }, true, false) = (&st, after, tok.nl) {
+            let only_a_result = match expr {
+                Expr::Call(_, f, ..) => matches!(&**f, Expr::Name(_, n) if ONLY_A_RESULT.contains(&n.as_str())),
+                _ => true,
+            };
+            if only_a_result {
+                return Err(NunnError::new(format!("{} does not belong to what comes before it on this line", tok.found()), tok.line)
+                    .hint("to multiply, write *, e.g. 2 * π; a new statement goes on its own line"));
+            }
+        }
+        Ok(st)
+    }
+
+    fn one_statement(&mut self) -> Result<Stmt> {
         let line = self.peek().line;
         if self.at("record") {
             return self.record_decl();

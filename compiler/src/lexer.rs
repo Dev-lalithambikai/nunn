@@ -133,13 +133,38 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
             while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '_') {
                 j += 1;
             }
+            let mut whole = true;
             if j + 1 < chars.len() && chars[j] == '.' && chars[j + 1].is_ascii_digit() {
+                whole = false;
                 j += 1;
                 while j < chars.len() && chars[j].is_ascii_digit() {
                     j += 1;
                 }
+            }
+            // 6.022e23, 1e-9
+            if j < chars.len() && (chars[j] == 'e' || chars[j] == 'E') {
+                let from = j + 1 + chars.get(j + 1).is_some_and(|c| *c == '+' || *c == '-') as usize;
+                let mut k = from;
+                while k < chars.len() && chars[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > from {
+                    let power: String = chars[from..k].iter().collect();
+                    let power = power.trim_start_matches('0');
+                    if power.len() > 3 || power.parse().unwrap_or(0) > 400 {
+                        return Err(NunnError::new("the power of ten in a number must be from -400 to 400", line));
+                    }
+                    whole = false;
+                    j = k;
+                }
+            }
+            if !whole {
                 let text: String = chars[i..j].iter().filter(|&&c| c != '_').collect();
-                toks.push(Tok { kind: Kind::Float(text.parse().unwrap()), line, nl });
+                let v: f64 = text.parse().unwrap();
+                if v.is_infinite() {
+                    return Err(NunnError::new("this number is too large", line).hint("the largest decimal is about 1.8e308"));
+                }
+                toks.push(Tok { kind: Kind::Float(v), line, nl });
             } else {
                 let text: String = chars[i..j].iter().filter(|&&c| c != '_').collect();
                 let trimmed = text.trim_start_matches('0');

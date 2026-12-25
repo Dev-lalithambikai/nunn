@@ -101,8 +101,27 @@ fn drop_last(s: text) -> text {
     return out
 }
 
+// Digits as Python shows a decimal: 1.5e-05 below 0.0001, 1e+16 from there up.
+fn shown_float(digits: text) -> text {
+    let parts = split(digits, ".")
+    let all = parts[0] + parts[1]
+    var first = 0
+    while first < len(all) and all[first] == "0" { first = first + 1 }
+    let power = len(parts[0]) - 1 - first
+    if first == len(all) or power >= -4 and power < 16 { return digits }
+    var last = len(all) - 1
+    while all[last] == "0" { last = last - 1 }
+    var out = all[first]
+    if last > first { out = out + "." }
+    for k in first + 1..last { out = out + all[k] }
+    var size = text(abs(power))
+    if len(size) == 1 { size = "0" + size }
+    if power < 0 { return out + "e-" + size }
+    return out + "e+" + size
+}
+
 fn tok_text(t) -> text {
-    if t.kind == "Float" { return float_text(t.value) }
+    if t.kind == "Float" { return shown_float(float_text(t.value)) }
     if t.kind == "Eof" { return "None" }
     return t.value
 }
@@ -312,7 +331,29 @@ fn opt_type() -> text {
     return "_"
 }
 
+// What a call to these gives is all they do.
+let ONLY_A_RESULT = ["sqrt", "sin", "cos", "tan", "log", "exp", "abs", "floor", "ceil", "round", "sum", "mean", "min", "max", "norm"]
+
+// One statement. What follows a statement on its line must be another one: `let c = 2 π`
+// would otherwise be c = 2 and a π that nobody asked for.
 fn statement() -> list {
+    let tok = peek()
+    var after = false
+    if pos > 0 { after = not (toks[pos - 1].kind == "Op" and toks[pos - 1].value == "{") }
+    let st = one_statement()
+    if ERR != "" or st[0] != "expr" or tok.nl or not after { return st }
+    let e = st[2]
+    var only_a_result = true
+    if e[0] == "call" { only_a_result = e[2][0] == "name" and has(ONLY_A_RESULT, e[2][2]) }
+    if only_a_result {
+        fail(found(tok) + " does not belong to what comes before it on this line", tok.line,
+             "to multiply, write *, e.g. 2 * π; a new statement goes on its own line")
+        return NIL
+    }
+    return st
+}
+
+fn one_statement() -> list {
     let line = peek().line
     if at("record") { return record_decl() }
     if at("import") {
@@ -909,7 +950,8 @@ fn sx_opt(n: list) -> text {
 fn sx(n: list) -> text {
     let k = n[0]
     let l = text(n[1])
-    if k == "int" or k == "float" or k == "name" { return "(" + k + " " + l + " " + n[2] + ")" }
+    if k == "float" { return "(float " + l + " " + shown_float(n[2]) + ")" }
+    if k == "int" or k == "name" { return "(" + k + " " + l + " " + n[2] + ")" }
     if k == "str" { return "(str " + l + " " + q(n[2]) + ")" }
     if k == "bool" { return "(bool " + l + " " + text(n[2]) + ")" }
     if k == "none" { return "(none " + l + ")" }

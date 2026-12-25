@@ -1,0 +1,2 @@
+Error on line 1: floor() could not use those values (cannot convert float infinity to integer)
+    1 | fn down(x: f64) -> int { return floor(x) }

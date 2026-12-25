@@ -1,0 +1,2 @@
+Error on line 1: the power of ten in a number must be from -400 to 400
+    1 | let a = 1e401
