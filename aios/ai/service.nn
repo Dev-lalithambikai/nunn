@@ -188,6 +188,8 @@ fn plan(request: text) -> list {
     }
     if find(request, "complete:") == 0 {
         let prompt = trim(replace(request, "complete:", ""))
+        // (a model has nothing to start from, and stopped the whole service; decision 254)
+        if prompt == "" { return ["text", "(empty request)"] }
         return ["line", prompt, prompt]
     }
     if find(request, "agent:") == 0 { return ["agent", trim(replace(request, "agent:", ""))] }

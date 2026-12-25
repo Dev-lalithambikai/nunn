@@ -19,6 +19,8 @@ A serious hole that is not fixed yet is only named here (what part), never expla
 | 12 | USB stick, UEFI | Ubuntu's loader may write a setting (SbatLevel) into the computer's firmware memory, though not its disk; an old Linux beside it may need an update to start with Secure Boot | Low | Open: for agent E, a line in docs/test-image.md |
 | 13 | USB stick | Whoever has the stick can change AIOS on it: only the loaders and the kernel are checked | Medium, and said on the first screen | Open: needs the owner's signed image (decision 192) |
 | 14 | Data Gate | One app could stop it for the others (it then lets nothing out) | High | Fix on this branch, decision 254; details once it is on main |
+| 15 | AI service | One app could stop it for the others | High | Fix on this branch, decision 254; details once it is on main |
+| 16 | App petals | An app in the background and the owner's terminal | High | Fix on this branch, decision 255; details once it is on main |
 
 ## Tried, and held
 

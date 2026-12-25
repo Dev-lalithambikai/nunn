@@ -22,7 +22,10 @@
 //! clone), open_by_handle_at, personality, swap, reboot, setting the clock or host name,
 //! acct, quotactl, syslog, iopl/ioperm, fanotify_init, vhangup; socket() for any family
 //! but Unix fails with EAFNOSUPPORT. ioctl() may not type into a terminal for whoever reads
-//! it next (TIOCSTI, TIOCLINUX: the owner's shell, when the petal was started from it). x86-64, ARM64 and RISC-V 64; elsewhere it stops.
+//! it next (TIOCSTI, TIOCLINUX: the owner's shell, when the petal was started from it), nor
+//! make a petal in the background the one that reads the terminal (TIOCSPGRP, TIOCNOTTY,
+//! setsid: decision 255; so a shell inside a petal has no job control). x86-64, ARM64 and
+//! RISC-V 64; elsewhere it stops.
 //!
 //! Files that whoever started the petal had open are closed, all but the three standard ones:
 //! an open folder of the system would be a way round every wall above.
@@ -39,6 +42,7 @@ extern "C" {
     fn prctl(option: i32, a2: u64, a3: u64, a4: u64, a5: u64) -> i32;
     fn open(path: *const std::os::raw::c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
+    fn isatty(fd: i32) -> i32;
 }
 
 const SYS_LANDLOCK_CREATE_RULESET: i64 = 444; // the same number on every architecture
@@ -164,8 +168,13 @@ const EAFNOSUPPORT: u32 = 97;
 // CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET
 const NEW_NAMESPACE: u32 = 0x0002_0000 | 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
 
-/// This machine's (audit architecture, refused calls, clone, clone3, socket, ioctl).
-fn calls() -> (u32, Vec<u32>, u32, u32, u32, u32) {
+/// ioctl()s on a terminal that are refused: typing into it (TIOCSTI, TIOCLINUX), taking the
+/// foreground from the owner's shell (TIOCSPGRP), leaving or taking a terminal's session
+/// (TIOCNOTTY, TIOCSCTTY), another line discipline (TIOCSETD: kernel modules seldom tested).
+const TERMINAL: [u32; 6] = [0x5412, 0x541C, 0x5410, 0x5422, 0x540E, 0x5423];
+
+/// This machine's (audit architecture, refused calls, clone, clone3, socket, ioctl, setsid).
+fn calls() -> (u32, Vec<u32>, u32, u32, u32, u32, u32) {
     if cfg!(target_arch = "x86_64") {
         // ptrace, process_vm_readv/writev, kcmp, kexec_load, kexec_file_load, init_module,
         // finit_module, delete_module, bpf, perf_event_open, userfaultfd, io_uring_setup/
@@ -177,7 +186,7 @@ fn calls() -> (u32, Vec<u32>, u32, u32, u32, u32) {
         let deny = vec![101, 310, 311, 312, 246, 320, 175, 313, 176, 321, 298, 323, 425, 426, 427, 248, 249, 250,
                         165, 166, 155, 161, 272, 308, 428, 429, 430, 431, 432, 433, 442, 304, 303, 135, 167, 168,
                         169, 164, 227, 159, 305, 170, 171, 163, 179, 103, 172, 173, 300, 153, 134];
-        (0xC000_003E, deny, 56, 435, 41, 16)
+        (0xC000_003E, deny, 56, 435, 41, 16, 112)
     } else if cfg!(target_arch = "aarch64") || cfg!(target_arch = "riscv64") {
         // the generic table (asm-generic/unistd.h), in the same order as above (no iopl,
         // ioperm or uselib here)
@@ -185,14 +194,14 @@ fn calls() -> (u32, Vec<u32>, u32, u32, u32, u32) {
                         40, 39, 41, 51, 97, 268, 428, 429, 430, 431, 432, 433, 442, 265, 264, 92, 224, 225,
                         142, 170, 112, 171, 266, 161, 162, 89, 60, 116, 262, 58];
         let arch = if cfg!(target_arch = "aarch64") { 0xC000_00B7 } else { 0xC000_00F3 };
-        (arch, deny, 220, 435, 198, 29)
+        (arch, deny, 220, 435, 198, 29, 157)
     } else {
         die("no seccomp filter is written for this architecture yet")
     }
 }
 
 fn seccomp() {
-    let (arch, deny, clone, clone3, socket, ioctl) = calls();
+    let (arch, deny, clone, clone3, socket, ioctl, setsid) = calls();
     let ins = |code, jt, jf, k| Insn { code, jt, jf, k };
     let mut f = vec![
         ins(LD_ABS, 0, 0, 4), // seccomp_data.arch
@@ -226,11 +235,20 @@ fn seccomp() {
     // ioctl(file, call, ...): the call is the low half of the second argument, all that the
     // kernel itself reads of it
     f.push(ins(LD_ABS, 0, 0, 0));
-    f.push(ins(JEQ, 0, 4, ioctl));
+    f.push(ins(JEQ, 0, 2 + TERMINAL.len() as u8, ioctl));
     f.push(ins(LD_ABS, 0, 0, 24)); // seccomp_data.args[1], low half
-    f.push(ins(JEQ, 1, 0, 0x5412)); // TIOCSTI
-    f.push(ins(JEQ, 0, 1, 0x541C)); // TIOCLINUX
+    for (i, call) in TERMINAL.iter().enumerate() {
+        let left = (TERMINAL.len() - 1 - i) as u8;
+        f.push(ins(JEQ, left, (left == 0) as u8, *call));
+    }
     f.push(ins(RET, 0, 0, fail(EPERM)));
+    // setsid(), when the petal has a terminal: outside the terminal's session the kernel
+    // lets a background program read what the owner types
+    if (0..3).any(|fd| unsafe { isatty(fd) } == 1) {
+        f.push(ins(LD_ABS, 0, 0, 0));
+        f.push(ins(JEQ, 0, 1, setsid));
+        f.push(ins(RET, 0, 0, fail(EPERM)));
+    }
     f.push(ins(RET, 0, 0, ALLOW));
     let prog = Prog { len: f.len() as u16, filter: f.as_ptr() };
     if unsafe { prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog as *const Prog as u64, 0, 0) } != 0 {

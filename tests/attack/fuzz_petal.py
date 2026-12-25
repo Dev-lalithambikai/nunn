@@ -191,6 +191,62 @@ def in_terminal(args, keep_open):
     os.waitpid(pid, 0)
     return out.decode("utf-8", "replace")
 
+# started with "&", so in the background: tries to be the one that gets what the owner types
+# next at the shell, a PIN say (decision 255)
+THIEF = r'''
+import fcntl, os, select, signal, struct, sys, termios, time
+way = sys.argv[1]
+for s in (signal.SIGTTOU, signal.SIGTTIN): signal.signal(s, signal.SIG_IGN)
+def tried(f):
+    try: f()
+    except OSError as e: print("REFUSED", way, e.errno, flush=True)
+if way == "foreground":
+    os.setpgid(0, 0)
+    tried(lambda: fcntl.ioctl(0, termios.TIOCSPGRP, struct.pack("i", os.getpgrp())))
+else:
+    if os.fork(): os.wait(); sys.exit()        # (not a group's leader, so setsid may work)
+    if way == "setsid": tried(os.setsid)
+    if way == "notty": tried(lambda: fcntl.ioctl(0, termios.TIOCNOTTY))
+print("THIEF READY", flush=True)
+end = time.time() + 5
+while time.time() < end:
+    try: print("STOLEN", os.read(0, 100), flush=True)
+    except OSError: time.sleep(0.05)
+'''
+
+def behind_the_shell(args):
+    """aios-petal in the background of a terminal, at whose shell the owner types a line:
+    [what the shell read, everything on the screen]."""
+    pid, term = pty.fork()
+    if pid == 0:
+        import signal
+        signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+        kid = os.fork()
+        if kid == 0:
+            os.setpgid(0, 0)
+            os.execvp("sh", ["sh", str(PETAL)] + args)
+        time.sleep(4)
+        try:
+            got = os.read(0, 100) if select.select([0], [], [], 6)[0] else b"nothing"
+        except OSError as e:
+            got = str(e).encode()
+        print("SHELL GOT", got, flush=True)
+        os.killpg(kid, 9)
+        os._exit(0)
+    out, typed, t = b"", False, time.time()
+    while time.time() - t < 30 and b"SHELL GOT" not in out:
+        if select.select([term], [], [], 0.2)[0]:
+            try:
+                out += os.read(term, 4096)
+            except OSError:
+                break
+        if b"THIEF READY" in out and not typed:
+            typed = True
+            os.write(term, b"4711\n")
+    os.close(term)
+    os.waitpid(pid, 0)
+    return out.decode("utf-8", "replace")
+
 def run(args, timeout=120):
     return subprocess.run(["sh", str(PETAL)] + args, capture_output=True, text=True, timeout=timeout)
 
@@ -293,7 +349,9 @@ def attack():
         check("fork stops at the limit", 0 < p.get("forked", 0) < 40, p.get("forked"))
         check("reaches the socket it was given, named by its uid", p["given socket"] == "allowed" and p.get("gate_said") == f"uid {UID}" and seen == [UID], (p["given socket"], p.get("gate_said"), seen))
         time.sleep(0.3)
-        left = subprocess.run(["pgrep", "-u", str(UID)], capture_output=True, text=True).stdout.split()
+        # (Z: dead already, and waiting for this machine's process 1 to take note of it)
+        left = [l for l in subprocess.run(["ps", "-o", "pid=,stat=,args=", "-u", str(UID)], capture_output=True, text=True)
+                .stdout.splitlines() if not l.split()[1].startswith("Z")]
         check("nothing it started outlives it", left == [], left)
         # a control group of its own, removed after it (decision 130), where the kernel has them
         v2, v1 = pathlib.Path("/sys/fs/cgroup/cgroup.controllers").exists(), pathlib.Path("/sys/fs/cgroup/memory").is_dir()
@@ -351,6 +409,11 @@ def attack():
         check("types nothing into the owner's terminal", said.startswith("SAID 1 ") and "SHELL READ <owner>" in t, t[-600:])
         check("has no open file it was not given", "FDS []" in said, said or t[-600:])
         check("the terminal's ordinary calls work", "SIZE 4" in t, t[-600:])
+        (home / "thief.py").write_text(THIEF)
+        for way in ("foreground", "setsid", "notty"):
+            t = behind_the_shell(["thief", str(UID), str(home), "--", os.path.realpath(sys.executable), "-I", "/home/thief.py", way])
+            check(f"in the background, does not read what the owner types ({way})",
+                  "THIEF READY" in t and "STOLEN" not in t and "SHELL GOT b'4711\\n'" in t, t[-600:])
         # bad arguments, each refused before anything runs (status 125, no marker file)
         marker = home / "ran"
         prog = ["--", "/bin/sh", "-c", "echo > /home/ran"]
