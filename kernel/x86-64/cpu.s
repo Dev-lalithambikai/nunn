@@ -43,14 +43,26 @@ fn poke8
 fn poke64
     movq %rsi, (%rdi)
     ret
-fn fill                                         # (address, byte, count)
+fn fill                                         # (address, byte, count): 8 bytes at a time
+    movzbl %sil, %eax
+    movabsq $0x0101010101010101, %rcx
+    imulq %rcx, %rax
     movq %rdx, %rcx
-    movl %esi, %eax
+    shrq $3, %rcx
+    rep stosq
+    movl %edx, %ecx
+    andl $7, %ecx
     rep stosb
     ret
 fn copy                                         # (to, from, count)
     movq %rdx, %rcx
     rep movsb
+    ret
+fn zeros                                        # (address, words) -> are they all 0?
+    movq %rsi, %rcx
+    xorl %eax, %eax                             # and equal, should there be none
+    repe scasq
+    sete %al
     ret
 fn in8
     movl %edi, %edx
@@ -65,6 +77,11 @@ fn out8                                         # (port, value)
 fn wait                                         # until an interrupt has been handled
     sti
     hlt
+    cli
+    ret
+fn let_in                                       # an interrupt that waits already, without
+    sti                                         # waiting for one: it is let in after the
+    nop                                         # instruction that follows sti, not before
     cli
     ret
 fn time                                         # beats of the processor since it started
@@ -147,5 +164,31 @@ fn single_step                                  # a trap after each instruction,
     movl $1, %eax
     popfq
     int $0x80
+    ret
+fn flags                                        # (bits): sets these flags, then gives those there are
+    pushfq
+    orq %rdi, (%rsp)
+    popfq
+    pushfq
+    popq %rax
+    ret
+fn descriptor                                   # (selector) -> does the processor say it is there?
+    xorl %eax, %eax
+    larl %edi, %ecx
+    setz %al
+    ret
+fn marks                                        # what is in the segment registers a program may
+    movl %ds, %eax                              # write; then a mark in each
+    movl %es, %ecx
+    orl %ecx, %eax
+    movl %fs, %ecx
+    orl %ecx, %eax
+    movl %gs, %ecx
+    orl %ecx, %eax
+    movl $0x23, %ecx
+    movl %ecx, %ds
+    movl %ecx, %es
+    movl %ecx, %fs
+    movl %ecx, %gs
     ret
     .section .note.GNU-stack,"",@progbits

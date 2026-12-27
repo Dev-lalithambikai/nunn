@@ -1,0 +1,52 @@
+// What a petal is promised (pages_promise, pages_ready): every petal, what it has, what it
+// was promised, what is left and what is asked, all with small numbers.
+var tried = 0
+var done = 0
+fn is_petal(n: int) -> bool { return n >= 1 and n <= 15 }
+pages_start(MACHINE, 19)
+rule(page_most(0) == 19 and pages_spare == 0, 7, 0)         // before the start is over the
+for who in 1..15 { rule(not pages_promise(who, 1), 5, who) }        // kernel has it all
+for who in -3..18 {
+    for held in 0..4 {
+        for most in held..5 {
+            for spare in 0..4 {
+                for ask in -2..11 {
+                    step = tried
+                    for w in 0..15 {
+                        hw_poke64(page_books + 16 * w, 5)
+                        hw_poke64(page_books + 16 * w + 8, 6)
+                    }
+                    if is_petal(who) {
+                        hw_poke64(page_books + 16 * who, held)
+                        hw_poke64(page_books + 16 * who + 8, most)
+                    }
+                    pages_spare = spare
+                    let good = pages_promise(who, ask)
+                    // no more than there is, no less than it has already
+                    rule(good == (is_petal(who) and ask >= held and ask <= most + spare), 5, ask)
+                    var now = most
+                    if good { now = ask }
+                    rule(pages_spare == spare + most - now, 5, pages_spare)
+                    for w in 0..15 {
+                        if w == who and is_petal(who) {
+                            rule(page_held(w) == held and page_most(w) == now, 5, w)
+                        } else { rule(page_held(w) == 5 and page_most(w) == 6, 5, w) }
+                    }
+                    tried = tried + 1
+                    if good { done = done + 1 }
+                }
+            }
+        }
+    }
+}
+for ask in 0..9 {                           // numbers no machine has pages for
+    rule(not pages_promise(1, 9223372036854775807 - ask) and not pages_promise(1, -9223372036854775807 + ask), 5, ask)
+}
+print("promising:", tried, "ways,", done, "allowed")
+
+// The end of the start: the kernel gets nothing more, all the rest can be promised, and is there.
+machine_start(5)
+rule(page_held(0) == 1 and pages_spare == 5 and page_take(KERNEL) == 0, 7, pages_spare)
+rule(not pages_promise(1, 6) and pages_promise(1, 5) and not pages_promise(2, 1), 5, pages_spare)
+for i in 1..5 { rule(page_take(own(1)) != 0, 5, i) }
+rule(page_take(own(1)) == 0 and page_take(1) == 0, 5, 6)

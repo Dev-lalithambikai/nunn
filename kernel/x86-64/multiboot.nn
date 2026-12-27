@@ -6,11 +6,12 @@ fn memory_start() -> bool {
     if hw_boot_magic() != 732803074 { return false }        // a Multiboot loader
     let info = hw_boot_info()
     if hw_and(hw_peek32(info), 64) == 0 { return false }    // it gave a memory map
-    let map_end = hw_peek32(info + 48) + hw_peek32(info + 44)
+    let map_at = hw_peek32(info + 48)
+    let map_end = map_at + hw_peek32(info + 44)
     let kernel_end = page_of(hw_kernel_end() + 4095) * 4096
-    // how far memory goes, and a place for the allocator's own table after the kernel
+    // how far memory goes, and a place for the allocator's own tables after the kernel
     var most = 0
-    var at = hw_peek32(info + 48)
+    var at = map_at
     while at < map_end {
         let from = hw_peek64(at + 4)
         if hw_peek32(at + 20) == 1 and from >= 0 and from < MOST_MEMORY {
@@ -20,23 +21,27 @@ fn memory_start() -> bool {
         at = at + hw_peek32(at) + 4
     }
     let count = page_of(most)
+    let size = pages_size(count)
     var place = 0
-    at = hw_peek32(info + 48)
+    at = map_at
     while at < map_end {
         let from = hw_peek64(at + 4)
         if hw_peek32(at + 20) == 1 and from >= 0 and from < MOST_MEMORY {
             var start = page_of(from + 4095) * 4096
             if start < kernel_end { start = kernel_end }
-            // the loader's map may lie right behind the kernel, and is still needed
-            if start < map_end and start + count > hw_peek32(info + 48) { start = page_of(map_end + 4095) * 4096 }
-            if place == 0 and start + count <= part_end(from, hw_peek64(at + 12)) { place = start }
+            var past = in_the_way(map_at, map_end, start, start + size)
+            while past != 0 {
+                start = page_of(past + 4095) * 4096
+                past = in_the_way(map_at, map_end, start, start + size)
+            }
+            if place == 0 and start + size <= part_end(from, hw_peek64(at + 12)) { place = start }
         }
         at = at + hw_peek32(at) + 4
     }
     if place == 0 { return false }
     pages_start(place, count)
     for pass in 1..2 {
-        at = hw_peek32(info + 48)
+        at = map_at
         while at < map_end {
             let from = hw_peek64(at + 4)
             if from >= 0 and from < MOST_MEMORY {
@@ -51,8 +56,25 @@ fn memory_start() -> bool {
     }
     pages_remove(0, 1048576)                // the first MiB: firmware and old devices
     pages_remove(LARGE_PAGE, kernel_end)
-    pages_remove(place, place + count)
+    pages_remove(place, place + size)
     return true
+}
+
+// The end of what is in the way when the kernel's own tables would lie in [start, end): the
+// loader's map, which may be right behind the kernel and is still needed, or a part that is not
+// memory, also inside one that is. 0: nothing is.
+fn in_the_way(map_at: int, map_end: int, start: int, end: int) -> int {
+    if start < map_end and end > map_at { return map_end }
+    var at = map_at
+    while at < map_end {
+        let from = hw_peek64(at + 4)
+        if hw_peek32(at + 20) != 1 and from >= 0 and from < end {
+            let last = part_end(from, hw_peek64(at + 12))
+            if last > start { return last }
+        }
+        at = at + hw_peek32(at) + 4
+    }
+    return 0
 }
 
 fn part_end(from: int, length: int) -> int {

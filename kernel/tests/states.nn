@@ -1,0 +1,190 @@
+// Every state a tiny machine can reach: a few petals and pages, three sizes a petal can be
+// promised, three places in each petal (two beside each other, and SHARED_AT), any number of
+// dirty pages, every step there is in every order. From each state found, each step is taken
+// once by the kernel's own code; the rules are checked, and a state not seen before is
+// remembered. States that differ only in which page is which count as one (tests/bytes.nn and
+// tests/cleaning.nn try every place a page can be found at). And in each state every call that
+// must be refused is made.
+let KEPT = 142606336                        // the state being tried, to come back to
+let STATES = 268435456                      // of each: its key, the state before, the step between
+let TABLE = 1073741824                      // by key: the state's number + 1
+let TABLE_SIZE = 16777213                   // a prime
+let MOST_STATES = 8000000
+var states = 0
+var moves = 0
+var exact = false                           // which page is which counts too
+var tidy = false                            // the kernel cleans all after every step
+var small = 0                               // the three sizes
+var middle = 0
+var large = 0
+
+fn hw_mix(at: int, words: int, seed: int) -> int { return 0 }
+fn exact_key() -> int {
+    // every byte, every count, all that is in the pages someone has, and where the next search
+    // and the next cleaning begin
+    var k = hw_mix(page_map, hw_shr(page_books + 256 - page_map, 3), 1 + page_next + 4096 * clean_next)
+    for n in 17..page_count - 1 {
+        let kind = hw_peek8(page_map + n)
+        if kind != FREE and kind != DIRTY { k = hw_mix(4096 * n, 512, k) }
+    }
+    return k
+}
+
+fn key() -> int {
+    if exact { return exact_key() }
+    var k = m_dirty
+    for p in 1..petals {
+        var size = 0                        // 0: there is no such petal; its top table is there
+        if m_get(p, M_MOST) == small { size = 1 }           // with it
+        if m_get(p, M_MOST) == middle { size = 2 }
+        if m_get(p, M_MOST) == large { size = 3 }
+        k = 8 * k + 2 * size + m_byte(p, M_GIB)
+        k = 8 * k + 4 * m_byte(p, M_GIB + 1) + 2 * m_byte(p, M_LARGE) + m_byte(p, M_LARGE + 8)
+        k = 1024 * k + 16 * m_byte(p, M_SHOWN + 64) + 4 * m_byte(p, M_SHOWN) + m_byte(p, M_SHOWN + 1)
+    }
+    return k
+}
+
+fn remember(before: int, move: int) {
+    let k = key()
+    var at = (hw_and(k, 2147483647) * 48271 + hw_shr(k, 33) * 69621) % TABLE_SIZE
+    while hw_peek64(TABLE + 8 * at) != 0 {
+        if hw_peek64(STATES + 24 * (hw_peek64(TABLE + 8 * at) - 1)) == k { return }
+        at = at + 1
+        if at == TABLE_SIZE { at = 0 }
+    }
+    if states == MOST_STATES {
+        print("FAILED: more states than this test has room for")
+        hw_stop()
+    }
+    hw_poke64(STATES + 24 * states, k)
+    hw_poke64(STATES + 24 * states + 8, before)
+    hw_poke64(STATES + 24 * states + 16, move)
+    states = states + 1
+    hw_poke64(TABLE + 8 * at, states)
+}
+
+// A step as a number: 256 * petal, and 1 to 3 start with that size, 4 end, 5 to 7 promise it
+// that size instead, 8 + q share with petal q, or 16 + 4 * place + how; 256 + 28: the kernel
+// cleans one page. False: it makes no sense now.
+fn take(move: int, only_ask: bool) -> bool {
+    let p = hw_shr(move, 8)
+    let what = hw_and(move, 255)
+    if what == 28 {
+        if p > 1 or m_dirty == 0 { return false }
+        // the smallest slices there are: one look, or one page wherever it is
+        if not only_ask { if exact { clean_some(1) } else { clean_some(64) } }
+        return true
+    }
+    if what == 0 or (m_get(p, M_SPACE) == 0) != (what < 4) { return false }
+    if what > 7 and what < 16 {
+        if what == 8 or what - 8 > petals or m_get(what - 8, M_SPACE) == 0 { return false }
+    }
+    if only_ask { return true }
+    if what == 1 { new_space(p, small) }
+    if what == 2 { new_space(p, middle) }
+    if what == 3 { new_space(p, large) }
+    if what == 4 { give_space(p) }
+    if what == 5 { new_promise(p, small) }
+    if what == 6 { new_promise(p, middle) }
+    if what == 7 { new_promise(p, large) }
+    if what > 8 and what < 16 { share_page(p, what - 8) }
+    if what >= 16 {
+        var a = hw_shr(what - 16, 2)
+        if a == 2 { a = 64 }
+        let how = hw_and(what, 3)           // 0 to read, 1 to change, 2 to run, 3 both: refused
+        add_page(p, a, hw_and(how, 1) != 0, how > 1)
+    }
+    if tidy { clean_all() }
+    return true
+}
+fn clean_all() {
+    clean_some(4096)
+    clean_next = 0
+}
+fn begin(pages: int) {
+    machine_start(pages)
+    if tidy { clean_all() }
+}
+
+// The way to a state again, from the start, by the kernel's own code.
+fn go_to(state: int, pages: int) {
+    if state == 0 { begin(pages) } else {
+        go_to(hw_peek64(STATES + 24 * state + 8), pages)
+        take(hw_peek64(STATES + 24 * state + 16), false)
+    }
+}
+
+// Back to the state kept: the map, the model, and of the pages the tables and those that are
+// something else now. Whatever else changed would be a mistake, and stays for all_rules().
+fn bring_back(size: int) {
+    for n in 17..page_count - 1 {
+        let kind = hw_peek8(KEPT + n)
+        if kind != hw_peek8(MACHINE + n) or kind != 0 and kind < 16 or kind == KERNEL {
+            hw_copy(4096 * n, KEPT + 4096 * n - MACHINE, 4096)
+        }
+    }
+    hw_copy(MACHINE, KEPT, 4096)
+    hw_copy(model, KEPT + model - MACHINE, size + MACHINE - model)
+}
+
+fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
+    rule(how_many < 4 and a < 32 and b < 32 and c < 32, 0, c)       // or key() would mix them up
+    petals = how_many
+    small = a
+    middle = b
+    large = c
+    states = 0
+    moves = 0
+    hw_fill(TABLE, 0, 8 * TABLE_SIZE)
+    begin(pages)
+    all_rules()
+    remember(0, 0)
+    let size = machine_size(page_count)
+    var state = 0
+    while state < states {
+        go_to(state, pages)
+        rule(key() == hw_peek64(STATES + 24 * state), 0, state)
+        hw_copy(KEPT, MACHINE, size)
+        let next = page_next
+        let next_clean = clean_next
+        let free = pages_free
+        let dirty = pages_dirty
+        let spare = pages_spare
+        let births_then = births
+        refuse_all(large)
+        rule(hw_same(KEPT, MACHINE, size) and pages_free == free and pages_dirty == dirty and pages_spare == spare, 0, state)
+        for p in 1..petals {
+            for what in 0..28 {
+                if take(256 * p + what, true) {
+                    take(256 * p + what, false)
+                    all_rules()
+                    moves = moves + 1
+                    remember(state, 256 * p + what)
+                    bring_back(size)
+                    page_next = next
+                    clean_next = next_clean
+                    pages_free = free
+                    pages_dirty = dirty
+                    m_left = free + dirty
+                    m_dirty = dirty
+                    pages_spare = spare
+                    m_spare = spare
+                    births = births_then
+                }
+            }
+        }
+        state = state + 1
+    }
+    print("states:", petals, "petals,", pages, "pages, promised", a, b, "or", c, "each:", states, "states,", moves, "steps, all rules hold")
+}
+explore(2, 12, 5, 7, 12)
+explore(2, 18, 6, 9, 12)
+explore(3, 15, 4, 5, 6)
+// And on a smaller machine without that shortcut: here two states are one only when every
+// page is the same in both, and the next search begins at the same place.
+exact = true
+same_births = true                          // what a page holds would tell its age
+explore(2, 5, 1, 2, 5)
+tidy = true                                 // one page more, but none of them is ever dirty
+explore(2, 6, 1, 2, 5)

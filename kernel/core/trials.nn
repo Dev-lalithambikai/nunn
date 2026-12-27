@@ -1,0 +1,140 @@
+// What the kernel tries on itself in the emulator once it runs (main.nn): programs in petals,
+// good ones and hostile ones (programs/). tests/run.py knows what they must say.
+
+// Programs, each in a petal of its own.
+let PAGES = 64                              // 256 KiB, enough for each of these programs
+fn start_program(image: int, end: int, rights: int, most_ticks: int, number: int) -> int {
+    return petal_start(image, end - image, rights, most_ticks, PAGES, number)
+}
+let everything = RIGHT_PRINT + RIGHT_CLOCK + RIGHT_NUMBER
+
+let one = start_program(hw_hello(), hw_hello_end(), everything, 500, 7)
+let two = start_program(hw_hello(), hw_hello_end(), everything, 500, 8)
+check(one != 0 and two != 0, 10)
+wait_for_tasks()
+print("programs: ended with", task_get(one, T_CODE), "and", task_get(two, T_CODE))
+forget_tasks()
+
+let ATTACKS = 21
+for n in 1..ATTACKS {
+    var rights = everything
+    if n == 16 { rights = RIGHT_NUMBER }
+    let bad = start_program(hw_attack(), hw_attack_end(), rights, 50, n)
+    check(bad != 0, 11)
+    wait_for_tasks()
+    print("attack", n, "ended with", task_get(bad, T_CODE), "- the kernel goes on")
+    forget_tasks()
+}
+let good = start_program(hw_hello(), hw_hello_end(), everything, 500, 9)
+wait_for_tasks()
+check(good != 0 and task_get(good, T_CODE) == 0, 12)
+forget_tasks()
+print("a good program still runs after them")
+
+// A program that always gives way just before the clock ticks, beside one that never does:
+// it must pay for its own time, so it is stopped first.
+let thief = start_program(hw_attack(), hw_attack_end(), everything, 2, 22)
+let honest = start_program(hw_attack(), hw_attack_end(), everything, 50, 14)
+check(thief != 0 and honest != 0, 13)
+wait_for_tasks()
+print("time: ended with", task_get(thief, T_CODE), "and", task_get(honest, T_CODE))
+forget_tasks()
+
+// A service and two petals that ask it; those two may not send to each other.
+let service = start_program(hw_talk(), hw_talk_end(), everything, 500, 0)
+let asks = start_program(hw_talk(), hw_talk_end(), everything, 500, service)
+let asks_too = start_program(hw_talk(), hw_talk_end(), everything, 500, service)
+check(service != 0 and asks != 0 and asks_too != 0, 14)
+for id in asks..asks_too {
+    messages_allow(id, service)
+    messages_allow(service, id)
+}
+wait_for_tasks()
+print("messages: ended with", task_get(service, T_CODE), task_get(asks, T_CODE), task_get(asks_too, T_CODE))
+forget_tasks()
+
+// One without the right to send, beside one that waits: nothing may reach it.
+let pushes = start_program(hw_attack(), hw_attack_end(), everything, 50, 23)
+let waits = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_RECEIVE, 50, 24)
+check(pushes != 0 and waits != 0, 15)
+wait_for_tasks()
+print("messages: without rights ended with", task_get(pushes, T_CODE), "and", task_get(waits, T_CODE))
+forget_tasks()
+
+// A page one petal may write and another only read, still there when the writer is gone.
+let writes = start_program(hw_attack(), hw_attack_end(), everything, 50, 25)
+let reads = start_program(hw_attack(), hw_attack_end(), everything, 50, 26)
+check(writes != 0 and reads != 0 and space_share(task_get(writes, T_SPACE), task_get(reads, T_SPACE)), 16)
+messages_allow(writes, reads)
+wait_for_tasks()
+print("shared memory: ended with", task_get(writes, T_CODE), "and", task_get(reads, T_CODE))
+forget_tasks()
+
+// A file of 960 bytes that wants 257 MiB, again and again, beside a petal that must get all its pages.
+let neighbour = start_program(hw_hello(), hw_hello_end(), everything, 500, 10)
+var greedy = 0
+for i in 1..30 { if start_program(hw_greedy(), hw_greedy_end(), everything, 50, 0) != 0 { greedy = greedy + 1 } }
+check(neighbour != 0 and space_new(kernel_space, task_place(), pages_spare + 1) == 0, 17)
+while space_add(task_get(neighbour, T_SPACE), SPACE_FROM + 4096 * page_held(neighbour), true, false) != 0 { }
+print("memory limits: too large and started:", greedy, "- pages of their neighbour:", page_held(neighbour))
+wait_for_tasks()
+check(task_get(neighbour, T_CODE) == 0, 18)
+forget_tasks()
+
+// One that looks everywhere in its part for a page that is not its own, beside one that has set
+// every flag it may when the kernel cleans what the first leaves.
+let looks = start_program(hw_attack(), hw_attack_end(), everything, 50, 27)
+let sets_flags = start_program(hw_attack(), hw_attack_end(), everything, 50, 30)
+check(looks != 0 and sets_flags != 0, 19)
+wait_for_tasks()
+print("kinds of pages, flags: ended with", task_get(looks, T_CODE), "and", task_get(sets_flags, T_CODE))
+forget_tasks()
+
+// Two that mark every register the kernel does not keep for them, and look for the other's.
+let marks = start_program(hw_attack(), hw_attack_end(), everything, 50, 29)
+let marks_too = start_program(hw_attack(), hw_attack_end(), everything, 50, 29)
+check(marks != 0 and marks_too != 0, 21)
+wait_for_tasks()
+forget_tasks()
+
+// What a petal leaves behind: a secret in its pages, in its registers when it ends and in a
+// message it sent. The kernel never has the secret itself as one word, or it would find its own.
+fn secrets() -> int {
+    var found = 0
+    for p in 1..page_count - 1 {
+        if page_kind(p * 4096) == FREE {
+            if not hw_zeros(p * 4096, 512) { found = found + 1 }
+            continue
+        }
+        for i in 0..511 {
+            let at = p * 4096 + 8 * i
+            if hw_peek32(at) == 20261225 and hw_peek32(at + 4) == 1000028 { found = found + 1 }
+        }
+    }
+    return found
+}
+let keeps = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
+check(keeps != 0, 22)
+while tasks_ready() > 0 { hw_wait() }
+let left_behind = secrets()
+while pages_dirty > 0 { idle() }
+print("secrets: when their petal ends, in words:", left_behind, "- after a rest:", secrets())
+forget_tasks()
+// The same beside a petal that never gives way and has set every flag it may: the kernel cleans
+// at the ticks only, with flags of its own. The time it promises is one round of looks and 64
+// more for each page that others leave as well.
+let keeps_too = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
+let promised = hw_shr(page_count + 64 * 2 * PAGES + CLEAN_WORK - 1, 15)
+let busy = start_program(hw_attack(), hw_attack_end(), everything, promised, 30)
+check(keeps_too != 0 and busy != 0, 23)
+messages_allow(keeps_too, busy)
+let began = clock_ticks                     // the emulator may lose ticks: then a few more
+while tasks_ready() > 0 or clock_ticks - began < promised { hw_wait() }
+print("secrets: beside a busy petal, after", promised, "ticks:", secrets())
+forget_tasks()
+
+while pages_dirty > 0 { idle() }
+print("memory: all of it came back:", pages_free == all_pages)
+print("memory: nothing is left in it:", clean_pages() == all_pages)
+print("kernel: done")
+hw_halt()
