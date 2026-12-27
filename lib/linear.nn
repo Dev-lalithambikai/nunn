@@ -9,16 +9,26 @@ import mistake
 
 fn _shape(rows: list) -> text { return text(len(rows)) + " by " + len(rows[0]) }
 
+fn _number(x) {
+    if not has(["int", "f64"], type(x)) { mistake.stop("linear algebra needs plain numbers, not " + text(x)) }
+    return x
+}
+
+fn _need_list(x, what: text) {
+    if not has(["list", "tensor"], type(x)) { mistake.stop(what + ", not " + text(x)) }
+}
+
 // The matrix as a list of rows of numbers.
 fn _rows(m) -> list {
+    _need_list(m, "a matrix is a list of rows, such as [[1, 2], [3, 4]]")
     var out = []
     let n = len(m)
     if n == 0 { mistake.stop("the matrix is empty") }
     for i in 0..n - 1 {
         let row = m[i]
-        if not has(["list", "tensor"], type(row)) { mistake.stop("a matrix is a list of rows, such as [[1, 2], [3, 4]]") }
+        _need_list(row, "a matrix is a list of rows, such as [[1, 2], [3, 4]]")
         var numbers = []
-        for j in 0..len(row) - 1 { push(numbers, row[j]) }
+        for j in 0..len(row) - 1 { push(numbers, _number(row[j])) }
         if len(numbers) == 0 or i > 0 and len(numbers) != len(out[0]) {
             mistake.stop("row " + (i + 1) + " of the matrix has " + len(numbers) + " numbers, not as many as the first")
         }
@@ -35,10 +45,11 @@ fn _square(m) -> list {
 
 // The right side as rows: a list of numbers is one column.
 fn _right(b, n: int) -> list {
+    _need_list(b, "the right side is a list or a tensor")
     if len(b) != n { mistake.stop("the matrix has " + n + " rows but the right side has " + len(b)) }
     if has(["list", "tensor"], type(b[0])) { return _rows(b) }
     var out = []
-    for i in 0..n - 1 { push(out, [b[i]]) }
+    for i in 0..n - 1 { push(out, [_number(b[i])]) }
     return out
 }
 
