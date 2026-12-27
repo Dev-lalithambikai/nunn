@@ -1,0 +1,25 @@
+// word counts in a map
+var state = 12345
+fn next() -> int {
+    state = (state * 1103515245 + 12345) % 2147483648
+    return state
+}
+var words = []
+for i in 0..299999 {
+    push(words, "w" + text(next() % 5003))
+}
+var counts = {}
+for r in 0..4 {
+    for w in words {
+        if has(counts, w) { counts[w] = counts[w] + 1 } else { counts[w] = 1 }
+    }
+}
+var most = 0
+var which = ""
+for w in counts {
+    if counts[w] > most {
+        most = counts[w]
+        which = w
+    }
+}
+print(len(counts), which, most)

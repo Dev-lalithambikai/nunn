@@ -1,0 +1,25 @@
+// text building: joining, looking at characters, taking apart
+fn digits(n: int) -> text {
+    let names = "0123456789"
+    var out = ""
+    var k = n
+    while k > 0 {
+        out = names[k % 10] + out
+        k = int((k - k % 10) / 10)
+    }
+    return out
+}
+var total = 0
+var line = ""
+for i in 1..400000 {
+    let d = digits(i)
+    total = total + len(d)
+    line = line + d + " "
+    if len(line) > 200 {
+        for w in split(line, " ") {
+            if w == "777" { total = total + 1 }
+        }
+        line = ""
+    }
+}
+print(total)

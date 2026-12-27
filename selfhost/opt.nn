@@ -228,6 +228,7 @@ fn optimise_func(f: list) -> list {
         round = round + 1
     }
     unreachable_blocks()
+    unused_registers()
     return F
 }
 
@@ -465,6 +466,16 @@ fn unreachable_blocks() {
     while i < n {
         if not seen[i] { F[8][i] = [[], ["ret", -1]] }
         i = i + 1
+    }
+}
+
+// A `val` register nothing uses any more need not be cleared and dropped by each call.
+fn unused_registers() {
+    counts()
+    var r = 0
+    while r < len(F[7]) {
+        if F[7][r] == "val" and not has(USES, r) and not has(DEFS, r) { F[7][r] = "i64" }
+        r = r + 1
     }
 }
 

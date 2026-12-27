@@ -21,9 +21,6 @@ extern "C" {
 /// Boxes given back by gn_v_drop, reused by new(): a native program makes and drops a
 /// boxed value for almost every operation on a `val` register.
 static POOL: Single<Vec<V>> = Single(std::cell::UnsafeCell::new(Vec::new()));
-/// Texts made from the program's static strings (constants, built-in names), by address.
-static STATIC_TEXT: Single<Option<AddrMap<std::rc::Rc<str>>>> = Single(std::cell::UnsafeCell::new(None));
-
 fn new(v: Value) -> V {
     match unsafe { POOL.get().pop() } {
         Some(b) => {
@@ -32,20 +29,6 @@ fn new(v: Value) -> V {
         }
         None => Box::into_raw(Box::new(v)),
     }
-}
-
-/// The text of a string in the program's data section (never changes or moves).
-unsafe fn static_text(s: *const c_char) -> std::rc::Rc<str> {
-    if s.is_null() {
-        return std::rc::Rc::from("");
-    }
-    let cache = STATIC_TEXT.get().get_or_insert_with(AddrMap::default);
-    if let Some(t) = cache.get(&(s as usize)) {
-        return t.clone();
-    }
-    let t: std::rc::Rc<str> = std::rc::Rc::from(text(s));
-    STATIC_TEXT.get().get_or_insert_with(AddrMap::default).insert(s as usize, t.clone());
-    t
 }
 
 unsafe fn get<'a>(v: V) -> &'a Value {
@@ -81,22 +64,40 @@ impl<T> Single<T> {
     }
 }
 
-/// The C strings already read, by address: they are the program's static strings (and
-/// its command-line words), which never change, so each is measured and checked as
-/// UTF-8 once.
-static STATIC_STR: Single<Option<AddrMap<(usize, usize)>>> = Single(std::cell::UnsafeCell::new(None));
+/// A C string already read: it is one of the program's static strings (or its command-line
+/// words), which never change or move, so each is measured and checked as UTF-8 once.
+struct Known {
+    addr: usize,
+    text: &'static str,
+    /// the same as a Nunn text, once one was needed
+    value: Option<std::rc::Rc<str>>,
+}
+/// All of them, by address, and in front of that the last one seen in each of 1024 places.
+static KNOWN: Single<Option<AddrMap<Box<Known>>>> = Single(std::cell::UnsafeCell::new(None));
+static RECENT: Single<[*mut Known; 1024]> = Single(std::cell::UnsafeCell::new([std::ptr::null_mut(); 1024]));
+
+#[inline]
+unsafe fn known(s: *const c_char) -> *mut Known {
+    let place = &mut RECENT.get()[(s as usize).wrapping_mul(0x9E37_79B9) >> 12 & 1023];
+    if place.is_null() || (**place).addr != s as usize {
+        *place = &mut **KNOWN.get().get_or_insert_with(AddrMap::default).entry(s as usize).or_insert_with(|| {
+            Box::new(Known { addr: s as usize, text: CStr::from_ptr(s).to_str().unwrap_or(""), value: None })
+        });
+    }
+    *place
+}
 
 unsafe fn text<'a>(s: *const c_char) -> &'a str {
+    if s.is_null() { "" } else { (*known(s)).text }
+}
+
+/// The text of a string in the program's data section.
+unsafe fn static_text(s: *const c_char) -> std::rc::Rc<str> {
     if s.is_null() {
-        return "";
+        return std::rc::Rc::from("");
     }
-    let cache = STATIC_STR.get().get_or_insert_with(AddrMap::default);
-    if let Some(&(p, n)) = cache.get(&(s as usize)) {
-        return std::str::from_utf8_unchecked(std::slice::from_raw_parts(p as *const u8, n));
-    }
-    let t = CStr::from_ptr(s).to_str().unwrap_or("");
-    cache.insert(s as usize, (t.as_ptr() as usize, t.len()));
-    t
+    let k = &mut *known(s);
+    k.value.get_or_insert_with(|| std::rc::Rc::from(k.text)).clone()
 }
 
 fn fail(e: NunnError) -> ! {
@@ -165,7 +166,9 @@ pub unsafe extern "C" fn gn_v_own(v: V) -> V {
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_drop(v: V) {
     if !v.is_null() {
-        std::ptr::drop_in_place(v);
+        if !matches!(*v, Value::Int(_) | Value::Float(_) | Value::Bool(_)) {
+            std::ptr::drop_in_place(v);
+        }
         let pool = POOL.get();
         if pool.len() < 1 << 16 {
             pool.push(v);
@@ -177,7 +180,31 @@ pub unsafe extern "C" fn gn_v_drop(v: V) {
 
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_binop(op: *const c_char, a: V, b: V, line: i64) -> V {
+    let first = *op as u8;
+    if let Some(v) = runtime::quick_binop([first, if first == 0 { 0 } else { *op.add(1) as u8 }], get(a), get(b)) {
+        return new(v);
+    }
     new(ok(runtime::binop(text(op), get(a), get(b), line as usize)))
+}
+/// The whole-number operators a call does (BinI in ir.rs, named after the function).
+macro_rules! whole_ops {
+    ($($func:ident $op:expr;)*) => { $(
+        #[no_mangle]
+        pub extern "C" fn $func(a: i64, b: i64, line: i64) -> i64 {
+            ok($op(a, b, line as usize))
+        }
+    )* };
+}
+whole_ops! {
+    gn_floor_div |a, b, line| runtime::whole_div(true, a, b, line);
+    gn_int_div |a, b, line| runtime::whole_div(false, a, b, line);
+    gn_shift_left |a, b, line| runtime::bit_op("shift_left", a, b, line);
+    gn_shift_right |a, b, line| runtime::bit_op("shift_right", a, b, line);
+    gn_bit_and |a, b, line| runtime::bit_op("bit_and", a, b, line);
+    gn_bit_or |a, b, line| runtime::bit_op("bit_or", a, b, line);
+    gn_bit_xor |a, b, line| runtime::bit_op("bit_xor", a, b, line);
+    gn_wrap_add |a, b, line| runtime::bit_op("wrap_add", a, b, line);
+    gn_wrap_mul |a, b, line| runtime::bit_op("wrap_mul", a, b, line);
 }
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_neg(a: V, line: i64) -> V {
@@ -191,6 +218,9 @@ pub unsafe extern "C" fn gn_v_truthy(a: V, line: i64) -> i64 {
 /// A value must match a declared type (who may be null: then it is 'name').
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_check(v: V, typ: *const c_char, name: *const c_char, who: *const c_char, line: i64) {
+    if runtime::fits(get(v), text(typ)) {
+        return;
+    }
     let who = (!who.is_null()).then(|| text(who).to_string());
     ok(runtime::check_type(get(v), text(typ), text(name), line as usize, who));
 }
@@ -232,14 +262,77 @@ pub unsafe extern "C" fn gn_v_len(v: V) -> i64 {
 }
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_index(a: V, i: V, line: i64) -> V {
+    if let (Value::List(l), Value::Int(k)) = (get(a), get(i)) {
+        // (a position below 0 is a very large one here)
+        if let Some(x) = l.borrow().get(*k as usize) {
+            return new(x.clone());
+        }
+    }
     new(ok(runtime::index(get(a), get(i), line as usize)))
 }
-/// list[i] where i is a machine whole number (for loops)
+/// What `f` makes of a[i], where i is a machine whole number.
+#[inline]
+unsafe fn at<T>(a: V, i: i64, line: i64, f: impl Fn(&Value) -> T) -> T {
+    if let Value::List(l) = get(a) {
+        if let Some(x) = l.borrow().get(i as usize) {
+            return f(x);
+        }
+    }
+    f(&ok(runtime::index(get(a), &Value::Int(i), line as usize)))
+}
 #[no_mangle]
-pub unsafe extern "C" fn gn_v_item(a: V, i: i64) -> V {
-    match get(a) {
-        Value::List(l) => new(l.borrow()[i as usize].clone()),
-        _ => gn_v_none(),
+pub unsafe extern "C" fn gn_v_at(a: V, i: i64, line: i64) -> V {
+    at(a, i, line, |x| new(x.clone()))
+}
+/// ... an item the compiler knows to be a whole number, or true or false.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_at_i64(a: V, i: i64, line: i64) -> i64 {
+    at(a, i, line, |x| match x {
+        Value::Int(x) => *x,
+        Value::Bool(b) => *b as i64,
+        other => fail(NunnError::new(format!("this item should be int but is {}", other.type_name()), line as usize)),
+    })
+}
+/// ... a number, as a decimal. Decimals come and go as their bits, so that every machine
+/// passes them the same way.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_at_f64(a: V, i: i64, line: i64) -> i64 {
+    at(a, i, line, |x| match x {
+        Value::Float(_) | Value::Int(_) => x.as_f64().to_bits() as i64,
+        other => fail(NunnError::new(format!("this item should be a number but is {}", other.type_name()), line as usize)),
+    })
+}
+
+unsafe fn set_at(a: V, i: i64, v: Value, line: i64) {
+    if let Value::List(l) = get(a) {
+        if (0..l.borrow().len() as i64).contains(&i) {
+            runtime::list_mut(l)[i as usize] = v;
+            return;
+        }
+    }
+    ok(runtime::set_index(get(a), &Value::Int(i), v, line as usize));
+}
+/// a[i] = v, both machine numbers, where no declared type can refuse v.
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_set_i64(a: V, i: i64, v: i64, line: i64) {
+    set_at(a, i, Value::Int(v), line);
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_set_f64(a: V, i: i64, bits: i64, line: i64) {
+    set_at(a, i, Value::Float(f64::from_bits(bits as u64)), line);
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_push_i64(l: V, v: i64, line: i64) {
+    push(get(l), Value::Int(v), line as usize);
+}
+#[no_mangle]
+pub unsafe extern "C" fn gn_v_push_f64(l: V, bits: i64, line: i64) {
+    push(get(l), Value::Float(f64::from_bits(bits as u64)), line as usize);
+}
+fn push(list: &Value, v: Value, line: usize) {
+    match list {
+        Value::List(items) => runtime::list_mut(items).push(v),
+        _ => fail(NunnError::new(format!("push() needs a list, not a {}", list.type_name()), line)),
     }
 }
 
@@ -247,6 +340,19 @@ pub unsafe extern "C" fn gn_v_item(a: V, i: i64) -> V {
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_setindex(o: V, i: V, v: V, typ: *const c_char, place: *const c_char, line: i64) {
     let (obj, idx, value, line) = (get(o), get(i), get(v).clone(), line as usize);
+    if let (Value::List(l), Value::Int(k)) = (obj, idx) {
+        let fine = typ.is_null() || runtime::item_type(text(typ)).is_some_and(|t| runtime::fits(&value, t));
+        if fine && (0..l.borrow().len() as i64).contains(k) {
+            runtime::list_mut(l)[*k as usize] = value;
+            return;
+        }
+    }
+    if let (Value::Map(m), Value::Text(_) | Value::Int(_) | Value::Float(_)) = (obj, idx) {
+        if typ.is_null() || runtime::map_types(text(typ)).is_some_and(|(k, v)| runtime::fits(idx, k) && runtime::fits(&value, v)) {
+            runtime::map_mut(m).set(idx.clone(), value);
+            return;
+        }
+    }
     let typ = (!typ.is_null()).then(|| crate::types::split_type(text(typ)));
     match obj {
         Value::List(l) => {
@@ -277,7 +383,7 @@ pub unsafe extern "C" fn gn_v_push(l: V, v: V, typ: *const c_char, place: *const
     let Value::List(items) = list else {
         fail(NunnError::new(format!("push() needs a list, not a {}", list.type_name()), line));
     };
-    if !typ.is_null() {
+    if !typ.is_null() && !runtime::item_type(text(typ)).is_some_and(|t| runtime::fits(&value, t)) {
         // only a list with its item type (list<int>) checks the item, as in vm.rs
         if let ("list", args) = crate::types::split_type(text(typ)) {
             if let [item] = args.as_slice() {
@@ -329,10 +435,14 @@ pub unsafe extern "C" fn gn_v_qty(value: f64, dims: *const i64, label: *const c_
 /// Calls a built-in; what it prints goes out through the C side.
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_builtin_call(name: *const c_char, n: i64, args: *const V, line: i64) -> V {
-    let a: Vec<Value> = (0..n as usize).map(|i| get(*args.add(i)).clone()).collect();
-    let mut out = String::new();
-    let name = static_text(name);
-    let r = runtime::call_builtin(&name, &a, line as usize, &mut out);
+    let arg = |i: usize| get(*args.add(i)).clone();
+    let (name, line, mut out) = (text(name), line as usize, String::new());
+    // one or two values need no room on the heap
+    let r = match n {
+        1 => runtime::call_builtin(name, &[arg(0)], line, &mut out),
+        2 => runtime::call_builtin(name, &[arg(0), arg(1)], line, &mut out),
+        _ => runtime::call_builtin(name, &(0..n as usize).map(arg).collect::<Vec<_>>(), line, &mut out),
+    };
     emit(&out);
     new(ok(r))
 }
@@ -345,7 +455,12 @@ pub unsafe extern "C" fn gn_v_print(v: V) {
 
 // ------------------------------------------------------------------ records
 
-struct RecTable(Vec<(String, Vec<(String, String)>)>);
+struct RecTable(Vec<RecType>);
+struct RecType {
+    name: std::rc::Rc<str>,
+    /// each field's name, declared type, and that type as the C string it came in
+    fields: Vec<(std::rc::Rc<str>, String, *const c_char)>,
+}
 static mut RECORDS: RecTable = RecTable(Vec::new());
 
 /// Called at the start of the program for each record type: its name and its
@@ -353,19 +468,21 @@ static mut RECORDS: RecTable = RecTable(Vec::new());
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_record_type(name: *const c_char, n: i64, names: *const *const c_char,
                                           types: *const *const c_char) {
-    let fields = (0..n as usize).map(|i| (text(*names.add(i)).to_string(), text(*types.add(i)).to_string())).collect();
+    let fields = (0..n as usize)
+        .map(|i| (static_text(*names.add(i)), text(*types.add(i)).to_string(), *types.add(i)))
+        .collect();
     let table = &mut *std::ptr::addr_of_mut!(RECORDS);
-    table.0.push((text(name).to_string(), fields));
+    table.0.push(RecType { name: static_text(name), fields });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_record(rtype: i64, items: *const V) -> V {
     let table = &*std::ptr::addr_of!(RECORDS);
-    let (name, fields) = &table.0[rtype as usize];
-    let fs = fields.iter().enumerate().map(|(i, (f, _))| (std::rc::Rc::from(f.as_str()), get(*items.add(i)).clone()));
+    let RecType { name, fields } = &table.0[rtype as usize];
+    let fs = fields.iter().enumerate().map(|(i, (f, ..))| (f.clone(), get(*items.add(i)).clone()));
     new(Value::Rec(std::rc::Rc::new(runtime::RecVal {
         rtype: rtype as usize,
-        name: std::rc::Rc::from(name.as_str()),
+        name: name.clone(),
         fields: std::cell::RefCell::new(std::rc::Rc::new(fs.collect())),
     })))
 }
@@ -376,13 +493,16 @@ pub unsafe extern "C" fn gn_v_field(o: V, name: *const c_char, line: i64) -> V {
 #[no_mangle]
 pub unsafe extern "C" fn gn_v_setfield(o: V, name: *const c_char, v: V, line: i64) {
     let (obj, f, value, line) = (get(o), text(name), get(v).clone(), line as usize);
-    ok(runtime::field(obj, f, line));
     if let Value::Rec(r) = obj {
         let table = &*std::ptr::addr_of!(RECORDS);
-        let (rname, fields) = &table.0[r.rtype];
-        if let Some((_, typ)) = fields.iter().find(|(n, _)| n == f) {
-            ok(runtime::check_type(&value, typ, &format!("{}.{}", rname, f), line, None));
+        let RecType { name: rname, fields } = &table.0[r.rtype];
+        if let Some((_, typ, _)) = fields.iter().find(|(n, ..)| **n == *f) {
+            if !runtime::fits(&value, typ) {
+                ok(runtime::check_type(&value, typ, &format!("{}.{}", rname, f), line, None));
+            }
         }
+    } else {
+        ok(runtime::field(obj, f, line));
     }
     ok(runtime::set_field(obj, f, value, line));
 }
@@ -392,8 +512,8 @@ pub unsafe extern "C" fn gn_v_field_type(o: V, name: *const c_char) -> *const c_
     let Value::Rec(r) = get(o) else { return std::ptr::null() };
     let table = &*std::ptr::addr_of!(RECORDS);
     let f = text(name);
-    match table.0[r.rtype].1.iter().find(|(n, _)| n == f) {
-        Some((_, t)) => CString::new(t.as_str()).unwrap().into_raw(),
+    match table.0[r.rtype].fields.iter().find(|(n, ..)| **n == *f) {
+        Some((_, _, t)) => *t,
         None => std::ptr::null(),
     }
 }

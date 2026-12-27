@@ -40,6 +40,13 @@ pub fn optimise_func(f: &mut Func) {
         }
     }
     unreachable_blocks(f);
+    // a `val` register nothing uses any more need not be cleared and dropped by each call
+    let (uses, defs) = counts(f);
+    for (r, t) in f.regs.iter_mut().enumerate() {
+        if *t == IrTy::Val && !uses.contains_key(&r) && !defs.contains_key(&r) {
+            *t = IrTy::I64;
+        }
+    }
 }
 
 /// Registers an instruction reads.

@@ -1,0 +1,76 @@
+// what the compiler works out about lists and variables: numbers, decimals, both, or not
+fn mean_of(xs: list<f64>) -> f64 {
+    var t = 0
+    for x in xs { t = t + x }
+    return t / len(xs)
+}
+fn dot_of(a: list<f64>, b: list<f64>) -> f64 {
+    var s = 0.0
+    for i in 0..len(a) - 1 { s = s + a[i] * b[i] }
+    return s
+}
+print(mean_of([1, 2, 4]), mean_of([0.5, 2]), dot_of([1, 2.5], [3, 2]), dot_of([9007199254740993], [1]))
+
+// widened further on, in a loop that comes back
+var mixed = [1, 2, 3]
+for pass in 1..3 {
+    print(mixed[0], type(mixed[0]), mixed[1] + 0.5, type(mixed[0] + mixed[1]))
+    if pass == 1 { mixed[0] = 2.5 }
+    if pass == 2 { mixed[0] = "text" }
+}
+var later = []
+for pass in 1..3 {
+    if len(later) > 0 { print(later[0], type(later[0])) }
+    push(later, pass)
+    if pass == 2 { later[0] = 0.5 }
+}
+
+// changed by a function, and by a nested one
+var shared = [1, 2]
+fn widen() { shared[1] = 0.25 }
+print(shared[1] * 2, type(shared[1]))
+widen()
+print(shared[1] * 2, type(shared[1]))
+fn outer() -> list<f64> {
+    var inner = [1, 2, 3]
+    fn change(x) { inner[0] = x }
+    print(type(inner[0]))
+    change(1.5)
+    print(type(inner[0]), inner[0] + inner[1])
+    return inner
+}
+print(outer())
+
+// lists of lists; copies stay apart
+var grid = []
+for i in 0..2 {
+    var row = []
+    for j in 0..2 { push(row, i * 1.0 + j) }
+    push(grid, row)
+}
+let before = grid
+grid[1][1] = 7
+print(before[1][1], grid[1][1], type(before[1][1]), type(grid[1][1]), type(grid[0][0]))
+for row in grid {
+    var t = 0.0
+    for x in row { t = t + x }
+    print(t, sqrt(row[1]), max(row[0], 1))
+}
+var flags = [true, false]
+flags[1] = not flags[1]
+if flags[0] and flags[1] { print("both", flags) }
+
+// the edges of numbers: a decimal and a whole number too big for one
+let big = [9007199254740993, 1]
+print(big[0] + 0.0, big[0] * 1, 0.5 < big[1])
+var steps = [0, 0, 0]
+for i in 0..11 { steps[i % 3] = steps[i % 3] + i }
+print(steps, steps[-1], type(steps[0] / 4), steps[0] % 4)
+
+// a variable of either kind, divided: what it holds now, not what it held first
+fn half_of(n: int) -> f64 {
+    var t = n
+    for x in [0.5, 1.5] { t = t + x }
+    return t / 2
+}
+print(half_of(3))

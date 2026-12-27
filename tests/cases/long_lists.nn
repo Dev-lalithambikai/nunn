@@ -1,0 +1,74 @@
+// long lists given to functions: what their items are is remembered, until they change
+fn total(xs: list<f64>) -> f64 { return sum(xs) * 1.0 }
+fn first(xs: list<int>) -> int { return xs[0] }
+fn words(xs: list<text>) -> int { return len(xs) }
+fn change(xs: list<int>) -> list<int> {
+    var ys = xs
+    ys[0] = ys[0] + 1
+    push(ys, 5)
+    return ys
+}
+var xs = []
+for i in 0..99 { push(xs, i) }
+print(total(xs), first(xs))
+xs[0] = 7
+print(total(xs), first(xs), first(change(xs)), len(change(xs)), len(xs))
+var ns = xs
+xs[1] = 2.5
+print(total(xs), total(ns), first(ns), type(xs[1]), type(xs[2]))
+var names = split("a b c " + join(["d", "e"], " "), " ")
+for i in 0..99 { push(names, text(i)) }
+print(words(names))
+for round in 0..199 {
+    var ys = []
+    for i in 0..99 { push(ys, i + round) }
+    if first(ys) != round { print("wrong", round) }
+}
+
+// lists of lists, maps and records with long lists in them
+record Row {
+    items: list<int>
+    name: text
+}
+fn deep(rows: list<list<int>>) -> int { return rows[1][99] }
+fn from_map(m: map<text,list<int>>) -> int { return m["a"][1] }
+fn from_record(r: Row) -> int { return r.items[1] }
+var rows = [ns, ns, ns]
+print(deep(rows))
+rows[1][99] = -1
+print(deep(rows), ns[99])
+var m = {"a": ns}
+print(from_map(m))
+m["a"][1] = 40
+var r = Row(ns, "r")
+r.items[1] = 41
+print(from_map(m), from_record(r), ns[1])
+
+// with a vector store in the program, values that hold one are copied at once
+var notes = store()
+add(notes, "tea is hot")
+fn peek(xs: list<int>, i: int) -> int { return xs[i] }
+var t = 0
+for i in 0..99 { t = t + peek(ns, i) }
+print(t)
+var held = [notes, ns]
+var other = held
+add(other[0], "ice is cold")
+push(other[1], 1)
+print(len(held[0]), len(other[0]), len(held[1]), len(other[1]), len(notes))
+ns[3] = notes
+var copied = ns
+add(copied[3], "sand is dry")
+print(len(ns[3]), len(copied[3]), len(notes))
+r.items = [1]
+var pair = {"r": r, "s": notes}
+var again = pair
+add(again["s"], "wind")
+print(len(pair["s"]), len(again["s"]))
+
+// long texts by position
+var long = ""
+for i in 0..99 { long = long + "ab" }
+print(len(long), long[199], long[-2], long[0])
+long = long + "é"
+print(len(long), long[200], long[1], long[-1])
