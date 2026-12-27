@@ -49,6 +49,8 @@ struct Slot {
     ty: IrTy,
     declared: Option<String>,
     key: String,
+    /// where its place in Lowerer::holds is
+    id: usize,
 }
 
 #[derive(Clone)]
@@ -74,6 +76,8 @@ struct Builder {
     in_task: bool,
     /// names that nested functions use: variables with these names live in cells
     celled: HashSet<String>,
+    /// what is sure about the value in a `val` register (see Lowerer::holds)
+    known: HashMap<Reg, String>,
 }
 
 /// The names one file defines at its top level.
@@ -90,8 +94,24 @@ struct Ns {
     file: Option<(String, String)>,
 }
 
+/// What is sure about a value: "int", "float" (a decimal), "f64" (a number, whole or
+/// not), "bool", a list of one of these ("list<list<float>>", "list<?>" when it is still
+/// empty), or "" when nothing useful is.
+///
+/// A variable without a declared type is guessed to hold only what it was given first; each
+/// change to it widens the guess. When code that was already lowered relied on the narrower
+/// guess, everything is lowered again with the wider one (`widened`).
 struct Lowerer {
     forced: HashSet<String>,
+    /// variables this pass found to need `val`: `forced` in the next
+    mixed: Vec<String>,
+    /// variable's key -> what the last pass found it to hold; "broken" is this pass's
+    widened: HashMap<String, String>,
+    broken: HashMap<String, String>,
+    /// by Slot::id: what the variable holds, and whether any code relied on that
+    holds: Vec<(String, bool)>,
+    /// by global number: its Slot::id
+    global_ids: Vec<usize>,
     /// by function number; function 0 is the main program's top level
     funcs: Vec<Option<Func>>,
     sigs: Vec<Option<FnSig>>,
@@ -310,6 +330,42 @@ const TENSOR_MAKERS: &[&str] = &["tensor", "zeros", "ones", "eye", "rand", "resh
                                  "relu", "softmax", "sqrt", "exp", "log", "abs", "read", "image", "gray", "resize",
                                  "crop", "flip", "pixels", "tone", "silence", "volume", "mix", "samples", "trim"];
 
+/// A declared type as Lowerer::holds knows it.
+fn sure_type(t: &str) -> String {
+    match t {
+        "int" | "bool" => t.to_string(),
+        "f64" | "f32" => "f64".to_string(),
+        _ => t.strip_prefix("list<").and_then(|x| x.strip_suffix('>')).map(|x| list_of(&sure_type(x))).unwrap_or_default(),
+    }
+}
+
+fn list_of(item: &str) -> String {
+    if item.is_empty() { String::new() } else { format!("list<{}>", item) }
+}
+
+fn item_of(t: &str) -> &str {
+    t.strip_prefix("list<").and_then(|x| x.strip_suffix('>')).unwrap_or("")
+}
+
+fn is_number(t: &str) -> bool {
+    ["int", "float", "f64"].contains(&t)
+}
+
+/// What is sure about a value that is one of two kinds.
+fn either(a: &str, b: &str) -> String {
+    if a == b || b == "?" {
+        a.to_string()
+    } else if a == "?" {
+        b.to_string()
+    } else if is_number(a) && is_number(b) {
+        "f64".to_string()
+    } else if !item_of(a).is_empty() && !item_of(b).is_empty() {
+        list_of(&either(item_of(a), item_of(b)))
+    } else {
+        String::new()
+    }
+}
+
 /// Expressions whose value is brand new, so binding it needs no copy (FRESH).
 fn fresh(e: &Expr) -> bool {
     matches!(e, Expr::List(..) | Expr::Map(..) | Expr::Range(..) | Expr::Binary(..) | Expr::Int(..)
@@ -343,15 +399,22 @@ pub fn find_module(root: &std::path::Path, here: &std::path::Path, rel: &std::pa
 /// Lowers a program; `root` is its folder, where imports start.
 pub fn lower(prog: &[Stmt], root: &std::path::Path) -> Result<Module, NunnError> {
     let mut forced = HashSet::new();
+    let mut widened: HashMap<String, String> = HashMap::new();
     for _ in 0..200 {
         let mut l = Lowerer::new(forced.clone(), root);
-        match l.program(prog) {
-            Ok(m) => return Ok(m),
+        l.widened = widened.clone();
+        let done = l.program(prog);
+        let settled = l.broken.is_empty() && l.mixed.is_empty();
+        if std::env::var("NUNN_DEBUG").is_ok() {
+            eprintln!("another pass for: {:?} {:?}", l.mixed, l.broken);
+        }
+        widened.extend(l.broken);
+        forced.extend(l.mixed);
+        match done {
+            Ok(m) if settled => return Ok(m),
+            Ok(_) => {}
             Err(LErr::Fail(e)) => return Err(e),
             Err(LErr::Restart(key)) => {
-                if std::env::var("NUNN_DEBUG").is_ok() {
-                    eprintln!("restart: {}", key);
-                }
                 forced.insert(key);
             }
         }
@@ -363,6 +426,11 @@ impl Lowerer {
     fn new(forced: HashSet<String>, root: &std::path::Path) -> Self {
         Lowerer {
             forced: forced.clone(),
+            mixed: vec![],
+            widened: HashMap::new(),
+            broken: HashMap::new(),
+            holds: vec![(String::new(), false)],
+            global_ids: vec![],
             funcs: vec![None],
             sigs: vec![None],
             globals: vec![],
@@ -463,7 +531,8 @@ impl Lowerer {
             self.fn_decls = vec![declared_names(&body, &[])];
             for ((p, decl, t), reg) in sig.params.iter().zip(&regs) {
                 let key = format!("{}:{}:param:{}", self.ns.id, sig.name, p);
-                self.bind(p, *reg, *t, decl.clone(), key);
+                let sure = sure_type(decl.as_deref().unwrap_or(""));
+                self.bind(p, *reg, *t, decl.clone(), key, &sure);
             }
             self.block(&body)?;
             // reaching the end
@@ -511,7 +580,7 @@ impl Lowerer {
             None => IrTy::Val,
         };
         // its own name first, so its body can call it
-        let own_slot = self.new_slot(name, IrTy::Val, None, line);
+        let own_slot = self.new_slot(name, IrTy::Val, None, line, "");
         let mut used = names_used(body);
         if let Some(cs) = contracts {
             // a task's contracts are worked out where it was defined: they may use local names
@@ -564,7 +633,8 @@ impl Lowerer {
         }
         for ((p, decl, t), reg) in ps.iter().zip(&preg) {
             let key = format!("{}:{}:{}:param:{}", self.ns.id, name, line, p);
-            self.bind(p, *reg, *t, decl.clone(), key);
+            let sure = sure_type(decl.as_deref().unwrap_or(""));
+            self.bind(p, *reg, *t, decl.clone(), key, &sure);
         }
         let r = r.and_then(|_| self.block(body));
         if r.is_ok() {
@@ -635,7 +705,7 @@ impl Lowerer {
         self.records.push(RecordType { name: name.to_string(), fields: fs });
         let key = format!("{}:{}:{}:record:{}", self.ns.id, self.b.name, line, name);
         self.b.scopes.last_mut().unwrap().insert(name.to_string(),
-            Slot { place: Place::Record(rid), ty: IrTy::Val, declared: None, key });
+            Slot { place: Place::Record(rid), ty: IrTy::Val, declared: None, key, id: 0 });
         Ok(())
     }
 
@@ -714,13 +784,14 @@ impl Lowerer {
         }
         if let Some(&g) = self.ns.global_index.get(name) {
             let gl = &self.globals[g];
-            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared: None, key: format!("global:{}:{}", self.ns.id, name) });
+            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared: None,
+                               key: format!("global:{}:{}", self.ns.id, name), id: self.global_ids[g] });
         }
         None
     }
 
     /// A variable is about to be declared: its register or global, and its type.
-    fn new_slot(&mut self, name: &str, ty: IrTy, declared: Option<String>, line: usize) -> Slot {
+    fn new_slot(&mut self, name: &str, ty: IrTy, declared: Option<String>, line: usize, sure: &str) -> Slot {
         let at_top = self.b.is_main && self.b.scopes.len() == 1;
         let key = if at_top {
             format!("global:{}:{}", self.ns.id, name)
@@ -728,8 +799,10 @@ impl Lowerer {
             format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, name)
         };
         let ty = if declared.is_none() && self.forced.contains(&key) { IrTy::Val } else { ty };
+        let id = self.holding(&key, sure);
         let (place, ty) = if at_top {
             let g = self.globals.len();
+            self.global_ids.push(id);
             self.globals.push(Global { name: name.to_string(), ty });
             self.ns.global_index.insert(name.to_string(), g);
             (Place::Global(g), ty)
@@ -743,26 +816,122 @@ impl Lowerer {
         } else {
             (Place::Local(self.b.reg(ty)), ty)
         };
-        let slot = Slot { place, ty, declared, key };
+        let slot = Slot { place, ty, declared, key, id };
         self.b.scopes.last_mut().unwrap().insert(name.to_string(), slot.clone());
         slot
     }
 
     /// Binds a name in the innermost scope to a value already in a register (a
     /// parameter, a loop variable): in a cell when a nested function uses the name.
-    fn bind(&mut self, name: &str, r: Reg, ty: IrTy, declared: Option<String>, key: String) {
+    fn bind(&mut self, name: &str, r: Reg, ty: IrTy, declared: Option<String>, key: String, sure: &str) {
+        let id = self.holding(&key, sure);
         let slot = if self.b.celled.contains(name) {
             let v = self.boxed(r, ty, 0);
             let c = self.b.reg(IrTy::Val);
             self.b.emit(Inst::NewCell(c, v));
-            Slot { place: Place::Cell(c), ty: IrTy::Val, declared, key }
+            Slot { place: Place::Cell(c), ty: IrTy::Val, declared, key, id }
         } else {
-            Slot { place: Place::Local(r), ty, declared, key }
+            Slot { place: Place::Local(r), ty, declared, key, id }
         };
         self.b.scopes.last_mut().unwrap().insert(name.to_string(), slot);
     }
 
+    /// A new variable that holds `sure` (or what an earlier pass found): its place in `holds`.
+    fn holding(&mut self, key: &str, sure: &str) -> usize {
+        let sure = self.widened.get(key).map(|w| either(sure, w)).unwrap_or(sure.to_string());
+        self.holds.push((sure, false));
+        self.holds.len() - 1
+    }
+
+    /// What is sure about the value in a register.
+    fn sure(&self, r: Reg, t: IrTy) -> String {
+        match t {
+            IrTy::I64 => "int".to_string(),
+            IrTy::F64 => "float".to_string(),
+            IrTy::Bool => "bool".to_string(),
+            IrTy::Val => self.b.known.get(&r).cloned().unwrap_or_default(),
+        }
+    }
+
+    fn know(&mut self, r: Reg, sure: &str) {
+        self.b.known.insert(r, sure.to_string());
+    }
+
+    /// The place `target` (x, x[i], x[i][j]) is given a value of a kind: what its variable
+    /// holds grows with it. With a declared type, the value was checked against that.
+    fn given(&mut self, target: &Expr, kind: String) {
+        let (mut target, mut kind) = (target, kind);
+        while let Expr::Index(_, x, _) = target {
+            (target, kind) = (x, list_of(&kind));
+        }
+        let Expr::Name(_, name) = target else { return }; // a record's field: nothing is known of it
+        let Some(slot) = self.find(name) else { return };
+        if slot.declared.is_some() {
+            return;
+        }
+        let (now, relied) = self.holds[slot.id].clone();
+        let wider = either(&now, &kind);
+        if wider != now {
+            if relied || slot.ty != IrTy::Val {
+                self.broken.insert(slot.key, wider.clone());
+            }
+            self.holds[slot.id].0 = wider;
+        }
+    }
+
+    /// A value known to be a number, as a decimal in a machine register.
+    fn as_decimal(&mut self, r: Reg, t: IrTy, line: usize) -> Reg {
+        if t != IrTy::Val {
+            return self.coerce(r, t, IrTy::F64, None, line);
+        }
+        let d = self.b.reg(IrTy::F64);
+        let variable = |s: &HashMap<String, Slot>| s.values().any(|s| matches!(s.place, Place::Local(x) if x == r));
+        if !self.tasks && !self.b.scopes.iter().any(variable) {
+            // an item just read from a list: read as a decimal at once
+            let cur = self.b.cur;
+            let regs = &self.b.regs;
+            for i in self.b.blocks[cur].insts.iter_mut().rev().take(40) {
+                match i {
+                    Inst::Index(x, _, at, _) if *x == r && regs[*at] == IrTy::I64 => {
+                        *x = d;
+                        return d;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.b.emit(Inst::Unbox(d, r, None, line));
+        d
+    }
+
+    /// x[i], when x surely holds a list of `item`.
+    fn item(&mut self, x: Reg, i: Reg, item: &str, line: usize) -> (Reg, IrTy) {
+        let t = match item {
+            "int" => IrTy::I64,
+            "float" => IrTy::F64,
+            "bool" => IrTy::Bool,
+            _ => IrTy::Val,
+        };
+        let (d, _) = self.konst(t, |d| Inst::Index(d, x, i, line));
+        if t == IrTy::Val {
+            self.know(d, item);
+        }
+        (d, t)
+    }
+
     fn read(&mut self, slot: &Slot, line: usize) -> Reg {
+        let r = self.read_place(slot, line);
+        if slot.ty == IrTy::Val {
+            let sure = &mut self.holds[slot.id];
+            // (an empty list may be filled further on, in a loop that comes back here)
+            let settled = if sure.0.contains('?') { String::new() } else { sure.0.clone() };
+            sure.1 |= !settled.is_empty();
+            self.know(r, &settled);
+        }
+        r
+    }
+
+    fn read_place(&mut self, slot: &Slot, line: usize) -> Reg {
         match slot.place {
             Place::Local(r) => r,
             Place::Cell(c) => {
@@ -847,6 +1016,8 @@ impl Lowerer {
         }
         let d = self.b.reg(IrTy::Val);
         self.b.emit(Inst::Own(d, r));
+        let sure = self.sure(r, t);
+        self.know(d, &sure);
         if !self.made_by_call(e) {
             self.charge(ChargeKind::Owned(d), None, line);
         }
@@ -947,7 +1118,11 @@ impl Lowerer {
                     Some(d) => (decl_ir(d, *line)?, Some(TypeCheck { typ: d.clone(), name: name.clone(), who: None })),
                     None => (t, None),
                 };
-                let slot = self.new_slot(name, target, ty.clone(), *line);
+                let sure = match ty {
+                    Some(d) => sure_type(d),
+                    None => self.sure(r, t),
+                };
+                let slot = self.new_slot(name, target, ty.clone(), *line, &sure);
                 let v = self.coerce(r, t, slot.ty, check, *line);
                 self.write(&slot, v);
             }
@@ -1070,7 +1245,7 @@ impl Lowerer {
                 let x = self.b.reg(IrTy::I64);
                 self.b.emit(Inst::Copy(x, i));
                 let key = format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, var);
-                self.bind(var, x, IrTy::I64, None, key);
+                self.bind(var, x, IrTy::I64, None, key, "int");
                 self.b.loops.push((step, done));
                 let r = self.block(body);
                 self.b.loops.pop();
@@ -1098,6 +1273,7 @@ impl Lowerer {
 
     /// for x in list/text: go through a snapshot of the items by position.
     fn items_loop(&mut self, line: usize, var: &str, value: Reg, body: &[Stmt]) -> LResult<()> {
+        let item = item_of(&self.sure(value, IrTy::Val)).to_string();
         let items = self.b.reg(IrTy::Val);
         self.b.emit(Inst::Items(items, value, line));
         let n = self.b.reg(IrTy::I64);
@@ -1111,13 +1287,10 @@ impl Lowerer {
         self.b.emit(Inst::CmpI(c, "<", i, n));
         self.b.term(Term::Br(c, inner, done));
         self.b.switch(inner);
-        let iv = self.b.reg(IrTy::Val);
-        self.b.emit(Inst::Box(iv, i));
-        let x = self.b.reg(IrTy::Val);
-        self.b.emit(Inst::Index(x, items, iv, line));
+        let (x, t) = self.item(items, i, &item, line);
         self.b.scopes.push(HashMap::new());
         let key = format!("{}:{}:{}:{}", self.ns.id, self.b.name, line, var);
-        self.bind(var, x, IrTy::Val, None, key);
+        self.bind(var, x, t, None, key, &item);
         self.b.loops.push((step, done));
         let r = self.block(body);
         self.b.loops.pop();
@@ -1178,9 +1351,23 @@ impl Lowerer {
         }
     }
 
+    /// Whether a machine number can go into the list or map `e` as it is: the declared type
+    /// of its items, if there is one, surely accepts it.
+    fn accepts(&self, e: &Expr, t: IrTy) -> bool {
+        if self.tasks || !(t == IrTy::I64 || t == IrTy::F64) || matches!(e, Expr::Field(..)) {
+            return false; // (what a task's lists take is counted; a field's type is looked up)
+        }
+        match self.declared_type(e).as_deref().map(sure_type) {
+            None => true,
+            Some(d) => item_of(&d) == "f64" || (item_of(&d) == "int" && t == IrTy::I64),
+        }
+    }
+
     fn assign(&mut self, line: usize, target: &Expr, value: &Expr) -> LResult<()> {
         let (r, t) = self.expr(value)?;
         let r = self.owned(r, t, value, line);
+        let sure = self.sure(r, t);
+        self.given(target, sure);
         match target {
             Expr::Name(_, name) => {
                 let Some(slot) = self.find(name) else { return unsupported("this assignment", line) };
@@ -1191,7 +1378,13 @@ impl Lowerer {
                     }
                     None if t == slot.ty => r,
                     None if slot.ty == IrTy::Val => self.boxed(r, t, line),
-                    None => return Err(LErr::Restart(slot.key)),
+                    None => {
+                        // it holds values of more than one type: `val` in the next pass. This
+                        // pass goes on only to find the others like it
+                        self.mixed.push(slot.key.clone());
+                        let v = self.boxed(r, t, line);
+                        self.coerce(v, IrTy::Val, slot.ty, None, line)
+                    }
                 };
                 self.write(&slot, v);
             }
@@ -1199,6 +1392,10 @@ impl Lowerer {
                 let (o, ot) = self.place(obj)?;
                 let o = self.boxed(o, ot, line);
                 let (i, it) = self.expr(idx)?;
+                if it == IrTy::I64 && self.accepts(obj, t) {
+                    self.b.emit(Inst::SetIndex(o, i, r, None, line));
+                    return Ok(());
+                }
                 let i = self.boxed(i, it, line);
                 let v = self.boxed(r, t, line);
                 let item = self.container_type(obj, o);
@@ -1282,13 +1479,16 @@ impl Lowerer {
             }
             Expr::List(line, items) => {
                 let mut regs = vec![];
+                let mut kind = "?".to_string();
                 for it in items {
                     let (r, t) = self.expr(it)?;
                     let r = self.owned(r, t, it, *line);
+                    kind = either(&kind, &self.sure(r, t));
                     regs.push(self.boxed(r, t, *line));
                 }
                 let n = regs.len();
                 let r = self.konst(IrTy::Val, |d| Inst::MakeList(d, regs));
+                self.know(r.0, &list_of(&kind));
                 self.charge(ChargeKind::Fixed(24 + 8 * n), None, *line);
                 r
             }
@@ -1298,13 +1498,23 @@ impl Lowerer {
                 let (va, vb) = (self.boxed(ra, ta, *line), self.boxed(rb, tb, *line));
                 let r = self.konst(IrTy::Val, |d| Inst::Range(d, va, vb, *line));
                 self.charge(ChargeKind::List(r.0), None, *line);
+                if ta == IrTy::I64 && tb == IrTy::I64 {
+                    self.know(r.0, "list<int>");
+                }
                 r
             }
             Expr::Index(line, x, i) => {
                 let (rx, tx) = self.expr(x)?;
                 let (ri, ti) = self.expr(i)?;
-                let (vx, vi) = (self.boxed(rx, tx, *line), self.boxed(ri, ti, *line));
-                self.konst(IrTy::Val, |d| Inst::Index(d, vx, vi, *line))
+                let item = item_of(&self.sure(rx, tx)).to_string();
+                let vx = self.boxed(rx, tx, *line);
+                if ti == IrTy::I64 {
+                    return Ok(self.item(vx, ri, &item, *line));
+                }
+                let vi = self.boxed(ri, ti, *line);
+                let r = self.konst(IrTy::Val, |d| Inst::Index(d, vx, vi, *line));
+                self.know(r.0, &item);
+                r
             }
             Expr::Unary(line, op, x) => {
                 let (r, t) = self.expr(x)?;
@@ -1317,7 +1527,10 @@ impl Lowerer {
                     IrTy::F64 => self.konst(IrTy::F64, |d| Inst::NegF(d, r)),
                     _ => {
                         let v = self.boxed(r, t, *line);
-                        self.konst(IrTy::Val, |d| Inst::NegV(d, v, *line))
+                        let number = is_number(&self.sure(r, t));
+                        let n = self.konst(IrTy::Val, |d| Inst::NegV(d, v, *line));
+                        self.know(n.0, if number { "f64" } else { "" });
+                        n
                     }
                 }
             }
@@ -1398,6 +1611,7 @@ impl Lowerer {
         let (rb, tb) = self.expr(b)?;
         let cmp = ["==", "!=", "<", "<=", ">", ">="].contains(&op);
         let num = |t: IrTy| t == IrTy::I64 || t == IrTy::F64;
+        let numbers = is_number(&self.sure(ra, ta)) && is_number(&self.sure(rb, tb));
         let sop: &'static str = match op {
             "+" => "+", "-" => "-", "*" => "*", "/" => "/", "%" => "%", "^" => "^",
             "==" => "==", "!=" => "!=", "<" => "<", "<=" => "<=", ">" => ">", ">=" => ">=",
@@ -1420,13 +1634,23 @@ impl Lowerer {
         } else if ta == IrTy::Bool && tb == IrTy::Bool && (sop == "==" || sop == "!=") {
             return Ok(self.konst(IrTy::Bool, |d| Inst::CmpB(d, sop, ra, rb)));
         }
+        if numbers && (ta == IrTy::F64 || tb == IrTy::F64) && ["+", "-", "*", "/"].contains(&sop) {
+            // a decimal and a number that may be whole: worked out in decimals either way (but
+            // not compared: a whole number past 2^53 would change)
+            let (fa, fb) = (self.as_decimal(ra, ta, line), self.as_decimal(rb, tb, line));
+            return Ok(self.konst(IrTy::F64, |d| Inst::BinF(d, sop, fa, fb, line)));
+        }
         let (va, vb) = (self.boxed(ra, ta, line), self.boxed(rb, tb, line));
         let (r, _) = self.konst(IrTy::Val, |d| Inst::BinV(d, op.to_string(), va, vb, line));
+        if numbers && !cmp && !sop.is_empty() {
+            self.know(r, "f64");
+        }
         if op == "==" || op == "!=" {
             // always true or false
             return Ok(self.konst(IrTy::Bool, |d| Inst::Unbox(d, r, None, line)));
         }
-        if !cmp {
+        if !cmp && !(ta == IrTy::I64 && tb == IrTy::I64) {
+            // (whole numbers only get here for / and ^, whose result is a number: free)
             self.charge(ChargeKind::Result(r), None, line);
         }
         Ok((r, IrTy::Val))
@@ -1450,17 +1674,17 @@ impl Lowerer {
         self.b.emit(Inst::CmpI(c, "<", i, n));
         self.b.term(Term::Br(c, inner, done));
         self.b.switch(inner);
-        let iv = self.b.reg(IrTy::Val);
-        self.b.emit(Inst::Box(iv, i));
-        let x = self.b.reg(IrTy::Val);
-        self.b.emit(Inst::Index(x, items, iv, line));
+        let item = item_of(&self.sure(v, IrTy::Val)).to_string();
+        let (x, tx) = self.item(items, i, &item, line);
         self.b.scopes.push(HashMap::new());
         let key = format!("{}:{}:{}:sum:{}", self.ns.id, self.b.name, line, var);
+        let id = self.holding(&key, &item);
         self.b.scopes.last_mut().unwrap().insert(var.to_string(),
-            Slot { place: Place::Local(x), ty: IrTy::Val, declared: None, key });
+            Slot { place: Place::Local(x), ty: tx, declared: None, key, id });
         let res = self.expr(body);
         self.b.scopes.pop();
         let (rb, tb) = res?;
+        let of_numbers = is_number(&self.sure(rb, tb));
         let vb = self.boxed(rb, tb, line);
         self.b.emit(Inst::BinV(total, "+".into(), total, vb, line));
         self.charge(ChargeKind::Made(total), None, line);
@@ -1469,6 +1693,7 @@ impl Lowerer {
         self.b.emit(Inst::BinI(i, "+", i, one, line));
         self.b.term(Term::Jmp(head));
         self.b.switch(done);
+        self.know(total, if of_numbers { "f64" } else { "" });
         Ok((total, IrTy::Val))
     }
 
@@ -1509,15 +1734,28 @@ impl Lowerer {
                 if let Some(b) = BUILTINS.iter().find(|b| **b == n.as_str()) {
                     let mut regs = vec![];
                     let mut numeric = true;
+                    let mut typed = vec![];
+                    let mut numbers = true;
                     let all: Vec<&Expr> = args.iter().chain(named.iter().map(|(_, e)| e)).collect();
                     for a in all {
-                        let (r, t) = self.expr(a)?;
+                        let (mut r, mut t) = self.expr(a)?;
+                        let decimal = ["sqrt", "sin", "cos", "tan", "exp", "log"].contains(b);
+                        if decimal && t == IrTy::Val && self.sure(r, t) == "f64" {
+                            (r, t) = (self.as_decimal(r, t, line), IrTy::F64);
+                        }
                         numeric &= t == IrTy::I64 || t == IrTy::F64;
+                        numbers &= is_number(&self.sure(r, t));
                         if t == IrTy::Val && !fresh(a) && !self.made_by_call(a) {
                             // the interpreter hands built-ins a copy; count it without making one
                             self.charge(ChargeKind::Owned(r), None, line);
                         }
+                        typed.push((r, t));
                         regs.push(self.boxed(r, t, line));
+                    }
+                    if named.is_empty() {
+                        if let Some(r) = self.whole_op(b, &typed, line) {
+                            return Ok((r, IrTy::I64));
+                        }
                     }
                     if !named.is_empty() {
                         // named options go to their places; the ones left out take their defaults
@@ -1531,12 +1769,22 @@ impl Lowerer {
                     }
                     // results whose type is sure (a quantity's square root is a quantity)
                     let known = match (*b, nregs) {
-                        ("len", 1) => Some(IrTy::I64),
-                        ("floor" | "ceil" | "round", 1) if numeric => Some(IrTy::I64),
+                        ("len" | "floor" | "ceil" | "round" | "int" | "code" | "bits" | "bit_not", 1) => Some(IrTy::I64),
+                        ("find" | "bit_and" | "bit_or" | "bit_xor" | "shift_left" | "shift_right" | "wrap_add"
+                            | "wrap_mul", 2) => Some(IrTy::I64),
+                        ("has", 2) | ("exists", 1) => Some(IrTy::Bool),
+                        ("float" | "from_bits", 1) => Some(IrTy::F64),
+                        ("abs", 1) if numeric => Some(typed[0].1),
+                        ("min" | "max", 2) if numeric && typed[0].1 == typed[1].1 => Some(typed[0].1),
                         ("sqrt" | "sin" | "cos" | "tan" | "log" | "exp", 1) if numeric => Some(IrTy::F64),
                         ("mean" | "norm", 1) => Some(IrTy::F64),
                         _ => None,
                     };
+                    self.know(r, match *b {
+                        "abs" | "min" | "max" if numbers => "f64",
+                        "random_bytes" | "receive_bytes" => "list<int>",
+                        _ => "",
+                    });
                     return Ok(match known {
                         Some(t) => self.konst(t, |d| Inst::Unbox(d, r, None, line)),
                         None => (r, IrTy::Val),
@@ -1559,6 +1807,35 @@ impl Lowerer {
             regs.push(self.boxed(r, t, line));
         }
         Ok(self.konst(IrTy::Val, |d| Inst::CallVal(d, vf, regs, line)))
+    }
+
+    /// A built-in that is one operation on two machine whole numbers: bit_and(a, b), and
+    /// floor(a / b) or int(a / b), whose division was just emitted on boxed values.
+    fn whole_op(&mut self, name: &str, args: &[(Reg, IrTy)], line: usize) -> Option<Reg> {
+        const OPS: [&str; 7] = ["bit_and", "bit_or", "bit_xor", "shift_left", "shift_right", "wrap_add", "wrap_mul"];
+        match (name, args) {
+            (_, [(a, IrTy::I64), (b, IrTy::I64)]) => {
+                let op = OPS.iter().find(|o| **o == name)?;
+                Some(self.konst(IrTy::I64, |d| Inst::BinI(d, op, *a, *b, line)).0)
+            }
+            ("floor" | "int", [(q, IrTy::Val)]) => {
+                let insts = &self.b.blocks[self.b.cur].insts;
+                let last = insts.len().checked_sub(3)?;
+                let [Inst::Box(va, a), Inst::Box(vb, b), Inst::BinV(d, op, x, y, l)] = &insts[last..] else {
+                    return None;
+                };
+                let whole = |r: Reg| self.b.regs[r] == IrTy::I64;
+                if op != "/" || d != q || (x, y) != (va, vb) || !whole(*a) || !whole(*b) {
+                    return None;
+                }
+                let (op, a, b, l) = (if name == "floor" { "floor_div" } else { "int_div" }, *a, *b, *l);
+                let r = self.b.reg(IrTy::I64);
+                let cur = self.b.cur;
+                self.b.blocks[cur].insts[last + 2] = Inst::BinI(r, op, a, b, l);
+                Some(r)
+            }
+            _ => None,
+        }
     }
 
     /// Point(1, y: 2): positional values first, then named; missing fields take their default.
@@ -1617,6 +1894,7 @@ impl Lowerer {
         }
         let sig = self.sigs[fi].as_ref().unwrap();
         let (fname, params, ret_ty) = (sig.name.clone(), sig.params.clone(), sig.ret_ty);
+        let sure = sure_type(sig.ret.as_deref().unwrap_or(""));
         // bind_named: named values fill the parameters after the positional ones
         for (p, _, _) in params.iter().skip(args.len()) {
             match nvals.iter().position(|(k, _, _)| k == p) {
@@ -1639,7 +1917,9 @@ impl Lowerer {
             });
             regs.push(self.coerce(r, t, *pt, check, line));
         }
-        Ok(self.konst(ret_ty, |d| Inst::Call(d, fi, regs, line)))
+        let r = self.konst(ret_ty, |d| Inst::Call(d, fi, regs, line));
+        self.know(r.0, &sure);
+        Ok(r)
     }
 
     /// Puts a built-in's named options in their positions (Python's keyword binding),
@@ -1721,6 +2001,14 @@ impl Lowerer {
                 let (k, _) = self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::text(name)));
                 Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "field_mut", vec![o, k], *line)))
             }
+            Expr::Name(_, n) => {
+                // changing a list relies on nothing about its items
+                let id = self.find(n).map(|s| s.id).unwrap_or(0);
+                let relied = self.holds[id].1;
+                let r = self.expr(e);
+                self.holds[id].1 = relied;
+                r
+            }
             _ => self.expr(e),
         }
     }
@@ -1733,6 +2021,12 @@ impl Lowerer {
         let l = self.boxed(rl, tl, line);
         let (rv, tv) = self.expr(&args[1])?;
         let rv = self.owned(rv, tv, &args[1], line);
+        let sure = list_of(&self.sure(rv, tv));
+        self.given(&args[0], sure);
+        if self.accepts(&args[0], tv) {
+            self.b.emit(Inst::Push(l, rv, None, line));
+            return Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)));
+        }
         let v = self.boxed(rv, tv, line);
         let item = self.container_type(&args[0], l);
         self.b.emit(Inst::Push(l, v, item, line));
@@ -1768,6 +2062,7 @@ impl Builder {
             is_main,
             in_task: false,
             celled: HashSet::new(),
+            known: HashMap::new(),
         }
     }
     fn reg(&mut self, t: IrTy) -> Reg {

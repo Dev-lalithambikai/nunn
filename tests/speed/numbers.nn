@@ -1,0 +1,20 @@
+// a number loop: whole numbers and decimals
+fn collatz(n: int) -> int {
+    var k = n
+    var steps = 0
+    while k != 1 {
+        if k % 2 == 0 { k = int(k / 2) } else { k = 3 * k + 1 }
+        steps = steps + 1
+    }
+    return steps
+}
+var best = 0
+for i in 1..600000 {
+    let s = collatz(i)
+    if s > best { best = s }
+}
+var x = 0.5
+for i in 1..20000000 {
+    x = 3.9 * x * (1.0 - x)
+}
+print(best, x)
