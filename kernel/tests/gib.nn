@@ -1,6 +1,6 @@
-// A machine of 1 GiB on which petals of any size run and end, for tests/secrets.nn and
-// tests/ticks.nn: with the kernel's own tasks.nn and ends.nn, and the work of each tick of the
-// clock counted.
+// A machine of 1 GiB on which petals of any size run and end, for tests/secrets.nn, tests/ticks.nn
+// and tests/lives_on.nn: with the kernel's own tasks.nn and ends.nn, and the work of each tick of
+// the clock counted.
 fn hw_stacks() -> int { return 0 }
 fn hw_boot_stack() -> int { return 0 }
 fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
@@ -76,4 +76,20 @@ fn to_give(id: int) -> int {                // what petal `id` has, as work of g
         if hw_peek8(page_map + n) == own(id) { work = work + 8 }
     }
     return work
+}
+// The ticks docs/kernel-memory.md promises: until all of it is back, 520 for a table and 8 for a
+// page of 8,192 at a tick, rounded up; then one round of looks, at the count of every block and
+// at the pages of those with something to clean, and 65 more for each page that is dirty then or
+// that others make dirty before it is over; rounded up, and one for the look each slice begins with.
+// That round has 32,768 at a tick, but 23,036 while others give back.
+fn promise(gives: int, dirty: int, blocks: int, others: bool) -> int {
+    var each = 32768                        // the document's numbers, whatever ends.nn says
+    if others { each = 23036 }
+    var left = blocks_in(page_count) + 512 * blocks + 65 * dirty
+    var ticks = hw_shr(gives, 13) + 2
+    while left > 0 {
+        left = left - each
+        ticks = ticks + 1
+    }
+    return ticks
 }

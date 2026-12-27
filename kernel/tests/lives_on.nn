@@ -1,0 +1,58 @@
+// What a petal gives back while it lives on (core/heap.nn) is gone from all memory as soon as
+// docs/kernel-memory.md says: from the call on one round of the cleaner, for nothing has to be given
+// back first; also when another asks and gives back at every tick more than is cleaned at one.
+fn asks(limit: int) -> int {                // a petal with a stack of one page, and no heap yet
+    let id = task_place()
+    let space = space_new(kernel_space, id, limit)
+    rule(space_add(space, SPACE_FROM, true, false) != 0 and task_new(1, space, 512, 0, 0) == id, 5, id)
+    return id
+}
+fn gets(id: int, from: int, to: int, byte: int) {
+    let space = task_get(id, T_SPACE)
+    for i in from..to - 1 {
+        if i % 8 == 0 { rule(heap_grow(space, i, 8) != 0, 5, i) }
+        hw_fill(hw_and(space_entry(space, HEAP + 4096 * i), ADDRESS), byte, 4096)
+    }
+}
+fn gives(id: int, from: int, to: int) {
+    for i in 0..hw_shr(from - to, 3) - 1 { rule(heap_shrink(task_get(id, T_SPACE), from - 8 * i, 8) != 0, 5, i) }
+}
+
+fn attack(pages: int, hostile: bool) {
+    while pages_dirty > 0 { clean_up() }
+    let other = asks(2000)
+    if hostile { gets(other, 0, 1600, 7) }
+    let keeps = asks(pages + hw_shr(pages, 9) + 10)
+    gets(keeps, 0, pages, SECRET)
+    for p in 1..page_count - 1 {            // the worst place: the cleaner has just passed by them
+        if hw_peek8(page_map + p - 1) == own(keeps) { clean_next = p }
+    }
+    // the pages and their tables lie together, in blocks of their own
+    let dirty = pages + hw_shr(pages + 511, 9) + 1
+    var promised = promise(0, dirty, hw_shr(dirty, 9) + 2, false) - 1
+    if hostile { promised = promise(0, all, blocks_in(page_count), false) - 1 }
+    gives(keeps, pages, 0)
+    let before = secrets()
+    rule(before == 512 * pages and pages_dirty == dirty, 0, pages_dirty)
+    let began = ticks
+    while ticks - began < promised {
+        if hostile {
+            gives(other, 1600, 0)
+            gets(other, 0, 1600, 7)
+        }
+        tick()
+    }
+    let after = secrets()
+    print("a petal gave", pages, "pages back and lives on: its secret in", before, "words; after", promised, "ticks in", after, "- others at work:", hostile)
+    rule(after == 0 and task_get(keeps, T_STATE) == 1 and page_held(keeps) == 5, 6, after)
+    stop(keeps)
+    stop(other)
+    while not all_clean() { clean_up() }
+    rule(pages_free == all and pages_spare == all, 8, pages_free)
+    for id in 1..15 { task_set(id, T_STATE, 0) }
+}
+attack(8, false)
+attack(5000, false)
+attack(65536, false)
+attack(8, true)
+print("lives on: one tick did the work of", most_work, "looks at most")

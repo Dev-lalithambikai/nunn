@@ -9,15 +9,15 @@ nunnc=${NUNNC:-../compiler/target/release/nunnc}
 m=x86-64
 mkdir -p out
 for f in tests/linux tests/count $m/cpu $m/runtime; do cc -c $f.s -o "out/fast_$(basename $f).o"; done
-for name in ${*:-trap above bytes finding promises damage limit cleaning search ticks states steps petals secrets}; do
+for name in ${*:-trap above bytes finding promises damage limit cleaning search heap ticks states asking steps petals secrets lives_on}; do
     help="tests/model.nn tests/calls.nn tests/heaps.nn tests/slices.nn tests/rules.nn"
     count="out/fast_count.o --wrap=hw_peek8 --wrap=hw_peek64 --wrap=hw_fill --wrap=hw_use_tables"
     way_in=
     case $name in
     states | asking) help="$help tests/seen.nn tests/explore.nn" ;;
-    petals) help="core/tasks.nn core/ends.nn $help" ;;
-    secrets | ticks) help="core/tasks.nn core/ends.nn $help tests/gib.nn" ;;
-    cost) help="core/tasks.nn core/ends.nn" count= ;;
+    petals) help="core/tasks.nn core/ends.nn core/messages.nn core/gate.nn $help tests/lives.nn" ;;
+    secrets | ticks | lives_on) help="core/tasks.nn core/ends.nn $help tests/gib.nn" ;;
+    cost | cost_calls) help="core/tasks.nn core/ends.nn" count=--wrap=hw_use_tables ;;
     trap)                                       # with the kernel's own trap.s and all it calls
         help="$m/places.nn core/tasks.nn core/ends.nn core/messages.nn $m/machine.nn core/gate.nn tests/model.nn"
         mkdir -p out/none

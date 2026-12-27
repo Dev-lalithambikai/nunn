@@ -32,6 +32,7 @@ fn as_it_should_be(has: int) {
     rule(page_kind(hw_and(entry, ADDRESS)) == own(1) and hw_and(entry, WRITE) != 0 and not entry_runs(entry), 4, has)
 }
 var has = 0
+rule(heap_grow(large, 0, 9) == 0 and page_held(1) == 5, 10, 9)              // eight a call, not more
 while has < 262244 {
     var many = 8
     if has % 512 > 490 or has > 262100 { many = 1 + random(8) }
@@ -76,6 +77,9 @@ for p in 512 * FIRST..COUNT - 1 {           // by hand: nobody cleans 4 GiB for 
     page_held_add(2, 1)
 }
 rule(pages_left() == 10 and left == 10, 8, pages_left())
+// one page less than it needs: then none at all comes, and no table
+rule(pages_promise(1, 16) and heap_grow(bad, 262144, 8) == 0 and page_held(1) == 7 and pages_left() == 10, 5, 16)
+rule(pages_promise(1, 17), 5, 17)
 var most = 0
 var least = 1000000
 var back = 0

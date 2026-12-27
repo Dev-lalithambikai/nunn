@@ -1,7 +1,7 @@
 # What the processor does around a trap, for tests/trap.nn: the kernel's own x86-64/trap.s runs
 # as a Linux program (tests/fast.sh). Source: Intel SDM volume 3, 6.14 (interrupts in 64-bit mode).
     .text
-    .globl hw_interrupt, hw_plain_flags, hw_flags_inside, hw_let_in_code, __wrap_hw_out8
+    .globl hw_interrupt, hw_ask, hw_plain_flags, hw_flags_inside, hw_let_in_code, __wrap_hw_out8
     .macro each_register does                   # with a number of its own for each
     .set n, 1000
     .irp r, rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15
@@ -44,6 +44,22 @@ hw_interrupt:                                   # (stub) -> how many of 15 regis
     popq %\r
     .endr
     ret
+hw_ask:                                         # (number, a, b) -> what the gate answers: what int $0x80
+    movq %rdi, %rax                             # does in a program, by the same way in and out
+    movq %rsi, %rdi
+    movq %rdx, %rsi
+    movq %rsp, %rcx
+    pushfq
+    popq %rdx
+    movq tss+4(%rip), %rsp
+    pushq $0x2B                                 # Linux's own selector for a program's stack
+    pushq %rcx
+    pushq %rdx
+    pushq $0x33                                 # and code
+    leaq 1f(%rip), %rcx
+    pushq %rcx
+    jmp trap_stubs + 16 * 48
+1:  ret
 hw_plain_flags:                                 # for the test's own code after that
     pushq $2
     popfq

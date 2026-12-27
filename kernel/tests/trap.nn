@@ -4,6 +4,7 @@
 // its neighbour's page is wiped. The flag for alignment checks would open programs' pages to it.
 // Then what one tick of the clock does there: once, before the turn changes, also in the kernel itself.
 fn hw_interrupt(stub: int) -> int { return 0 }
+fn hw_ask(number: int, a: int, b: int) -> int { return 0 }
 fn hw_plain_flags() { }
 fn hw_flags_inside() -> int { return 0 }
 fn hw_let_in_code() -> int { return 0 }
@@ -55,6 +56,19 @@ for i in 0..7 {
     for k in 0..4095 { rule(space_byte(stays, SPACE_FROM + 4096 * i + k) == i + 1, 9, i) }
 }
 
+// It asks for memory and gives it back by the way a program goes, with the right and without. The
+// first page comes 256 GiB into its part; three need two tables.
+let had = page_held(id)
+let FIRST = 824633720832
+rule(hw_ask(9, 3, 0) == -1 and page_held(id) == had, 5, 9)
+task_set(id, T_RIGHTS, 512)
+rule(hw_ask(9, 3, 0) == FIRST and page_held(id) == had + 5 and task_get(id, T_HEAP) == 3, 5, page_held(id))
+rule(hw_ask(9, 0, 3) == -1 and hw_ask(9, 9, 0) == -1 and hw_ask(10, 4, 0) == -1 and page_held(id) == had + 5, 5, page_held(id))
+rule(hw_ask(10, 1, 0) == FIRST + 8192 and page_held(id) == had + 4 and space_byte(stays, FIRST + 8192) == -1, 5, 10)
+rule(space_byte(stays, FIRST + 8191) == 0 and hw_ask(9, 1, 0) == FIRST + 8192, 5, 9)
+rule(hw_ask(10, 3, 0) == FIRST and page_held(id) == had and hw_ask(10, 1, 0) == -1 and hw_tables() == stays, 9, page_held(id))
+while pages_dirty > 0 { pages_clean(CLEAN_WORK) }
+
 // A petal of 1,300 pages has ended: one tick cleans 497 of them (ends.nn: 32,768 looks or their
 // worth) and not more, or the clock would wait longer than the kernel promises.
 let large = space_new(kernel_space, 3, 1300)
@@ -87,4 +101,4 @@ rule(hw_peek64(stack_end(id)) == STACK_MARK and hw_interrupt(CLOCK) == 0 and hw_
 // without it, never.
 rule(hw_peek32(hw_let_in_code()) == 3287978235, 10, hw_peek32(hw_let_in_code()))        // 0xC3FA90FB
 print("trap: a petal's flags and registers stay its own, what it left is clean, its neighbour's pages are as they were;")
-print("  a tick does its work once, before the turn changes, also in the kernel itself")
+print("  a tick does its work once, before the turn changes, also in the kernel itself; memory comes on request and goes back")

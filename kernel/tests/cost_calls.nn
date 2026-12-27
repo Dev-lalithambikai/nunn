@@ -1,0 +1,68 @@
+// What memory on request costs, measured (tests/fast.sh cost_calls), like tests/cost.nn. Beats are the
+// processor's; nothing here can fail. The way into the kernel and out of it is not in it, nor what
+// the processor has to look up again when it has been given its tables anew: a program may not do that.
+fn hw_greedy() -> int { return 0 }
+fn hw_stacks() -> int { return 0 }
+fn hw_boot_stack() -> int { return 0 }
+fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
+fn trap_stack(top: int) { }
+fn hw_count(at: int, words: int, value: int) -> int { return 0 }
+let COUNT = 1048576                         // 4 GiB
+let MINE = 33554432                         // 24 MiB of a program's own, to fill the processor's caches
+pages_start(1048576, COUNT)
+pages_add(4096 * 512 * 32, 4096 * COUNT)
+let kernel = page_take(KERNEL)
+hw_poke64(kernel, 4096 + TABLE_ENTRY)
+pages_ready()
+
+// the usual call: eight pages of the petal's own block, in a table that is there; clean ones, or all
+// must be cleaned first
+let one = space_new(kernel, 1, 20000)
+space_add(one, SPACE_FROM, true, false)
+fn usual(clean: bool) {
+    var beats = 0
+    var back = 0
+    while clean and pages_free < 20000 { pages_clean(32768) }
+    for i in 0..2047 {
+        let t = hw_time()
+        heap_grow(one, 8 * i, 8)
+        beats = beats + hw_time() - t
+    }
+    for i in 0..2047 {
+        let t = hw_time()
+        heap_shrink(one, 16384 - 8 * i, 8)
+        back = back + hw_time() - t
+    }
+    print("eight pages more, clean already:", clean, "beats:", hw_shr(beats, 11), "- eight back:", hw_shr(back, 11))
+}
+usual(false)                                // Linux gives the memory only now
+hw_poke64(page_lasts + 8, 0)
+usual(false)
+usual(true)
+
+// the worst: all in use but ten pages, each in a block of its own, and the eight need two tables
+let bad = space_new(kernel, 3, 17)
+space_add(bad, SPACE_FROM, true, false)
+entry_at(bad, HEAP_AT + 4096 * 262143, true)
+var left = 0
+for p in 512 * 32..COUNT - 1 {
+    if page_kind(4096 * p) != DIRTY and page_kind(4096 * p) != FREE { continue }
+    if p % 512 == 300 and hw_shr(p, 9) % 200 == 41 and left < 10 { left = left + 1  page_set(p, DIRTY)  continue }
+    page_set(p, KERNEL)
+}
+fn worst(cold: bool) {
+    var all = 0
+    var most = 0
+    for i in 1..64 {
+        if cold { hw_fill(MINE, i, 25165824) }
+        let t = hw_time()
+        heap_grow(bad, 262144, 8)
+        let beats = hw_time() - t
+        heap_shrink(bad, 262152, 8)
+        all = all + beats
+        if beats > most { most = beats }
+    }
+    print("the worst call, ten searches of all memory and ten pages cleaned:", hw_shr(all, 6), "the longest of 64:", most, "- the caches empty before it:", cold)
+}
+worst(false)
+worst(true)

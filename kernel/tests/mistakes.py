@@ -26,8 +26,8 @@ HERE = Path(__file__).resolve().parent.parent
 NUNNC = os.environ.get("NUNNC", str(HERE.parent / "compiler" / "target" / "release" / "nunnc"))
 # the longest first: nothing waits for it at the end
 TESTS = [(name, ["sh", "tests/%s.sh" % script, name]) for script, names in (
-    ("fast", "states steps petals secrets finding bytes cleaning limit search ticks promises damage above trap"),
-    ("core", "loader_test core_test multiboot_test messages_test tasks_test ends_test")) for name in names.split()]
+    ("fast", "states asking steps petals secrets lives_on finding bytes cleaning limit search heap ticks promises damage above trap"),
+    ("core", "loader_test core_test multiboot_test messages_test tasks_test ends_test gate_test")) for name in names.split()]
 # what the shell answers when a program ended by its own fault
 CRASHES = [128 + s for s in (signal.SIGILL, signal.SIGTRAP, signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGSEGV)]
 
