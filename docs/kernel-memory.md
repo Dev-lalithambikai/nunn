@@ -590,9 +590,9 @@ memory.) To give back n pages takes 11 n + 9 looks at most and no clearing.
 | Measured (`sh kernel/tests/fast.sh cost_calls`, 2.3 GHz Xeon as above; without the way into the kernel and out of it) | Time |
 | --- | --- |
 | Eight pages more, clean ones | 1.8 microseconds |
-| Eight pages more, all to be cleaned first | 6.4 microseconds |
+| Eight pages more, all to be cleaned first | 6.1 to 6.6 microseconds |
 | Eight pages back | 1.4 microseconds |
-| The worst call we could make: 4 GiB in use but for ten pages, each in a block of its own where the search looks last, and two tables to make | 0.18 to 0.2 ms, the longest of 64 0.21 to 0.26 ms |
+| The worst call we could make: 4 GiB in use but for ten pages, each in a block of its own where the search looks last, and two tables to make | 0.17 to 0.2 ms, the longest of 64 0.21 to 0.26 ms (once 0.64, while other tests ran on the same processor) |
 
 Interrupts are off during a call and come in as soon as it is over, so a petal that calls again
 and again delays a tick by one call at most. It pays for its calls, as for all its time. At the
