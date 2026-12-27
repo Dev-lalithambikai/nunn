@@ -10,7 +10,7 @@ Run a file:   python3 nunn.py program.nn
 Interactive:  python3 nunn.py
 Watch it run: python3 nunn.py --debug program.nn   (or --trace; debug.py)
 """
-import difflib, io, json, math, re, struct, sys, time, unicodedata
+import difflib, io, json, math, os, re, struct, sys, time, unicodedata
 import packages
 import tensors as T
 from tensors import Tensor, TensorError
@@ -115,7 +115,15 @@ class Tok:
     def __repr__(self):
         return f"{self.kind}:{self.val!r}"
 
+def source_lines(src):
+    """The lines as lex() counts them (Python's splitlines() also ends one at a form feed)."""
+    lines = src.split("\n")
+    return lines[:-1] if lines[-1] == "" else lines
+
 def lex(src):
+    if "\0" in src:
+        raise NunnError("a program cannot hold the character with the number 0",
+                        src.count("\n", 0, src.index("\0")) + 1, "in text, write char(0) instead")
     toks, i, line, nl = [], 0, 1, True
     if src.startswith("\ufeff"):
         i = 1   # the mark some Windows editors put before UTF-8 text
@@ -123,7 +131,7 @@ def lex(src):
         c = src[i]
         if c == "\n":
             line += 1; nl = True; i += 1; continue
-        if c in " \t\r":
+        if c in " \t\r" or i == 0 and c == "\ufeff":   # some editors start a file with this mark
             i += 1; continue
         if src.startswith("//", i):
             while i < len(src) and src[i] != "\n":
@@ -173,6 +181,37 @@ def lex(src):
 # Each node is a tuple: (kind, line, ...fields)
 MAX_NEST = 256   # how deeply code may be nested (Parser.deeper)
 MAX_CALLS = 899  # how many calls may be inside each other
+
+class TooManyCalls(RecursionError): pass
+
+def recursion_message(err):
+    if isinstance(err, TooManyCalls):
+        return "Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case"
+    return ("Error: lists, maps or records are too deep inside each other to interpret\n"
+            "  Hint: keep them in one list instead, or build the program with nunnc")
+
+def let_error(name, owner, line):
+    v = owner.vars[name]
+    if isinstance(v, Module):
+        return NunnError(f"'{name}' is another file: only its own functions change its variables", line,
+                         "write a function there that changes them, and call it")
+    if owner.mut[name] is not None and (isinstance(v, (Function, RecordType)) and v.name == name
+                                        or owner.parent is None and not isinstance(v, float)):
+        return NunnError(f"'{name}' is a {'record' if isinstance(v, RecordType) else 'function'}, so it cannot change", line,
+                         "give the variable another name")
+    if owner.mut[name] is None:     # Env.mut: False for let, None for a parameter or a loop's variable
+        return NunnError(f"'{name}' is given by the function or loop around it, so it cannot change", line,
+                         f"change a copy: var copy = {name}")
+    return NunnError(f"'{name}' was declared with let, so it cannot change", line,
+                     f"declare it with var {name} = ... if it should change")
+
+FITS = {"int": {int}, "f64": {int, float}, "f32": {int, float}, "text": {str}, "bool": {bool}, "list": {list}, "map": {dict}}
+
+def items_fit(items, typ):
+    """Do all of these surely have this type? False means: look closer (check_type)."""
+    if typ in FITS: return set(map(type, items)) <= FITS[typ]     # at the speed of C, for long lists
+    base, args = split_type(typ)
+    return base == "list" and len(args) == 1 and all(type(x) is list and items_fit(x, args[0]) for x in items)
 
 class Parser:
     def __init__(self, toks):
@@ -256,6 +295,8 @@ class Parser:
                 difflib.get_close_matches(name, sorted(SCALAR_TYPES) + sorted(TYPE_ALIASES), n=1, cutoff=0.5)
             close = [TYPE_ALIASES.get(c, c) for c in close]
             raise NunnError(f"unknown type '{name}'", tok.line,
+                             "a record of another file is written by its own name: Account, not bank.Account"
+                             if self.at(".") else
                              f"did you mean '{close[0]}'?" if close else
                              "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name")
         if not self.at("<"):
@@ -320,7 +361,10 @@ class Parser:
             self.expect("(")
             params, ptypes, ret = [], [], None
             while not self.at(")"):
+                pline = self.peek().line
                 params.append(self.ident("a parameter name"))
+                if params[-1] in params[:-1]:
+                    raise NunnError(f"parameter '{params[-1]}' appears twice in {name}()", pline)
                 ptypes.append(None)
                 if self.at(":"):
                     self.next(); ptypes[-1] = self.parse_type()
@@ -502,7 +546,8 @@ class Parser:
                 self.next(); power = int(self.next().val)
             atoms.append((op, name, power))
             nxt = self.peek()
-            if nxt.kind == "op" and nxt.val in ("/", "*", "·") and not nxt.nl and self.is_unit(self.peek(1)):
+            if nxt.kind == "op" and nxt.val in ("/", "*", "·") and not nxt.nl and self.is_unit(self.peek(1)) \
+                    and not (self.peek(2).val == "(" and self.peek(2).kind == "op" and not self.peek(2).nl):   # 5 m * min(a, b)
                 op = "/" if self.next().val == "/" else "*"
                 continue
             return atoms
@@ -633,7 +678,12 @@ class ReturnSignal(Exception):
 class BreakSignal(Exception): pass
 class ContinueSignal(Exception): pass
 
+DECLARES = {"decl": 2, "fn": 2, "task": 2, "record": 2, "import": 3}   # which part of a statement is its name
+
 class Env:
+    body = ()       # the statements that run in it, for what is declared further down
+    is_fn = False   # the names of one call
+
     def __init__(self, parent=None):
         self.vars, self.mut, self.parent = {}, {}, parent
         self.types = {}  # declared types, kept so later changes are checked too
@@ -645,15 +695,61 @@ class Env:
             env = env.parent
         return None
 
+    def comes_later(self, name, line):
+        """Is it declared further down, in this block or one around it in the same function?"""
+        env = self
+        while env:
+            for st in env.body:
+                if st[0] in DECLARES and st[DECLARES[st[0]]] == name and st[1] > line: return True
+            if env.is_fn: return False
+            env = env.parent
+        return False
+
     def all_names(self):
         names, env = set(), self
         while env:
             names |= set(env.vars); env = env.parent
         return names
 
+def root_of(node):
+    """xs, p.items, grid[i].x -> the node of the variable the place starts at (or another node)."""
+    while node[0] in ("index", "field"): node = node[2]
+    return node
+
+CHANGERS = ("push", "remove", "add")
+
+def changed_outside(node, out, scopes=None):
+    """Puts in `out` the names that some function changes without having declared them itself:
+    while a function runs, only these variables of its caller can change. `scopes` holds the
+    names declared so far in the function being walked, None outside of functions."""
+    if isinstance(node, list):
+        for x in node: changed_outside(x, out, scopes)
+        return
+    if not isinstance(node, tuple): return
+    kind = node[0] if len(node) > 2 and isinstance(node[1], int) else ""   # else a pair, not a node
+    if kind in ("fn", "task"):
+        if scopes: scopes[-1].add(node[2])
+        for x in node[4:]: changed_outside(x, out, [set(node[3])])
+        return
+    if kind == "name":
+        if node[2] in CHANGERS: out.add("*")    # push under another name: anything may change
+        return
+    changer = kind == "call" and node[2][0] == "name" and node[2][2] in CHANGERS and node[3]
+    changed = node[2] if kind == "assign" else node[3][0] if changer else None
+    if changed and scopes is not None and not any(root_of(changed)[2] in s for s in scopes): out.add(root_of(changed)[2])
+    for x in node[3 if changer else 1:]:
+        block = kind in ("if", "while", "for") and isinstance(x, list)
+        changed_outside(x, out, scopes + [{node[2]} if kind == "for" else set()] if block and scopes is not None else scopes)
+    if kind == "decl" and scopes: scopes[-1].add(node[2])
+
+def has_function(node):
+    if isinstance(node, tuple) and node and node[0] in ("fn", "task"): return True
+    return isinstance(node, (list, tuple)) and any(has_function(x) for x in node)
+
 class Function:
     def __init__(self, name, params, body, closure, ptypes=None, ret=None):
         self.name, self.params, self.body, self.closure = name, params, body, closure
+        self.nests = None   # whether functions inside it may keep its variables; worked out when asked
         self.ptypes = ptypes or [None] * len(params)  # declared type of each parameter, or None
         self.ret = ret                                # declared result type, or None
     def __repr__(self): return f"<fn {self.name}>"
@@ -708,16 +804,22 @@ def value_size(v):
     return 8
 
 _DEEP = (list, dict)
-_PLAIN = (int, float, str, type(None), Quantity)   # values copy_value returns as they are
+_PLAIN = {int, float, bool, str, type(None), Quantity}   # values copy_value returns as they are
+
+def same(a, b):
+    """a == b. Python calls a list equal to itself without looking inside, even when it holds
+    a "not a number", which equals nothing."""
+    return a == b and not (isinstance(a, _DEEP) and _holds_nan(a))
+
+def _holds_nan(v):
+    if isinstance(v, dict): v = v.values()
+    return any(x != x if isinstance(x, float) else isinstance(x, _DEEP) and _holds_nan(x) for x in v)
 
 def copy_value(v):
     """Value semantics: a binding gets its own copy, so changing it never changes another."""
     if isinstance(v, list):
         # a list of plain values (numbers, text) needs only a shallow copy
-        for x in v:
-            if isinstance(x, _DEEP) or not isinstance(x, _PLAIN):
-                return [copy_value(x) for x in v]
-        return v[:]
+        return v[:] if set(map(type, v)) <= _PLAIN else [copy_value(x) for x in v]
     if isinstance(v, dict): return {k: copy_value(x) for k, x in v.items()}
     if isinstance(v, Record): return Record(v.rtype, {k: copy_value(x) for k, x in v.fields.items()})
     if isinstance(v, (Tensor, Store)): return v.copy()
@@ -758,15 +860,57 @@ def show(v):
     if isinstance(v, dict): return "{" + ", ".join(f"{show_inner(k)}: {show_inner(x)}" for k, x in v.items()) + "}"
     if isinstance(v, Record):
         return v.rtype.name + "(" + ", ".join(f"{k}: {show_inner(x)}" for k, x in v.fields.items()) + ")"
+    if hasattr(v, "built_in"): return f"<built-in {v.built_in}>"
     return str(v)
 
 def show_inner(v):
     """Inside a list, map or record, text is shown with its quotes."""
     return '"' + v.replace('"', '\\"') + '"' if isinstance(v, str) else show(v)
 
+def _is_num(v): return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+def _items(xs, quantities):
+    """The first item of a list that is not a number (or a quantity, where those will do)."""
+    if set(map(type, xs)) <= {int, float}: return     # the usual case, at the speed of C
+    for i, x in enumerate(xs):
+        if not (_is_num(x) or quantities and isinstance(x, Quantity)):
+            raise TensorError(f"item {i} of the list is a {type_name(x)}, not a number")
+
+def check_values(name, args):
+    """What a built-in's values may be, in Nunn's words and the same in compiled code
+    (runtime.rs, check_values; decision 230): a boolean is never a number."""
+    v = args[0] if args else None
+    if name in ("abs", "sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "log", "exp") and args:
+        if _is_num(v) or isinstance(v, Quantity) and name in ("abs", "sqrt") \
+                or isinstance(v, Tensor) and name in ("abs", "sqrt", "log", "exp"): return
+        raise TensorError(f"this needs a number, not a {type_name(v)}",
+                          "take the plain number with value(...)" if isinstance(v, Quantity) else None)
+    if name in ("keys", "values") and len(args) == 1 and not isinstance(v, dict):
+        raise TensorError(f"this needs a map, not a {type_name(v)}")
+    if name == "len" and len(args) == 1 and not isinstance(v, (list, dict, str, Tensor, Store)):
+        raise TensorError(f"this needs a list, a map or text, not a {type_name(v)}")
+    if name in ("int", "float") and len(args) == 1 and not isinstance(v, (int, float, str)):
+        raise TensorError(f"this needs a number or text, not a {type_name(v)}")
+    if name in ("sum", "mean", "norm", "argmax") and len(args) == 1 and not isinstance(v, Tensor):
+        if not isinstance(v, list):
+            raise TensorError(f"this needs a list of numbers, not a {type_name(v)}")
+        _items(v, name in ("sum", "mean"))
+        if not v and name in ("mean", "argmax"): raise TensorError("the list is empty")
+    if name in ("min", "max") and args and not (len(args) == 1 and isinstance(v, Tensor)):
+        if len(args) == 1 and not isinstance(v, (list, str)):
+            raise TensorError(f"this needs a list, or two values or more, not a {type_name(v)}")
+        items = v if len(args) == 1 else args
+        if not items: raise TensorError(f"the {type_name(v)} is empty")
+        for x in items:
+            if not (_is_num(x) or isinstance(x, (Quantity, str))):
+                raise TensorError(f"this needs numbers or text, not a {type_name(x)}")
+            if isinstance(x, str) != isinstance(items[0], str):
+                raise TensorError(f"cannot compare {type_name(items[0])} and {type_name(x)}")
+
 def _builtin(fn, name):
     def wrapped(line, *args, **kw):
         try:
+            check_values(name, args)
             return fn(*args, **kw)
         except NunnError:
             raise
@@ -776,45 +920,79 @@ def _builtin(fn, name):
             raise NunnError(f"{name}(): {e.msg}", line, e.hint)
         except (TensorError, MediaError) as e:
             raise NunnError(f"{name}(): {e.msg}", line, e.hint)
+        except OSError as e:
+            raise NunnError(f"{name}() could not use those values ({e.strerror})", line)
         except TypeError as e:
             m = re.search(r"unexpected keyword argument '(\w+)'", str(e))
             if m:
                 raise NunnError(f"{name}() has no option '{m.group(1)}'", line)
-            raise NunnError(f"{name}() could not use those values ({e})", line)
-        except ValueError as e:
-            why = "" if name in ("int", "float") else f" ({e})"   # Python's words about its own int()
-            raise NunnError(f"{name}() could not use those values{why}", line)
+            raise NunnError(f"{name}() could not use those values", line)
+        except (ValueError, AttributeError, LookupError, ArithmeticError) as e:
+            domain = " (math domain error)" if name in ("sqrt", "log") else ""
+            raise NunnError(f"{name}() could not use those values{domain}", line)
+    wrapped.built_in = name
     return wrapped
 
-def _numbers(xs):
-    """What sum, mean and norm add up, as in the runtime: numbers and quantities, not true or text."""
-    if isinstance(xs, (str, dict)):
-        raise BadArgs()
-    for x in xs:
-        if isinstance(x, bool) or not isinstance(x, (int, float, Quantity)):
-            raise BadArgs()
-        yield x
+def _digit(c):
+    """0 to 9 for a digit of the nine scripts from Devanagari to Malayalam, whose digits are
+    128 apart in Unicode, or of Urdu; -1 for other characters."""
+    n = ord(c)
+    if 0x966 <= n < 0xD70 and (n - 0x966) % 128 < 10: return (n - 0x966) % 128
+    return n - 0x6F0 if 0x6F0 <= n < 0x6FA else -1
 
-def _dot(a, b):
-    if len(a) != len(b):
-        raise NunnError(f"vectors must be the same length for · (got {len(a)} and {len(b)})")
-    return sum(x * y for x, y in zip(a, b))
+def _written(kind, what):
+    """int("12") and float("1.5"): the text must be a number as it is written in Nunn or
+    JSON (Python also takes 1_000), in the digits 0 to 9 or those of an Indian script."""
+    def f(x):
+        if isinstance(x, str):
+            t = "".join(chr(48 + _digit(c)) if _digit(c) >= 0 else c for c in x.strip())
+            if not re.fullmatch(what, t, re.A | re.I):
+                raise TensorError(f"{show_inner(x)} is not a {'whole ' if kind is int else ''}number")
+            return kind(t)
+        return kind(x)
+    return f
+
+_int = _written(int, r"[+-]?\d+")
+_float = _written(float, r"[+-]?(\d+\.?\d*(e[+-]?\d+)?|\.\d+(e[+-]?\d+)?|inf|infinity|nan)")
+
+def _round(x, n):
+    if isinstance(n, bool) or not isinstance(n, int):
+        raise TensorError(f"the number of decimals must be a whole number, not a {type_name(n)}")
+    return round(x, n) if n else round(x)
+
+def _has(m, k):
+    if isinstance(m, dict): return is_key(k) and k in m
+    if isinstance(m, list) or isinstance(m, str) and isinstance(k, str): return k == k and k in m
+    raise BadArgs()
+
+def is_key(k): return isinstance(k, (str, int, float)) and not isinstance(k, bool)
+
+def put_out(s):
+    """Writes to the output, or ends the program: quietly when nobody reads any more (`| head`)."""
+    try:
+        sys.stdout.write(s)
+        if not s: sys.stdout.flush()
+    except OSError as e:
+        if not isinstance(e, BrokenPipeError):
+            print("Error: the output could not be written\n  Hint: is the disk full?", file=sys.stderr, flush=True)
+        os._exit(141 if isinstance(e, BrokenPipeError) else 1)   # 128 + SIGPIPE, as a shell shows it
 
 BUILTINS = {
-    "print": lambda *a: print(" ".join(show(x) for x in a)),
+    "print": lambda *a: put_out(" ".join(show(x) for x in a) + "\n"),
     "len": len, "abs": abs, "min": lambda *a: min(a[0]) if len(a) == 1 else min(a),
     "max": lambda *a: max(a[0]) if len(a) == 1 else max(a),
-    "sum": lambda xs: sum(_numbers(xs)), "sqrt": lambda x: x.sqrt() if isinstance(x, Quantity) else math.sqrt(x),
+    "sum": lambda xs: sum(xs), "sqrt": lambda x: x.sqrt() if isinstance(x, Quantity) else math.sqrt(x),
     "value": lambda q: q.amount() if isinstance(q, Quantity) else q,
     "unit": lambda q: q.unit_text() if isinstance(q, Quantity) else "", "sin": math.sin, "cos": math.cos,
     "tan": math.tan, "log": math.log, "exp": math.exp, "floor": math.floor,
-    "ceil": math.ceil, "round": lambda x, n=0: round(x, n) if n else round(x),
-    "text": show, "int": int, "float": float, "type": type_name,
-    "dot": _dot, "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
-    "mean": lambda xs: sum(_numbers(xs)) / len(xs),
+    "ceil": math.ceil, "round": lambda x, n=0: _round(x, n),
+    "text": show, "int": _int, "float": _float, "type": type_name,
+    "dot": None,    # Interpreter.dot: it is the operator ·
+    "sizeof": lambda v: Quantity(value_size(v), UNITS["B"][1], "B", 1),
+    "mean": lambda xs: sum(xs) / len(xs),
     "keys": lambda m: list(m), "values": lambda m: list(m.values()),
-    "has": lambda m, k: k in m,
-    "norm": lambda xs: math.sqrt(sum(x * x for x in _numbers(xs))),
+    "has": _has,
+    "norm": lambda xs: math.sqrt(sum(x * x for x in xs)),
 }
 def pick_unit(nbytes):
     for u in ("GB", "MB", "KB"):
@@ -895,6 +1073,15 @@ def _text(fn):
         return fn(t, *a)
     return f
 
+def _split(t, *seps):
+    if len(seps) != 1:
+        raise TensorError("this needs a text and what to split at", 'split(line, ","); words(t) splits at spaces')
+    sep = seps[0]
+    if not isinstance(sep, str):
+        raise TensorError(f"what to split at must be text, not a {type_name(sep)}", 'words(t) splits at spaces')
+    if not sep: raise TensorError("what to split at must not be empty", "loop over the text for its characters")
+    return t.split(sep)
+
 def _lines(t):
     """lines(): split at each "\n", "\r\n" or "\r" (not at the other characters Python's
     splitlines() takes as line ends); a break at the very end ends the last line."""
@@ -931,6 +1118,8 @@ def _trim(v, *a):
 def _join(items, sep=" "):
     if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
         raise TensorError("join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")")
+    if not isinstance(sep, str):
+        raise TensorError(f"what goes between the items must be text, not a {type_name(sep)}")
     return sep.join(items)
 
 def _from_json(t):
@@ -939,14 +1128,15 @@ def _from_json(t):
         raise TensorError(f"this needs text, not a {type_name(t)}")
     def no_constant(_):
         raise ValueError("NaN and Infinity are not JSON")
-    def fix(v):   # whole numbers past 64 bits become decimals; lone surrogates are mistakes
+    def fix(v, deep=1):   # whole numbers past 64 bits become decimals; lone surrogates are mistakes
+        if deep > 900: raise ValueError("nested too deeply")   # as in compiled code (json.rs)
         if isinstance(v, bool) or v is None or isinstance(v, float): return v
         if isinstance(v, int): return v if -2 ** 63 <= v < 2 ** 63 else float(v)
         if isinstance(v, str):
             if any(0xD800 <= ord(c) <= 0xDFFF for c in v): raise ValueError("lone surrogate")
             return v
-        if isinstance(v, list): return [fix(x) for x in v]
-        return {fix(k): fix(x) for k, x in v.items()}
+        if isinstance(v, list): return [fix(x, deep + 1) for x in v]
+        return {fix(k): fix(x, deep + 1) for k, x in v.items()}
     try:
         if T.nested(t): raise ValueError("nested too deep")
         return fix(json.loads(t, parse_constant=no_constant))
@@ -963,6 +1153,7 @@ def _from_bits(n):
     """from_bits(n): the decimal whose 64 bits are n (the other way from bits)."""
     if isinstance(n, bool) or not isinstance(n, int):
         raise TensorError(f"this needs a whole number, not a {type_name(n)}")
+    if not -2 ** 63 <= n < 2 ** 63: raise TensorError("this needs a whole number of 64 bits")
     return struct.unpack("<d", struct.pack("<q", n))[0]
 
 def _sleep(t):
@@ -992,7 +1183,7 @@ MEDIA_BUILTINS = {
     "words": _text(lambda t: re.findall(r"\S+", t)),
     "tokens": _text(lambda t: M.tokens(t)),
     "lines": _text(lambda t: _lines(t)),
-    "split": _text(lambda t, sep: t.split(sep)),
+    "split": _text(_split),
     "join": _join,
     "lower": _text(str.lower), "upper": _text(str.upper),
     "replace": _text(lambda t, a, b: t.replace(a, b)),
@@ -1448,6 +1639,15 @@ BUILTINS["execute"] = _execute
 
 CONSTANTS = {"π": math.pi, "pi": math.pi, "τ": math.tau, "e": math.e, "∞": math.inf}
 
+MAX_BITS = 4_000_000   # a whole number's bits: beyond these, one * takes seconds and all memory
+
+def too_large(line):
+    return NunnError("this whole number is too big: it has more than a million digits", line)
+
+def too_long(r, line):
+    return NunnError(f"this list would have {r.stop - r.start} items, more than the memory holds", line,
+                     "a loop over the range itself needs no list: for i in 1..n { ... }")
+
 class Interpreter:
     def __init__(self):
         base = Env()  # built-ins live one level up, so programs may reuse their names
@@ -1459,16 +1659,21 @@ class Interpreter:
         # copies count against its memory), or len(xs) would take as long as copying xs
         self.lookers = {base.vars[k] for k in ("len", "has", "type")}
         self.globals = Env(base)
+        self.sums = set()  # (variable, line) of every ∑ worked out, for the hint when one is used after it
         self.regions = []  # active task regions, innermost last
         base.vars["memory_used"], base.mut["memory_used"] = self.memory_used, False
         base.vars["power_mode"], base.mut["power_mode"] = self.power_mode, False
+        base.vars["dot"], base.mut["dot"] = self.dot, False
         base.vars["push"], base.mut["push"] = "push", False  # handled in eval: they change their argument
         base.vars["remove"], base.mut["remove"] = "remove", False
         base.vars["add"], base.mut["add"] = "add", False
         self.base = base
         self.modules = {}        # path -> Module, so each file runs once
+        self.sources = {}        # a module's names (id of its Env) -> its file's name and lines
         self.loading = []        # import chain, to catch circular imports
         self.root = "."          # folder of the main program; module paths start here
+        self.changing = {}       # which loops may change what they go through (may_change)
+        self.outer = None        # changed_outside() of the program; None: values given to functions are always copied
         self.last_fresh = None   # the newest value made by a built-in, which needs no copy
 
     def memory_used(self, line):
@@ -1479,6 +1684,12 @@ class Interpreter:
         for r in reversed(self.regions):
             if r["power"]: return r["power"]
         return "balanced"
+
+    def dot(self, line, *args):
+        """dot(a, b) is a · b, for all it works on."""
+        if len(args) != 2: raise NunnError("dot() could not use those values", line)
+        return self.binop("·", *args, line)
+    memory_used.built_in, power_mode.built_in, dot.built_in = "memory_used", "power_mode", "dot"
 
     def alloc(self, nbytes, line):
         for r in self.regions:
@@ -1497,7 +1708,33 @@ class Interpreter:
             self.last_fresh = None
             return val
         val = copy_value(val)
-        self.alloc(heap_size(val), line)
+        if self.regions: self.alloc(heap_size(val), line)
+        return val
+
+    def lend(self, node, val, env, line, f):
+        """A value for a parameter of f. The parameter never changes; when the caller's variable
+        cannot change either while f runs, and no function inside f keeps it, it needs no copy."""
+        if isinstance(val, (list, dict, Record)):
+            root = root_of(node)
+            if root[0] == "name" and root[2] not in self.outer and "*" not in self.outer:
+                if f.nests is None: f.nests = has_function(f.body)
+                owner = env.find(root[2])
+                if not f.nests and not isinstance(owner.vars[root[2]], Module): return val
+        return self.own(node, val, line)
+
+    def give_back(self, node, env, line):
+        """What return gives: a copy of what others may hold (a parameter, a variable from outside);
+        a variable that ends with this call needs none, neither here nor where it is bound."""
+        val = self.eval(node, env)
+        if self.outer is None or self.regions or not isinstance(val, (list, dict, Record)): return val
+        root = root_of(node)
+        if root[0] != "name": return val
+        while root[2] not in env.vars and not env.is_fn: env = env.parent
+        own = env.mut.get(root[2]) is not None      # let and var; None: a parameter, a loop's variable, or not here
+        while own and not env.is_fn: env = env.parent
+        if own and env.is_fn.nests is None: env.is_fn.nests = has_function(env.is_fn.body)
+        if not own or env.is_fn.nests: val = copy_value(val)
+        self.last_fresh = val
         return val
 
     def check_mutable(self, node, env, line, what):
@@ -1508,16 +1745,18 @@ class Interpreter:
             raise NunnError(f"{what} needs a variable to change", line)
         owner = env.find(root[2])
         if owner and not owner.mut[root[2]]:
-            raise NunnError(f"'{root[2]}' was declared with let, so it cannot change", line,
-                             f"declare it with var {root[2]} = ... if it should change")
+            raise let_error(root[2], owner, line)
 
     def run(self, prog):
-        last = None
+        last, self.globals.body = None, prog
+        self.outer = set()
+        changed_outside(prog, self.outer)
         for st in prog:
             last = self.exec(st, self.globals)
         return last
 
     def exec_block(self, body, env):
+        env.body = body
         for st in body:
             self.exec(st, env)
 
@@ -1543,8 +1782,7 @@ class Interpreter:
                     raise NunnError(f"'{name}' has not been declared", line,
                                      f"declare it first: var {name} = ...")
                 if not owner.mut[name]:
-                    raise NunnError(f"'{name}' was declared with let, so it cannot change", line,
-                                     f"declare it with var {name} = ... if it should change")
+                    raise let_error(name, owner, line)
                 owner.vars[name] = self.check_type(val, owner.types.get(name), name, line, place=True)
             elif target[0] == "field":
                 self.check_mutable(target, env, line, "changing a field")
@@ -1555,12 +1793,13 @@ class Interpreter:
                 obj.fields[target[3]] = self.check_field_type(obj.rtype, target[3], val, line)
             else:
                 self.check_mutable(target, env, line, "changing an item")
-                lst, idx = self.eval(target[2], env), self.eval(target[3], env)
+                lst, declared = self.place(target[2], env)
+                idx = self.eval(target[3], env)
                 if isinstance(lst, Tensor):
                     try: T.set_index(lst, idx, val)
                     except TensorError as err: raise NunnError(err.msg, line, err.hint)
                     return None
-                base, args = split_type(self.declared_type(target[2], env) or "")
+                base, args = split_type(declared or "")
                 where = f"'{self.place_text(target[2])}'"
                 if isinstance(lst, dict):
                     self.check_key(idx, line)
@@ -1570,11 +1809,16 @@ class Interpreter:
                     if idx not in lst: self.alloc(16, line)
                     lst[idx] = val
                     return None
+                if isinstance(lst, str):
+                    raise NunnError("text cannot change in place", line,
+                                    "make a new one, e.g. with replace(), or keep a list of its characters")
                 self.check_index(lst, idx, line)
                 if base == "list" and args:
                     val = self.check_type(val, args[0], "", line, f"item {idx} of {where}")
                 lst[idx] = val
             return None
+        if kind in ("fn", "task") and st[2] in env.vars:
+            raise NunnError(f"'{st[2]}' is already declared here", line, "give one of the two another name")
         if kind == "fn":
             env.vars[st[2]], env.mut[st[2]] = Function(st[2], st[3], st[4], env, st[5], st[6]), False
             return None
@@ -1593,7 +1837,7 @@ class Interpreter:
             env.vars[st[3]], env.mut[st[3]] = self.load_module(st[2], line), False
             return None
         if kind == "return":
-            raise ReturnSignal(None if st[2] is None else self.eval(st[2], env), line)
+            raise ReturnSignal(None if st[2] is None else self.give_back(st[2], env, line), line)
         if kind == "break": raise BreakSignal()
         if kind == "continue": raise ContinueSignal()
         if kind == "if":
@@ -1614,39 +1858,89 @@ class Interpreter:
                 except ContinueSignal: continue
             return None
         if kind == "for":
-            items = self.eval(st[3], env)
-            if isinstance(items, dict):
-                items = list(items)  # a map loops over its keys
-            if isinstance(items, Tensor):
-                items = [T.index(items, i) for i in range(len(items))]  # a tensor loops over its rows
-            if not isinstance(items, (list, str, range)):
-                raise NunnError(f"cannot loop over a {type_name(items)}", line,
-                                 "loop over a list, text or range like 1..10")
-            for item in items:
-                inner = Env(env); inner.vars[st[2]], inner.mut[st[2]] = item, False
+            for item in self.loop_items(st[3], env, line, st[4]):
+                inner = Env(env); inner.vars[st[2]], inner.mut[st[2]] = item, None
                 try: self.exec_block(st[4], inner)
                 except BreakSignal: break
                 except ContinueSignal: continue
             return None
         raise NunnError(f"unknown statement {kind}", line)
 
-    def declared_type(self, node, env):
-        """The declared type of a place that can change (a variable, an item, a field),
-        or None when it has none: xs -> list<f64>, xs[0] -> f64, m["k"] -> int."""
-        if node[0] == "name":
-            owner = env.find(node[2])
-            return owner.types.get(node[2]) if owner else None
+    def may_change(self, body, name):
+        """Can these statements change the inside of the variable `name`: an item or field set,
+        push(), remove(), add(), or a call of a function that is not built in?"""
+        key = id(body), name
+        if key not in self.changing:
+            def walk(x):
+                if not isinstance(x, (tuple, list)): return False
+                if len(x) > 2 and x[0] == "assign" and x[2][0] != "name" or len(x) > 3 and x[0] == "call":
+                    place = x[2]
+                    if x[0] == "call":
+                        if place[0] != "name" or place[2] not in self.base.vars: return True
+                        place = x[3][0] if place[2] in ("push", "remove", "add") and x[3] else ("none",)
+                    while place[0] in ("index", "field"): place = place[2]
+                    if place[0] == "name" and place[2] == name: return True
+                return any(walk(y) for y in x)
+            self.changing[key] = walk(body), body   # (the body too, so its id stays its own)
+        return self.changing[key][0]
+
+    def range_of(self, e, env):
+        """The numbers of a..b, both ends included as in mathematics, without a list of them."""
+        a, b = self.eval(e[2], env), self.eval(e[3], env)
+        if not isinstance(a, int) or not isinstance(b, int):
+            raise NunnError("ranges need whole numbers, like 1..10", e[1])
+        self.alloc(24 + 8 * max(0, b + 1 - a), e[1])
+        return range(a, b + 1)
+
+    def loop_items(self, e, env, line, body):
+        """What a loop goes through; a range is counted through, never made into a list. A loop
+        that changes the list it goes through still sees the list as it was at the start, as in
+        compiled code: a copy is made when its body could change it."""
+        if e[0] == "range": return self.range_of(e, env)
+        items = self.eval(e, env)
+        root = e
+        while root[0] in ("index", "field"): root = root[2]
+        if root[0] == "name" and isinstance(items, (list, dict)):
+            owner = env.find(root[2])
+            if owner and owner.mut.get(root[2]) and self.may_change(body, root[2]): items = copy_value(items)
+        if isinstance(items, dict): return list(items)  # a map loops over its keys
+        if isinstance(items, Tensor):
+            return [T.index(items, i) for i in range(len(items))]  # a tensor loops over its rows
+        if not isinstance(items, (list, str)):
+            raise NunnError(f"cannot loop over a {type_name(items)}", line,
+                             "loop over a list, text or range like 1..10")
+        return items
+
+    def place(self, node, env):
+        """A place that can change (a variable, an item, a field): its value, and its declared
+        type or None: xs -> list<f64>, xs[0] -> f64, m["k"] -> int. Worked out together, so
+        that next() in xs[next()].items[0] = 1 runs once."""
         if node[0] == "index":
-            base, args = split_type(self.declared_type(node[2], env) or "")
-            if base == "list" and args: return args[0]
-            if base == "map" and args: return args[1]
-            return None
+            obj, typ = self.place(node[2], env)
+            value = self.item_of(obj, self.eval(node[3], env), node[1])
+            base, args = split_type(typ or "")
+            return value, args[-1] if args and base in ("list", "map") else None
         if node[0] == "field":
-            obj = self.eval(node[2], env)
-            if isinstance(obj, Record):
-                for fname, ftype, _ in obj.rtype.fields:
-                    if fname == node[3]: return ftype
-        return None
+            obj, _ = self.place(node[2], env)
+            types = {f: t for f, t, _ in obj.rtype.fields} if isinstance(obj, Record) else {}
+            return self.field_of(obj, node[3], node[1]), types.get(node[3])
+        owner = env.find(node[2]) if node[0] == "name" else None
+        return self.eval(node, env), owner.types.get(node[2]) if owner else None
+
+    def item_of(self, lst, idx, line):
+        if isinstance(lst, Tensor):
+            try: return T.index(lst, idx)
+            except TensorError as err: raise NunnError(err.msg, line, err.hint)
+        if isinstance(lst, dict):
+            if not is_key(idx) or idx not in lst:
+                by_text = {str(k): k for k in lst}
+                close = difflib.get_close_matches(str(idx), list(by_text), n=1)
+                raise NunnError(f"{show_inner(idx)} is not in the map", line,
+                                 f"did you mean {show_inner(by_text[close[0]])}?" if close
+                                 else "check first with has(map, key)")
+            return lst[idx]
+        self.check_index(lst, idx, line)
+        return lst[idx]
 
     def place_text(self, node):
         """A place as written, for messages: xs, p.items, grid[…]."""
@@ -1699,7 +1993,7 @@ class Interpreter:
               "list": isinstance(val, list), "map": isinstance(val, dict)}.get(base, True)
         if not ok:
             raise NunnError(f"{who} should be {type_text(typ)} but got {type_name(val)}", line)
-        if base == "list" and args:  # list<T>: every item
+        if base == "list" and args and not items_fit(val, args[0]):  # list<T>: every item
             for i, item in enumerate(val):
                 self.check_type(item, args[0], f"{name}[{i}]", line, f"item {i} of {who}")
         if base == "map" and args:   # map<K, V>: every key and value
@@ -1714,10 +2008,12 @@ class Interpreter:
         if not isinstance(lst, (list, str)):
             raise NunnError(f"cannot index into a {type_name(lst)}", line)
         if not isinstance(idx, int) or isinstance(idx, bool):
-            raise NunnError("list positions must be whole numbers", line)
+            raise NunnError("list positions must be whole numbers", line,
+                            "to copy a part, push() the items you want in a loop" if isinstance(idx, list) else None)
         if not -len(lst) <= idx < len(lst):
             raise NunnError(f"position {idx} is outside the list (it has {len(lst)} items)", line,
-                             f"positions start at 0, so the last one is {len(lst) - 1}")
+                             f"positions start at 0, so the last one is {len(lst) - 1}" if len(lst) else
+                             "it is empty: look at len(...) first")
 
     def truthy(self, v, line):
         if isinstance(v, bool): return v
@@ -1740,6 +2036,11 @@ class Interpreter:
         if kind == "name":
             owner = env.find(e[2])
             if owner: return owner.vars[e[2]]
+            if (e[2], line) in self.sums:
+                raise NunnError(f"'{e[2]}' has not been declared", line, "∑ adds only what comes right after "
+                                f"its brackets: write ∑({e[2]} in ...) ({e[2]} * 2)")
+            if env.comes_later(e[2], line):
+                raise NunnError(f"'{e[2]}' has not been declared", line, "it is declared further down: this line must come after it")
             if e[2] in HABITS:
                 raise NunnError(f"'{e[2]}' has not been declared", line, HABITS[e[2]])
             close = difflib.get_close_matches(e[2], env.all_names(), n=1)
@@ -1761,40 +2062,22 @@ class Interpreter:
             self.alloc(24 + 8 * len(items), line)
             return items
         if kind == "range":
-            a, b = self.eval(e[2], env), self.eval(e[3], env)
-            if not all(isinstance(x, int) for x in (a, b)):
-                raise NunnError("ranges need whole numbers, like 1..10", line)
-            items = list(range(a, b + 1))  # inclusive, as in mathematics
-            self.alloc(24 + 8 * len(items), line)
-            return items
+            r = self.range_of(e, env)
+            try: return list(r)
+            except MemoryError: raise too_long(r, line)
         if kind == "sum":
-            items, total = self.eval(e[3], env), 0
-            for item in items:
-                inner = Env(env); inner.vars[e[2]], inner.mut[e[2]] = item, False
-                total += self.eval(e[4], inner)
+            total = 0
+            for item in self.loop_items(e[3], env, line, e[4]):
+                inner = Env(env); inner.vars[e[2]], inner.mut[e[2]] = item, None
+                total = self.binop("+", total, self.eval(e[4], inner), line)
+            self.sums.add((e[2], line))
             return total
         if kind == "index":
-            lst, idx = self.eval(e[2], env), self.eval(e[3], env)
-            if isinstance(lst, Tensor):
-                try: return T.index(lst, idx)
-                except TensorError as err: raise NunnError(err.msg, line, err.hint)
-            if isinstance(lst, dict):
-                if idx not in lst:
-                    by_text = {str(k): k for k in lst}
-                    close = difflib.get_close_matches(str(idx), list(by_text), n=1)
-                    raise NunnError(f"{show_inner(idx)} is not in the map", line,
-                                     f"did you mean {show_inner(by_text[close[0]])}?" if close
-                                     else "check first with has(map, key)")
-                return lst[idx]
-            self.check_index(lst, idx, line)
-            return lst[idx]
+            return self.item_of(self.eval(e[2], env), self.eval(e[3], env), line)
         if kind == "un":
             v = self.eval(e[3], env)
             if e[2] == "not": return not self.truthy(v, line)
-            if isinstance(v, list): return [-x for x in v]
-            if isinstance(v, Quantity): return -v
-            if isinstance(v, Tensor): return Tensor(-v.real())
-            self.need_num(v, "-", line); return -v
+            return self.negate(v, line)
         if kind == "bin":
             op = e[2]
             if op == "and":
@@ -1802,7 +2085,7 @@ class Interpreter:
             if op == "or":
                 return self.truthy(self.eval(e[3], env), line) or self.truthy(self.eval(e[4], env), line)
             result = self.binop(op, self.eval(e[3], env), self.eval(e[4], env), line)
-            if isinstance(result, (list, str)):
+            if self.regions and isinstance(result, (list, str)):
                 self.alloc(heap_size(result) if isinstance(result, str) else 24 + 8 * len(result), line)
             return result
         if kind == "call":
@@ -1815,7 +2098,7 @@ class Interpreter:
                 m, k = self.eval(e[3][0], env), self.eval(e[3][1], env)
                 if not isinstance(m, dict):
                     raise NunnError(f"remove() needs a map, not a {type_name(m)}", line)
-                if k not in m:
+                if not is_key(k) or k not in m:
                     raise NunnError(f"{show_inner(k)} is not in the map", line)
                 del m[k]
                 return None
@@ -1842,20 +2125,25 @@ class Interpreter:
                 if len(e[3]) != 2:
                     raise NunnError("push() takes a list and a value", line, "e.g. push(items, 5)")
                 self.check_mutable(e[3][0], env, line, "push()")
-                lst = self.eval(e[3][0], env)
+                lst, declared = self.place(e[3][0], env)
                 if not isinstance(lst, list):
                     raise NunnError(f"push() needs a list, not a {type_name(lst)}", line)
                 v = self.own(e[3][1], self.eval(e[3][1], env), line)
-                base, args = split_type(self.declared_type(e[3][0], env) or "")
+                base, args = split_type(declared or "")
                 if base == "list" and args:
                     v = self.check_type(v, args[0], "", line,
                                         f"the item pushed onto '{self.place_text(e[3][0])}'")
                 self.alloc(8, line)
                 lst.append(v)
                 return None
-            looks = callable(f) and not self.regions and f in self.lookers
-            args = [self.eval(a, env) if looks else self.own(a, self.eval(a, env), line) for a in e[3]]
-            kw = {k: self.own(n, self.eval(n, env), line) for k, n in named}
+            looks = (callable(f) and not self.regions and f in self.lookers
+                     and (len(e[3]) < 2 or not self.may_change(e[3], None)))
+            if isinstance(f, Function) and not isinstance(f, Task) and not self.regions and self.outer is not None:
+                args = [self.lend(a, self.eval(a, env), env, line, f) for a in e[3]]
+                kw = {k: self.lend(n, self.eval(n, env), env, line, f) for k, n in named}
+            else:
+                args = [self.eval(a, env) if looks else self.own(a, self.eval(a, env), line) for a in e[3]]
+                kw = {k: self.own(n, self.eval(n, env), line) for k, n in named}
             if isinstance(f, RecordType):
                 return self.construct(f, args, kw, line)
             if isinstance(f, Function):
@@ -1867,6 +2155,8 @@ class Interpreter:
             if isinstance(f, Function):
                 return self.call_function(f, args, line)
             if callable(f):
+                if f in (self.memory_used, self.power_mode) and (args or kw):
+                    raise NunnError(f"{f.built_in}() could not use those values", line)
                 result = f(line, *args, **kw)
                 if not any(result is a for a in args):
                     self.last_fresh = result
@@ -1895,7 +2185,10 @@ class Interpreter:
             elif fname in kw:
                 v = kw[fname]
             elif default is not None:
-                v = self.eval(default, rt.env)
+                try: v = self.eval(default, rt.env)
+                except NunnError as err:
+                    self.say_where(err, rt.env)
+                    raise
             else:
                 raise NunnError(f"{rt.name} needs a value for '{fname}'", line,
                                  f"e.g. {rt.name}({', '.join(f'{n}: ...' for n in names)})")
@@ -1996,15 +2289,19 @@ class Interpreter:
         bad = packages.problem(path, self.root, data)
         if bad:
             raise NunnError(bad[0], line, bad[1])
-        src = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
+        try:
+            src = data.decode()
+        except UnicodeDecodeError:
+            raise NunnError(f"module '{name.split('.')[-1]}' is not UTF-8 text", line, "save the file as UTF-8")
         env = Env(self.base)
+        self.sources[id(env)] = os.path.basename(path), source_lines(src)
         self.loading.append(path)
         try:
-            for st in Parser(lex(src)).program():
-                self.exec(st, env)
+            env.body = Parser(lex(src)).program()
+            if self.outer is not None: changed_outside(env.body, self.outer)
+            for st in env.body: self.exec(st, env)
         except NunnError as err:
-            if err.file is None:
-                err.file, err.src = os.path.basename(path), src.splitlines()
+            self.say_where(err, env)
             raise
         finally:
             self.loading.pop()
@@ -2020,28 +2317,40 @@ class Interpreter:
         self.calls = getattr(self, "calls", 0) + 1
         try:
             if self.calls > MAX_CALLS:
-                raise RecursionError
+                raise TooManyCalls
             return self._call_function(f, args, line)
         finally:
             self.calls -= 1
 
     def _call_function(self, f, args, line):
-        inner = Env(f.closure)
+        inner = Env(f.closure); inner.is_fn = f
         for p, typ, a in zip(f.params, f.ptypes, args):
             a = self.check_type(a, typ, p, line, f"'{p}' in {f.name}()", place=True)
-            inner.vars[p], inner.mut[p] = a, False
+            inner.vars[p], inner.mut[p] = a, None
             if typ: inner.types[p] = typ
-        result, rline = None, line
+        result, rline = None, None
         try:
             self.exec_block(f.body, inner)
         except ReturnSignal as r:
             result, rline = r.value, r.line   # a wrong result is reported at its return
+        except NunnError as err:
+            self.say_where(err, f.closure)
+            raise
         if f.ret:
             if result is None:
                 raise NunnError(f"{f.name}() should give back {type_text(f.ret)} but ended without a result", line,
                                  f"end every path through {f.name}() with return ...")
-            result = self.check_type(result, f.ret, f.name, rline, f"the result of {f.name}()", place=True)
+            try: result = self.check_type(result, f.ret, f.name, rline, f"the result of {f.name}()", place=True)
+            except NunnError as err:
+                self.say_where(err, f.closure)
+                raise
         return result
+
+    def say_where(self, err, env):
+        """A mistake while code of the file with these names ran: its line is one of that file."""
+        if err.file is not None: return
+        while env.parent is not self.base: env = env.parent
+        err.file, err.src = self.sources.get(id(env), ("", None))    # "" is the program itself
 
     def call_task(self, t, args, line):
         budget = latency = None
@@ -2115,13 +2424,19 @@ class Interpreter:
             self.alloc(result.nbytes, line)
         return result
 
+    def negate(self, v, line):
+        if isinstance(v, list): return [self.negate(x, line) for x in v]
+        if isinstance(v, Quantity): return -v
+        if isinstance(v, Tensor): return Tensor(-v.real())
+        self.need_num(v, "-", line); return -v
+
     def need_num(self, v, op, line):
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise NunnError(f"'{op}' needs numbers, but got {type_name(v)}", line)
 
     def binop(self, op, a, b, line):
-        if op == "==": return a == b
-        if op == "!=": return a != b
+        if op == "==": return same(a, b)
+        if op == "!=": return not same(a, b)
         if isinstance(a, Tensor) or isinstance(b, Tensor):
             return self.tensor_op(op, a, b, line)
         if isinstance(a, (Image, Audio)) or isinstance(b, (Image, Audio)):
@@ -2142,7 +2457,8 @@ class Interpreter:
             op = "*"
         if isinstance(a, list) or isinstance(b, list):
             if op == "+" and isinstance(a, list) and isinstance(b, list) and len(a) != len(b):
-                raise NunnError(f"cannot add vectors of length {len(a)} and {len(b)}", line)
+                raise NunnError(f"cannot add vectors of length {len(a)} and {len(b)}", line,
+                                "lists add item by item, like vectors; to put one after the other, push() its items in a loop")
             if isinstance(a, list) and isinstance(b, list):
                 return [self.binop(op, x, y, line) for x, y in zip(a, b)]
             if isinstance(a, list): return [self.binop(op, x, b, line) for x in a]
@@ -2158,12 +2474,18 @@ class Interpreter:
         try:
             if op == "+": return a + b
             if op == "-": return a - b
-            if op == "*": return a * b
+            if op == "*":
+                r = a * b
+                if isinstance(r, int) and r.bit_length() > MAX_BITS: raise too_large(line)
+                return r
             if op == "/":
                 r = a / b
                 return int(r) if isinstance(a, int) and isinstance(b, int) and r.is_integer() else r
             if op == "%": return a % b
-            if op == "^": return a ** b
+            if op == "^":
+                if isinstance(a, int) and isinstance(b, int) and b * (a.bit_length() - 1) > MAX_BITS:
+                    raise too_large(line)
+                return a ** b
             if op == "<": return a < b
             if op == "<=": return a <= b
             if op == ">": return a > b
@@ -2185,48 +2507,61 @@ def run_source(src, interp=None, path=None):
         SOCKET_ROOT[0] = interp.root
         if M is not None:
             M.ROOT = interp.root
-    lines = src.splitlines()
+    lines = source_lines(src)
     try:
         return interp.run(Parser(lex(src)).program())
     except NunnError as e:
         print(e.pretty(lines), file=sys.stderr)
         return NunnError
-    except RecursionError:
-        print("Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case",
-              file=sys.stderr)
+    except RecursionError as e:
+        print(recursion_message(e), file=sys.stderr)
+        return NunnError
+    except MemoryError:
+        print("Error: the computer has no memory left for this program", file=sys.stderr)
         return NunnError
     finally:
         if fresh:
             _sockets_reset()  # a program's sockets close when it ends, as a process's do
 
+def read_program(path):
+    """A program's text as it is in the file, or a message and exit status 2, as nunnc's."""
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            return f.read()
+    except OSError as e:
+        why = {FileNotFoundError: "there is no such file", IsADirectoryError: "it is a folder"}.get(type(e), e.strerror)
+    except UnicodeDecodeError:
+        why = "it is not UTF-8 text"
+    print(f"Error: cannot read {path}: {why}", file=sys.stderr)
+    sys.exit(2)
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
-        with open(sys.argv[2], encoding="utf-8") as f:
-            src = f.read()
+        src = read_program(sys.argv[2])
         try:
             Parser(lex(src)).program()
             print("ok")
         except NunnError as e:
-            print(e.pretty(src.splitlines()), file=sys.stderr)
+            print(e.pretty(source_lines(src)), file=sys.stderr)
             sys.exit(1)
         sys.exit(0)
     if len(sys.argv) > 2 and sys.argv[1] in ("--debug", "--trace"):
         import debug
         path = sys.argv[2]
         PROGRAM_ARGS.extend(sys.argv[3:])
-        with open(path, encoding="utf-8") as f:
-            watcher = debug.debugger(sys.modules[__name__], path, sys.argv[1] == "--trace")
-            sys.exit(1 if run_source(f.read(), watcher, path) is NunnError else 0)
+        src = read_program(path)
+        watcher = debug.debugger(sys.modules[__name__], path, sys.argv[1] == "--trace")
+        sys.exit(1 if run_source(src, watcher, path) is NunnError else 0)
     if len(sys.argv) > 1:
         PROGRAM_ARGS.extend(sys.argv[2:])
-        with open(sys.argv[1], encoding="utf-8") as f:
-            sys.exit(1 if run_source(f.read(), path=sys.argv[1]) is NunnError else 0)
+        sys.exit(1 if run_source(read_program(sys.argv[1]), path=sys.argv[1]) is NunnError else 0)
 
 if __name__ == "__main__":
     # Code may be nested MAX_NEST levels deep, which takes more than Python's usual stack;
     # run on a thread with room for it, and pass its exit status on.
     import threading
-    sys.setrecursionlimit(20000)
+    sys.setrecursionlimit(100000)   # MAX_CALLS calls must fit, however deep the blocks around each
+    if hasattr(sys, "set_int_max_str_digits"): sys.set_int_max_str_digits(0)   # whole numbers have no limit
     threading.stack_size(512 * 1024 * 1024)
     if len(sys.argv) == 1:      # no program: the prompt, which gives each entry such a thread
         import prompt
@@ -2241,7 +2576,15 @@ if __name__ == "__main__":
             status[0] = 0
         except SystemExit as e:
             status[0] = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        except BaseException:
+            status[0] = 1    # a mistake in Nunn itself: Python's report, but never "it went well"
+            raise
     t = threading.Thread(target=_main)
-    t.start(); t.join()
-    sys.stdout.flush()
+    t.daemon = True
+    t.start()
+    try: t.join()
+    except KeyboardInterrupt:   # Ctrl-C: end at once and quietly, as a compiled program does
+        sys.stdout.flush()
+        os._exit(130)           # 128 + SIGINT, as a shell shows it
+    put_out("")
     sys.exit(status[0])

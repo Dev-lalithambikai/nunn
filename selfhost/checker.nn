@@ -37,9 +37,11 @@ let BUILTIN_NAMES = ["π", "pi", "τ", "e", "∞", "print", "len", "abs", "min",
 // or "_"]; future holds the names the block declares anywhere (a function body may use
 // them early); boundary is true for the first scope of a function body.
 var SC = []
+var N_SCOPES = 0       // counts the scopes made: a scope's last item says which it is, the same in copies of it
 var depth = 0
 
 var FNCTX = []         // the functions being checked, innermost last: [name, result type or "_", result types seen]
+var SUMS = {}           // the variables of the ∑ seen so far: "name line" -> true
 var QUIET = 0          // > 0 while trying a loop body or working out a type again: no reports
 var ERR = ""
 var ERR_LINE = 0
@@ -52,16 +54,17 @@ var CACHE = {}         // results already worked out: "fn|argument types" -> [ty
 var MODULES = {}       // path -> the module's type
 var LOADING = []       // modules being checked, for circular imports
 var RECS = []          // record types: [name, fields], a field is [name, declared type, default's type or none]
-var FNS = []           // functions: [name, params, result type or "_", body, depth]; a param is [name, type or "_"]
+var FNS = []           // functions: [name, params, result type or "_", body, its scope's number]; a param is [name, type or "_"]
 var MODS = []          // modules: [name, vars]
+var FILES = []         // the modules' file names, in the order of their numbers (1, 2, ...)
 
 fn fail(msg: text, line: int, hint: text) -> list {
     if ERR == "" and QUIET == 0 {
         ERR = msg
-        ERR_LINE = line
+        ERR_LINE = line % 1048576
         HINT = hint
         ERR_FILE = ""
-        if len(LOADING) > 0 { ERR_FILE = file_name(LOADING[len(LOADING) - 1]) }
+        if line > 1048576 { ERR_FILE = FILES[floor(line / 1048576) - 1] }    // a module's line (lexer.nn)
     }
     return UNKNOWN
 }
@@ -374,13 +377,14 @@ fn whole_number(v: f64) -> bool { return float(int(v)) == v }
 // ------------------------------------------------------------ pre-passes
 
 // The names a block declares anywhere in it.
+// the names a block declares, each with its line
 fn declared_names(body: list) -> map {
     var out = {}
     for s in body {
         let k = s[0]
-        if k == "decl" { out[s[3]] = true }
-        if k == "fn" or k == "task" or k == "record" { out[s[2]] = true }
-        if k == "import" { out[s[3]] = true }
+        if k == "decl" { out[s[3]] = s[1] }
+        if k == "fn" or k == "task" or k == "record" { out[s[2]] = s[1] }
+        if k == "import" { out[s[3]] = s[1] }
     }
     return out
 }
@@ -485,10 +489,11 @@ fn place_text(e: list) -> text {
 // ------------------------------------------------------------ scopes
 
 fn push_scope(future: map, boundary: bool) {
+    N_SCOPES = N_SCOPES + 1
     if len(SC) > depth {
-        SC[depth] = [{}, future, boundary]
+        SC[depth] = [{}, future, boundary, N_SCOPES]
     } else {
-        push(SC, [{}, future, boundary])
+        push(SC, [{}, future, boundary, N_SCOPES])
     }
     depth = depth + 1
 }
@@ -499,6 +504,11 @@ fn pop_scope() {
 
 fn declare(name: text, t: list, mutable: bool, declared: text) {
     SC[depth - 1][0][name] = [t, mutable, declared]
+}
+
+// A parameter or a loop's variable: no `var` could make it change.
+fn declare_given(name: text, t: list, declared: text) {
+    SC[depth - 1][0][name] = [t, false, declared, "given"]
 }
 
 fn builtin_ty(name: text) -> list {
@@ -530,6 +540,17 @@ fn lookup(name: text) -> list {
     }
     if has(BUILTIN_NAMES, name) { return [true, builtin_ty(name), false, "_"] }
     return [false, UNKNOWN, false, "_"]
+}
+
+// Is it declared further down, in this block or one around it in the same function?
+fn comes_later(name: text, line: int) -> bool {
+    var k = depth - 1
+    while k >= 0 {
+        if has(SC[k][1], name) and SC[k][1][name] > line { return true }
+        if SC[k][2] { return false }
+        k = k - 1
+    }
+    return false
 }
 
 // every name in sight, for "did you mean"
@@ -905,6 +926,28 @@ fn declared_type(e: list) -> text {
 }
 
 fn let_error(name: text, line: int) {
+    var k = depth - 1
+    while k >= 0 and not has(SC[k][0], name) { k = k - 1 }
+    let given = k >= 0 and len(SC[k][0][name]) == 4
+    var ty = ["none"]
+    if k >= 0 { ty = SC[k][0][name][0] } else { ty = builtin_ty(name) }
+    if ty[0] == "module" and not given {
+        fail("'" + name + "' is another file: only its own functions change its variables", line,
+             "write a function there that changes them, and call it")
+        return
+    }
+    var what = ""
+    if ty[0] == "fn" and FNS[ty[1]][0] == name or k < 0 and ty[0] == "builtin" { what = "function" }
+    if ty[0] == "rectype" and RECS[ty[1]][0] == name { what = "record" }
+    if what != "" and not given {
+        fail("'" + name + "' is a " + what + ", so it cannot change", line, "give the variable another name")
+        return
+    }
+    if given {
+        fail("'" + name + "' is given by the function or loop around it, so it cannot change", line,
+             "change a copy: var copy = " + name)
+        return
+    }
     fail("'" + name + "' was declared with let, so it cannot change", line,
          "declare it with var " + name + " = ... if it should change")
 }
@@ -986,7 +1029,7 @@ fn loop_pass(s: list, item: list) {
         scoped_block(s[3])
     } else {
         push_scope(declared_names(s[4]), false)
-        declare(s[2], item, false, "_")
+        declare_given(s[2], item, "_")
         block(s[4])
         pop_scope()
     }
@@ -1052,9 +1095,9 @@ fn stmt(s: list) {
     } else if k == "assign" {
         assign(line, s[2], s[3])
     } else if k == "fn" {
-        function(s[2], s[3], s[4], [], s[5])
+        function(line, s[2], s[3], s[4], [], s[5])
     } else if k == "task" {
-        function(s[2], s[3], s[4], s[5], s[6])
+        function(line, s[2], s[3], s[4], s[5], s[6])
     } else if k == "record" {
         let name = s[2]
         if has(SC[depth - 1][0], name) {
@@ -1122,9 +1165,12 @@ fn stmt(s: list) {
     }
 }
 
-fn function(name: text, params: list, ret: text, contracts: list, body: list) {
-    push(FNS, [name, params, ret, body, depth])
-    // a function replaces any earlier value of its name, as in the interpreter
+fn function(line: int, name: text, params: list, ret: text, contracts: list, body: list) {
+    if has(SC[depth - 1][0], name) {
+        fail("'" + name + "' is already declared here", line, "give one of the two another name")
+        return
+    }
+    push(FNS, [name, params, ret, body, SC[depth - 1][3]])
     declare(name, ["fn", len(FNS) - 1], false, "_")
     // contracts are worked out in the closure each time the task is called
     push_scope({}, true)
@@ -1142,7 +1188,7 @@ fn function(name: text, params: list, ret: text, contracts: list, body: list) {
     for p in params {
         var t = UNKNOWN
         if p[1] != "_" { t = place_ty(p[1]) }
-        declare(p[0], t, false, p[1])
+        declare_given(p[0], t, p[1])
     }
     push(FNCTX, [name, ret, []])
     block(body)
@@ -1258,11 +1304,12 @@ fn load_module(path: text, line: int) -> list {
     if len(bad) > 0 { return fail(bad[0], line, bad[1]) }
     let src = read(full)
     let file = file_name(key)
-    let prog = ps.parse_program(src)
+    push(FILES, file)
+    let prog = ps.parse_module(src, len(FILES))
     if ps.ERR != "" {
         if ERR == "" {
             ERR = ps.ERR
-            ERR_LINE = ps.ERR_LINE
+            ERR_LINE = ps.ERR_LINE % 1048576
             HINT = ps.HINT
             ERR_FILE = file
         }
@@ -1427,7 +1474,9 @@ fn check_index(lt: list, it: list, line: int) -> bool {
         return false
     }
     if known(it) and it[0] != "int" and it[0] != "num" {
-        fail("list positions must be whole numbers", line, "")
+        var hint = ""
+        if it[0] == "list" { hint = "to copy a part, push() the items you want in a loop" }
+        fail("list positions must be whole numbers", line, hint)
         return false
     }
     return true
@@ -1541,7 +1590,12 @@ fn expr(e: list) -> list {
         let c = sm.closest(n, all_names(), 0.6)
         var hint = "declare it first: let " + n + " = ..."
         if c != "" { hint = "did you mean '" + c + "'?" }
-        return fail("'" + n + "' has not been declared", line, hb.habit(n, hint))
+        hint = hb.habit(n, hint)
+        if comes_later(n, line) { hint = "it is declared further down: this line must come after it" }
+        if has(SUMS, n + " " + line) {
+            hint = "∑ adds only what comes right after its brackets: write ∑(" + n + " in ...) (" + n + " * 2)"
+        }
+        return fail("'" + n + "' has not been declared", line, hint)
     }
     if k == "list" {
         var t = []
@@ -1583,9 +1637,10 @@ fn expr(e: list) -> list {
     if k == "sum" {
         let item = item_of(expr(e[3]))
         push_scope({}, false)
-        declare(e[2], item, false, "_")
+        declare_given(e[2], item, "_")
         let bt = expr(e[4])
         pop_scope()
+        SUMS[e[2] + " " + line] = true
         if is_num(bt) or bt[0] == "qty" { return bt }
         return UNKNOWN
     }
@@ -1700,7 +1755,8 @@ fn binop(op_in: text, a: list, b: list, aexpr: list, bexpr: list, line: int) -> 
         let m = items_count(b, bexpr)
         let certain = n >= 0 and m >= 0
         if certain and op == "+" and n > 0 and m > 0 and n != m {
-            return fail("cannot add vectors of length " + text(n) + " and " + text(m), line, "")
+            return fail("cannot add vectors of length " + text(n) + " and " + text(m), line,
+                "lists add item by item, like vectors; to put one after the other, push() its items in a loop")
         }
         if not certain { QUIET = QUIET + 1 }
         let r = binop(op, ea, eb, first_item(aexpr), first_item(bexpr), line)
@@ -1861,7 +1917,7 @@ fn call(line: int, f: list, args: list, named: list) -> list {
     if fk == "rectype" { return construct(ft[1], args, ats, named, kts, line) }
     if fk == "fn" {
         var closure = -1
-        if f[0] == "name" { closure = scope_of(f[2], ft[1]) }
+        if f[0] == "name" { closure = scope_of(ft[1]) }
         return call_fn(ft[1], closure, [args, ats], named, kts, line)
     }
     if fk == "builtin" { return builtin(ft[1], args, ats, named, kts, line) }
@@ -1925,16 +1981,12 @@ fn construct(rid: int, args: list, ats: list, named: list, kts: list, line: int)
     return ["rec", rid]
 }
 
-// How many scopes a function called by this name can see (its closure), when the name
-// still refers to the function defined in them; -1 otherwise.
-fn scope_of(name: text, fid: int) -> int {
+// How many scopes a function can see (its closure), when the scope it was defined in is
+// still there; -1 when another function made it and gave it back, or a module's.
+fn scope_of(fid: int) -> int {
     var i = depth - 1
     while i >= 0 {
-        if has(SC[i][0], name) {
-            let t = SC[i][0][name][0]
-            if t[0] == "fn" and t[1] == fid and i + 1 == FNS[fid][4] { return i + 1 }
-            return -1
-        }
+        if SC[i][3] == FNS[fid][4] { return i + 1 }
         i = i - 1
     }
     return -1
@@ -1979,7 +2031,7 @@ fn instantiate(fid: int, closure: int, vals: list) -> list {
                     pt = place_ty(p[1])
                 }
             }
-            declare(p[0], pt, false, p[1])
+            declare_given(p[0], pt, p[1])
         }
         i = i + 1
     }
@@ -2115,7 +2167,7 @@ fn builtin(name: text, args: list, a: list, named: list, kts: list, line: int) -
         options = ["p", "quantize", "key", "sha512"]
     } else if name == "write" {
         options = ["p", "value", "key"]
-    } else {
+    } else if name != "print" {
         takes_options = false
     }
     if len(named) > 0 {
@@ -2490,6 +2542,7 @@ fn reset(root: text) {
     RECS = []
     FNS = []
     MODS = []
+    FILES = []
 }
 
 // "ok", or the first mistake as `nunnc check` shows it (without the source line):

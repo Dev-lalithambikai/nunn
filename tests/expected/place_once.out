@@ -1,0 +1,16 @@
+call 1
+1 [P(items: [1], g: [[1]]), P(items: [9], g: [[2]]), P(items: [3], g: [[3]])]
+call 2
+2 [P(items: [1], g: [[1]]), P(items: [9], g: [[2]]), P(items: [3, 7], g: [[3]])]
+call 3
+3
+call 4
+4
+call 5
+call 6
+6 {"a": [4, 2, 0]}
+call 7
+call 8
+call 9
+call 10
+10 [[1], [0, 2]]

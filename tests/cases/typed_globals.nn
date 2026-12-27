@@ -1,0 +1,13 @@
+// a function that changes a typed variable of the program: the type is checked there too,
+// and the compiler settles the program's types (decision 230; both were wrong compiled)
+let table = {"a": 5}
+var share: f64 = table["a"]
+var left: int = round(-1.9) % sum([-5, 1])
+var names: list<text> = ["Meena"]
+fn change() {
+    share = 7
+    left = int(true)
+    push(names, "அருண்")
+}
+change()
+print(share, type(share), left, names)

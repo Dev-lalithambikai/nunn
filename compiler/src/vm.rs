@@ -21,35 +21,36 @@ pub struct Vm<'a> {
     m: &'a Module,
     globals: Vec<Option<R>>,
     imported: Vec<bool>,
-    /// what the program printed and show() has not shown yet
-    out: String,
-    /// show() after this many bytes: at every print() on a terminal, else in large pieces
-    show_at: usize,
+    pub out: String,
+    /// Each line goes out when it is printed (`nunnc run`), not when the program ends.
+    pub live: bool,
     depth: usize,
+    /// the modules' files by their number, and the module being started
+    files: std::collections::HashMap<usize, (String, String)>,
+    starting: usize,
 }
 
 /// Python stops at about 1000 frames; a Nunn call takes several of them.
 const MAX_DEPTH: usize = 900;
 
 impl<'a> Vm<'a> {
+    fn put_live(&mut self) {
+        if self.live && !self.out.is_empty() {
+            runtime::put_out(&self.out);
+            self.out.clear();
+        }
+    }
+
     pub fn new(m: &'a Module) -> Self {
         runtime::set_fn_names(m.funcs.iter().map(|f| (f.name.clone(), f.task)).collect());
-        Vm { m, globals: vec![None; m.globals.len()], imported: vec![false; m.funcs.len()], out: String::new(),
-             show_at: if std::io::IsTerminal::is_terminal(&std::io::stdout()) { 1 } else { 1 << 16 }, depth: 0 }
+        Vm { m, globals: vec![None; m.globals.len()], imported: vec![false; m.funcs.len()], out: String::new(), live: false, depth: 0,
+             files: Default::default(), starting: 0 }
     }
 
     /// Runs the program. A run-time mistake is returned as the error the interpreter
     /// would print; None as the line means "a function called itself too many times".
     pub fn run(&mut self) -> RtResult<()> {
-        let result = self.call(0, vec![], 0).map(|_| ());
-        self.show();
-        result
-    }
-
-    /// Prints what is waiting in `out`.
-    fn show(&mut self) {
-        print!("{}", self.out);
-        self.out.clear();
+        self.call(0, vec![], 0).map(|_| ()).map_err(|e| e.in_file(|m| self.files.get(&m).cloned()))
     }
 
     fn call(&mut self, f: usize, args: Vec<R>, line: usize) -> RtResult<R> {
@@ -260,15 +261,8 @@ impl<'a> Vm<'a> {
             Import(init) => {
                 if !self.imported[*init] {
                     self.imported[*init] = true;
-                    // a mistake while a module's top level runs names the module's file,
-                    // as the interpreter does (later calls into it report plain lines)
-                    let file = self.m.funcs[*init].file.clone();
-                    self.call(*init, vec![], 0).map_err(|mut e| {
-                        if e.file.is_none() && e.line != 0 {
-                            e.file = file;
-                        }
-                        e
-                    })?;
+                    self.starting = *init;
+                    self.call(*init, vec![], 0)?;
                 }
             }
             CheckConv(d, s, c, line) => {
@@ -294,17 +288,25 @@ impl<'a> Vm<'a> {
                 let a: Vec<R> = args.iter().map(|x| regs[*x].clone()).collect();
                 regs[*d] = self.call(*f, a, *line)?;
             }
+            CallBuiltin(d, "module_file", args, _) => {
+                if let (Value::Int(m), Some(file)) = (Self::val(regs, args[0]), &self.m.funcs[self.starting].file) {
+                    self.files.insert(m as usize, file.clone());
+                }
+                regs[*d] = R::V(Value::None);
+            }
             CallBuiltin(d, name, args, line) => {
                 let a: Vec<Value> = args.iter().map(|x| Self::val(regs, *x)).collect();
                 regs[*d] = R::V(runtime::call_builtin(name, &a, *line, &mut self.out)?);
-                if self.out.len() >= self.show_at {
-                    self.show();
-                }
+                self.put_live();
             }
             CallVal(d, f, args, line) => {
                 let a: Vec<Value> = args.iter().map(|x| Self::val(regs, *x)).collect();
                 regs[*d] = R::V(match Self::val(regs, *f) {
-                    Value::Builtin(name) => runtime::call_builtin(name, &a, *line, &mut self.out)?,
+                    Value::Builtin(name) => {
+                        let v = runtime::call_builtin(name, &a, *line, &mut self.out)?;
+                        self.put_live();
+                        v
+                    }
                     f @ (Value::Fn(_) | Value::Closure(..)) => {
                         let (fi, cells) = match f {
                             Value::Closure(fi, cells) => (fi, cells.to_vec()),
@@ -414,7 +416,8 @@ impl<'a> Vm<'a> {
         let (o, f) = c.field_of.as_ref()?;
         let Value::Rec(r) = Self::val(regs, *o) else { return None };
         let rec = &self.m.records[r.rtype];
-        rec.fields.iter().find(|(n, _, _)| n == f).map(|(_, t, _)| (t.clone(), c.place.clone()))
+        let (_, t, _) = rec.fields.iter().find(|(n, _, _)| n == f.trim_end_matches("[]"))?;
+        Some((crate::types::type_inside(t, f)?, c.place.clone()))
     }
 
     fn unbox(v: &Value, check: &Option<TypeCheck>, line: usize) -> RtResult<R> {

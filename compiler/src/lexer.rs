@@ -97,9 +97,18 @@ fn is_name_char(c: char) -> bool {
 }
 
 pub fn lex(src: &str) -> Result<Vec<Tok>> {
+    lex_after(src, 0)
+}
+
+/// The tokens of a text whose lines are counted from `before` + 1 (error.rs, MODULE_LINES).
+pub fn lex_after(src: &str, before: usize) -> Result<Vec<Tok>> {
+    if let Some(at) = src.find('\0') {
+        let line = before + src[..at].matches('\n').count() + 1;
+        return Err(NunnError::new("a program cannot hold the character with the number 0", line).hint("in text, write char(0) instead"));
+    }
     let chars: Vec<char> = src.chars().collect();
     let mut toks = Vec::new();
-    let (mut i, mut line, mut nl) = (0usize, 1usize, true);
+    let (mut i, mut line, mut nl) = (0usize, before + 1, true);
     let starts_with = |i: usize, s: &str| -> bool {
         let mut k = i;
         for c in s.chars() {
@@ -121,7 +130,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>> {
             i += 1;
             continue;
         }
-        if c == ' ' || c == '\t' || c == '\r' {
+        if c == ' ' || c == '\t' || c == '\r' || i == 0 && c == '\u{feff}' {   // (a mark some editors write first)
             i += 1;
             continue;
         }

@@ -1,0 +1,34 @@
+// Queens on a chessboard that cannot take each other: every way to place them.
+fn safe(rows: list<int>, place: int) -> bool {
+    let next = len(rows)
+    for r in 0..next - 1 {
+        if rows[r] == place or abs(rows[r] - place) == next - r { return false }
+    }
+    return true
+}
+
+var found: list<list<int>> = []
+fn add_queen(rows: list<int>, size: int) {
+    if len(rows) == size {
+        push(found, rows)
+        return
+    }
+    for place in 0..size - 1 {
+        if safe(rows, place) {
+            var more = rows
+            push(more, place)
+            add_queen(more, size)
+        }
+    }
+}
+
+for size in 4..6 {
+    found = []
+    add_queen([], size)
+    print(size, "queens:", len(found), "ways")
+}
+for place in found[0] {
+    var line = ""
+    for i in 0..5 { if i == place { line = line + "♛" } else { line = line + "·" } }
+    print(line)
+}

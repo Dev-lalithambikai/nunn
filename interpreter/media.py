@@ -125,6 +125,7 @@ def read_image(path, ext, data=None):
         if not m: raise MediaError(f"cannot read this {ext} file")
         c = 3 if m.group(1) == b"6" else 1
         w, h = int(m.group(2)), int(m.group(3))
+        if len(data) < m.end() + w * h * c: raise MediaError(f"cannot read this {ext} file")
         return Image(np.frombuffer(data[m.end():m.end() + w * h * c], np.uint8).reshape(h, w, c))
     try:
         from PIL import Image as PILImage
@@ -211,21 +212,28 @@ def _hz(q, what):
         return q.value
     raise MediaError(f"{what} must be a frequency, e.g. 440 Hz")
 
-def read_wav(path):
-    try:
-        with wave.open(path, "rb") as w:
-            ch, width, rate, n = w.getnchannels(), w.getsampwidth(), w.getframerate(), w.getnframes()
-            raw = w.readframes(n)
-    except (wave.Error, EOFError, RuntimeError, struct.error) as e:   # (a chunk that lies ends wave.py in any of these)
-        raise MediaError(f"cannot read this WAV file ({e})", "16-bit or 8-bit PCM WAV is supported")
-    if not rate:
-        raise MediaError("cannot read this WAV file (0 samples a second)", "16-bit or 8-bit PCM WAV is supported")
+def read_wav(data):
+    def fail(why): return MediaError(f"cannot read this WAV file ({why})", "16-bit or 8-bit PCM WAV is supported")
+    if len(data) < 12 or data[:4] != b"RIFF": raise fail("file does not start with RIFF id")
+    if data[8:12] != b"WAVE": raise fail("not a WAVE file")
+    pos, chunks = 12, {}
+    while pos + 8 <= len(data):
+        n = struct.unpack("<I", data[pos + 4:pos + 8])[0]
+        chunks[data[pos:pos + 4]] = data[pos + 8:pos + 8 + n]
+        pos += 8 + n + n % 2
+    fmt, raw = chunks.get(b"fmt "), chunks.get(b"data")
+    if fmt is None or len(fmt) < 16 or raw is None: raise fail("fmt chunk and/or data chunk missing")
+    kind, ch, rate, _, _, bits = struct.unpack("<HHIIHH", fmt[:16])
+    if kind != 1: raise fail(f"unknown format: {kind}")
+    if ch == 0: raise fail("bad # of channels")
+    if rate == 0: raise fail("0 samples a second")
+    width = (bits + 7) // 8
+    if width not in (1, 2): raise MediaError(f"{width * 8}-bit WAV files are not supported yet", "use 16-bit PCM")
+    raw = raw[:len(raw) // (width * ch) * (width * ch)]   # a file cut short: the whole frames of it
     if width == 2:
         s = np.frombuffer(raw, "<i2").astype(np.float32) / 32768
-    elif width == 1:
-        s = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128) / 128
     else:
-        raise MediaError(f"{width * 8}-bit WAV files are not supported yet", "use 16-bit PCM")
+        s = (np.frombuffer(raw, np.uint8).astype(np.float32) - 128) / 128
     return Audio(s.reshape(-1, ch), rate)
 
 def wav_bytes(a):
@@ -383,7 +391,7 @@ def read(p, quantize=None, key=None, sha512=None):
             raise MediaError(f"{p} is a folder")
         data = _sealed_bytes(p, path, key)
         if ext == ".wav":
-            return read_wav(io.BytesIO(data))
+            return read_wav(data)
         if ext == ".png":
             return read_png(data)
         if ext == ".safetensors":
@@ -391,13 +399,14 @@ def read(p, quantize=None, key=None, sha512=None):
                 return W.read_bytes(data, p, int(quantize) if quantize is not None else None)
             except W.WeightsError as e:
                 raise MediaError(e.msg, e.hint)
-        return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
+        return data.decode("utf-8", "replace")
     if os.path.isfile(path) and _is_sealed_file(path):
         raise MediaError("this file is sealed", f'read it with its key: read("{p}", key: k)')
     if sha512 is not None:
         return _read_checked(p, path, ext, quantize, sha512)
     if ext == ".wav":
-        return read_wav(path)
+        with open(path, "rb") as f:
+            return read_wav(f.read())
     if ext in (".png", ".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
         return read_image(path, ext)
     if ext == ".safetensors":
@@ -423,7 +432,8 @@ def read(p, quantize=None, key=None, sha512=None):
     if os.path.isdir(path):
         raise MediaError(f"{p} is a folder")
     # bytes that are not UTF-8 become "\ufffd", as receive() and from_utf8 do
-    with open(path, encoding="utf-8", errors="replace") as f:
+    # and line ends stay as they are (lines() takes each kind), so read() gives what write() took
+    with open(path, encoding="utf-8", errors="replace", newline="") as f:
         return f.read()
 
 def _read_checked(p, path, ext, quantize, want):
@@ -446,7 +456,7 @@ def _read_checked(p, path, ext, quantize, want):
     if hashlib.sha512(data).hexdigest() != want:
         raise MediaError(*NOT_CHECKED)
     if ext == ".wav":
-        return read_wav(io.BytesIO(data))
+        return read_wav(data)
     if ext == ".png":
         return read_png(data)
     if ext == ".onnx":
@@ -461,7 +471,7 @@ def _read_checked(p, path, ext, quantize, want):
             raise MediaError(e.msg, e.hint)
     if ext in (".ppm", ".pgm", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"):
         raise MediaError("sha512 works on .safetensors, .gguf, .onnx, .pth, .png, .wav and text files")
-    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
+    return data.decode("utf-8", "replace")
 
 def exists(p):
     """exists("notes.txt"): is there a file or folder at this path?"""
@@ -517,7 +527,13 @@ def write(p, value, key=None):
             raise MediaError(*SEALABLE)
         key = _key(key)
     folder = os.path.dirname(path)
-    if folder: os.makedirs(folder, exist_ok=True)
+    if os.path.isdir(path): raise MediaError(f"{p} is a folder")
+    if "\0" in path: raise MediaError("a file's name cannot hold char(0)")
+    if os.path.lexists(path) and not os.path.isfile(path) and not os.path.islink(path):
+        raise MediaError(f"{p} is a device or socket, not a file")     # the new file would take its place
+    try:
+        if folder: os.makedirs(folder, exist_ok=True)
+    except OSError: pass    # the file cannot be made either: that says why
     data = _encode(p, value)
     if key is not None:
         data = SEAL.seal(os.path.basename(p), key, data)

@@ -1,0 +1,22 @@
+// a loop goes through the list as it was when it started, and a value given to a call is
+// the one it had then, whatever is changed meanwhile (the interpreter looped for ever on
+// `for x in xs { push(xs, x) }`; compiled print(g, grow()) showed the changed g; decision 230)
+record P { xs: list<int>, m: map<text, int> }
+var p = P([1, 2], {"a": 1})
+var g = [1, 2, 3]
+fn grow() { push(g, len(g))  return 0 }
+for x in p.xs { push(p.xs, x) }
+for k in p.m { p.m[k + "b"] = 2 }
+for x in g { grow() }
+print(p, g, ∑(x in g) (x + grow()), len(g))
+let nan = ∞ - ∞
+print([nan] == [nan], {"a": [nan]} != {"a": [nan]}, has([nan], nan), [[1.5]] == [[1.5]])
+var rows = [[1], [2], [3]]
+for r in rows { rows[2][0] = rows[2][0] + r[0] }
+print(rows)
+var q = [3]
+while len(q) > 0 { let x = q[0]  q = []  if x > 0 { push(q, x - 1) }  print(x) }
+for i in 0..2 { for x in rows[i] { rows[i][0] = 0  print(x) } }
+fn grew(n) { push(g, n)  return n }
+print(has(g, grew(77)), len(g), max(len(g), grew(1)), join([text(g[-1])], text(grew(3))))
+print(g[-1], [g[-1], grew(4)], P([g[-1]], {"a": grew(5)}), g[-1])

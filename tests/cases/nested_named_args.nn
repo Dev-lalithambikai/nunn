@@ -1,0 +1,27 @@
+// named values for functions inside functions and blocks
+var order = []
+fn note(x) {
+    push(order, x)
+    return x
+}
+fn outer(n: int) -> text {
+    fn line(left: text, width: int, sign: text) -> text {
+        var out = left
+        while len(out) < width { out = out + sign }
+        return out + n
+    }
+    fn twice(t: text) -> text { return line(sign: "+", left: t, width: 4) + line(t, sign: "-", width: 3) }
+    return twice(t: "ab") + line(width: note(6), sign: note("."), left: note("c"))
+}
+print(outer(7), order)
+if true {
+    var total = 0
+    fn grow(by: int, times: int) {
+        for i in 1..times { total = total + by }
+        if total < 20 { grow(times: times + 1, by: by) }
+    }
+    grow(times: 2, by: 3)
+    print(total)
+    task small(xs: list, n: int) -> int memory <= 1 KB { return len(xs) + n }
+    print(small(n: 2, xs: [1, 2, 3]))
+}

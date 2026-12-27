@@ -2,5 +2,6 @@
 i8
 [[1, 2], [3, 4]]
 free
-Error on line 39: read(): this file is not the one that was checked (its SHA-512 differs)
+Error in checked.nn on line 39: read(): this file is not the one that was checked (its SHA-512 differs)
+    39 | if bits == 0 { return read(p, sha512: HASHES[p]) }
   Hint: it changed after its hash was taken: check its signature again
