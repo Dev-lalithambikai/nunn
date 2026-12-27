@@ -21,6 +21,8 @@
 #     it only waits; default none),
 #     no core files; and, when the kernel has control groups, a group of its own with
 #     --mem as the memory it may really use and --procs as its processes (decision 130);
+#   - a fifth of an ordinary program's share of the processor when others want it too,
+#     however many processes it starts; all of it when nobody does (decision 256);
 #   - when the program ends, every process it started ends with it (it is process 1);
 #   - the kernel's own guards on top (aios-confine, decision 140): Landlock lets it write
 #     only below /home and /tmp (and /dev/null, /dev/zero), reach no TCP port, signal no
@@ -158,7 +160,7 @@ mkdir -p /run/aios/petal
 # being made, any failure stops the petal (fails closed). The script then becomes
 # unshare (exec), so a signal reaches the petal at once; an ended petal's group is empty
 # and is removed by the next aios-petal (rmdir removes only empty groups).
-for d in /sys/fs/cgroup/aios-petal-* /sys/fs/cgroup/memory/aios-petal-* /sys/fs/cgroup/pids/aios-petal-*; do
+for d in /sys/fs/cgroup/aios-petal-* /sys/fs/cgroup/memory/aios-petal-* /sys/fs/cgroup/pids/aios-petal-* /sys/fs/cgroup/cpu/aios-petal-*; do
     [ -d "$d" ] || continue
     # a group's name ends with the process number of the aios-petal that made it, which
     # becomes the petal's unshare and lives as long as the petal: only groups whose
@@ -168,7 +170,7 @@ for d in /sys/fs/cgroup/aios-petal-* /sys/fs/cgroup/memory/aios-petal-* /sys/fs/
     [ -d "/proc/$pid" ] && continue
     rmdir "$d" 2>/dev/null || true
 done
-CGS=""
+CGS="" SHARE=0
 cg_make() {   # $1: hierarchy root; makes aios-petal-NAME-PID there, as $G
     G="$1/aios-petal-$NAME-$$"
     mkdir "$G" || die "could not make the control group $G"
@@ -180,7 +182,10 @@ if [ -f /sys/fs/cgroup/cgroup.controllers ] && [ -w /sys/fs/cgroup ]; then
         grep -qw "$c" /sys/fs/cgroup/cgroup.subtree_control || echo "+$c" > /sys/fs/cgroup/cgroup.subtree_control \
             || die "could not turn on the $c controller"
     done
+    C=/sys/fs/cgroup/cgroup.subtree_control
+    if grep -qw cpu "$C" || { grep -qw cpu /sys/fs/cgroup/cgroup.controllers && echo +cpu > "$C"; } 2>/dev/null; then SHARE=1; fi
     cg_make /sys/fs/cgroup
+    [ $SHARE = 0 ] || echo 20 > "$G/cpu.weight" || die "could not set cpu.weight"
     echo $((MEM * 1048576)) > "$G/memory.max" || die "could not set memory.max"
     [ ! -f "$G/memory.swap.max" ] || echo 0 > "$G/memory.swap.max" || die "could not set memory.swap.max"
     echo "$PROCS" > "$G/pids.max" || die "could not set pids.max"
@@ -200,6 +205,15 @@ else
         echo "$PROCS" > "$G/pids.max" || die "could not set pids.max"
         echo $$ > "$G/cgroup.procs" || die "could not join the control group"
     fi
+    if [ -d /sys/fs/cgroup/cpu ] && [ -w /sys/fs/cgroup/cpu ]; then
+        cg_make /sys/fs/cgroup/cpu
+        echo 205 > "$G/cpu.shares" || die "could not set cpu.shares"
+        echo $$ > "$G/cgroup.procs" || die "could not join the control group"
+        SHARE=1
+    fi
 fi
+# no control group for the processor: lower priority, for each process by itself (weaker
+# against many processes; an app cannot raise it again)
+[ $SHARE = 1 ] || renice -n 10 -p $$ > /dev/null 2>&1 || echo "aios-petal: the app's share of the processor is not limited here" >&2
 exec "$UNSHARE" --mount --net --pid --ipc --uts --fork --kill-child -- \
     /bin/sh "$0" --inside "$NAME" "$UID_" "$HOME_" "$MEM" "$PROCS" "$FILES" "$CPU" "$SOCKS" "$SETPRIV" "$CONFINE" "$WALL" "$@"
