@@ -51,8 +51,8 @@ fn attack(level: int, page: int, name: int) {
         if is == FREE or is == DIRTY { free = free + 1 }
     }
     rule(free == pages_left(), 8, free)
-    // all of it, but the page that was lost; and in slices, when the entry led to its own top table, that
-    // may be back before the rest was found
+    // all of it, but the page that was lost; and in slices, when the entry led to its own top
+    // table, that may be back before the rest was found
     if name == LOST { rule(missing == 1, 8, missing) } else { rule(missing == 0 or one_slice < 9999 and name == 2, 8, 100 * level + name) }
     // and the others still have all of theirs
     for p in 2..4 { rule(space_back(m_get(p, M_SPACE)), 1, p) }

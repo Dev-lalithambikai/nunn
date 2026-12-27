@@ -1,6 +1,6 @@
-// Which page a petal gets next (page_find, block_find in core/blocks.nn): every pattern of free and dirty
-// pages on a small map, with every place to start, in blocks of 2, 4 and 512 pages. One is found whenever
-// there is one, from the right block. Then the same with a count that is wrong.
+// Which page a petal gets next (page_find, block_find in core/blocks.nn): every pattern of free
+// and dirty pages on a small map, with every place to start, in blocks of 2, 4 and 512 pages. One
+// is found whenever there is one, from the right block. Then the same with a count that is wrong.
 
 // Which block the next page has to come from, said once more: the one of the last page it took;
 // when that has none, the next that nobody has a page in; else the next that has one.
@@ -91,9 +91,9 @@ search_all(9, 7)
 print("searching:", tried, "patterns of free and dirty pages and places to start, every page found once, the clean ones first,")
 print("  and from a block of its own while there is one")
 
-// A count that is wrong (a mistake in the kernel, or a bit of memory that turned over): no page is
-// given out but one that is free or dirty, and no page changes but that one. But a petal may be refused,
-// each time it asks, though there are pages.
+// A count that is wrong (a mistake in the kernel, or a bit of memory that turned over): no page
+// is given out but one that is free or dirty, and no page changes but that one. But a petal may
+// be refused, each time it asks, though there are pages.
 tried = 0
 var found = 0
 var refused = 0

@@ -29,8 +29,8 @@ var starting = false                        // the kernel puts a petal together 
 fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 128 + field) }
 fn task_set(id: int, field: int, value: int) { hw_poke64(task_table + id * 128 + field, value) }
 
-// The lowest word of the stack the kernel has for a task: it is reached only when that is too small.
-// Task 0's, the kernel's own, is larger than the others and lies elsewhere (boot.s).
+// The lowest word of the stack the kernel has for a task: it is reached only when that is too
+// small. Task 0's, the kernel's own, is larger than the others and lies elsewhere (boot.s).
 fn stack_end(id: int) -> int {
     if id == 0 { return hw_boot_stack() } else { return hw_stacks() + id * STACK_SIZE }
 }

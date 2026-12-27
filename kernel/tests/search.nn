@@ -112,6 +112,6 @@ print("  it starts and ends 256 times:", hw_shr(work_done() - began, 8), "looks 
 print("  the clock waits for", waits, "of them at most at a start, for", ends, "at an end; the file is loaded after", loads)
 // the petal's top table, its first three others and its first page come before the first tick
 rule(waits <= 5 * WORST + 100 and ends <= 9732 + 2 * LIMIT + 10, 10, waits)
-// a search for each page but the top table; the rest is the way through its tables and the file (limit.nn
-// has the same bound, in two parts)
+// a search for each page but the top table; the rest is the way through its tables and the file
+// (limit.nn has the same bound, in two parts)
 rule(loads <= (LIMIT - 1) * WORST + 9 * LIMIT + 93, 10, loads)

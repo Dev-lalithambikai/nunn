@@ -37,7 +37,7 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 | Turns | `core/tasks.nn`, `core/ends.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each; what an ended one had is given back and cleaned in slices |
 | Asking | `core/gate.nn` | one gate, eight calls, a right for each |
 | Messages | `core/messages.nn` | one whole number from a petal to another it was given the right to send to |
-| Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped |
+| Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped; so is a kernel that finds the mark at the end of one of its stacks gone |
 
 Left out: every device but a serial port and the timer, files, the network, more than one
 core, asking for memory while a program runs, starting programs from outside (the three test programs are inside the kernel

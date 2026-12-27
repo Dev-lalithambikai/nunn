@@ -1,5 +1,6 @@
-// The two calls that do their work in slices as steps of the tests (give_on, clean_some), like those in
-// calls.nn: what the kernel did is done in the model too, and counted.
+// The two calls that do their work in slices as steps of the tests (give_on, clean_some), like
+// those in calls.nn: what the kernel did is done in the model too, and counted.
+
 // A petal that ended gives back one slice of what it has: pages in the order of their addresses,
 // each table after all it leads to. The model does as many as the kernel did, one by one; then
 // tests/rules.nn finds exactly the others in the petal's tables, and in no other place.

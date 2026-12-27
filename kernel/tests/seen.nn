@@ -1,5 +1,6 @@
-// The states tests/states.nn has seen. Each is one number, made of all that counts in it (key), and is found
-// again in a table by that number; beside it stand the state it was reached from and the step between.
+// The states tests/states.nn has seen. Each is one number, made of all that counts in it (key),
+// and is found again in a table by that number; beside it stand the state it was reached from and
+// the step between.
 let STATES = 268435456                      // of each: its key, the state before, the step between
 let TABLE = 1073741824                      // by key: the state's number + 1
 let TABLE_SIZE = 16777213                   // a prime

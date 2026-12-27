@@ -84,7 +84,8 @@ wait_for_tasks()
 check(task_get(neighbour, T_CODE) == 0, 18)
 forget_tasks()
 
-// The same file with a limit of thousands of pages: the clock goes on ticking while they are taken for it.
+// The same file with a limit of thousands of pages: the clock goes on ticking while they are
+// taken for it.
 var many = 20000
 if many > pages_spare { many = pages_spare }
 let ticks_before = clock_ticks
@@ -93,8 +94,8 @@ check(petal_start(hw_greedy(), hw_greedy_end() - hw_greedy(), everything, 50, ma
 let time_for_it = hw_time() - time_before
 print("clock: ticks while", many, "pages were taken:", clock_ticks - ticks_before)
 check(clock_ticks > ticks_before or time_for_it < 4 * tick_time, 25)
-// And at once again, with as much as is left of that: the ticks in the middle of a start give back what
-// the first one had, or a hostile file could hold that up for as long as it is loaded.
+// And at once again, with as many pages if so many are left: the ticks in the middle of this start
+// must give back what the first one had, or a hostile file could hold that up while it is loaded.
 let first_place = hw_and(ending, 15)
 check(page_held(first_place) == many, 26)
 var once_more = many
@@ -140,8 +141,8 @@ fn secrets() -> int {
 }
 let keeps = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
 check(keeps != 0, 22)
-// The kernel gives way like a petal here, with interrupts off: when it goes on, no tick can have come (and
-// cleaned) between the end of the petal and the look.
+// The kernel gives way like a petal here, with interrupts off: when it goes on, no tick can have
+// come (and cleaned) between the end of the petal and the look.
 while tasks_ready() > 0 { hw_call(1, 0, 0) }
 let left_behind = secrets()
 while not all_clean() { idle() }

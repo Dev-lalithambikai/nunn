@@ -141,9 +141,10 @@ print("a petal's secret is still in memory after it:", hw_peek64(secret) == 2026
 while pages_dirty > 0 { pages_clean(32768) }
 print("and when the kernel has cleaned:", hw_peek64(secret) == 20261225)
 
-// The worst tick (clean_up in ends.nn): 15 petals have ended since the last one, so their stacks are to be
-// cleaned; the first had 60,000 pages, and those and what the cleaner finds lie far from each other. Before
-// each tick a program fills the processor's caches with 24 MiB of its own.
+// The worst tick (clean_up in ends.nn): 15 petals have ended since the last one, so their stacks
+// are to be cleaned; the first had 60,000 pages, and those and what the cleaner finds lie far
+// from each other. Before each tick a program fills the processor's caches with 24 MiB of its
+// own.
 fresh()
 pages_remove(hw_stacks(), hw_stacks() + 16 * STACK_SIZE)
 let MINE = 33554432                         // where those 24 MiB are

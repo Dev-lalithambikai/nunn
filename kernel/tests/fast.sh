@@ -17,6 +17,7 @@ for name in ${*:-trap above bytes finding promises damage limit cleaning search 
     states) help="$help tests/seen.nn" ;;
     petals) help="core/tasks.nn core/ends.nn $help" ;;
     secrets | ticks) help="core/tasks.nn core/ends.nn $help tests/gib.nn" ;;
+    cost) help="core/tasks.nn core/ends.nn" count= ;;
     trap)                                       # with the kernel's own trap.s and all it calls
         help="$m/places.nn core/tasks.nn core/ends.nn core/messages.nn $m/machine.nn core/gate.nn tests/model.nn"
         mkdir -p out/none
@@ -25,7 +26,6 @@ for name in ${*:-trap above bytes finding promises damage limit cleaning search 
         cc -c tests/trap.s -o out/fast_trap.o
         way_in="--wrap=hw_out8 -z muldefs out/fast_trap.o out/fast_way_in.o" ;;     # linux.s and count.s come first
     esac
-    [ "$name" != cost ] || { help="core/tasks.nn core/ends.nn"; count=; }
     cat $m/cpu.nn $m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn tests/whole.nn $help "tests/$name.nn" > "out/$name.nn"
     "$nunnc" check "out/$name.nn" > /dev/null
     "$nunnc" asm "out/$name.nn" > "out/$name.linux.s"

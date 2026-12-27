@@ -56,16 +56,16 @@ for i in 0..7 {
     for k in 0..4095 { rule(space_byte(stays, SPACE_FROM + 4096 * i + k) == i + 1, 9, i) }
 }
 
-// a petal of 1,300 pages has ended: one tick cleans 497 of them (ends.nn: 32,768 looks or their worth), not
-// more, or the clock would wait longer than the kernel promises
+// A petal of 1,300 pages has ended: one tick cleans 497 of them (ends.nn: 32,768 looks or their
+// worth) and not more, or the clock would wait longer than the kernel promises.
 let large = space_new(kernel_space, 3, 1300)
 for i in 0..1300 { if space_add(large, SPACE_FROM + 4096 * i, true, false) == 0 { break } }
 rule(page_held(3) == 1300 and space_back(large) and pages_dirty == 1300, 8, pages_dirty)
 cost_begin()
 rule(hw_interrupt(CLOCK) == 0 and hw_cleared() - cleared == 497 and pages_dirty == 1300 - 497, 10, hw_cleared() - cleared)
 
-// the clock interrupts the kernel itself too, with nothing to do or in the middle of a start: it cleans up
-// then as well, and in a start it goes on where it was
+// The clock interrupts the kernel itself too, here in the middle of a start: it cleans up then as
+// well, and goes on where it was.
 let kernels = hw_stacks() + 8 * STACK_SIZE  // a frame there, as if it had come from the kernel's own code
 hw_poke64(kernels + F_VECTOR, 32)
 hw_poke64(kernels + F_CODE, 8)
@@ -74,16 +74,18 @@ cost_begin()
 rule(trap(kernels) == kernels and hw_cleared() - cleared == 497 and task_now == id, 10, hw_cleared() - cleared)
 starting = false
 
-// A petal's time is over at a tick: the kernel is on that petal's stack then, so it cleans up before the turn
-// changes, and that stack at the next tick. The next petal goes on from a frame like the last one here.
+// A petal's time is over at a tick: the kernel is on that petal's stack then, so it cleans up
+// before the turn changes, and that stack at the next tick. The next petal goes on from a frame
+// like the last one here.
 let next = task_new(1, space_new(kernel_space, 4, 20), 0, 0, 0)
 hw_copy(task_get(next, T_FRAME), stack_end(id + 1) - FRAME_SIZE, FRAME_SIZE)
 task_set(id, T_MOST, 1)
 rule(hw_interrupt(CLOCK) == 0 and task_now == next and task_get(id, T_STATE) == 2, 9, task_now)
 rule(hw_peek64(stack_end(id)) == STACK_MARK and hw_interrupt(CLOCK) == 0 and hw_next(stack_end(id), 0) == 512, 6, id)
 
-// The moment in which the loader lets the clock tick (hw_let_in): sti, one instruction more, cli, ret. An
-// interrupt comes in only after the one that follows sti (Intel SDM volume 2, STI), so without it, never.
+// The moment in which the loader lets the clock tick (hw_let_in): sti, one instruction more, cli,
+// ret. An interrupt comes in only after the one that follows sti (Intel SDM volume 2, STI), so
+// without it, never.
 rule(hw_peek32(hw_let_in_code()) == 3287978235, 10, hw_peek32(hw_let_in_code()))        // 0xC3FA90FB
 print("trap: a petal's flags and registers stay its own, what it left is clean, its neighbour's pages are as they were;")
 print("  a tick does its work once, before the turn changes, also in the kernel itself")
