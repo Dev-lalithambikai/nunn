@@ -62,7 +62,8 @@ fn all_books() {
         // only one that runs, or has not given all back yet, has pages, and its space is its own
         if living(id) {
             rule(page_kind(task_get(id, T_SPACE)) == id and not goes(id), 1, id)
-            rule(heap_there(task_get(id, T_SPACE)) == task_get(id, T_HEAP), 1, id)   // what it asked for is there
+            let has = task_get(id, T_HEAP)  // what it asked for is there, and the tables for it
+            rule(heap_there(task_get(id, T_SPACE)) == has + tables_of(0, has), 1, id)
         } else { rule((page_most(id) != 0) == goes(id) and (not goes(id) or page_kind(task_get(id, T_LEFT)) == id), 8, id) }
     }
     rule(hw_tables() == task_get(task_now, T_SPACE), 9, task_now)

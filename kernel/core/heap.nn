@@ -4,6 +4,8 @@
 // way to name what is not its own, the same page twice, or the middle of one. Always:
 //   the heap's pages are there, the petal's own, to be changed and not to be run; nothing is
 //   behind them; and a table is there when one of them needs it, else it is not
+// shortcut: a page in the middle goes back only with all behind it. While a limit is a promise
+// nobody else could use it anyway; step 7 of docs/kernel-memory.md will change that.
 let HEAP_MOST = 8                           // pages a call; with two tables ten searches (page_take)
 
 // The tables that lead to so many pages from HEAP_AT on: one for each 2 MiB begun, one for each GiB.
@@ -32,7 +34,6 @@ fn heap_grow(space: int, has: int, many: int) -> int {
 fn heap_shrink(space: int, has: int, many: int) -> int {
     if many < 1 or many > HEAP_MOST or many > has { return 0 }
     let who = space_owner(space)
-    give_good = true
     for i in 1..many { heap_drop(space, 1, HEAP_AT + 4096 * (has - i), who) }
     hw_use_tables(space)
     if not give_good { return -1 }

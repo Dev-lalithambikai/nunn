@@ -7,6 +7,10 @@ MORE = [
     ("steps", "the processor is told before the pages are gone from the tables", HEAP,
      "    for i in 1..many { heap_drop(space, 1, HEAP_AT + 4096 * (has - i), who) }\n    hw_use_tables(space)\n",
      "    hw_use_tables(space)\n    for i in 1..many { heap_drop(space, 1, HEAP_AT + 4096 * (has - i), who) }\n"),
+    ("steps", "the processor is told while empty tables still hang in the others", HEAP,
+     "    for i in 1..many { heap_drop(space, 1, HEAP_AT + 4096 * (has - i), who) }\n    hw_use_tables(space)\n",
+     "    for i in 1..many {\n        let slot = entry_at(space, HEAP_AT + 4096 * (has - i), false)\n        let page = hw_and(hw_peek64(slot), ADDRESS)\n"
+     "        hw_poke64(slot, 0)\n        if i == many { hw_use_tables(space) }\n        hw_poke64(slot, page)\n        heap_drop(space, 1, HEAP_AT + 4096 * (has - i), who)\n    }\n"),
     ("steps", "the processor is told for every page and not once", HEAP,
      "    for i in 1..many { heap_drop(space, 1, HEAP_AT + 4096 * (has - i), who) }\n",
      "    for i in 1..many {\n        heap_drop(space, 1, HEAP_AT + 4096 * (has - i), who)\n        hw_use_tables(space)\n    }\n"),
@@ -18,6 +22,7 @@ MORE = [
     ("steps", "a petal gives more back than it has", HEAP, " or many > HEAP_MOST or many > has { return 0 }", " or many > HEAP_MOST { return 0 }"),
     ("steps", "the tables a heap needs are forgotten before it grows", HEAP, " + many + heap_tables(has + many) - heap_tables(has) > page_most(who)", " + many > page_most(who)"),
     ("heap", "the table for the next GiB is forgotten before it grows", HEAP, "return hw_shr(pages + 511, 9) + hw_shr(pages + 262143, 18) }", "return hw_shr(pages + 511, 9) }"),
+    ("heap", "a table too many is counted for every half GiB", HEAP, "hw_shr(pages + 262143, 18) }", "hw_shr(pages + 262143, 17) }"),
     ("steps", "a petal is refused the last page it may have", HEAP, "heap_tables(has) > page_most(who)", "heap_tables(has) >= page_most(who)"),
     ("steps", "a heap's pages may be run and not changed", HEAP, "HEAP_AT + 4096 * i, true, false)", "HEAP_AT + 4096 * i, false, true)"),
     ("steps", "the first pages of a heap go back and not the last", HEAP, "HEAP_AT + 4096 * (has - i), who)", "HEAP_AT + 4096 * (i - 1), who)"),

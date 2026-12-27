@@ -90,8 +90,8 @@ fn grow(p: int, many: int) {
 }
 
 // What the processor may still know: from the moment it is given the top table (count.s calls
-// this then) only what the tables say at that moment, or later. Pages of the heap, counted, while a
-// test watches; and how often it was told.
+// this then) only what the tables say at that moment, or later. Pages of the heap and the tables that
+// lead to them, counted, while a test watches; and how often it was told.
 var known = 0
 var told = 0
 var watched = false
@@ -114,14 +114,20 @@ fn heap_there(space: int) -> int {          // reads in ways count.s does not co
         let third = table_at(top, g)
         var m = hw_next(third, 0)
         while m < 512 {
-            n = n + 512 - hw_count(table_at(third, m), 512, 0)
+            n = n + 1 + 512 - hw_count(table_at(third, m), 512, 0)
             m = hw_next(third, m + 1)
         }
+        n = n + 1
         g = hw_next(top, g + 1)
     }
     return n
 }
 fn table_at(table: int, i: int) -> int { return hw_and(hw_peek32(table + 8 * i), 4294963200) }
+
+fn heap_all(p: int) -> int {                // what heap_there() must find of a petal that lives
+    let has = m_get(p, M_HEAP)
+    return has - m_get(p, M_LOW) + begun(has, 512) - m_get(p, M_LOW2) + begun(has, 262144) - m_get(p, M_LOW3)
+}
 
 fn shrink(p: int, many: int) {
     step = step + 1
@@ -135,15 +141,17 @@ fn shrink(p: int, many: int) {
     rule(hw_cleared() == cleared, 10, many)
     if not want { rule(at == 0 and hw_looks() == looks and hw_words() == words and told == 0, 5, many) } else {
         let tables = tables_of(has - many, has)
-        rule(hw_looks() - looks <= 5 * many + 2 * tables + 1 and hw_words() - words <= 6 * many + 2 * tables, 10, hw_words() - words)
-        rule(at == HEAP + 4096 * (has - many), 0, has)
+        let looked = hw_looks() - looks
+        let read = hw_words() - words
         m_set(p, M_HEAP, has - many)
         m_set(p, M_HELD, m_get(p, M_HELD) - many - tables)
         m_set(p, M_TABLES, m_get(p, M_TABLES) - tables)
         m_back(many + tables)
-        // rule 9: the processor was told, and after the last page had gone from the tables
-        rule(known == has - many - heap_from and hw_tables() == space, 9, known)
+        // rule 9: the processor was told, and after the last page and table had gone from the tables
+        rule(known == heap_all(p) and hw_tables() == space, 9, known)
         rule(told == 1, 10, told)           // once: all else has to be looked up again after it
+        rule(looked <= 5 * many + 2 * tables + 1 and read <= 6 * many + 2 * tables, 10, read)
+        rule(at == HEAP + 4096 * (has - many), 0, has)
         spoil()
     }
 }

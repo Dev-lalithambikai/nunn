@@ -26,6 +26,7 @@ rule(space_add(large, SPACE_FROM, true, false) != 0 and page_held(1) == 5, 0, pa
 fn as_it_should_be(has: int) {
     // one table for each 512 pages, one for each 262,144, both begun
     rule(page_held(1) == 5 + has + hw_shr(has + 511, 9) + hw_shr(has + 262143, 18), 5, has)
+    rule(heap_tables(has) == page_held(1) - 5 - has, 5, has)    // and the kernel knows it before
     rule(space_entry(large, HEAP + 4096 * has) == 0, 2, has)
     if has == 0 { return }
     let entry = space_entry(large, HEAP + 4096 * has - 1)

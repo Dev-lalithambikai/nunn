@@ -37,7 +37,8 @@ fn asks_the_gate() {
         gate(5000000, 10, many, 0)
         if want {
             rule(answer == HEAP + 4096 * (has - many) and task_get(now, T_HEAP) == has - many and page_held(now) == held - many - tables, 5, many)
-            rule(known == has - many, 9, known)             // the processor was told, after they had gone
+            // the processor was told, after they had gone, and their tables
+            rule(known == has - many + tables_of(0, has - many) and told == 1, 9, known)
             went = went + many
         }
     }

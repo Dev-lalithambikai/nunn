@@ -105,7 +105,7 @@ fn space_share(writer: int, reader: int) -> bool {
 // What a petal had goes back in slices, so that the clock never waits long for it. This much of
 // a slice is left: an entry looked at is 1, a page given back 8 more.
 var give_left = 0
-var give_good = true                        // false: something there was not the petal's
+var give_good = true                        // false: something was not the petal's (the kernel stops)
 
 // Gives back all that a table leads to, a table after what it leads to itself, and takes each
 // entry away with its page: so what is still to do is what the tables still say, and the next
