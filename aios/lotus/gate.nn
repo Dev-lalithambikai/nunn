@@ -129,10 +129,18 @@ fn all_digits(t: text) -> bool {
     return true
 }
 
+// A character's number, A to Z as a to z. (Not code(lower(c)): "İ" in small letters is two
+// characters, and one in any app's request stopped the gate; decision 254.)
+fn low(c: text) -> int {
+    let k = code(c)
+    if k >= 65 and k <= 90 { return k + 32 }
+    return k
+}
+
 fn letters(t: text) -> bool {
     var i = 0
     while i < len(t) {
-        let c = code(lower(t[i]))
+        let c = low(t[i])
         if c < 97 or c > 122 { return false }
         i = i + 1
     }
@@ -167,7 +175,7 @@ fn good_address(t: text) -> bool {
     if find(t, ":") < 0 or len(t) > 39 { return false }
     var i = 0
     while i < len(t) {
-        let c = code(lower(t[i]))
+        let c = low(t[i])
         let ok = (c >= 48 and c <= 57) or (c >= 97 and c <= 102) or c == 58
         if not ok { return false }
         i = i + 1
@@ -258,7 +266,7 @@ fn with_kind(found: list, k: text) -> list {
 }
 
 fn word_char(c: text) -> bool {
-    let k = code(lower(c))
+    let k = low(c)
     return (k >= 97 and k <= 122) or (k >= 48 and k <= 57) or c == "." or c == "_" or c == "-" or c == "+"
 }
 
@@ -394,11 +402,11 @@ fn has_mac(t: text) -> bool {
         var ok = true
         var j = 0
         while j < 17 and ok {
-            let c = lower(t[i + j])
+            let c = t[i + j]
             if j % 3 == 2 {
                 ok = c == ":" or c == "-"
             } else {
-                let k = code(c)
+                let k = low(c)
                 ok = (k >= 48 and k <= 57) or (k >= 97 and k <= 102)
             }
             j = j + 1
@@ -437,7 +445,7 @@ fn decide(g: Gate, app: text, line: text) -> list {
     var s = g
     let r = parse(line)
     if has(r, "error") {
-        s = record_line(s, "deny " + app + " bad-request " + clean(r["error"]))
+        s = record_line(s, "deny " + app + " bad-request " + clean(substring(r["error"], 0, 100)))
         return ["deny", r["error"], s]
     }
     let found = scan_request(r)
@@ -484,7 +492,7 @@ fn decide(g: Gate, app: text, line: text) -> list {
         if p[1] == app {
             waiting_already = waiting_already + 1
             if [p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]] == ask {
-                s = record_line(s, "wait " + p[0] + " " + what)
+                // (already in the log as asked; an app that asks every second adds nothing)
                 return ["ask", p[0], s]
             }
         }
