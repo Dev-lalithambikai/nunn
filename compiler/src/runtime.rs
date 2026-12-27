@@ -9,8 +9,67 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Set once the program makes a vector store: from then on `owned` copies at once.
+/// Set once the program makes a vector store: from then on `owned` copies values that
+/// hold one at once.
 pub static STORES_MADE: AtomicBool = AtomicBool::new(false);
+
+/// What all the items of a list are. Each kind but Other says that nothing in the list can
+/// change without the list itself changing.
+#[derive(Clone, Copy, PartialEq)]
+enum Items {
+    Ints,
+    Numbers,
+    Texts,
+    /// numbers, texts, true, false and none, mixed
+    Plain,
+    Other,
+}
+
+thread_local! {
+    /// The kinds of the last long lists looked at. list_mut() moves the items of a list
+    /// that has a Weak somewhere else before it changes them, so what a Weak still points
+    /// to is what was looked at.
+    static LOOKED_AT: RefCell<[(std::rc::Weak<Vec<Value>>, Items); 64]> =
+        const { RefCell::new([const { (std::rc::Weak::new(), Items::Other) }; 64]) };
+}
+
+/// What kind of items a list has. Going through a long list each time it is given to a
+/// function would cost as much as the work done with it: the answer is remembered.
+fn items_kind(l: &Rc<Vec<Value>>) -> Items {
+    let look = || {
+        let kind = |v: &Value| match v {
+            Value::Int(_) => Items::Ints,
+            Value::Float(_) => Items::Numbers,
+            Value::Text(_) => Items::Texts,
+            Value::Bool(_) | Value::None => Items::Plain,
+            _ => Items::Other,
+        };
+        let mut all = l.first().map_or(Items::Plain, kind);
+        for v in l.iter() {
+            all = match (all, kind(v)) {
+                (_, Items::Other) | (Items::Other, _) => return Items::Other,
+                (a, b) if a == b => a,
+                (Items::Ints | Items::Numbers, Items::Ints | Items::Numbers) => Items::Numbers,
+                _ => Items::Plain,
+            };
+        }
+        all
+    };
+    if l.len() < 64 {
+        return look();
+    }
+    LOOKED_AT.with(|known| {
+        let place = &mut known.borrow_mut()[Rc::as_ptr(l) as usize / 16 % 64];
+        if place.0.strong_count() == 0 || !std::ptr::eq(place.0.as_ptr(), Rc::as_ptr(l)) {
+            let kind = look();
+            if kind == Items::Other {
+                return kind;
+            }
+            *place = (Rc::downgrade(l), kind);
+        }
+        place.1
+    })
+}
 
 /// The items of a list, ready to change: copied first if another list shares them.
 pub fn list_mut(l: &RefCell<Rc<Vec<Value>>>) -> std::cell::RefMut<'_, Vec<Value>> {
@@ -35,16 +94,27 @@ const SMALL_MAP: usize = 8;
 
 /// A key as the index knows it: equal keys (as Python's == sees them: 1, 1.0 and true
 /// are one key) give the same MapKey.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum MapKey {
     Text(Rc<str>),
     Int(i64),
     Float(u64),
 }
 
+impl std::hash::Hash for MapKey {
+    /// One write for each key (the derived way hashes the kind and an end mark too).
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        match self {
+            MapKey::Text(t) => h.write(t.as_bytes()),
+            MapKey::Int(i) => h.write_i64(*i),
+            MapKey::Float(f) => h.write_u64(*f),
+        }
+    }
+}
+
 fn map_key(k: &Value) -> Option<MapKey> {
     match k {
-        Value::Text(t) => Some(MapKey::Text(Rc::from(&**t))),
+        Value::Text(t) => Some(MapKey::Text(t.clone())),
         Value::Int(i) => Some(MapKey::Int(*i)),
         Value::Bool(b) => Some(MapKey::Int(*b as i64)),
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.2e18 => Some(MapKey::Int(*f as i64)),
@@ -227,7 +297,7 @@ impl Value {
 
     /// A copy that shares nothing with the original: binding a value never aliases.
     pub fn owned(&self) -> Value {
-        if STORES_MADE.load(Ordering::Relaxed) {
+        if STORES_MADE.load(Ordering::Relaxed) && self.holds_store() {
             return self.deep_copy();
         }
         // copy on write: a new list, map or record that shares its items until one of
@@ -246,7 +316,18 @@ impl Value {
         }
     }
 
-    /// A copy made at once, all the way down. Used once a vector store exists: copying a
+    /// Whether there is a vector store in this value, however deep.
+    fn holds_store(&self) -> bool {
+        match self {
+            Value::Store(_) => true,
+            Value::List(l) => items_kind(&l.borrow()) == Items::Other && l.borrow().iter().any(|v| v.holds_store()),
+            Value::Map(m) => m.borrow().iter().any(|(_, v)| v.holds_store()),
+            Value::Rec(r) => r.fields.borrow().iter().any(|(_, v)| v.holds_store()),
+            _ => false,
+        }
+    }
+
+    /// A copy made at once, all the way down. Used when it holds a vector store: copying a
     /// store reseeds its graph, so the copy must be made when the value is bound, on the
     /// side that is bound, never later on whichever side changes first.
     pub fn deep_copy(&self) -> Value {
@@ -502,13 +583,14 @@ pub fn field(v: &Value, name: &str, line: usize) -> RtResult<Value> {
 }
 
 pub fn set_field(v: &Value, name: &str, x: Value, line: usize) -> RtResult<()> {
-    field(v, name, line)?;
     if let Value::Rec(r) = v {
-        if let Some(slot) = fields_mut(r).iter_mut().find(|(k, _)| &**k == name) {
-            slot.1 = x;
+        let place = r.fields.borrow().iter().position(|(k, _)| &**k == name);
+        if let Some(i) = place {
+            fields_mut(r)[i].1 = x;
+            return Ok(());
         }
     }
-    Ok(())
+    field(v, name, line).map(|_| ())
 }
 
 /// The number as shown, in the quantity's own unit.
@@ -570,8 +652,41 @@ pub fn int_op(op: &str, a: i64, b: i64, line: usize) -> RtResult<i64> {
             }
             Ok(a.rem_euclid(b) + if b < 0 && a.rem_euclid(b) != 0 { b } else { 0 })
         }
-        _ => unreachable!("int_op {}", op),
+        "floor_div" | "int_div" => whole_div(op == "floor_div", a, b, line),
+        _ => bit_op(op, a, b, line),
     }
+}
+
+/// floor(a / b), or int(a / b), of two whole numbers.
+#[inline]
+pub fn whole_div(floor: bool, a: i64, b: i64, line: usize) -> RtResult<i64> {
+    const EXACT: std::ops::Range<i64> = -(1 << 53) + 1..1 << 53;
+    if b != 0 && EXACT.contains(&a) && EXACT.contains(&b) {
+        // both are decimals exactly, and a quotient that is not whole is further from the
+        // next whole number than a decimal's rounding: the machine's division gives the same
+        return Ok(a / b - (floor && a % b != 0 && (a ^ b) < 0) as i64);
+    }
+    // what the operator and the built-in say one after the other
+    let q = binop("/", &Value::Int(a), &Value::Int(b), line)?;
+    match call_builtin(if floor { "floor" } else { "int" }, &[q], line, &mut String::new())? {
+        Value::Int(i) => Ok(i),
+        _ => unreachable!("floor() and int() give whole numbers"),
+    }
+}
+
+/// The bit built-ins with two values, on machine words.
+#[inline]
+pub fn bit_op(name: &str, a: i64, b: i64, line: usize) -> RtResult<i64> {
+    Ok(match name {
+        "bit_and" => a & b,
+        "bit_or" => a | b,
+        "bit_xor" => a ^ b,
+        "shift_left" => ((a as u64) << shift(name, &Value::Int(b), line)?) as i64,
+        "shift_right" => ((a as u64) >> shift(name, &Value::Int(b), line)?) as i64,
+        "wrap_add" => a.wrapping_add(b),
+        "wrap_mul" => a.wrapping_mul(b),
+        _ => unreachable!("bit_op {}", name),
+    })
 }
 
 pub fn float_op(op: &str, a: f64, b: f64, line: usize) -> RtResult<f64> {
@@ -596,8 +711,75 @@ pub fn float_op(op: &str, a: f64, b: f64, line: usize) -> RtResult<f64> {
     })
 }
 
+/// Two texts as one, made in one piece.
+pub fn join_texts(a: &str, b: &str) -> Value {
+    let mut both = Rc::<[u8]>::new_uninit_slice(a.len() + b.len());
+    let room = Rc::get_mut(&mut both).expect("nobody else has it yet").as_mut_ptr() as *mut u8;
+    // both parts are written, a.len() + b.len() bytes, and texts one after the other are UTF-8
+    unsafe {
+        std::ptr::copy_nonoverlapping(a.as_ptr(), room, a.len());
+        std::ptr::copy_nonoverlapping(b.as_ptr(), room.add(a.len()), b.len());
+        Value::Text(Rc::from_raw(Rc::into_raw(both.assume_init()) as *const str))
+    }
+}
+
+/// The operators on two plain numbers or two texts, when nothing can go wrong; `op` is
+/// the operator's first two bytes (the second is 0 in "+"). None: ask binop().
+#[inline]
+pub fn quick_binop(op: [u8; 2], a: &Value, b: &Value) -> Option<Value> {
+    let (x, y) = match (a, b) {
+        (Value::Int(x), Value::Int(y)) => {
+            let (x, y) = (*x, *y);
+            return Some(match &op {
+                b"+\0" => Value::Int(x.checked_add(y)?),
+                b"-\0" => Value::Int(x.checked_sub(y)?),
+                b"*\0" => Value::Int(x.checked_mul(y)?),
+                b"%\0" if y > 0 => Value::Int(x.rem_euclid(y)),
+                b"/\0" if y > 0 => if x % y == 0 { Value::Int(x / y) } else { Value::Float(x as f64 / y as f64) },
+                b"<\0" => Value::Bool(x < y),
+                b"<=" => Value::Bool(x <= y),
+                b">\0" => Value::Bool(x > y),
+                b">=" => Value::Bool(x >= y),
+                b"==" => Value::Bool(x == y),
+                b"!=" => Value::Bool(x != y),
+                _ => return None,
+            });
+        }
+        (Value::Float(x), Value::Float(y)) => (*x, *y),
+        // (a whole number past 2^53 changes when it becomes a decimal)
+        (Value::Int(x), Value::Float(y)) if x.unsigned_abs() <= 1 << 53 => (*x as f64, *y),
+        (Value::Float(x), Value::Int(y)) if y.unsigned_abs() <= 1 << 53 => (*x, *y as f64),
+        (Value::Text(x), Value::Text(y)) => {
+            return match &op {
+                b"+\0" => Some(join_texts(x, y)),
+                b"==" => Some(Value::Bool(x == y)),
+                b"!=" => Some(Value::Bool(x != y)),
+                _ => None,
+            }
+        }
+        _ => return None,
+    };
+    Some(match &op {
+        b"+\0" => Value::Float(x + y),
+        b"-\0" => Value::Float(x - y),
+        b"*\0" => Value::Float(x * y),
+        b"/\0" if y != 0.0 => Value::Float(x / y),
+        b"<\0" => Value::Bool(x < y),
+        b"<=" => Value::Bool(x <= y),
+        b">\0" => Value::Bool(x > y),
+        b">=" => Value::Bool(x >= y),
+        b"==" => Value::Bool(x == y),
+        b"!=" => Value::Bool(x != y),
+        _ => return None,
+    })
+}
+
 /// The interpreter's binop() for the values the compiler supports.
 pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
+    let c = op.as_bytes();
+    if let Some(v) = quick_binop([c[0], c.get(1).copied().unwrap_or(0)], a, b) {
+        return Ok(v);
+    }
     if op == "==" {
         return Ok(Value::Bool(a == b));
     }
@@ -685,6 +867,9 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
                 return Err(zero_div(line));
             }
             // whole when it divides exactly, as in the interpreter
+            if *y == -1 {
+                return x.checked_neg().map(Value::Int).ok_or_else(|| too_big(line));
+            }
             if x % y == 0 { Ok(Value::Int(x / y)) } else { Ok(Value::Float(*x as f64 / *y as f64)) }
         }
         (Value::Int(x), Value::Int(y), "^") => {
@@ -885,7 +1070,7 @@ pub fn index(v: &Value, idx: &Value, line: usize) -> RtResult<Value> {
         }
         Value::Text(s) => {
             // ASCII text (most programs) is indexed by byte; other text by character
-            if s.is_ascii() {
+            if one_byte_chars(s) {
                 let i = check_index(s.len(), idx, line)?;
                 return Ok(char_text(s.as_bytes()[i] as char));
             }
@@ -1044,9 +1229,68 @@ pub fn check_type(v: &Value, typ: &str, name: &str, line: usize, who: Option<Str
     check_conv(v, typ, name, line, who).map(|_| ())
 }
 
+/// Whether v surely passes the check for a declared type, without the words a message
+/// would need. False means: look closer (check_conv).
+pub fn fits(v: &Value, typ: &str) -> bool {
+    match (v, typ) {
+        (Value::Int(_), "int" | "f64" | "f32") | (Value::Float(_), "f64" | "f32") | (Value::Text(_), "text")
+        | (Value::Bool(_), "bool") | (Value::List(_), "list") | (Value::Map(_), "map") => true,
+        (Value::Map(m), _) => map_types(typ).is_some_and(|(kt, vt)| m.borrow().iter().all(|(k, x)| fits(k, kt) && fits(x, vt))),
+        (Value::List(l), _) => item_type(typ).is_some_and(|t| match (items_kind(&l.borrow()), t) {
+            _ if l.borrow().is_empty() => true,
+            (Items::Ints, "int" | "f64" | "f32") | (Items::Numbers, "f64" | "f32") | (Items::Texts, "text") => true,
+            (Items::Ints | Items::Numbers | Items::Texts, _) => false,
+            _ => l.borrow().iter().all(|x| fits(x, t)),
+        }),
+        (Value::Rec(r), _) => {
+            &*r.name == typ && crate::types::kind_dims(typ).is_none() && !["Tensor", "Matrix", "Vector"].contains(&typ)
+        }
+        _ => false,
+    }
+}
+
+/// The type of a list type's items: list<map<text,int>> -> map<text,int>.
+pub fn item_type(typ: &str) -> Option<&str> {
+    typ.strip_prefix("list<")?.strip_suffix('>')
+}
+
+/// The types of a map type's keys and values: map<text,list<int>> -> text, list<int>.
+/// (A key is text or a number, so its type has no comma.)
+pub fn map_types(typ: &str) -> Option<(&str, &str)> {
+    let (k, v) = typ.strip_prefix("map<")?.strip_suffix('>')?.split_once(',')?;
+    (!k.contains('<')).then_some((k, v))
+}
+
+thread_local! {
+    /// The last long text found to have only ASCII characters. Being kept here, no other
+    /// text can take its place in memory, so its address says that it is this one.
+    static LAST_ASCII: RefCell<Rc<str>> = RefCell::new(Rc::from(""));
+}
+
+/// Whether every character of the text is one byte. A program going through a long text
+/// by position asks for every character: the last text is remembered.
+fn one_byte_chars(s: &Rc<str>) -> bool {
+    if s.len() < 64 {
+        return s.is_ascii();
+    }
+    LAST_ASCII.with(|last| {
+        if Rc::ptr_eq(s, &last.borrow()) {
+            return true;
+        }
+        let ascii = s.is_ascii();
+        if ascii {
+            *last.borrow_mut() = s.clone();
+        }
+        ascii
+    })
+}
+
 /// check_type, giving back the value as it is stored when that differs: a tensor
 /// declared Matrix<f32, ...> is stored as f32.
 pub fn check_conv(v: &Value, typ: &str, name: &str, line: usize, who: Option<String>) -> RtResult<Option<Value>> {
+    if fits(v, typ) {
+        return Ok(None);
+    }
     let decl = who.is_none();
     let who = who.unwrap_or_else(|| format!("'{}'", name));
     let (base, args) = crate::types::split_type(typ);
@@ -1927,6 +2171,15 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
 }
 
 pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -> RtResult<Value> {
+    // the ones programs call most, before asking tensors, stores, sockets and media
+    match (name, args) {
+        ("len", [Value::List(l)]) => return Ok(Value::Int(l.borrow().len() as i64)),
+        ("len", [Value::Text(s)]) if one_byte_chars(s) => return Ok(Value::Int(s.len() as i64)),
+        ("has", [Value::Map(m), k]) => return Ok(Value::Bool(m.borrow().contains(k))),
+        ("text", [Value::Text(_)]) => return Ok(args[0].clone()),
+        ("text", [Value::Int(i)]) => return Ok(Value::text(&i.to_string())),
+        _ => {}
+    }
     match (name, args) {
         ("index_mut", [obj, idx]) => return index_mut(obj, idx, line),
         ("field_mut", [obj, Value::Text(f)]) => return field_mut(obj, f, line),
@@ -2001,6 +2254,13 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 }
                 let quantities = matches!(x, Value::Qty(_)) || matches!(best, Value::Qty(_));
                 if !quantities && (!x.is_num() || !best.is_num()) {
+                    let plain = |v: &Value| v.is_num() || matches!(v, Value::Text(_) | Value::None | Value::List(_) | Value::Map(_));
+                    if plain(x) && plain(&best) && !matches!((x, &best), (Value::List(_), Value::List(_))) {
+                        // Python's words, which the interpreter shows
+                        let op = if name == "min" { "<" } else { ">" };
+                        return Err(err(format!("{}() could not use those values ('{}' not supported between instances of '{}' and '{}')",
+                                               name, op, py_type(x), py_type(&best)), line));
+                    }
                     return Err(bad());
                 }
                 let better = binop(if name == "min" { "<" } else { ">" }, x, &best, line).map_err(|e| prefixed(name, e))?;
@@ -2095,15 +2355,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             [a, b] => {
                 let a = word(name, a, line)?;
                 let b = if name.starts_with("shift") { shift(name, b, line)? } else { word(name, b, line)? };
-                Value::Int(match name {
-                    "bit_and" => a & b,
-                    "bit_or" => a | b,
-                    "bit_xor" => a ^ b,
-                    "shift_left" => ((a as u64) << b) as i64,
-                    "shift_right" => ((a as u64) >> b) as i64,
-                    "wrap_add" => a.wrapping_add(b),
-                    _ => a.wrapping_mul(b),
-                })
+                Value::Int(bit_op(name, a, b, line)?)
             }
             _ => return Err(bad()),
         },
