@@ -781,8 +781,9 @@ def _builtin(fn, name):
             if m:
                 raise NunnError(f"{name}() has no option '{m.group(1)}'", line)
             raise NunnError(f"{name}() could not use those values ({e})", line)
-        except (TypeError, ValueError) as e:
-            raise NunnError(f"{name}() could not use those values ({e})", line)
+        except ValueError as e:
+            why = "" if name in ("int", "float") else f" ({e})"   # Python's words about its own int()
+            raise NunnError(f"{name}() could not use those values{why}", line)
     return wrapped
 
 def _numbers(xs):

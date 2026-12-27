@@ -42,7 +42,7 @@ for p in [[0, 0, [3, 217, 189]], [5, 3, [60, 159, 178]], [19, 11, [227, 0, 141]]
     var near = true
     for k in 0..2 {
         let v = photo[1][p[0]][p[1]][k] * 255
-        if v < p[2][k] - 3 or v > p[2][k] + 3 { near = false }
+        near = near and v >= p[2][k] - 3 and v <= p[2][k] + 3
     }
     print(p, near)
 }
