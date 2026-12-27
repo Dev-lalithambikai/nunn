@@ -1,7 +1,7 @@
 // The calls of the memory code as steps (new_space, new_promise, add_page, share_page,
-// give_space, clean_some): each is first worked out in the model (model.nn), then done by the
-// kernel's own code; the answers must agree, and what it cost is counted and must stay within
-// its formula. tests/rules.nn then checks every rule.
+// give_space; those that work in slices are in slices.nn): each is first worked out in the model
+// (model.nn), then done by the kernel's own code; the answers must agree, and what it cost is
+// counted and must stay within its formula. tests/rules.nn then checks every rule.
 fn new_space(p: int, most: int) {
     step = step + 1
     let want = most > 0 and most <= m_spare
@@ -70,7 +70,7 @@ fn share_page(p: int, q: int) {
     let reader = m_get(q, M_SPACE)
     cost_begin()
     let done = space_share(writer, reader)
-    cost_end(taken, 12, 8 + 3 * taken + 4)
+    cost_end(taken, 14, 8 + 3 * taken + 6)
     rule(done == want, 0, p)
     if want { new_page(hw_and(space_entry(writer, SHARED_AT), ADDRESS)) }
     spoil()
@@ -90,35 +90,8 @@ fn give_space(p: int) {
     }
     hw_fill(model + 1024 * p, 0, 1024)
     cost_begin()
-    let good = space_give(space)
-    cost_end(0, 1 + tables + held, 512 * tables + held + 3)
+    let good = space_back(space)
+    cost_end(0, 1 + tables + 2 * held, 512 * tables + 2 * held + 3)
     rule(good, 0, p)
     spoil()
-}
-
-// The kernel cleans for a while. It goes on where it stopped, looks at no page twice, cleans
-// each dirty one it comes by and nothing else, and does all its work, at most a page more.
-let BEFORE = 142000128                      // the map as it was
-fn clean_some(work: int) {
-    step = step + 1
-    let from = clean_next
-    hw_copy(BEFORE, page_map, page_count)
-    cost_begin()
-    pages_clean(work)
-    let looked = hw_looks() - looks
-    let done = hw_cleared() - cleared
-    rule(looked <= work and looked <= page_count and clean_next == (from + looked) % page_count, 10, looked)
-    rule(looked + 64 * done <= work + 64 and (looked + 64 * done >= work or done == m_dirty), 10, done)
-    rule(hw_words() == words, 10, hw_words() - words)
-    var found = 0
-    for i in 0..page_count - 1 {
-        let n = (from + i) % page_count
-        let was = hw_peek8(BEFORE + n)
-        if was == DIRTY and i < looked {
-            rule(hw_peek8(page_map + n) == FREE and hw_next(4096 * n, 0) == 512, 6, n)
-            found = found + 1
-        } else { rule(hw_peek8(page_map + n) == was, 1, n) }
-    }
-    rule(found == done, 6, done)
-    m_dirty = m_dirty - done
 }

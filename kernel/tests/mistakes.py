@@ -6,10 +6,13 @@ tests catch each of them: tests that never fail say nothing.
     python3 kernel/tests/mistakes.py shared   # those with "shared" in their name
 
 It fails when no test notices a mistake, and also when the text to change is no longer
-there exactly once: whoever changes that code changes the mistake with it."""
+there exactly once: whoever changes that code changes the mistake with it. A test has noticed it
+when it says so or crashes by itself. One that was stopped from outside (no memory left, too much
+time) says nothing about the mistake, so that is a failure too."""
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -23,12 +26,14 @@ HERE = Path(__file__).resolve().parent.parent
 NUNNC = os.environ.get("NUNNC", str(HERE.parent / "compiler" / "target" / "release" / "nunnc"))
 # the longest first: nothing waits for it at the end
 TESTS = [(name, ["sh", "tests/%s.sh" % script, name]) for script, names in (
-    ("fast", "states steps petals secrets bytes limit cleaning promises damage above trap"),
-    ("core", "loader_test core_test multiboot_test messages_test tasks_test")) for name in names.split()]
+    ("fast", "states steps petals secrets finding bytes cleaning limit search ticks promises damage above trap"),
+    ("core", "loader_test core_test multiboot_test messages_test tasks_test ends_test")) for name in names.split()]
+# what the shell answers when a program ended by its own fault
+CRASHES = [128 + s for s in (signal.SIGILL, signal.SIGTRAP, signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGSEGV)]
 
 
 def caught_by(mistake, tests):
-    """What noticed it, or None; raises when the mistake cannot be planted."""
+    """What noticed it, or None; raises when it cannot be planted, or a test gave no answer."""
     _, name, file, old, new = mistake
     with tempfile.TemporaryDirectory() as there:
         copy = Path(there) / "kernel"
@@ -40,13 +45,15 @@ def caught_by(mistake, tests):
         for test, command in tests:
             try:
                 run = subprocess.run(command, cwd=copy, env={**os.environ, "NUNNC": NUNNC},
-                                     capture_output=True, text=True, timeout=300)
+                                     capture_output=True, text=True, timeout=900)     # states: 3 to 5 minutes
             except subprocess.TimeoutExpired:
-                return test + ": it never ended"
+                raise ValueError(test + " was stopped after 15 minutes")
             if run.returncode != 0:
                 said = re.findall(r"^FAILED.*|^stopped at line.*", run.stdout, re.M)
-                if not said and re.search("Error on line|Error: |undefined reference", run.stdout + run.stderr):
+                if not (copy / "out" / test).exists():
                     raise ValueError("it does not build: " + (run.stdout + run.stderr)[-300:])
+                if not said and run.returncode not in CRASHES:
+                    raise ValueError("%s was stopped from outside: status %d" % (test, run.returncode))
                 return "%s: %s" % (test, said[0] if said else "it crashed")
     return None
 

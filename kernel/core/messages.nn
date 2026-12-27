@@ -6,7 +6,8 @@ let RIGHT_RECEIVE = 128                     // bit 7, for calls 7 and 8
 let RIGHT_SEND = 65536                      // bit 16 + n: to task n (n is 1 to 15)
 let FULL = -2                               // the other has not taken the last one yet
 // shortcut: a right names a place in the table, not a program, so places are given again
-// only when all tasks are gone (forget_tasks); else a new petal would inherit old senders.
+// only when all tasks are gone (forget_tasks), and each only when the last page of the petal
+// before is back (task_place); else a new petal would inherit old senders.
 
 fn messages_allow(from: int, to: int) {
     task_set(from, T_RIGHTS, hw_or(task_get(from, T_RIGHTS), hw_shl(RIGHT_SEND, to)))

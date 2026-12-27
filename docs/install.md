@@ -181,8 +181,9 @@ This removes Nunn and the line that made its command known. Your own programs st
 | Mac with an Apple processor (M1 or later) | `nunn-macos-arm64.tar.gz` |
 | Android phone | [docs/phone-test.md](phone-test.md) |
 
-In each: `nunn`, `nunnc`, the examples, Nunn's own library (`lib/`), the tools (`devtools/`, with the parts of `selfhost/`
-they are made of), the VS Code extension (`editor/vscode/`), these pages and the installer.
+In each: `nunn`, `nunnc`, the examples, Nunn's own library (`lib/`), the tools (`devtools/`,
+with the parts of `selfhost/` they are made of), the VS Code extension (`editor/vscode/`),
+these pages and the installer.
 
 ## What the installer does
 
