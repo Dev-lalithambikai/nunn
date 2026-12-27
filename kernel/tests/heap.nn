@@ -48,7 +48,7 @@ while has > 0 {
     if many > has { many = has }
     let then = work_done()
     rule(heap_shrink(large, has, many) == HEAP + 4096 * (has - many), 0, has)
-    rule(work_done() - then <= 12 * many + 4 * tables_of(has - many, has) + 1, 10, has)
+    rule(work_done() - then <= 11 * many + 4 * tables_of(has - many, has) + 1, 10, has)
     has = has - many
     as_it_should_be(has)
     calls = calls + 1
@@ -99,5 +99,5 @@ for i in 1..1024 {
 print("heap: 4 GiB, all in use but ten pages: eight of them and two for tables take", least, "to", most, "looks and 10 pages cleared; to give them back", back)
 rule(most <= 10 * WORST + 11 * 8 and most + 64 * 10 <= 32768, 10, most)
 rule(least > 9 * WORST, 0, least)           // nearly the worst indeed, each time
-rule(back <= 12 * 8 + 4 * 2 + 1, 10, back)
+rule(back <= 11 * 8 + 4 * 2 + 1, 10, back)
 counts_right()

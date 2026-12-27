@@ -117,12 +117,13 @@ as the wall:
   never promises more than there is, so a petal gets all of its own, whatever the others do,
   and a start that cannot be promised is refused. The kernel itself takes no page after its
   start.
-- **Memory on request, without addresses.** With the right to, a petal asks for one to eight pages
-  and gets them behind the last ones, cleaned, never to be run; or it gives the last ones back. It gets
-  all it asked for or nothing. It cannot say where, so it cannot name what is not its own. When pages
-  go back while it runs, the processor is made to forget the way to them (and through the page tables
-  that went with them) before the call is over, so nobody can get or clean a page that a program can
-  still reach. One call takes the work of 26,428 looks at most in 4 GiB, 0.26 ms where it was measured.
+- **Memory on request, without addresses.** With the right to, a petal asks for one to eight
+  pages and gets them behind the last ones, cleaned, never to be run; or it gives the last
+  ones back. It gets all it asked for or nothing. It cannot say where, so it cannot name
+  what is not its own. When pages go back while it runs, the processor is made to forget the
+  way to them (and through the page tables that went with them) before the call is over, so
+  nobody can get or clean a page that a program can still reach. One call takes the work of
+  26,428 looks at most in 4 GiB, 0.26 ms where it was measured.
 - **Nothing is left behind.** When a petal ends, its pages and page tables are given to nobody
   until the kernel has cleaned them. First it gives them back, then it cleans them, both in
   slices whenever it has nothing else to do and at every tick of the clock, so there is a time
@@ -145,18 +146,18 @@ as the wall:
 - What a program prints carries its petal's number, and control characters are replaced.
 
 `programs/attack.nn` tries 22 ways out, to send and receive without the right, to write to a
-page it may only read, to find pages that are not its own, to leave marks for the next petal in
-registers the kernel might forget, to make the kernel work with its flags, to read low memory
-through a table of the processor, to ask for memory and give it back in 25 wrong ways, to use pages it
-gave back, and ends with a secret in its memory, its registers and a message, which the kernel then
-looks for in all of its memory; `programs/greedy.s` is a file of
-960 bytes that asks for 257 MiB, again and again, also while what it had before goes back;
-`tests/search.nn` makes every search for a page the longest there is. Not covered: a line that
-is printed holds the clock, on a real serial port for 22 ms with 256 characters; a petal can
-tell from how long a tick takes that another has ended; attacks through the processor's caches
-and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every petal's tables,
-which an old Intel processor would leak), devices that write to memory by themselves (needs the
-IOMMU), and random placement of the kernel.
+page it may only read, to find pages that are not its own, to leave marks for the next petal
+in registers the kernel might forget, to make the kernel work with its flags, to read low
+memory through a table of the processor, to ask for memory and give it back in 25 wrong
+ways, to use pages it gave back, and ends with a secret in its memory, its registers and a
+message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file
+of 960 bytes that asks for 257 MiB, again and again, also while what it had before goes
+back; `tests/search.nn` makes every search for a page the longest there is. Not covered: a
+line that is printed holds the clock, on a real serial port for 22 ms with 256 characters; a
+petal can tell from how long a tick takes that another has ended; attacks through the
+processor's caches and guessing (Meltdown, Spectre and their kind; the kernel's memory is in
+every petal's tables, which an old Intel processor would leak), devices that write to memory
+by themselves (needs the IOMMU), and random placement of the kernel.
 
 ## From Linux to this, step by step
 

@@ -91,14 +91,20 @@ fn grow(p: int, many: int) {
 
 // What the processor may still know: from the moment it is given the top table (count.s calls
 // this then) only what the tables say at that moment, or later. Pages of the heap, counted, while a
-// test watches; -1: it was told nothing.
+// test watches; and how often it was told.
 var known = 0
+var told = 0
 var watched = false
 fn watch() {
     known = -1
+    told = 0
     watched = true
 }
-fn forgets() { if watched { known = heap_there(hw_tables()) } }
+fn forgets() {
+    if not watched { return }
+    known = heap_there(hw_tables())
+    told = told + 1
+}
 fn heap_there(space: int) -> int {          // reads in ways count.s does not count
     let top = table_at(space, 1)
     if top == 0 { return 0 }
@@ -127,7 +133,7 @@ fn shrink(p: int, many: int) {
     let at = heap_shrink(space, has, many)
     watched = false
     rule(hw_cleared() == cleared, 10, many)
-    if not want { rule(at == 0 and hw_looks() == looks and hw_words() == words, 5, many) } else {
+    if not want { rule(at == 0 and hw_looks() == looks and hw_words() == words and told == 0, 5, many) } else {
         let tables = tables_of(has - many, has)
         rule(hw_looks() - looks <= 5 * many + 2 * tables + 1 and hw_words() - words <= 6 * many + 2 * tables, 10, hw_words() - words)
         rule(at == HEAP + 4096 * (has - many), 0, has)
@@ -137,6 +143,7 @@ fn shrink(p: int, many: int) {
         m_back(many + tables)
         // rule 9: the processor was told, and after the last page had gone from the tables
         rule(known == has - many - heap_from and hw_tables() == space, 9, known)
+        rule(told == 1, 10, told)           // once: all else has to be looked up again after it
         spoil()
     }
 }

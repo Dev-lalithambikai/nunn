@@ -27,7 +27,8 @@ fn heap_grow(space: int, has: int, many: int) -> int {
 // where the heap ends now; 0: there are not so many, or it is more than one call may do; -1: one
 // was not the petal's, a mistake in the kernel. The space is the one in use: the processor may
 // still know the way to these pages and through these tables, until it is given the top table
-// anew. Interrupts are off, so nobody gets or cleans any of them before that.
+// anew. Interrupts are off, so nobody gets or cleans any of them before that. At worst 11 looks a
+// page and 9 more.
 fn heap_shrink(space: int, has: int, many: int) -> int {
     if many < 1 or many > HEAP_MOST or many > has { return 0 }
     let who = space_owner(space)

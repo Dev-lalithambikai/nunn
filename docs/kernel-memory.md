@@ -582,7 +582,7 @@ third is there because every petal has a stack). With n pages that is
 A tick may do the work of 32,768 looks, about half a millisecond. For 4 GiB ten pages would stay
 below that; it is eight, 32 KiB: 25,788 looks and ten pages cleared, the work of 26,428. (With 64
 GiB one search alone has 33,290, so the third level of counts of step 4 must come with that
-memory.) To give back n pages takes 12 n + 9 looks at most and no clearing.
+memory.) To give back n pages takes 11 n + 9 looks at most and no clearing.
 
 | Measured (2.3 GHz Xeon, as above; without the way into the kernel and out of it) | Time |
 | --- | --- |
@@ -642,13 +642,13 @@ GiB (43 s, not 42), and 209 + 95 = 304 for 128 MiB (3 s, as before).
 
 *The attack.* Before this step the gate refused both numbers: a petal could not ask, which is what
 was missing. The attack succeeds against the simplest wrong version, the same without the write to
-CR3. In a stand-in for the emulator that keeps old ways as a processor may, `programs/attack.nn`
-(34) then found something 4,956 times in pages that should have held only zeros, and the honest
-`programs/primes.nn` its own old numbers. In this version: 25 wrong ways to say it are refused
-(31); a fault comes at the first look at a page that went back (31), and when it runs what it
-wrote (32); without the right both calls are refused (33); and there are only zeros in every new
-page while it gives back and asks again, across the end of a page table, until its time is over
-(34).
+CR3. In a stand-in for the emulator (the whole kernel as a Linux process, not QEMU) that keeps old
+ways until CR3 is written, `programs/attack.nn` (34) then found something 4,956 times in pages
+that should have held only zeros, and the honest `programs/primes.nn` its own old numbers. In this
+version: 25 wrong ways to say it are refused (31); a fault comes at the first look at a page that
+went back (31), and when it runs what it wrote (32); without the right both calls are refused
+(33); and there are only zeros in every new page while it gives back and asks again, across the
+end of a page table, until its time is over (34).
 
 *Tested,* like the steps before:
 - Every state of tiny machines with the two calls beside all other steps, 1 to 8 pages and every
