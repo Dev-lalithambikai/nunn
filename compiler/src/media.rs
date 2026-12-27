@@ -396,7 +396,8 @@ pub fn read_png(data: &[u8]) -> MRes<Image> {
         return merr_h("this PNG uses a format Nunn cannot read yet",
                       "8-bit gray, RGB or RGBA without interlacing is supported");
     }
-    let stride = w * c;
+    // (sizes from the file may be so large that the product does not fit in a word)
+    let stride = w.checked_mul(c).filter(|s| *s < usize::MAX).ok_or_else(damaged)?;
     let need = h.checked_mul(stride + 1).ok_or_else(damaged)?;
     // (an IDAT of n bytes never unpacks to more than about 1032 n)
     if w == 0 || h == 0 || need / 1100 > idat.len() {
@@ -463,8 +464,8 @@ fn read_ppm(data: &[u8], ext: &str) -> MRes<Image> {
     }
     pos += 1;
     let (w, h) = (nums[0], nums[1]);
-    let need = w.checked_mul(h).and_then(|n| n.checked_mul(c)).filter(|n| *n <= data.len() - pos).ok_or_else(bad)?;
-    let px = data[pos..pos + need].to_vec();
+    let size = w.checked_mul(h).and_then(|n| n.checked_mul(c)).and_then(|n| n.checked_add(pos)).ok_or_else(bad)?;
+    let px = data.get(pos..size).ok_or_else(bad)?.to_vec();
     Ok(Image { w, h, c, px })
 }
 
@@ -801,7 +802,7 @@ pub fn chunks(v: &Value, size: &Value) -> MRes<Value> {
             let Some(n) = whole(size).filter(|n| *n > 0) else {
                 return merr("chunks(text, n) needs a whole number of words per piece");
             };
-            let w: Vec<&str> = t.split_whitespace().collect();
+            let w: Vec<&str> = t.split(crate::runtime::is_space).filter(|w| !w.is_empty()).collect();
             Ok(Value::list(w.chunks(n as usize).map(|c| Value::text(&c.join(" "))).collect()))
         }
         Value::Audio(a) => {

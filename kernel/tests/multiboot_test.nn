@@ -57,7 +57,7 @@ check(pages_left() == count, "and the map's page is used afterwards")
 begin(40960)
 entry(0, -1, 1)
 check(memory_start() and page_count == 1048576, "a length without end stops at 4 GiB")
-check(page_of(page_books) == page_of(page_map) + 256 and not free(page_books) and free(page_books + 4096), "the books behind the table")
+check(page_of(page_books) == page_of(page_map) + 256 and not free(page_books + 4 * 4096) and free(page_books + 5 * 4096), "the books behind the table, and the counts of 2,048 blocks")
 begin(40960)
 entry(MIB, 7 * MIB, 1)
 entry(5 * MIB + 10, 10, 2)
@@ -65,7 +65,7 @@ entry(6 * MIB, 0, 2)
 entry(-4096, 8192, 1)
 check(memory_start() and not free(5 * MIB) and free(5 * MIB + 4096) and free(6 * MIB), "a page partly reserved")
 
-// one that is not memory just where the kernel's own tables (2,304 bytes) would go, inside one
+// one that is not memory just where the kernel's own tables (2,464 bytes) would go, inside one
 // that is: they go behind it, and nowhere when nothing is left
 fn tables_at(from: int, length: int) -> int {       // pages after 4 MiB; -1: refused
     begin(40960)
@@ -75,9 +75,9 @@ fn tables_at(from: int, length: int) -> int {       // pages after 4 MiB; -1: re
     check(not free(page_map) and not free(4 * MIB + from) and page_of(page_map) * 4096 == page_map, "nobody gets them")
     return page_of(page_map - 4 * MIB)
 }
-check(tables_at(4096 + 2303, 1) == 2 and tables_at(4096 + 2304, 1) == 1, "off its first byte")
+check(tables_at(4096 + 2463, 1) == 2 and tables_at(4096 + 2464, 1) == 1, "off its first byte")
 check(tables_at(0, 4097) == 2 and tables_at(0, 4096) == 1, "off its last byte")
-check(tables_at(-MIB, 5 * MIB - 4096) == 1023 and tables_at(-MIB, 5 * MIB - 2303) == -1, "to the last place there is")
+check(tables_at(-MIB, 5 * MIB - 4096) == 1023 and tables_at(-MIB, 5 * MIB - 2463) == -1, "to the last place there is")
 begin(4 * MIB + 2 * 4096 + 8)               // the loader's map in the page after it
 entry(MIB, 5 * MIB, 1)
 entry(4 * MIB + 3 * 4096, 100, 2)
@@ -141,6 +141,7 @@ for n in 1..1000 {
     check(memory_start() == (place != 0), "refused only when there is no place")
     if place == 0 { refused = refused + 1  continue }
     check(page_map == place and page_count == page_of(top), "the first place that is memory and nothing else")
+    check(page_blocks + 8 * blocks_in(page_count) <= place + size and page_blocks >= page_lasts + 128 and page_lasts >= page_books + 256, "room for all")
     for p in 1024..1056 {
         let at = 4096 * p
         var memory = p > 1024 and clear(at, at + 4096) and (at + 4096 <= place or at >= place + size)

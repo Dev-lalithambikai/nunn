@@ -1,6 +1,10 @@
 // What the memory code costs and what a hostile program can take today (tests/fast.sh cost;
 // the plan is docs/kernel-memory.md). Beats are the processor's; nothing here can fail.
 fn hw_greedy() -> int { return 0 }
+fn hw_stacks() -> int { return 0 }
+fn hw_boot_stack() -> int { return 0 }
+fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
+fn trap_stack(top: int) { }
 let MAP_AT = 1048576
 let COUNT = 1048576                         // 4 GiB
 let GIB = 1073741824
@@ -11,7 +15,6 @@ fn fresh() {
 
 // what taking a page costs: 65,536 of them, all dirty; and the same again, all clean
 fresh()
-page_next = 1024
 fn take_many() -> int {
     let t = hw_time()
     for i in 1..65536 { page_take(KERNEL) }
@@ -19,7 +22,7 @@ fn take_many() -> int {
 }
 fn dirty_again() {
     fresh()
-    page_next = 1024
+    hw_poke64(page_lasts, 0)
 }
 take_many()                                 // Linux gives the memory only now
 dirty_again()
@@ -28,12 +31,12 @@ dirty_again()
 fn clean_many() -> int {
     clean_next = 1024
     let t = hw_time()
-    for i in 1..128 { pages_clean(32768) }  // 64,640 pages
+    for i in 1..128 { pages_clean(32768) }  // 63,616 pages
     return hw_time() - t
 }
-print("a slice of cleaning, 505 pages:", hw_shr(clean_many(), 7))
+print("a slice of cleaning, 497 pages:", hw_shr(clean_many(), 7))
 while pages_dirty > 0 { pages_clean(32768) }
-page_next = 1024
+hw_poke64(page_lasts, 0)
 print("taking a page that is clean:", take_many())
 
 // What a slice costs whoever runs next: some of its data has left the processor's caches. It
@@ -54,27 +57,38 @@ fn read_again(slices: bool) -> int {
 }
 print("a neighbour reads its 2 MiB:", read_again(false), "after a slice of cleaning:", read_again(true))
 
-fn one_far_away() -> int {                  // and a slice that finds nothing
-    hw_fill(MAP_AT + 1024, KERNEL, COUNT - 1024)
-    hw_poke8(MAP_AT + 1000000, DIRTY)
-    pages_dirty = 1
+fn use_all() {                              // the kernel has every page
+    for p in 1024..COUNT - 1 { page_set(p, KERNEL) }
+}
+fn mostly_looks() -> int {                  // and a slice that finds one page in each block
+    use_all()
+    for b in 2..2047 { page_set(512 * b + 511, DIRTY) }
     clean_next = 1024
     let t = hw_time()
-    for i in 1..16 { pages_clean(32768) }
-    return hw_shr(hw_time() - t, 4)
+    for i in 1..32 { pages_clean(32768) }
+    return hw_shr(hw_time() - t, 5)
 }
-print("a slice of 32,768 looks that finds nothing:", one_far_away())
+print("a slice of cleaning that is nearly all looks, 56 pages:", mostly_looks())
+fn one_far_away() -> int {                  // and a whole round that finds one page
+    var beats = 0
+    for i in 1..256 {
+        page_set(1000000, DIRTY)
+        clean_next = 1000001
+        let t = hw_time()
+        while pages_dirty > 0 { pages_clean(32768) }
+        beats = beats + hw_time() - t
+        page_set(1000000, KERNEL)
+    }
+    return hw_shr(beats, 8)
+}
+print("the cleaner finds the one dirty page of 4 GiB:", one_far_away())
 
-// the worst search: one page is free, just behind the place where the search goes on
-fresh()
-hw_fill(MAP_AT + 1024, KERNEL, COUNT - 1024)
+// the worst search: one page is free, the last of the block just before the one it goes on in
 fn worst_search() -> int {
     var beats = 0
     for i in 1..256 {
-        hw_poke8(MAP_AT + 500000, FREE)
-        pages_free = 1
-        pages_dirty = 0
-        page_next = 500001
+        page_set(499711, FREE)              // the last page of block 975
+        hw_poke64(page_lasts, 500223)       // the last page of block 976
         let t = hw_time()
         page_take(KERNEL)
         beats = beats + hw_time() - t
@@ -103,9 +117,18 @@ fn load(limit: int) {
     let loaded = program_load(hw_greedy(), 960, space) != 0
     let t1 = hw_time()
     print("one file of 960 bytes, limit", limit, "- loaded:", loaded, "pages:", all - pages_left(), "beats:", t1 - t0)
+    var slices = 0                          // as ends.nn does it, GIVE_WORK in each
+    var longest = 0
     let t2 = hw_time()
-    let back = space_give(space)
-    print("  it gives its memory back:", back, "beats:", hw_time() - t2)
+    var done = 0
+    while done == 0 {
+        give_left = 9732
+        let t3 = hw_time()
+        done = space_give(space)
+        if hw_time() - t3 > longest { longest = hw_time() - t3 }
+        slices = slices + 1
+    }
+    print("  it gives its memory back:", done == 1, "beats:", hw_time() - t2, "in", slices, "slices, the longest", longest)
 }
 load(all)
 load(all)
@@ -113,7 +136,48 @@ load(64)
 let first = space_new(kernel, 1, 64)
 let secret = space_add(first, SPACE_FROM, true, false)
 hw_poke64(secret, 20261225)
-space_give(first)
+space_back(first)
 print("a petal's secret is still in memory after it:", hw_peek64(secret) == 20261225)
 while pages_dirty > 0 { pages_clean(32768) }
 print("and when the kernel has cleaned:", hw_peek64(secret) == 20261225)
+
+// The worst tick (clean_up in ends.nn): 15 petals have ended since the last one, so their stacks
+// are to be cleaned; the first had 60,000 pages, and those and what the cleaner finds lie far
+// from each other. Before each tick a program fills the processor's caches with 24 MiB of its
+// own.
+fresh()
+pages_remove(hw_stacks(), hw_stacks() + 16 * STACK_SIZE)
+let MINE = 33554432                         // where those 24 MiB are
+pages_remove(MINE, MINE + 25165824)
+kernel_space = page_take(KERNEL)
+hw_poke64(kernel_space, 4096 + TABLE_ENTRY)
+task_table = page_take(KERNEL)
+pages_ready()
+let scattered = space_new(kernel_space, 1, 60200)
+var place = 300000
+for i in 0..59999 {
+    place = (place + 104729) % COUNT        // an order the processor does not guess
+    while page_kind(4096 * place) != DIRTY { place = (place + 1) % COUNT }
+    page_set(place, own(1))
+    page_held_add(1, 1)
+    hw_poke64(entry_at(scattered, SPACE_FROM + 4096 * i, true), hw_or(4096 * place, entry_flags(true, false)))
+}
+for n in 1024..COUNT - 1 {
+    let kind = page_kind(4096 * n)
+    if kind == DIRTY and n % 11 != 0 { page_set(n, FREE) }
+    if kind == own(1) or n % 11 == 0 and kind == DIRTY { hw_poke64(4096 * n, 1) }       // Linux gives it now
+}
+space_end(1, scattered)
+var ticks_all = 0
+var ticks_most = 0
+for i in 1..32 {
+    for id in 1..15 { task_set(id, T_STATE, 2) }
+    hw_fill(hw_stacks() + STACK_SIZE, 1, 15 * STACK_SIZE)
+    hw_fill(MINE, 1, 25165824)
+    let t = hw_time()
+    clean_up()
+    let beats = hw_time() - t
+    ticks_all = ticks_all + beats
+    if beats > ticks_most { ticks_most = beats }
+}
+print("the worst tick, 15 stacks and pages far from each other:", hw_shr(ticks_all, 5), "the longest of 32:", ticks_most)

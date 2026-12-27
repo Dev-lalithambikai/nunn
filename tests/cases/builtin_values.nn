@@ -1,0 +1,11 @@
+// built-ins on lists of quantities, and values that ended the interpreter with a Python
+// error or gave another answer compiled (decision 230)
+print(sum([1 km, 200 m]), mean([1 km, 2 km]), max([1 km, 1200 m]), min(3 s, 200 ms))
+print(-[[1, 2.5], [-3]])
+print(∑(i in tensor([1.0, -2.0])) i, ∑(i in {1: "a", 5: "b"}) i)
+print(has({"a": 1}, [1]), has({1: "x"}, true), has("தமிழ்", "மி"))
+print(dot([1, 2], [3, 4]), dot(2, [3, 4]), dot(3 m, 2 m))
+print(sqrt, [max, dot], "f is " + len)
+print(trim(char(28) + " x " + char(31)), words("a" + char(29) + "b"))
+print(int(" -12 "), int("+7"), int(3.99), int(true), float("1.5e3"), float(".5"), float(false))
+print(min("abc"), max("த", "ந"), max(["b", "a"]))

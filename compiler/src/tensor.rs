@@ -618,7 +618,8 @@ pub fn from_value(v: &Value, dtype: Option<&Value>) -> TRes<Tensor> {
     let Value::List(items) = v else {
         return terr("tensor() needs a list of numbers, e.g. tensor([[1, 2], [3, 4]])");
     };
-    fn check(x: &Value) -> TRes<()> {
+    // the list's sizes; items of other sizes (or deeper) are a mistake
+    fn check(x: &Value) -> TRes<Vec<usize>> {
         match x {
             Value::List(l) => {
                 let l = l.borrow();
@@ -628,15 +629,19 @@ pub fn from_value(v: &Value, dtype: Option<&Value>) -> TRes<Tensor> {
                 }).collect();
                 lens.sort();
                 lens.dedup();
+                let ragged = || terr_h("rows of a tensor must all be the same length", "e.g. tensor([[1, 2], [3, 4]])");
                 if lens.len() > 1 {
-                    return terr_h("rows of a tensor must all be the same length", "e.g. tensor([[1, 2], [3, 4]])");
+                    return ragged();
                 }
-                for y in l.iter() {
-                    check(y)?;
+                let shapes: Vec<Vec<usize>> = l.iter().map(check).collect::<TRes<_>>()?;
+                if shapes.windows(2).any(|w| w[0] != w[1]) {
+                    return ragged();
                 }
-                Ok(())
+                let mut shape = vec![l.len()];
+                shape.extend(shapes.first().into_iter().flatten());
+                Ok(shape)
             }
-            Value::Int(_) | Value::Float(_) => Ok(()),
+            Value::Int(_) | Value::Float(_) => Ok(vec![]),
             _ => terr("a tensor can only hold numbers"),
         }
     }

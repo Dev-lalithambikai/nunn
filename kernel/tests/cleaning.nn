@@ -12,14 +12,13 @@ fn arrange(size: int, pattern: int) {       // the last `size` pages of a map th
         if what == 1 {
             hw_poke8(page_map + 17 + n, FREE)
             hw_fill(4096 * (17 + n), 0, 4096)
-            pages_free = pages_free + 1
         }
         if what == 2 {
             hw_poke8(page_map + 17 + n, DIRTY)
             m_dirty = m_dirty + 1
         }
     }
-    pages_dirty = m_dirty
+    recount()
 }
 fn try_all(size: int) {
     for pattern in 0..hw_shl(1, 2 * size) - 1 {
@@ -36,6 +35,7 @@ fn try_all(size: int) {
                 step = tried
                 clean_some(work)
                 rule(pages_dirty == m_dirty and pages_left() == pages_free + m_dirty, 6, work)
+                counts_right()
                 // whatever had an owner still has what it wrote
                 for n in 17..page_count - 1 {
                     if hw_and(hw_peek8(page_map + n), 15) != 0 { rule(hw_peek64(4096 * n + 4088) == -1, 1, n) }
@@ -46,35 +46,36 @@ fn try_all(size: int) {
     }
 }
 for size in 1..5 { try_all(size) }
+for bits in 1..2 {                          // and with blocks of 2 and of 4 pages
+    block_bits = bits
+    for size in 1..5 { try_all(size) }
+}
+block_bits = 9
 print("cleaning:", tried, "slices of every kind: each dirty page it comes by is clean, nothing else changes")
 
 // All pages of a machine are dirty, and one of them has come back just behind the cleaner, the
 // worst place; and after each slice someone makes every page dirty again that is clean: how
-// many slices is it until that one is clean? At most (looks for one round + 64 for each page
-// there is) / work, rounded up.
+// many slices is it until that one is clean? A round is at most a look at each page and each
+// count, and 65 for each page there is; and a slice may begin with one look at a count more.
 fn waits(pages: int, work: int, hostile: bool) -> int {
     let slow = 17 + hw_shr(pages, 11)       // the page that waits, just passed by; behind the map
     pages_start(MACHINE, slow + pages)
     pages_add(4096 * slow, 4096 * (slow + pages))
     rule(pages_dirty == pages and slow >= page_of(MACHINE + pages_size(slow + pages) + 4095), 0, pages)
-    clean_next = page_after(slow)
+    clean_next = (slow + 1) % page_count
     var slices = 0
     while hw_peek8(page_map + slow) == DIRTY {
         pages_clean(work)
         slices = slices + 1
         // each page is cleaned once at most before that one
-        rule(slices * work < page_count + 64 * pages + work, 10, slices)
+        rule(slices * (work - 1) < blocks_in(page_count) + page_count + 65 * pages + work, 10, slices)
         if hostile and hw_peek8(page_map + slow) == DIRTY {
             for n in slow + 1..page_count - 1 {
-                if hw_peek8(page_map + n) == FREE {
-                    hw_poke8(page_map + n, DIRTY)
-                    pages_free = pages_free - 1
-                    pages_dirty = pages_dirty + 1
-                }
+                if hw_peek8(page_map + n) == FREE { page_set(n, DIRTY) }
             }
         }
     }
     return slices
 }
-for pages in 1..60 { for work in 1..200 { waits(pages, work, true)  waits(pages, work, false) } }
+for pages in 1..60 { for work in 2..200 { waits(pages, work, true)  waits(pages, work, false) } }
 print("waiting: all of 20,000 pages dirty, 1,000 looks a slice:", waits(20000, 1000, false), "slices; made dirty again after each:", waits(20000, 1000, true))

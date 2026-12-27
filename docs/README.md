@@ -3425,10 +3425,8 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     `t = t + 0.5`), divided into a declared `f64`, was read as it was at the start. The answer
     was wrong, without a mistake shown; lazy_regs in x86.rs now leaves out what is worked out
     from a variable. Also: max() and min() of values that cannot be compared
-    now say why, as the interpreter does.
-    A loop that changes the list it goes through differs between the interpreter and
-    compiled code, on main before this too; decision 232 (agent G) settles it, and until it
-    lands these programs go through a copy instead.
+    now say why, as the interpreter does (in Nunn's words, decision 230). Loops that change
+    the list they go through are among these programs since decision 232 is on main too.
 
 270. Nunn's own library is a package named by its folder (25 Dec 2026). What a Python user
     misses first is in lib/, written in Nunn, and `import dates` finds it from any program.
@@ -3532,6 +3530,124 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 284. The prompt is its own file (interpreter/prompt.py): history, lines that go on, Ctrl-C,
     Tab, `:v` and `:s`. It is in Python, because reading what is typed is not in Nunn. A
     name can be declared again there, and only there: at a prompt one corrects oneself.
+
+230. What a built-in takes is Nunn's to say, not Python's (25 Dec 2026, agent G; tracker row
+    16). tests/compare_random.py runs every built-in and operator on 36 kinds of value (some
+    50,000 small programs) in the interpreter and compiled; 1 in 6 gave something else, most
+    of them Python's own behaviour or words showing through. Now: a boolean is never a number
+    (round(true), abs(true), sum([1.5, true]) are mistakes, as true + 1 always was; int(true)
+    and float(true), which ask for a number, stay); keys() takes a map, sum() and mean() a
+    list; the message says what was needed and what came ("abs(): this needs a number, not a
+    list"). dot(a, b) is the operator a · b. mean() of quantities works compiled too. int()
+    and float() read the digits of the nine scripts from Devanagari to Malayalam and of Urdu,
+    since char_kind() calls them numbers, and no longer 1_000. For a program of its own the
+    worst found was in none of these: compiled code forgot the declared type of a program's
+    variable inside functions (docs/findings-g.md, 16).
+
+231. A file that is not a program gets a message (25 Dec 2026, agent G). Not UTF-8, a folder,
+    missing, a package's nunn.json damaged, a range longer than the memory: the interpreter
+    and nunnc say the same, and the exit status is never 0 (tests/attack/broken_input.py). A
+    mistake inside the interpreter itself still shows Python's report, so that it can be
+    reported, but its exit status is 1 now; it was 0. The mark some Windows editors put first
+    in a file (U+FEFF) is left out. A loop over a range counts instead of making the list. Text
+    files keep their line ends when read ("\r\n" stays; lines() takes it as one end): the
+    interpreter gave "\n", so read(write(x)) was not x. A picture whose size is a lie (4294867189
+    x 1431689135 pixels in 100 bytes) ended compiled programs; it is a damaged picture now.
+
+232. A loop and a call see values as they were when they started (25 Dec 2026, agent G). Value
+    semantics (grammar.md, rule 6) did not say what `for x in xs { push(xs, x) }` does: the
+    interpreter never ended, compiled code went through the list as it was. The second is
+    right by the rule, so the interpreter copies a list that the loop's body could change
+    (seen in the program's text; others are not copied). The other way round, compiled
+    print(xs, grow()) showed the xs that grow() had changed. A function declared inside an if
+    or a loop of the program itself may use the program's names, compiled too.
+
+233. Programs of several files (25 Dec 2026, agent G). A mistake in a function of a module was
+    shown with the module's line number and the program's name and text ("line 6" of a
+    program of 3 lines), by all three. A line is now passed on as module number x 1,048,576 +
+    line (compiler/src/error.rs), so no code generator changed: the runtime takes it apart
+    when it tells the mistake; the interpreter adds the file where the function is left. The
+    checker looked for the variables of a function by how deep it was defined, so one made by
+    another function (`fn two() { let tick = counter()  return tick() }`) or taken from a
+    module (`let up = c.up`) was refused: "'n' has not been declared". Scopes have numbers
+    now. That was the one false alarm found; some 40,000 random programs had none, because
+    none of them did this.
+
+234. A place that changes is worked out once, with its type (25 Dec 2026, agent G). In
+    `ps[next()].items[0] = 9` next() ran twice, in all three: once to find the place and once
+    to look up what type items has. And compiled code did not check the type inside a map or
+    behind a record's field (`counts["a"]["b"] = "x"` in a map<text, map<text, int>>,
+    `p.grid[0][1] = "x"`), nor of a program's typed variable that a function changes: a wrong
+    value went in silently, and stopped the program somewhere else or never. The compiler now
+    keeps the record it went through and names the way on from it ("grid[]", an item of
+    grid), so the code generators did not change.
+
+235. One name, one meaning, for functions too (25 Dec 2026, agent G). `let`, `var`, `record`
+    and `import` refused a name already declared in the same block; `fn` and `task` replaced
+    it without a word. Interpreted, the later one won; compiled, `let a = 5  fn a(x) ...` kept
+    the 5 and two functions were "cannot be built yet". Both are the mistake "already declared
+    here" now, and so is a parameter named twice. Only the prompt lets a name be declared again
+    (229). rand() gives the bell curve, as numpy's standard_normal, and always did; the
+    editor's help said 0 to 1, so the help, the guide and the grammar now say what it is.
+
+236. Output that cannot be written ends the program (25 Dec 2026, agent G). When nobody reads
+    any more (`nunn prog.nn | head`) it ends without a word, status 141, as other programs
+    do; on a full disk it says so, status 1. Native code said nothing and gave status 0,
+    nunnc run panicked. nunnc run shows each line when it is printed, no longer all of them at
+    the end. A program's text cannot hold the character with the number 0 (write char(0)). Ctrl-C ends an interpreted
+    program at once, status 130; it ran on before. write() refuses a device or a socket: run
+    by root it put a file in the place of /dev/null.
+
+237. The interpreter lends values to functions (25 Dec 2026, agent G). A list given to a
+    function was copied at every call, so a loop that looked at each square of a 100 x 100
+    grid through a function copied 100 million numbers; people who learn Nunn only have the
+    interpreter. A parameter cannot change, so the copy is only needed when the caller's
+    variable may change while the function runs, or when a function inside it keeps the
+    parameter. Both are seen in the program's text (changed_outside, has_function): then, in
+    a task (copies count there) and at the prompt a copy is made as before. What a function
+    gives back is a copy unless it was the function's own variable.
+
+**Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
+115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
+in which they were missed:
+    00. A while loop is stopped after 10 million passes, compiled too, where that takes a few
+       hundredths of a second. It was meant for beginners' endless loops, but it also ends
+       right programs: a simulation of 20 million steps, a service that runs for months.
+       Proposal: no limit in compiled programs, and none interpreted either now that Ctrl-C
+       works; or the limit only at the prompt.
+    0. `let g = 9.8 m/s²  70 kg * g` is 70 kilogram-grams, not 686 N, without a word: after a
+       number with a unit, `* g` is the unit gram even when g is a variable. It is what the
+       grammar says, so it was left; it is also the first formula of every physics book.
+       Proposal: a mistake ("g is a unit here and also your variable: write 70 kg * (g)") when
+       a variable of that name is in sight and the sign is `*` or `·`; `/` stays, since 100
+       km/h is written everywhere. The guide warns of it meanwhile.
+    1. sort(xs) by a function. (Sorting itself is in the library since 25 Dec: lists.sorted.)
+    2. A part of a list or text: xs[1..3], which is a mistake today, so nothing would change.
+    3. Reading the keyboard: input() or read_line(). Without it no program can ask anything.
+    4. `<` between texts, in the order min() and max() already have.
+    5. x += 1: 67 of the 1,254 lines are x = x + something or the like.
+    6. A way to go on after a mistake (a file that cannot be read, int("abc")), such as
+       int(t, else: 0).
+    7. Joining lists: [1] + [2, 3] adds item by item, which surprises everyone who comes from
+       Python, and ["a"] + ["b"] gives ["ab"] without a word. "marks: " + [1, 2] is a list of two texts.
+    8. to_json(value), the way back from from_json().
+    9. 1e5 and 1.6e-19 as numbers: science writes them so.
+    10. (Done in the library: texts.left, texts.right, texts.decimals.)
+    11. for i, x in xs, default values for parameters.
+    12. `7 // 2` is silently 7. nunnc check could warn of a comment that begins with a number
+        directly after a value.
+    13. "\u0b95" and "\x41" silently lose their backslash: a mistake would be better.
+    14. 1 == true is true, as in Python, while 1 + true is a mistake.
+    15. Interpreted whole numbers have no limit, compiled ones 64 bits: a program can work
+        while it is tried and stop when it is built.
+    16. random(): a decimal from 0 to 1, each equally often, and random(1..6). rand() gives the
+        bell curve, which nobody who writes a game expects; the guide has a dice to copy.
+    17. A field or variable that may be empty: `next: Node or none`. Today a record that points
+        to another of its kind (a linked list, a tree) needs a list of at most one.
+    18. stop("the marks are missing"): a program cannot end itself with a message of its own,
+        nor with an exit status; people reach for assert, exit or raise.
+    19. Longer programs of several files: a record of another file is made as bank.Account(...)
+        but its type is written Account; bank.Account as a type too would be what people try.
 
 250. Files that lie (25 Dec 2026; tests/attack/fuzz_files.py). read() of GGUF, safetensors,
     ONNX, .pth, PNG, PPM and WAV files and from_json, attacked with some 400 files made by
@@ -3691,3 +3807,31 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     planted 17 mistakes of its own; 14 went unnoticed. They and seven more are among the 93
     that kernel/tests/mistakes.py plants now, and the kernel's own trap entry is tested as
     well. Not hidden: how long a tick takes tells that some petal has ended.
+
+313. The clock never waits long for the kernel's memory work (25 Dec 2026; kernel/core/blocks.nn,
+    space_give in spaces.nn, ends.nn; step 4 of docs/kernel-memory.md). A search for a free page
+    looked at one page after another: a petal that gives a page back and takes it again could
+    make each search a look at all 1,048,576 pages of 4 GiB, 8 to 10 ms, as often as it liked.
+    Now two counts for every 2 MiB say how many of its pages are free and how many are dirty,
+    so a search looks at 2,570 numbers at most, and the cleaner passes over blocks with nothing
+    to clean. A petal gets blocks of its own while there are any, so whole blocks come back for
+    large pages later (step 6). The counts are a second truth beside the bytes, so one function
+    writes both, and the tests compare them in every state of tiny machines and at every step of
+    whole lives; a wrong count could refuse a petal its pages, each time it asks, or leave one
+    uncleaned, but never give away a page that somebody has. Chosen over a bit for each page (50
+    looks, but each page's truth stands there twice), a third level of counts
+    (1,040 looks; it comes with memory above 4 GiB) and a list of free pages (one look, but free
+    pages would no longer hold only zeros, and attackers change such lists first). A petal
+    that ended gives its memory back in slices at the ticks, who ended first is first, and keeps
+    its place, its promise and what others may send to it until the last page is back; its page
+    tables themselves say what is left to do. While a program is loaded the clock may tick after
+    each page; the others have their turn when it is loaded, which is enough while only the kernel
+    starts programs. The price: 256 MiB of an ended petal are gone after 2.1 s on a busy machine,
+    not 1.6, and after 42 s at most, not 21, whatever others do in 4 GiB; 256 KiB after 0.03 s,
+    not 0.33. At a tick giving back and cleaning share one bound, about half a millisecond at worst.
+    Tested as in decision 310: 549,463 states of tiny machines, 1.2 million random steps with
+    ends in slices of any size, wrong counts, and 37 more planted mistakes, 130 in all, all caught.
+    A review on 27 Dec 2026 found no fault in the code, but 19 of its 38 planted mistakes went
+    unnoticed, and it corrected sentences here and in the plan (the tests compared the counts less
+    often than was said, half a millisecond is not a ceiling, a bit for each page would be 50 looks,
+    not 41). All 19 are planted now, 151 in all, and the kernel's own stack has a mark at its end.

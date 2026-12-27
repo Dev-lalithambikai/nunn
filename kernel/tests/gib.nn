@@ -1,0 +1,80 @@
+// A machine of 1 GiB on which petals of any size run and end, for tests/secrets.nn and
+// tests/ticks.nn: with the kernel's own tasks.nn and ends.nn, and the work of each tick of the
+// clock counted.
+fn hw_count(at: int, words: int, value: int) -> int { return 0 }
+fn hw_stacks() -> int { return 0 }
+fn hw_boot_stack() -> int { return 0 }
+fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
+fn trap_stack(top: int) { }
+let MAP_AT = 1048576
+let GIB = 1073741824
+let FRAME = 5000000
+let SECRET = 90                             // a byte; as a word of eight of them:
+let SECRET_WORD = 6510615555426900570
+
+pages_start(MAP_AT, 262144)                 // 1 GiB, the last three quarters for petals
+pages_add(268435456, GIB)
+kernel_space = page_take(KERNEL)
+task_table = page_take(KERNEL)
+hw_poke64(kernel_space, 4096 + TABLE_ENTRY)
+pages_ready()
+task_set(0, T_STATE, 1)
+task_set(0, T_SPACE, kernel_space)
+hw_poke64(stack_end(0), STACK_MARK)
+let all = pages_left()
+
+// What trap() does when the clock ticks, counted: a look is one at a byte, a count or an entry,
+// and to clean a page takes two more, a part of its 64, as those to give one back are of its 8.
+// The numbers are those of docs/kernel-memory.md, not the kernel's own: 32,768 looks or their
+// worth, of which 497 pages can be cleaned, and the stacks of 15 petals, four pages each; 200 for
+// what is left over at the end of a slice.
+var ticks = 0
+var tick_cleaned = 0                        // pages at the last one, and all its work
+var tick_work = 0
+var most_work = 0
+fn tick() {
+    cost_begin()
+    clean_up()
+    tick_cleaned = hw_cleared() - cleared
+    tick_work = hw_looks() - looks + hw_words() - words + 62 * tick_cleaned
+    rule(tick_cleaned <= 497 + 60 and tick_work <= 32768 + 60 * 64 + 200, 10, tick_work)
+    if tick_work > most_work { most_work = tick_work }
+    ticks = ticks + 1
+    next_turn(FRAME)
+}
+fn secrets() -> int { return hw_count(65536, hw_shr(GIB - 65536, 3), SECRET_WORD) }
+
+// A petal that has all it may, every page of it full of `byte`, its kernel stack as well.
+var its_part = SPACE_FROM                   // where its pages begin,
+var apart = 4096                            // and from one to the next
+fn petal(limit: int, byte: int, most_ticks: int) -> int {
+    let id = task_place()
+    let space = space_new(kernel_space, id, limit)
+    for i in 0..limit {
+        let page = space_add(space, its_part + apart * i, true, false)
+        if page == 0 { break }
+        hw_fill(page, byte, 4096)
+    }
+    rule(id != 0 and page_held(id) == limit and task_new(1, space, 0, most_ticks, 0) == id, 5, id)
+    hw_fill(hw_stacks() + id * STACK_SIZE + 8, byte, STACK_SIZE - 8)
+    return id
+}
+fn ends(id: int) {                          // when it is its turn
+    while task_now != id { tick() }
+    task_end(FRAME, 0)
+}
+fn stop(id: int) {                          // at once, whoever's turn it is
+    if task_now == id { task_end(FRAME, 0) } else { task_stop(id, 0) }
+}
+fn all_back() {                             // the work of many ticks, without the cleaning
+    while ending != 0 { give_back(1000000) }
+    give_left = 0
+}
+fn to_give(id: int) -> int {                // what petal `id` has, as work of giving back
+    var work = 0
+    for n in 0..page_count - 1 {
+        if hw_peek8(page_map + n) == id { work = work + 520 }
+        if hw_peek8(page_map + n) == own(id) { work = work + 8 }
+    }
+    return work
+}

@@ -13,7 +13,6 @@ HELP = """  Type any Nunn: 2 + 3, let x = 5 km, x to m, fn f(n) { return n * 2 }
   :s FILE    save the lines that worked so far as a program
   :h         this help
   exit       leave (Ctrl-D too); Ctrl-C stops what is running"""
-DECLARES = {"decl": 2, "fn": 2, "task": 2, "record": 2, "import": 3}   # where a statement has its name
 
 class Prompt:
     def __init__(self, N):
@@ -45,7 +44,7 @@ class Prompt:
         result = None
         try:
             for st in N.Parser(N.lex("\n" * before + text)).program():
-                name = st[DECLARES[st[0]]] if st[0] in DECLARES else None
+                name = st[N.DECLARES[st[0]]] if st[0] in N.DECLARES else None
                 if name in top.vars:      # declared again: the new one takes its place
                     replaced[name] = (top.vars.pop(name), top.mut.get(name), top.types.pop(name, None))
                 if st[0] == "import": interp.modules.clear()       # the file may have changed
@@ -54,8 +53,8 @@ class Prompt:
             self.good.append(text)
         except N.NunnError as err:
             print(err.pretty(self.lines))
-        except RecursionError:
-            print("Error: a function called itself too many times\n  Hint: check that the recursion has a stopping case")
+        except RecursionError as err:
+            print(N.recursion_message(err))
         except KeyboardInterrupt:
             print("stopped")
         finally:
