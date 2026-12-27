@@ -87,6 +87,8 @@ should have happened, and whether it is fixed (with the test that failed before)
 | 80 | `fn all() { return g }  for v in all() { push(g, v) }`: ran for ever interpreted, since the loop went through g itself | fixed: what a function gives back is a copy (lent_values.nn) |
 | 81 | `total = total([1, 2])`, `statistics.mean = 5`, `print = 3`: "was declared with let ... declare it with var" of a function, a file, a built-in | fixed: "is a function", "is another file" (tests/habits.md) |
 | 82 | search(s, vector: v) without a text: "search() could not use those values" | open, minor: write search(s, "", vector: v) |
+| 83 | CI of 2010519: a changed copy of models_test.nn (`delet`) is refused compiled and right interpreted, since its cleaning line stood in an `if` that was not taken | fixed: the test program's cleaning always runs |
+| 84 | CI of 2010519: train_test.nn with a rate of 2.5 instead of 0.02 trains to other numbers on i686 and ARMv7. The last digit of exp() and ^ is the C library's: the x86-64 program prints ARMv7's numbers when the library may not use FMA (GLIBC_TUNABLES) | the test program keeps the rate at most 0.05; the last digit itself is open, for the founder (agent N, 307 b) |
 
 The compiler written in Nunn against the Rust one, on 4,449 programs of tests/compare_random.py
 (1,650 random, all one-liners, 2,500 of the value programs): the same optimised IR for every one.
