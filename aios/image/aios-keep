@@ -15,8 +15,10 @@ KEPT=$STICK/my-files
 die() { echo "aios-keep: $*" >&2; exit 1; }
 [ $# = 0 ] || { [ $# = 1 ] && [ "$1" = off ]; } || die "use: aios-keep, or aios-keep off"
 grep -q " $STICK " /proc/mounts || die "the AIOS stick is not in use here, so nothing can be kept"
+[ ! -e "${AIOS_PARTIAL:-/run/aios/partial}" ] || die "NOT saved: this start could not copy all your files from the stick, and saving would delete the others there"
 mount -o remount,rw "$STICK" || die "the stick cannot be written (a write lock on it?)"
 trap 'sync; mount -o remount,ro "$STICK"' EXIT
+trap 'exit 1' INT TERM HUP      # (Ctrl+C: a shell does not do the line above for these by itself)
 if [ "${1:-}" = off ]; then
     rm -rf "$KEPT" "$KEPT.old" "$KEPT.new" || die "could not delete everything"
     echo "nothing is kept on the stick any more"
@@ -33,5 +35,6 @@ if [ -d "$KEPT" ]; then
     rm -rf "$KEPT.old"
     mv "$KEPT" "$KEPT.old"
 fi
-mv "$KEPT.new" "$KEPT" && sync && rm -rf "$KEPT.old"
+mv "$KEPT.new" "$KEPT" && sync || die "NOT saved: the stick could not be written. What was kept before is still there"
+rm -rf "$KEPT.old"
 echo "kept on the stick: $(find "$KEPT" -type f | wc -l) files. The next start finds them in $FILES. (Not encrypted.)"

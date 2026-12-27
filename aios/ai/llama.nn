@@ -92,7 +92,8 @@ fn load(folder: text) -> Llama {
 // load() with the weight matrices quantized to `bits` (8 or 4) per row; 0 keeps them as
 // they are published.
 fn load_bits(folder: text, bits: int) -> Llama {
-    let cfg = from_json(checked.file(folder + "/config.json"))
+    let cfg = within(from_json(checked.file(folder + "/config.json")),
+                     ["num_hidden_layers", "num_attention_heads", "num_key_value_heads", "head_dim"])
     let heads = cfg["num_attention_heads"]
     let dim = cfg["hidden_size"]
     var eos = cfg_or(cfg, "eos_token_id", -1)
@@ -128,6 +129,17 @@ fn load_bits(folder: text, bits: int) -> Llama {
                  window: cfg_or(cfg, "sliding_window", 0), locals: local_layers(cfg, family),
                  moe: [cfg_or(cfg, "num_experts_per_tok", 1), cfg_or(cfg, "norm_topk_prob", false), folder, bits],
                  long: rope_long(cfg, rot))
+}
+
+// A model's settings with these counts at most 65536, more than any model has: a file that
+// says 2^40 then stops at once on weights that do not fit, instead of filling tables for
+// hours (decision 250).
+fn within(cfg: map, names: list) -> map {
+    var out = cfg
+    for n in names {
+        if has(cfg, n) and (type(cfg[n]) == "int" or type(cfg[n]) == "f64") { out[n] = min(cfg[n], 65536) }
+    }
+    return out
 }
 
 // Which layers see only the newest sliding_window tokens: config.json's layer_types, else
@@ -258,9 +270,10 @@ fn rope_long(cfg: map, n: int) -> list {
 fn load_gguf(path: text, bits: int) -> list {
     var g = {}
     g = checked.weights(path, bits)
-    let meta = g["metadata"]
-    let arch = meta["general.architecture"]
+    let arch = g["metadata"]["general.architecture"]
     let a = arch + "."
+    let meta = within(g["metadata"], [a + "block_count", a + "attention.head_count", a + "attention.head_count_kv",
+                                      a + "attention.key_length", a + "rope.dimension_count"])
     let heads = meta[a + "attention.head_count"]
     let dim = meta[a + "embedding_length"]
     var w = {}
@@ -2930,7 +2943,8 @@ fn longest_first(xs: list) -> list {
             if len(left[i]) > len(left[best]) { best = i }
             i = i + 1
         }
-        push(out, left[best])
+        // (an empty one would be found everywhere, for ever; decision 250)
+        if left[best] != "" { push(out, left[best]) }
         var next = []
         i = 0
         while i < len(left) {

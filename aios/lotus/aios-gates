@@ -22,4 +22,7 @@ for n in 1 2 3 4 5; do
     CODES="$CODES$code $(date +%s)
 "
 done
-printf '%s' "$CODES" | "$OWNER" run "$@"
+# one try at a time (two consoles could otherwise use the same codes at the same moment);
+# the lock is not passed on, so a program that stays behind does not keep the gates shut
+# (the exit keeps this shell, which holds the lock)
+( flock 9 || exit 1; printf '%s' "$CODES" | "$OWNER" run "$@" 9>&-; exit $? ) 9> "$1.lock"

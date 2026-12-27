@@ -232,7 +232,8 @@ const DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7,
                               13];
 
 /// zlib.decompress: a zlib header, deflate blocks (stored, fixed or dynamic Huffman).
-fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+/// It stops once `most` bytes are out: a small file can unpack to a thousand times its size.
+fn inflate(data: &[u8], most: usize) -> Option<Vec<u8>> {
     if data.len() < 2 || (data[0] & 0x0f) != 8 || (((data[0] as u16) << 8) | data[1] as u16) % 31 != 0 {
         return None;
     }
@@ -293,6 +294,9 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
                     (Huff::new(&lens[..hlit]), Huff::new(&lens[hlit..hlit + hdist]))
                 };
                 loop {
+                    if out.len() >= most {
+                        return Some(out);
+                    }
                     let sym = lit.decode(&mut b)? as usize;
                     if sym < 256 {
                         out.push(sym as u8);
@@ -315,7 +319,7 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
             }
             _ => return None,
         }
-        if last == 1 {
+        if last == 1 || out.len() >= most {
             break;
         }
     }
@@ -392,9 +396,14 @@ pub fn read_png(data: &[u8]) -> MRes<Image> {
         return merr_h("this PNG uses a format Nunn cannot read yet",
                       "8-bit gray, RGB or RGBA without interlacing is supported");
     }
-    let raw = inflate(&idat).ok_or_else(damaged)?;
     let stride = w * c;
-    if raw.len() < h * (stride + 1) {
+    let need = h.checked_mul(stride + 1).ok_or_else(damaged)?;
+    // (an IDAT of n bytes never unpacks to more than about 1032 n)
+    if w == 0 || h == 0 || need / 1100 > idat.len() {
+        return Err(damaged());
+    }
+    let raw = inflate(&idat, need).ok_or_else(damaged)?;
+    if raw.len() < need {
         return Err(damaged());
     }
     let mut out = vec![0u8; h * stride];
@@ -454,7 +463,8 @@ fn read_ppm(data: &[u8], ext: &str) -> MRes<Image> {
     }
     pos += 1;
     let (w, h) = (nums[0], nums[1]);
-    let px = data.get(pos..pos + w * h * c).ok_or_else(bad)?.to_vec();
+    let need = w.checked_mul(h).and_then(|n| n.checked_mul(c)).filter(|n| *n <= data.len() - pos).ok_or_else(bad)?;
+    let px = data[pos..pos + need].to_vec();
     Ok(Image { w, h, c, px })
 }
 
@@ -472,6 +482,7 @@ pub fn read_wav(data: &[u8]) -> MRes<Audio> {
     while pos + 8 <= data.len() {
         let id = &data[pos..pos + 4];
         let n = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let n = n.min(data.len());   // (cut short; and a 32-bit machine's sum below never wraps)
         let chunk = &data[pos + 8..(pos + 8 + n).min(data.len())];
         match id {
             b"fmt " => fmt = Some(chunk.to_vec()),
@@ -490,6 +501,9 @@ pub fn read_wav(data: &[u8]) -> MRes<Audio> {
     let width = u16::from_le_bytes([fmt[14], fmt[15]]).div_ceil(8) as usize;
     if ch == 0 {
         return Err(fail("bad # of channels"));
+    }
+    if rate == 0 {
+        return Err(fail("0 samples a second"));
     }
     let frames = body.len() / (width * ch).max(1);
     let n = frames * ch;

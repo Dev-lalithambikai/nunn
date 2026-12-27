@@ -80,6 +80,8 @@ fn new_gates(secrets: list) -> Gates {
 // failure: the gates lock and the ring is re-keyed).
 fn try_code(g: Gates, given: text, now: int) -> list {
     var s = g
+    // (a clock set back must not make the longest lock one of years)
+    s.locked_until = min(s.locked_until, now + LOCKS[len(LOCKS) - 1])
     if now < s.locked_until {
         push(s.log, text(now) + " refused while locked")
         return [s, "locked: " + text(s.locked_until - now) + " s left"]

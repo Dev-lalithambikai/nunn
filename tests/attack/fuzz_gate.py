@@ -22,11 +22,13 @@ way an app on the same machine, or someone with the disk, could.
     middle of a request must not give "once" again; a server that sends a byte now and
     then and an app that never reads its answer must not keep the owner waiting; failed
     connections must not use up the gate's open files
+  - one app against all (decision 254): characters whose small letter is two characters,
+    refused requests by the hundred, the same question again and again, a long audit log
 Apps run as other users when this runs as root; otherwise those checks are skipped.
 
     python3 tests/attack/fuzz_gate.py
 """
-import os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time
+import hashlib, os, pathlib, shutil, socket, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hostile_tls as ht  # noqa: E402
 
@@ -162,12 +164,78 @@ def main():
     else:
         print("note: no openssl command, so carried requests were not checked")
     hostile(exe, tmp, A, expect)
+    one_against_all(exe, tmp, A, B, expect)
     for f in findings:
         print("FINDING:", f)
     if not root:
         print("note: not root, so apps could not run as other users; those checks were skipped")
     print(f"{checks} checks on the Data Gate, {len(findings)} findings")
     sys.exit(1 if findings else 0)
+
+def one_against_all(exe, tmp, A, B, expect):
+    """One app that tries to stop the gate for the others, or to fill the disk with its log
+    (decision 254)."""
+    folder = tmp / "gate-all"
+    g = Gate(exe, folder)
+    size = lambda: sum(f.stat().st_size for f in folder.glob("log*.txt"))
+    head = "send to=a.example %scountry=%s kinds=none bytes=900 every=once data="
+    for what, line in [("in the country", head % ("", "İX") + "x"), ("in the address", head % ("ip=::İ ", "IN") + "x"),
+                       ("before an @", head % ("", "IN") + "İ@b.example"), ("in the data", head % ("", "IN") + "İ" * 40),
+                       ("in the name", (head % ("", "IN")).replace("a.ex", "İ.ex") + "x")]:
+        talk(g.sock, line.encode() + b"\n", A)
+        expect(f"the gate still answers after an İ {what}", talk(g.sock, b"verify\n") == "ok")
+        if g.proc.poll() is not None:
+            g.stop()
+            g = Gate(exe, folder)
+    # every character there is, before an "@" and in pairs like a network card's address
+    every = [c for c in map(chr, range(0x80, 0x110000)) if not 0xD800 <= ord(c) < 0xE000 and (c.lower() != c or c.upper() != c)]
+    for i in range(0, len(every), 400):
+        talk(g.sock, (head % ("", "IN")).replace("900", "8000").encode() + "@".join(every[i:i + 400]).encode() + b"@\n", A)
+    expect("the gate still answers after every letter with a small or capital form", talk(g.sock, b"verify\n") == "ok")
+    if A is not None:
+        ask = b"send to=b.example country=IN kinds=none bytes=9 every=once data=x\n"
+        expect("a question", talk(g.sock, ask, B).startswith("ask "))
+        before = size()
+        for _ in range(30):
+            talk(g.sock, ask, B)
+        expect("the same question thirty times more adds nothing to the log", size() == before)
+        for _ in range(300):
+            talk(g.sock, b"send " + b"x" * 8000 + b"\n", A)
+        expect(f"300 refused requests of 8 KB add at most 40 KB to the log ({(size() - before) >> 10} KB)", size() - before < 40960)
+        said = talk(g.sock, b"send to=b.example country=IN kinds=none bytes=9 every=once data=+44 20 7946 0958\n", A)
+        expect(f"... and are still refused ({said})", said.startswith("deny the data"))
+        expect("... and the app may still ask", talk(g.sock, ask, A).startswith("ask "))
+        expect("... and another app is still written down", "uid-%d bad-request" % B not in (folder / "log.txt").read_text()
+               and talk(g.sock, b"send x\n", B).startswith("deny") and "uid-%d bad-request" % B in (folder / "log.txt").read_text())
+        expect("... and the log still verifies", talk(g.sock, b"verify\n") == "ok")
+    g.stop()
+    # a long log goes on in new files, and the old ones are not written again
+    folder = tmp / "gate-long"
+    folder.mkdir()
+    prev, lines = hashlib.sha512(b"aios-gate-v1").hexdigest(), []
+    for i in range(2000):
+        t = "deny uid-1 bad-request made-by-the-test"
+        prev = hashlib.sha512((prev + " " + t).encode()).hexdigest()
+        lines.append(f"{i + 1} {prev} {t}")
+    (folder / "log.txt").write_text("\n".join(lines) + "\n")
+    old = (folder / "log.txt").stat()
+    g = Gate(exe, folder)
+    r = talk(g.sock, b"send to=c.example country=IN kinds=none bytes=9 every=once data=x\n", A)
+    talk(g.sock, f"decide {(r.split() + ['', ''])[1]} never\n".encode())
+    g.stop()
+    second = folder / "log-2.txt"
+    expect("a full log file is left alone and the next one begun", second.exists() and len(second.read_text().splitlines()) == 2
+           and (folder / "log.txt").stat().st_mtime_ns == old.st_mtime_ns)
+    g = Gate(exe, folder)
+    r = talk(g.sock, b"send to=c.example country=IN kinds=none bytes=9 every=once data=x\n", A)
+    expect(f"rules in the second file hold after a restart ({r})", r == "deny the owner never allows this")
+    g.stop()
+    if second.exists():
+        second.rename(folder / "log-3.txt")
+        g = Gate(exe, folder)
+        time.sleep(0.3)
+        expect("a log with a file missing: the gate refuses to start", not g.sock.exists())
+        g.stop()
 
 def carried(exe, tmp, A, expect):
     """The gate carrying requests (path=) to a local `openssl s_server` for gate.test."""
