@@ -125,13 +125,13 @@ gdt_pointer:
 boot_pml4: .skip 4096
 boot_pdpt: .skip 4096
 boot_pd:   .skip 4 * 4096
-    .globl tss, idt, task_stacks, boot_magic, boot_info
+    .globl tss, idt, boot_stack, task_stacks, boot_magic, boot_info
 idt:  .skip 4096
 tss:  .skip 104
     .p2align 4
 boot_magic: .skip 8
 boot_info:  .skip 8
-    .skip 32768                                 # task 0's stack: main.nn's own variables take 7 KiB,
+boot_stack: .skip 32768                         # task 0's stack: main.nn's own variables take 7 KiB,
 boot_stack_top:                                 # a tick in the middle of a start 9 KiB more
     .skip 8192
 fault_stack_top:

@@ -15,7 +15,7 @@ fn block_count(block: int, kind: int) -> int {
     if kind == FREE { return hw_and(has, 65535) } else { return hw_shr(has, 16) }
 }
 
-// The one place where a page becomes something else. One look.
+// The one place where a page becomes something else. Two looks: its byte, the count of its block.
 fn page_set(p: int, kind: int) {
     let was = hw_peek8(page_map + p)
     var more = 0

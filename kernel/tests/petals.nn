@@ -5,6 +5,7 @@
 fn hw_greedy() -> int { return 0 }
 fn hw_tables() -> int { return 0 }          // the tables in use, by the last hw_use_tables()
 fn hw_stacks() -> int { return 0 }
+fn hw_boot_stack() -> int { return 0 }
 fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
 fn trap_stack(top: int) { }
 var seed = 20261225
@@ -27,6 +28,7 @@ task_table = 135266304
 hw_fill(task_table, 0, 4096)
 task_set(0, T_STATE, 1)
 task_set(0, T_SPACE, kernel_space)
+hw_poke64(stack_end(0), STACK_MARK)
 hw_use_tables(kernel_space)
 
 fn living(id: int) -> bool { return task_get(id, T_STATE) == 1 }
@@ -54,6 +56,7 @@ fn all_books() {
         }
     }
     rule(free == pages_free and dirty == pages_dirty and page_held(0) == 1, 8, free)
+    counts_right()
     for id in 1..15 {
         rule(page_held(id) == hw_peek64(NAMES + 8 * id) and page_held(id) <= page_most(id), 5, id)
         // only one that runs, or has not given all back yet, has pages, and its space is its own
@@ -86,7 +89,7 @@ fn tick() {
     next_turn(5000000)                      // may end the one whose time is over
 }
 // While a petal is put together the clock ticks now and then: what others left goes on going
-// away, but nobody else has a turn.
+// away as at any other tick, but nobody else has a turn.
 var ticks_in = 0
 var back_in = 0                             // promised to nobody, more by those ticks
 var left_in = 0                             // and nobody's
@@ -96,8 +99,11 @@ fn tick_comes() {
     let spare = pages_spare
     let left = pages_left()
     let cleared_then = hw_cleared()
+    let words_then = hw_words()
     let now = task_now
     clean_up()
+    rule(ending == 0 or hw_words() - words_then >= hw_shr(GIVE_WORK, 1), 10, ending)
+    rule(pages_dirty == 0 or hw_cleared() > cleared_then, 10, pages_dirty)
     rule(next_turn(5000123) == 5000123 and task_now == now and hw_tables() == task_get(now, T_SPACE), 9, now)
     ticks_in = ticks_in + 1
     back_in = back_in + pages_spare - spare

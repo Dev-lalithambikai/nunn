@@ -2,6 +2,7 @@
 is wrong then, the file, the text there (exactly once), and the mistake in its place."""
 PAGES, BLOCKS, SPACES, PROGRAM = "core/pages.nn", "core/blocks.nn", "core/spaces.nn", "core/program.nn"
 TASKS, ENDS, MESSAGES, LOADER = "core/tasks.nn", "core/ends.nn", "core/messages.nn", "x86-64/multiboot.nn"
+MACHINE, TRAP, CPU = "x86-64/machine.nn", "x86-64/trap.s", "x86-64/cpu.s"
 MISTAKES = [
     ("bytes", "a table is marked as the petal's own page", PAGES,
      "    page_set(p, kind)\n", "    page_set(p, own(hw_and(kind, 15)))\n"),
@@ -157,8 +158,37 @@ MISTAKES = [
     ("multiboot_test", "the page map lies over what is not memory", LOADER, "            if last > start { return last }\n", ""),
     ("multiboot_test", "the page map lies over the loader's map", LOADER, "    if start < map_end and end > map_at { return map_end }\n", ""),
     ("multiboot_test", "only one thing can be in the page map's way", LOADER, "            while past != 0 {", "            if past != 0 {"),
-    ("trap", "the kernel works with the flags a petal has set", "x86-64/trap.s",
+    ("trap", "the kernel works with the flags a petal has set", TRAP,
      "    pushq $2                                    # plain flags, whatever a program had set\n    popfq\n", ""),
-    ("trap", "a mark in a segment register stays for the next petal", "x86-64/trap.s", "    movl %eax, %fs\n", ""),
-    ("trap", "a program's frame says it is a part of the kernel", "x86-64/machine.nn", "    if is_program {\n", "    if not is_program {\n"),
+    ("trap", "a mark in a segment register stays for the next petal", TRAP, "    movl %eax, %fs\n", ""),
+    ("trap", "a program's frame says it is a part of the kernel", MACHINE, "    if is_program {\n", "    if not is_program {\n"),
+    # found by a review on 27 Dec 2026, after step 4, when no test noticed them; and the kernel's own stack
+    ("damage", "damage found in a slice that is not the last one is forgotten", SPACES,
+     "    if not give_good { return -1 }\n    if not empty { return 0 }\n", "    if not empty { return 0 }\n    if not give_good { return -1 }\n"),
+    ("damage", "pages that are in none of a petal's tables are not missed at its end", SPACES,
+     " and pages_promise(who, 0) { return 1 }\n    return -1\n", " {\n        pages_promise(who, 0)\n        return 1\n    }\n    return -1\n"),
+    ("damage", "what was in memory before the kernel lies in its counts", PAGES,
+     "hw_fill(map_at, 0, pages_size(count))", "hw_fill(map_at, 0, pages_size(count) - 8 * blocks_in(count))"),
+    ("petals", "ticks in the middle of a start neither give back nor clean", ENDS, "    give_back(GIVE_WORK)\n", "    if starting { return }\n    give_back(GIVE_WORK)\n"),
+    ("ticks", "giving back leaves the cleaner less than promised", ENDS, "let GIVE_WORK = 9732 ", "let GIVE_WORK = 20000 "),
+    ("ticks", "a slice of giving back gets less far than promised", ENDS, "let GIVE_WORK = 9732 ", "let GIVE_WORK = 8600 "),
+    ("ticks", "a tick does less work than promised", ENDS, "let CLEAN_WORK = 32768 ", "let CLEAN_WORK = 24000 "),
+    ("ticks", "the cleaner never gets what giving back leaves of a tick", ENDS, "    pages_clean(CLEAN_WORK - GIVE_WORK + give_left)", "    pages_clean(CLEAN_WORK - GIVE_WORK) //"),
+    ("ticks", "a tick cleans first, and then gives back with what the tick before left", ENDS,
+     "    give_back(GIVE_WORK)\n    pages_clean(CLEAN_WORK - GIVE_WORK + give_left) ", "    pages_clean(CLEAN_WORK - GIVE_WORK + give_left)\n    give_back(GIVE_WORK) "),
+    ("ticks", "clean stacks are cleaned again at every tick", ENDS, "    if hw_peek64(bottom) != 0 { hw_fill(bottom, 0, STACK_SIZE) }", "    hw_fill(bottom, 0, STACK_SIZE)"),
+    ("tasks_test", "every tick forgives a petal the time since its turn began", ENDS, "    turn_began = turn_began + hw_time() - began\n", "    turn_began = hw_time()\n"),
+    ("tasks_test", "nobody looks at the end of the kernel's own stack", TASKS, "    if hw_peek64(stack_end(task_now)) != STACK_MARK {", "    if task_now > 0 and hw_peek64(stack_end(task_now)) != STACK_MARK {"),
+    ("tasks_test", "nobody looks there in the middle of a start, when it is fullest", TASKS, "fn next_turn(frame: int) -> int {\n", "fn next_turn(frame: int) -> int {\n    if starting { return frame }\n"),
+    ("ends_test", "a refused petal gives back before all who ended before it", TASKS,
+     "    if id == 0 { space_end(place, space) }\n", "    if id == 0 { task_set(place, T_LEFT, space)  ending = hw_or(hw_shl(ending, 4), place) }\n"),
+    ("ends_test", "the tick at which a petal's time is over gives nothing back", ENDS, "    give_back(GIVE_WORK)\n",
+     "    if task_get(task_now, T_MOST) > 0 and task_get(task_now, T_TIME) + hw_time() - turn_began >= task_get(task_now, T_MOST) { return }\n    give_back(GIVE_WORK)\n"),
+    ("trap", "r8 and r9 change places in a trap", TRAP, "    popq %r9\n    popq %r8\n", "    popq %r8\n    popq %r9\n"),
+    ("trap", "r12 and r13 change places in a trap", TRAP, "    popq %r13\n    popq %r12\n", "    popq %r12\n    popq %r13\n"),
+    ("trap", "the turn changes first, then the kernel cleans the stack it is on", MACHINE,
+     "        clean_up()\n        return next_turn(frame)\n", "        let next = next_turn(frame)\n        clean_up()\n        return next\n"),
+    ("trap", "a tick that interrupts the kernel itself cleans nothing", MACHINE, "        clean_up()\n", "        if from_program { clean_up() }\n"),
+    ("trap", "a tick does its work twice", MACHINE, "        clean_up()\n", "        clean_up()\n        clean_up()\n"),
+    ("trap", "the loader's moment for the clock is over before an interrupt can come", CPU, "    nop                                         # instruction", "                                                # instruction"),
 ]

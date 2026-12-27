@@ -55,14 +55,14 @@ fn give_back(work: int) {
 // The kernel's stack for a task that ended holds what was in its registers. In use it has its
 // mark at the end, cleaned it has nothing there. 16 KiB, as much work as four pages.
 fn stack_clean(id: int) {
-    let bottom = hw_stacks() + id * STACK_SIZE
+    let bottom = stack_end(id)
     if hw_peek64(bottom) != 0 { hw_fill(bottom, 0, STACK_SIZE) }
 }
 
 // Does away with what ended tasks left behind: their stacks (none of them can be the one the
 // kernel is on now), a slice of giving back and one of cleaning. Called at each tick, and by a
 // kernel with nothing else to do. Nobody pays for this time: whose turn it is did not leave it.
-// At worst 15 stacks of four pages and CLEAN_WORK: less than half a millisecond.
+// At worst 15 stacks of four pages and CLEAN_WORK: about half a millisecond.
 fn clean_up() {
     let began = hw_time()
     for id in 1..TASKS - 1 {

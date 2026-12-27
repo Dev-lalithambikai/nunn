@@ -1,8 +1,9 @@
 // The attack on the kinds of pages. By a mistake somewhere else in the kernel, an entry in
 // petal 1's tables leads to a page the petal may not have. When the petal ends, that page
 // must not go back with its own, or the next petal gets it; and the kernel must notice.
-// Every such page, in every level of the tables. Before 25 Dec 2026 the kernel's own page
-// tables and another petal's page were given away like this, and nothing was said.
+// Every such page, in every level of the tables, all given back at once and in slices as the kernel
+// does it. Before 25 Dec 2026 the kernel's own page tables and another petal's page were given
+// away like this, and nothing was said. And a page that is in none of the petal's tables any more.
 fn below(table: int, slot: int) -> int { return hw_and(hw_peek64(table + 8 * slot), ADDRESS) }
 
 fn set_up() {
@@ -23,6 +24,7 @@ fn first_page(kind: int) -> int {
     return 0
 }
 
+let LOST = 13                               // not a wrong entry, but one that is gone
 var tried = 0
 fn attack(level: int, page: int, name: int) {
     // the entry that is free in petal 1's table of this level
@@ -33,28 +35,35 @@ fn attack(level: int, page: int, name: int) {
     var entry = hw_or(page, TABLE_ENTRY)
     if level == 4 { entry = hw_or(page, entry_flags(true, false)) }
     rule(hw_peek64(table + 40) == 0, 0, level)
-    hw_poke64(table + 40, entry)
+    if name == LOST { hw_poke64(table + 8, 0) } else { hw_poke64(table + 40, entry) }
 
     hw_copy(SEEN, MACHINE, page_count)      // what every page is now
     let answer = space_back(m_get(1, M_SPACE))
     rule(not answer, 1, 100 * level + name)
     var free = 0
+    var missing = 0                         // still petal 1's, so nobody else gets it
     for n in 0..page_count - 1 {
         let was = hw_peek8(SEEN + n)
         let is = hw_peek8(page_map + n)
         // only what was petal 1's has come back
-        if was == 1 or was == own(1) { rule(is == DIRTY, 8, 100 * level + name) } else { rule(is == was, 1, 100 * level + name) }
+        if is != was { rule(is == DIRTY and (was == 1 or was == own(1)), 1, 100 * level + name) }
+        if is == 1 or is == own(1) { missing = missing + 1 }
         if is == FREE or is == DIRTY { free = free + 1 }
     }
     rule(free == pages_left(), 8, free)
+    // all of it, but the page that was lost; and in slices, when the entry led to its own top table, that
+    // may be back before the rest was found
+    if name == LOST { rule(missing == 1, 8, missing) } else { rule(missing == 0 or one_slice < 9999 and name == 2, 8, 100 * level + name) }
     // and the others still have all of theirs
     for p in 2..4 { rule(space_back(m_get(p, M_SPACE)), 1, p) }
-    rule(pages_left() == 40, 8, pages_free)
+    rule(pages_left() == 40 - missing, 8, pages_free)
     tried = tried + 1
 }
 
-for level in 1..4 {
-    for what in 1..12 {
+for size in 0..1 { for level in 1..4 {
+    one_slice = 1000000 - 998300 * size     // the smaller ones 1,700 looks: a few tables take several
+    for what in 1..LOST {
+        if what == LOST and level < 4 { continue }
         set_up()
         let mine = m_get(1, M_SPACE)
         let other = m_get(2, M_SPACE)
@@ -72,5 +81,5 @@ for level in 1..4 {
         if what == 11 { page = 4096 * page_count }              // behind all memory
         attack(level, page, what)
     }
-}
-print("damage:", tried, "wrong entries, each noticed when the petal ends, nothing of others given away")
+} }
+print("damage:", tried, "wrong or missing entries, each noticed when the petal ends, nothing of others given away")

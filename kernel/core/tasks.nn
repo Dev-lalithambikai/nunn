@@ -15,7 +15,7 @@ let T_FROM = 80                             // who sent the last one it took
 let T_LEFT = 88                             // its space when it has ended, until all is back (ends.nn)
 let WAITS = 3                               // T_STATE of a task that waits for a message
 let STACK_SIZE = 16384
-let STACK_MARK = 5641957371852402           // at the end of each stack: still there?
+let STACK_MARK = 5641957371852402           // at the end of each stack (stack_end): still there?
 let KILLED = -1000                          // T_CODE of a task the kernel stopped
 
 var task_table = 0
@@ -28,6 +28,12 @@ var starting = false                        // the kernel puts a petal together 
 
 fn task_get(id: int, field: int) -> int { return hw_peek64(task_table + id * 128 + field) }
 fn task_set(id: int, field: int, value: int) { hw_poke64(task_table + id * 128 + field, value) }
+
+// The lowest word of the stack the kernel has for a task: it is reached only when that is too small.
+// Task 0's, the kernel's own, is larger than the others and lies elsewhere (boot.s).
+fn stack_end(id: int) -> int {
+    if id == 0 { return hw_boot_stack() } else { return hw_stacks() + id * STACK_SIZE }
+}
 
 // The first place no task has, with every page of the one before given back, or 0 when all
 // 15 are taken. A program needs it before its first page: all it gets carry this number.
@@ -46,7 +52,7 @@ fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -
     if space == kernel_space { id = task_place() }
     if id == 0 or task_get(id, T_STATE) != 0 { return 0 }
     stack_clean(id)                         // the one before may have ended since the last tick
-    let bottom = hw_stacks() + id * STACK_SIZE
+    let bottom = stack_end(id)
     hw_poke64(bottom, STACK_MARK)
     task_set(id, T_FRAME, frame_new(bottom + STACK_SIZE, start, space != kernel_space))
     task_set(id, T_SPACE, space)
@@ -93,6 +99,10 @@ fn tasks_ready() -> int {
 // pays for the time it really had (the kernel's work for it too), however its turn ended,
 // and is stopped when it has used up what it may, also when it ends each turn by waiting.
 fn next_turn(frame: int) -> int {
+    if hw_peek64(stack_end(task_now)) != STACK_MARK {
+        print("kernel: the kernel's stack for task", task_now, "was too small")
+        hw_halt()
+    }
     if starting { return frame }            // a tick in the middle of a start
     let now = hw_time()
     let used = task_get(task_now, T_TIME) + now - turn_began
@@ -104,10 +114,6 @@ fn next_turn(frame: int) -> int {
         return task_end(frame, KILLED)
     }
     task_set(task_now, T_FRAME, frame)
-    if task_now > 0 and hw_peek64(hw_stacks() + task_now * STACK_SIZE) != STACK_MARK {
-        print("kernel: the kernel's stack for task", task_now, "was too small")
-        hw_halt()
-    }
     var id = task_now
     for i in 1..TASKS {
         id = id + 1

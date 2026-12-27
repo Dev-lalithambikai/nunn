@@ -2,6 +2,7 @@
 fn hw_stubs() -> int { return 0 }
 fn hw_idt() -> int { return 0 }
 fn hw_tss() -> int { return 0 }
+fn hw_boot_stack() -> int { return 0 }
 fn hw_stacks() -> int { return 0 }
 fn hw_text_end() -> int { return 0 }
 fn hw_kernel_end() -> int { return 0 }

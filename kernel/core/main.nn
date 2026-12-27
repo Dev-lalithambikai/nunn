@@ -19,6 +19,7 @@ hw_use_tables(kernel_space)
 print("guards of the processor in use:", hw_guard() != 0)
 task_set(0, T_STATE, 1)
 task_set(0, T_SPACE, kernel_space)
+hw_poke64(stack_end(0), STACK_MARK)
 
 fn check(good: bool, number: int) {
     if good { return }

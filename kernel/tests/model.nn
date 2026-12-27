@@ -34,6 +34,7 @@ fn machine_start(pages: int) {
     model = count * 4096
     born = model + 16384
     hw_fill(MACHINE, 0, machine_size(count))
+    hw_fill(MACHINE, 255, pages_size(count))            // memory is not empty when the kernel comes
     pages_start(MACHINE, count)
     pages_add(KERNEL_PAGE, model)
     total = pages + 1

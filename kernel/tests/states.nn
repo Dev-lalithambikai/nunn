@@ -2,69 +2,12 @@
 // promised, three places in each petal (two beside each other, and SHARED_AT), any number of
 // dirty pages, every step there is in every order. From each state found, each step is taken
 // once by the kernel's own code; the rules are checked, and a state not seen before is
-// remembered. States that differ only in which page is which count as one (tests/bytes.nn and
-// tests/cleaning.nn try every place a page can be found at). And in each state every call that
+// remembered (seen.nn). States that differ only in which page is which count as one (tests/finding.nn
+// and tests/cleaning.nn try every place a page can be found at). And in each state every call that
 // must be refused is made.
 let KEPT = 142606336                        // the state being tried, to come back to
-let STATES = 268435456                      // of each: its key, the state before, the step between
-let TABLE = 1073741824                      // by key: the state's number + 1
-let TABLE_SIZE = 16777213                   // a prime
-let MOST_STATES = 8000000
-var states = 0
 var moves = 0
-var exact = false                           // which page is which counts too
 var tidy = false                            // the kernel cleans all after every step
-var small = 0                               // the three sizes
-var middle = 0
-var large = 0
-
-fn hw_mix(at: int, words: int, seed: int) -> int { return 0 }
-fn exact_key() -> int {
-    // every byte, every count, all that is in the pages someone has, and where the next search of
-    // each petal and the next cleaning begin; and which petals have ended
-    var ended = 0
-    for p in 1..petals { ended = 2 * ended + m_get(p, M_ENDS) }
-    var k = hw_mix(page_map, hw_shr(pages_size(page_count), 3), 1 + clean_next + 4096 * ended)
-    for n in 17..page_count - 1 {
-        let kind = hw_peek8(page_map + n)
-        if kind != FREE and kind != DIRTY { k = hw_mix(4096 * n, 512, k) }
-    }
-    return k
-}
-
-fn key() -> int {
-    if exact { return exact_key() }
-    var k = m_dirty
-    for p in 1..petals {
-        var size = 0                        // 0: there is no such petal; its top table is there
-        if m_get(p, M_MOST) == small { size = 1 }           // with it
-        if m_get(p, M_MOST) == middle { size = 2 }
-        if m_get(p, M_MOST) == large { size = 3 }
-        k = 16 * k + 8 * m_get(p, M_ENDS) + 2 * size + m_byte(p, M_GIB)
-        k = 16 * k + 8 * m_byte(p, M_TOP) + 4 * m_byte(p, M_GIB + 1) + 2 * m_byte(p, M_LARGE) + m_byte(p, M_LARGE + 8)
-        k = 1024 * k + 16 * m_byte(p, M_SHOWN + 64) + 4 * m_byte(p, M_SHOWN) + m_byte(p, M_SHOWN + 1)
-    }
-    return k
-}
-
-fn remember(before: int, move: int) {
-    let k = key()
-    var at = (hw_and(k, 2147483647) * 48271 + hw_shr(k, 33) * 69621) % TABLE_SIZE
-    while hw_peek64(TABLE + 8 * at) != 0 {
-        if hw_peek64(STATES + 24 * (hw_peek64(TABLE + 8 * at) - 1)) == k { return }
-        at = at + 1
-        if at == TABLE_SIZE { at = 0 }
-    }
-    if states == MOST_STATES {
-        print("FAILED: more states than this test has room for")
-        hw_stop()
-    }
-    hw_poke64(STATES + 24 * states, k)
-    hw_poke64(STATES + 24 * states + 8, before)
-    hw_poke64(STATES + 24 * states + 16, move)
-    states = states + 1
-    hw_poke64(TABLE + 8 * at, states)
-}
 
 // A step as a number: 256 * petal, and 1 to 3 start with that size, 4 end, 5 to 7 promise it
 // that size instead, 8 + q share with petal q, or 16 + 4 * place + how; 256 + 28: the kernel

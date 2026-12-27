@@ -17,11 +17,12 @@ __wrap_hw_fill:
     addq %rax, cleared(%rip)
     jmp __real_hw_fill
 # and which page tables are used is remembered: a program may not say it to the processor.
-    .globl __wrap_hw_use_tables, hw_stacks
+    .globl __wrap_hw_use_tables, hw_stacks, hw_boot_stack
 __wrap_hw_use_tables:
     movq %rdi, tables(%rip)
     ret
-hw_stacks:                                      # room for the tasks' stacks (tasks.nn)
+hw_stacks:                                      # room for the tasks' stacks (tasks.nn); the kernel's
+hw_boot_stack:                                  # own has the first place here
     movl $0x8400000, %eax
     ret
     .macro read name
