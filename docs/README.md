@@ -3105,7 +3105,8 @@ Key decisions so far:
     goes away GRUB's second `linux` started a kernel without its command line, so without
     libata.force=disable: it attached the computer's own disk (the emulated one; no stick was
     ever given out with this). (d) Tested with read errors made on purpose (check_image.py):
-    bios-badread, 40 failing reads and then none; bios-stall, nothing for 20 seconds; and a
+    bios-badread, 30 failing reads and then none (40 until 27 Dec: on some machines that
+    was too many for three starts); bios-stall, nothing for 20 seconds; and a
     stick that is never readable. When the message comes up in the other BIOS tests, they do
     what it says, at most twice, and print it.
 
@@ -3713,6 +3714,34 @@ in which they were missed:
     not its disk: the oldest loaders it still accepts (SbatLevel, shim's sbat.c). Windows is
     not affected; an old Linux on the same computer may then refuse to start with Secure Boot
     on until it is updated.
+
+254. One app against all the others (25 Dec 2026; tests/attack/fuzz_gate.py and
+    fuzz_service.py). Broken before: a character whose small letter is two characters, in any
+    app's request, stopped the Data Gate (nothing could leave until it was started again); an
+    app that was refused, or asked the same thing, again and again made the audit log grow
+    without end, and with it the time each request of anybody took; "complete:" with nothing
+    after it stopped the AI service. Now letters are compared by their numbers; the log goes
+    on in a new file every 2000 lines (a file missing from the middle stops the gate, as a
+    changed line does); refused requests of one app get 100 lines an hour, the last of which
+    says so; a question already waiting adds no line; an empty request gets an answer. As
+    before, lines cut off the end of the log are not noticed: a chain cannot know its end.
+
+255. An app in the background of the owner's terminal (25 Dec 2026;
+    tests/attack/fuzz_petal.py). Started with "&", an app could make itself the one that
+    reads the terminal, or leave its session, and got what the owner typed next at the
+    shell: a PIN, say. The seccomp filter now refuses TIOCSPGRP, TIOCNOTTY, TIOCSCTTY and
+    TIOCSETD, and setsid() when the petal has a terminal. Price: a shell inside a petal has
+    no job control.
+
+256. A petal's share of the processor (27 Dec 2026; tests/attack/fuzz_petal.py). Eight busy
+    processes of an app left a program of the owner's 12% of a processor. The petal's control
+    group now has a fifth of an ordinary share (cpu.weight 20; cpu.shares 205 in version 1),
+    however many processes it starts, and all that nobody else wants. Chosen over a fixed
+    limit (cpu.max), which would slow an app down on an idle machine. Where the kernel has no
+    such group, each process gets a lower priority (nice 10), which is weaker against many.
+    Not done: a limit on what an app writes into its HOME. That needs a file system with
+    project quotas, or a disk image of a fixed size for each app; which, and how large, is for
+    the founder to choose together with how apps are installed.
 
 240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
     answers first, then time; the programs take turns; median and spread; every program

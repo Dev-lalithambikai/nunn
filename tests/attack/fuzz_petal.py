@@ -247,6 +247,24 @@ def behind_the_shell(args):
     os.waitpid(pid, 0)
     return out.decode("utf-8", "replace")
 
+# as many busy processes as an app likes, on one processor (decision 256)
+SPIN = "import time\ne = time.time() + 5\nwhile time.time() < e: pass\nprint(time.process_time())"
+
+def share_beside(home):
+    """The part of one processor that a program of the owner's gets beside eight busy
+    processes of a petal: [part, what the petal said]."""
+    cpu = min(os.sched_getaffinity(0))
+    py = os.path.realpath(sys.executable)
+    pin = f"import os; os.sched_setaffinity(0, [{cpu}])\n"
+    many = pin + "import os\nfor i in range(3): os.fork()\n" + SPIN
+    hog = subprocess.Popen(["sh", str(PETAL), "hog", str(UID), str(home), "--", py, "-I", "-c",
+                            many + "\ntry:\n    while True: os.wait()\nexcept OSError: pass"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.5)
+    own = subprocess.run([py, "-I", "-c", pin + SPIN.replace("+ 5", "+ 2.5")], capture_output=True, text=True, timeout=60)
+    out, err = hog.communicate(timeout=60)
+    return float(own.stdout) / 2.5, (len(out.split()), err[-300:])
+
 def run(args, timeout=120):
     return subprocess.run(["sh", str(PETAL)] + args, capture_output=True, text=True, timeout=timeout)
 
@@ -357,7 +375,7 @@ def attack():
         v2, v1 = pathlib.Path("/sys/fs/cgroup/cgroup.controllers").exists(), pathlib.Path("/sys/fs/cgroup/memory").is_dir()
         if v2 or v1:
             check("in a control group of its own (memory and processes)", "aios-petal-probe-" in p.get("cgroup", ""), p.get("cgroup"))
-            roots = [pathlib.Path("/sys/fs/cgroup")] if v2 else [pathlib.Path("/sys/fs/cgroup/memory"), pathlib.Path("/sys/fs/cgroup/pids")]
+            roots = [pathlib.Path("/sys/fs/cgroup")] if v2 else [pathlib.Path("/sys/fs/cgroup/" + c) for c in ("memory", "pids", "cpu")]
             ended = [str(d) for r_ in roots for d in r_.glob("aios-petal-probe-*")]
             run(["probe", str(UID), str(home), "--", "/bin/true"])      # the next petal removes them
             stale = [d for d in ended if pathlib.Path(d).exists()]
@@ -403,6 +421,18 @@ def attack():
         r6 = run(["sleeper", str(UID), str(home), "--wall", "2", "--", "/bin/sleep", "30"], timeout=60)
         check("--wall stops a program that only waits", r6.returncode != 0 and time.time() - t1 < 15,
               (r6.returncode, round(time.time() - t1, 1), r6.stderr[-300:]))
+        # (asked again when other work on this machine may have been in the way)
+        for _ in range(3):
+            part, said = share_beside(home)
+            if part > 0.6:
+                break
+        check("a busy app leaves the owner's programs most of the processor", part > 0.6 and said[0] == 8, (round(part, 2), said))
+        # a kernel without control groups (hidden here): lower priority, not to be raised again
+        r7 = subprocess.run(["unshare", "--mount", "sh", "-c", 'mount -t tmpfs none /sys/fs/cgroup && exec sh "$@"', "sh", str(PETAL),
+                             "low", str(UID), str(home), "--", os.path.realpath(sys.executable), "-I", "-c",
+                             "import os\nprint(os.nice(0))\ntry: os.nice(-5)\nexcept OSError: pass\nprint(os.nice(0))"],
+                            capture_output=True, text=True, timeout=60)
+        check("without control groups: a lower priority, for good", r7.stdout.split() == ["10", "10"], (r7.stdout, r7.stderr[-300:]))
         (home / "terminal.py").write_text(TERMINAL)
         t = in_terminal(["term", str(UID), str(home), "--", os.path.realpath(sys.executable), "-I", "/home/terminal.py"], "/etc")
         said = next((l for l in t.splitlines() if l.startswith("SAID")), "")
