@@ -26,9 +26,9 @@ pub struct FnInfo {
     pub params: Vec<(String, Option<String>)>,
     pub ret: Option<String>,
     pub body: Vec<crate::ast::Stmt>,
-    /// how many scopes deep it was defined: a call re-checks its body only where those
-    /// scopes are still the ones it closed over
-    pub depth: usize,
+    /// the number of the scope it was defined in: a call re-checks its body only while that
+    /// scope is still there
+    pub scope: usize,
 }
 
 #[derive(Debug)]
@@ -247,6 +247,24 @@ pub fn split_type(t: &str) -> (&str, Vec<String>) {
     }
     args.push(cur);
     (&t[..i], args)
+}
+
+/// The declared type of what a list or map of this declared type holds; `field` may end in
+/// "[]" for each step further in (Container.field_of in ir.rs): "grid[]" is an item of grid.
+pub fn item_type(t: &str) -> Option<String> {
+    match split_type(t) {
+        ("list", args) if args.len() == 1 => Some(args[0].clone()),
+        ("map", args) if args.len() == 2 => Some(args[1].clone()),
+        _ => None,
+    }
+}
+
+pub fn type_inside(field_type: &str, field: &str) -> Option<String> {
+    let mut t = field_type.to_string();
+    for _ in 0..field.matches("[]").count() {
+        t = item_type(&t)?;
+    }
+    Some(t)
 }
 
 /// A type as a person writes it, for messages.

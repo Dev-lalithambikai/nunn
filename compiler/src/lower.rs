@@ -103,6 +103,8 @@ struct Ns {
 /// guess, everything is lowered again with the wider one (`widened`).
 struct Lowerer {
     forced: HashSet<String>,
+    /// The parameters of the nested functions, by the key of the variable each is in.
+    nested: HashMap<String, Vec<String>>,
     /// variables this pass found to need `val`: `forced` in the next
     mixed: Vec<String>,
     /// variable's key -> what the last pass found it to hold; "broken" is this pass's
@@ -116,6 +118,10 @@ struct Lowerer {
     funcs: Vec<Option<Func>>,
     sigs: Vec<Option<FnSig>>,
     globals: Vec<Global>,
+    /// the declared types of globals that have one: functions check their changes too
+    global_types: HashMap<usize, String>,
+    /// the record and field that place() went through last (container_type)
+    at_field: Option<(Reg, String)>,
     records: Vec<RecordType>,
     /// the namespace being lowered, and every module's when it is done
     ns: Ns,
@@ -426,6 +432,7 @@ impl Lowerer {
     fn new(forced: HashSet<String>, root: &std::path::Path) -> Self {
         Lowerer {
             forced: forced.clone(),
+            nested: HashMap::new(),
             mixed: vec![],
             widened: HashMap::new(),
             broken: HashMap::new(),
@@ -434,6 +441,8 @@ impl Lowerer {
             funcs: vec![None],
             sigs: vec![None],
             globals: vec![],
+            global_types: HashMap::new(),
+            at_field: None,
             records: vec![],
             ns: Ns::default(),
             modules: vec![],
@@ -515,7 +524,18 @@ impl Lowerer {
         // the top level
         self.b = Builder::new("main", None, IrTy::Val, true);
         self.b.celled = celled_names(prog, false);
-        self.fn_decls = vec![declared_names(prog, &[])];
+        // the program's own names are found as globals, whichever function uses them; only
+        // those declared inside its blocks can be a nested function's "declared further on"
+        let blocks: Vec<Stmt> = prog.iter()
+            .filter(|s| matches!(s, Stmt::If { .. } | Stmt::While { .. } | Stmt::For { .. })).cloned().collect();
+        self.fn_decls = vec![declared_names(&blocks, &[])];
+        if file.is_some() {
+            // which file the module's number stands for, before anything can go wrong in it
+            let id = self.ns.id as i64 + 1;
+            let (r, t) = self.konst(IrTy::I64, |d| Inst::ConstI(d, id));
+            let v = self.boxed(r, t, 0);
+            self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "module_file", vec![v], 0));
+        }
         self.block(prog)?;
         self.b.term(Term::Ret(None));
         self.finish_func(init, vec![], &file);
@@ -581,6 +601,7 @@ impl Lowerer {
         };
         // its own name first, so its body can call it
         let own_slot = self.new_slot(name, IrTy::Val, None, line, "");
+        self.nested.insert(own_slot.key.clone(), params.iter().map(|p| p.name.clone()).collect());
         let mut used = names_used(body);
         if let Some(cs) = contracts {
             // a task's contracts are worked out where it was defined: they may use local names
@@ -728,15 +749,17 @@ impl Lowerer {
                 let src = crate::package::read_module(&full, &self.root, line, false).map_err(LErr::Fail)?.ok_or_else(|| {
                     LErr::Fail(NunnError::new(format!("cannot find module '{}'", path), line))
                 })?;
-                let prog = crate::parser::parse(&src).map_err(LErr::Fail)?;
+                // the module's number: modules it imports get the next ones
+                let id = self.modules.len();
+                let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let named = (file, src);
+                let in_file = |e: NunnError| e.in_file(|m| (m == id + 1).then(|| named.clone()));
+                let prog = crate::parser::parse_module(&named.1, id + 1).map_err(|e| LErr::Fail(in_file(e)))?;
                 let init = self.funcs.len();
                 self.funcs.push(None);
                 self.sigs.push(None);
-                let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                // reserve the module's number now: modules it imports get the next ones
-                let id = self.modules.len();
                 self.modules.push(Ns::default());
-                let outer = std::mem::replace(&mut self.ns, Ns { id, file: Some((file, src)), ..Default::default() });
+                let outer = std::mem::replace(&mut self.ns, Ns { id, file: Some(named.clone()), ..Default::default() });
                 let outer_b = std::mem::replace(&mut self.b, Builder::new("", None, IrTy::Val, false));
                 let outer_decls = std::mem::take(&mut self.fn_decls);
                 self.dirs.push(key.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| self.root.clone()));
@@ -745,7 +768,10 @@ impl Lowerer {
                 self.b = outer_b;
                 self.fn_decls = outer_decls;
                 let done = std::mem::replace(&mut self.ns, outer);
-                r?;
+                r.map_err(|e| match e {
+                    LErr::Fail(e) => LErr::Fail(in_file(e)),
+                    restart => restart,
+                })?;
                 self.modules[id] = done;
                 self.module_paths.insert(key, (id, init));
                 (id, init)
@@ -784,7 +810,8 @@ impl Lowerer {
         }
         if let Some(&g) = self.ns.global_index.get(name) {
             let gl = &self.globals[g];
-            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared: None,
+            let declared = self.global_types.get(&g).cloned();
+            return Some(Slot { place: Place::Global(g), ty: gl.ty, declared,
                                key: format!("global:{}:{}", self.ns.id, name), id: self.global_ids[g] });
         }
         None
@@ -805,6 +832,9 @@ impl Lowerer {
             self.global_ids.push(id);
             self.globals.push(Global { name: name.to_string(), ty });
             self.ns.global_index.insert(name.to_string(), g);
+            if let Some(d) = &declared {
+                self.global_types.insert(g, d.clone());
+            }
             (Place::Global(g), ty)
         } else if self.b.celled.contains(name) {
             // each time the declaration runs it makes a new cell, as the interpreter makes
@@ -1033,6 +1063,23 @@ impl Lowerer {
                 Expr::Field(_, obj, name) => matches!(self.member(obj, name), Some((_, Member::Record(_)))),
                 _ => false,
             },
+            _ => false,
+        }
+    }
+
+    /// Does working out e call a function of the program (anything but a plain built-in)?
+    fn runs_program_code(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Call(_, f, args, named) => {
+                let plain = matches!(&**f, Expr::Name(_, n) if n != "push" && n != "remove" && n != "add") && self.made_by_call(e);
+                !plain || args.iter().chain(named.iter().map(|(_, x)| x)).any(|x| self.runs_program_code(x))
+            }
+            Expr::Convert(_, x, _) | Expr::Unary(_, _, x) | Expr::Field(_, x, _) => self.runs_program_code(x),
+            Expr::List(_, xs) => xs.iter().any(|x| self.runs_program_code(x)),
+            Expr::Map(_, kv) => kv.iter().any(|(k, v)| self.runs_program_code(k) || self.runs_program_code(v)),
+            Expr::Range(_, a, b) | Expr::Binary(_, _, a, b) | Expr::Index(_, a, b) | Expr::Sum(_, _, a, b) => {
+                self.runs_program_code(a) || self.runs_program_code(b)
+            }
             _ => false,
         }
     }
@@ -1311,35 +1358,19 @@ impl Lowerer {
         match e {
             Expr::Name(_, n) => self.find(n).and_then(|s| s.declared),
             Expr::Index(_, x, _) => {
-                let d = self.declared_type(x)?;
-                match split_type(&d) {
-                    ("list", args) if args.len() == 1 => Some(args[0].clone()),
-                    _ => None,
-                }
+                crate::types::item_type(&self.declared_type(x)?)
             }
             _ => None,
         }
     }
 
-    /// The declared type of a list or map that is changed in place, and how the
-    /// place is named in messages. A record field's type is looked up while running.
-    fn container_type(&mut self, e: &Expr, value: Reg) -> Option<Container> {
+    /// The declared type of a list or map that is changed in place, and how the place is
+    /// named in messages. A record field's type is looked up while running: `at` is the
+    /// record and the field that place() went through last, "grid[]" for an item of it.
+    fn container_type(&mut self, e: &Expr, at: Option<(Reg, String)>) -> Option<Container> {
         let place = format!("'{}'", Self::place_text(e));
-        if let Some(d) = self.declared_type(e) {
-            return Some(Container { typ: Some(d), field_of: None, place });
-        }
-        if let Expr::Field(_, obj, f) = e {
-            let _ = value;
-            let (o, ot) = self.expr_quiet(obj).ok()?;
-            let o = self.boxed(o, ot, 0);
-            return Some(Container { typ: None, field_of: Some((o, f.clone())), place });
-        }
-        None
-    }
-
-    /// An expression that was already lowered once (a place): lower it again to read it.
-    fn expr_quiet(&mut self, e: &Expr) -> LResult<(Reg, IrTy)> {
-        self.expr(e)
+        let typ = self.declared_type(e);
+        (typ.is_some() || at.is_some()).then(|| Container { field_of: if typ.is_some() { None } else { at }, typ, place })
     }
 
     fn place_text(e: &Expr) -> String {
@@ -1354,8 +1385,12 @@ impl Lowerer {
     /// Whether a machine number can go into the list or map `e` as it is: the declared type
     /// of its items, if there is one, surely accepts it.
     fn accepts(&self, e: &Expr, t: IrTy) -> bool {
-        if self.tasks || !(t == IrTy::I64 || t == IrTy::F64) || matches!(e, Expr::Field(..)) {
-            return false; // (what a task's lists take is counted; a field's type is looked up)
+        let mut root = e;
+        while let Expr::Index(_, x, _) = root {
+            root = x;
+        }
+        if self.tasks || !(t == IrTy::I64 || t == IrTy::F64) || matches!(root, Expr::Field(..)) {
+            return false; // (what a task's lists take is counted; a type inside a field is looked up)
         }
         match self.declared_type(e).as_deref().map(sure_type) {
             None => true,
@@ -1390,6 +1425,7 @@ impl Lowerer {
             }
             Expr::Index(_, obj, idx) => {
                 let (o, ot) = self.place(obj)?;
+                let at = self.at_field.take();
                 let o = self.boxed(o, ot, line);
                 let (i, it) = self.expr(idx)?;
                 if it == IrTy::I64 && self.accepts(obj, t) {
@@ -1398,7 +1434,7 @@ impl Lowerer {
                 }
                 let i = self.boxed(i, it, line);
                 let v = self.boxed(r, t, line);
-                let item = self.container_type(obj, o);
+                let item = self.container_type(obj, at);
                 let grows = if self.tasks {
                     let g = self.b.reg(IrTy::Bool);
                     self.b.emit(Inst::NewKey(g, o, i));
@@ -1741,7 +1777,7 @@ impl Lowerer {
                     let mut typed = vec![];
                     let mut numbers = true;
                     let all: Vec<&Expr> = args.iter().chain(named.iter().map(|(_, e)| e)).collect();
-                    for a in all {
+                    for (i, a) in all.iter().enumerate() {
                         let (mut r, mut t) = self.expr(a)?;
                         let decimal = ["sqrt", "sin", "cos", "tan", "exp", "log"].contains(b);
                         if decimal && t == IrTy::Val && self.sure(r, t) == "f64" {
@@ -1750,6 +1786,12 @@ impl Lowerer {
                         numeric &= t == IrTy::I64 || t == IrTy::F64;
                         numbers &= is_number(&self.sure(r, t));
                         if t == IrTy::Val && !fresh(a) && !self.made_by_call(a) {
+                            if all[i + 1..].iter().any(|later| self.runs_program_code(later)) {
+                                // print(xs, grow()): grow() may change the xs already given
+                                let d = self.b.reg(IrTy::Val);
+                                self.b.emit(Inst::Own(d, r));
+                                r = d;
+                            }
                             // the interpreter hands built-ins a copy; count it without making one
                             self.charge(ChargeKind::Owned(r), None, line);
                         }
@@ -1799,16 +1841,32 @@ impl Lowerer {
                 }
             }
         }
-        if !named.is_empty() {
+        // the parameters are known when f is the name of a nested function
+        let params = match f {
+            Expr::Name(_, n) if !named.is_empty() => self.find(n).and_then(|s| self.nested.get(&s.key).cloned()),
+            _ => None,
+        };
+        if !named.is_empty() && params.is_none() {
             return unsupported("named values for this call", line);
         }
         let (rf, tf) = self.expr(f)?;
         let vf = self.boxed(rf, tf, line);
         let mut regs = vec![];
-        for a in args {
+        for a in args.iter().chain(named.iter().map(|(_, a)| a)) {
             let (r, t) = self.expr(a)?;
             let r = self.owned(r, t, a, line);
             regs.push(self.boxed(r, t, line));
+        }
+        if let Some(params) = params {
+            // worked out in the order they are written, given in the order of the parameters
+            let given = regs.split_off(args.len());
+            for p in params.iter().skip(args.len()) {
+                let Some(j) = named.iter().position(|(k, _)| k == p) else { break };
+                regs.push(given[j]);
+            }
+            if regs.len() != params.len() || given.len() != params.len() - args.len() {
+                return unsupported("this call (its values do not match the function)", line);
+            }
         }
         Ok(self.konst(IrTy::Val, |d| Inst::CallVal(d, vf, regs, line)))
     }
@@ -1995,17 +2053,21 @@ impl Lowerer {
         match e {
             Expr::Index(line, x, i) => {
                 let (rx, tx) = self.place(x)?;
+                let at = self.at_field.take().map(|(o, f)| (o, f + "[]"));
                 let (ri, ti) = self.expr(i)?;
+                self.at_field = at;
                 let (vx, vi) = (self.boxed(rx, tx, *line), self.boxed(ri, ti, *line));
                 Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "index_mut", vec![vx, vi], *line)))
             }
             Expr::Field(line, obj, name) if self.member(obj, name).is_none() => {
                 let (o, ot) = self.place(obj)?;
                 let o = self.boxed(o, ot, *line);
+                self.at_field = Some((o, name.clone()));
                 let (k, _) = self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::text(name)));
                 Ok(self.konst(IrTy::Val, |d| Inst::CallBuiltin(d, "field_mut", vec![o, k], *line)))
             }
             Expr::Name(_, n) => {
+                self.at_field = None;
                 // changing a list relies on nothing about its items
                 let id = self.find(n).map(|s| s.id).unwrap_or(0);
                 let relied = self.holds[id].1;
@@ -2013,7 +2075,10 @@ impl Lowerer {
                 self.holds[id].1 = relied;
                 r
             }
-            _ => self.expr(e),
+            _ => {
+                self.at_field = None;
+                self.expr(e)
+            }
         }
     }
 
@@ -2022,6 +2087,7 @@ impl Lowerer {
             return unsupported("this push()", line);
         }
         let (rl, tl) = self.place(&args[0])?;
+        let at = self.at_field.take();
         let l = self.boxed(rl, tl, line);
         let (rv, tv) = self.expr(&args[1])?;
         let rv = self.owned(rv, tv, &args[1], line);
@@ -2032,7 +2098,7 @@ impl Lowerer {
             return Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)));
         }
         let v = self.boxed(rv, tv, line);
-        let item = self.container_type(&args[0], l);
+        let item = self.container_type(&args[0], at);
         self.b.emit(Inst::Push(l, v, item, line));
         self.charge(ChargeKind::Fixed(8), None, line);
         Ok(self.konst(IrTy::Val, |d| Inst::ConstV(d, Value::None)))

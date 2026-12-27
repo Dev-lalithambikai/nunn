@@ -73,7 +73,8 @@ SAYS = """tests/area_test.nn
           Hint: both sides must measure the same kind of thing
   ok    test_units
   FAIL  test_module
-        Error on line 2 of a file it imports: list positions must be whole numbers
+        Error in area.nn on line 2: list positions must be whole numbers
+            2 | fn bad(a) { return a["x"] }
   FAIL  test_helper
         line 19: fn same(x, y) { x == y }
           left:  [1, 2]

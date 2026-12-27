@@ -1,0 +1,4 @@
+var xs: list<int> = [1]
+fn change(v) { push(xs, from_json(v)) }
+change("\"text\"")
+print(xs)

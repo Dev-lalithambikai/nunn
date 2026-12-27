@@ -765,13 +765,13 @@ fn sentence_chunks(text: &str, words: &Value) -> SRes<Vec<String>> {
         _ => return serr("words: must be a whole number of words per piece"),
     };
     // re.split(r"(?<=[.!?])\s+", text.strip())
-    let t: Vec<char> = text.trim().chars().collect();
+    let t: Vec<char> = crate::runtime::trim(text).chars().collect();
     let mut sents: Vec<String> = vec![];
     let mut cur = String::new();
     let mut i = 0;
     while i < t.len() {
-        if t[i].is_whitespace() && i > 0 && ['.', '!', '?'].contains(&t[i - 1]) {
-            while i < t.len() && t[i].is_whitespace() {
+        if crate::runtime::is_space(t[i]) && i > 0 && ['.', '!', '?'].contains(&t[i - 1]) {
+            while i < t.len() && crate::runtime::is_space(t[i]) {
                 i += 1;
             }
             sents.push(std::mem::take(&mut cur));
@@ -783,7 +783,7 @@ fn sentence_chunks(text: &str, words: &Value) -> SRes<Vec<String>> {
     sents.push(cur);
     let (mut out, mut cur, mut n): (Vec<String>, Vec<String>, usize) = (vec![], vec![], 0);
     for sent in sents {
-        let w = sent.split_whitespace().count();
+        let w = sent.split(crate::runtime::is_space).filter(|w| !w.is_empty()).count();
         if w == 0 {
             continue;
         }

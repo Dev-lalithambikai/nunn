@@ -7,6 +7,7 @@
  * included, to match the generated code and capi.rs. Kept in C with no libraries beyond libc and libm, so it builds
  * anywhere a C compiler does.
  */
+#include <errno.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -22,6 +23,10 @@ long long gn_call_line;                /* line of the call being made, for "ende
 /* A module whose top level is running: mistakes name its file and show its lines. */
 struct gn_file { const char *name; const char **lines; long long count; };
 const struct gn_file *gn_cur_file;
+/* Line n of the module with number m is m * GN_MODULE_LINES + n (compiler/src/error.rs). */
+#define GN_MODULE_LINES 1048576
+static const struct gn_file **gn_files;
+static long long gn_n_files;
 long long gn_depth;                    /* how deep the calls are */
 
 void gn_print_i64(long long v) { printf("%lld", v); }
@@ -51,9 +56,24 @@ static void source_line(long long line) {
     fprintf(stderr, "    %lld | %.*s\n", line, (int)n, s);
 }
 
+/* A module starts: its number stands for the file that is running now. */
+void gn_module_file(long long number) {
+    if (number >= gn_n_files) {
+        gn_files = realloc(gn_files, (size_t)(number + 1) * sizeof *gn_files);
+        if (!gn_files) abort();
+        while (gn_n_files <= number) gn_files[gn_n_files++] = NULL;
+    }
+    gn_files[number] = gn_cur_file;
+}
+
 /* A run-time mistake: the interpreter's message, the line, and a hint. */
 void gn_fail(long long line, const char *msg, const char *hint) {
     fflush(stdout);
+    if (line > 0) {
+        long long m = line / GN_MODULE_LINES;
+        gn_cur_file = m > 0 && m < gn_n_files ? gn_files[m] : NULL;
+        line %= GN_MODULE_LINES;
+    }
     if (line > 0 && gn_cur_file) {
         fprintf(stderr, "Error in %s on line %lld: %s\n", gn_cur_file->name, line, msg);
         source_line(line);
@@ -88,8 +108,8 @@ static void nonzero(long long b, long long line) {
 static long long whole(double v, const char *name, long long line) {
     if (!isfinite(v)) {
         char msg[80];
-        snprintf(msg, sizeof msg, "%s() could not use those values (cannot convert float %s to integer)",
-                 name, isnan(v) ? "NaN" : "infinity");
+        snprintf(msg, sizeof msg, "%s(): %s cannot become a whole number",
+                 name, isnan(v) ? "not-a-number" : "infinity");
         gn_fail(line, msg, "");
     }
     if (!(v >= -9223372036854775808.0 && v < 9223372036854775808.0)) gn_fail(line, too_big, too_big_hint);
@@ -147,6 +167,10 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     gn_set_args(argc, argv);
     gn_f0();
-    fflush(stdout);
+    if (fflush(stdout) || ferror(stdout)) {     /* a full disk: never as if all went well */
+        if (errno == EPIPE) return 141;         /* nobody reads any more, and SIGPIPE is ignored: as put_out() */
+        fputs("Error: the output could not be written\n  Hint: is the disk full?\n", stderr);
+        return 1;
+    }
     return 0;
 }

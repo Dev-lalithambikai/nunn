@@ -908,3 +908,194 @@ Error on line 2: expected a value but found '+'
     2 | + 2
   Hint: a line starting with + is a new statement: put the + at the end of the line before
 ```
+
+```nunn
+let prices = [2.5, 4.0]
+print(∑(p in prices) p * 1.18 + p)
+```
+
+```output
+Error on line 2: 'p' has not been declared
+    2 | print(∑(p in prices) p * 1.18 + p)
+  Hint: ∑ adds only what comes right after its brackets: write ∑(p in ...) (p * 2)
+```
+
+```nunn
+var waiting = []
+print(waiting[0])
+```
+
+```output
+Error on line 2: position 0 is outside the list (it has 0 items)
+    2 | print(waiting[0])
+  Hint: it is empty: look at len(...) first
+```
+
+```nunn
+let dice = randint(1, 6)
+```
+
+```output
+Error on line 1: 'randint' has not been declared
+    1 | let dice = randint(1, 6)
+  Hint: there is no such function yet: docs/guide.md, section 5, has a dice to copy (rand() gives numbers on the bell curve around 0)
+```
+
+```nunn
+fn largest(xs: list<bank.Account>) { return xs[0] }
+```
+
+```output
+Error on line 1: unknown type 'bank'
+    1 | fn largest(xs: list<bank.Account>) { return xs[0] }
+  Hint: a record of another file is written by its own name: Account, not bank.Account
+```
+
+```nunn
+fn area(r) { return r * r }
+fn area(w, h) { return w * h }
+```
+
+```output
+Error on line 2: 'area' is already declared here
+    2 | fn area(w, h) { return w * h }
+  Hint: give one of the two another name
+```
+
+```nunn
+let area = 5
+fn area(w, h) { return w * h }
+```
+
+```output
+Error on line 2: 'area' is already declared here
+    2 | fn area(w, h) { return w * h }
+  Hint: give one of the two another name
+```
+
+```nunn
+fn add(a, a) { return a + a }
+```
+
+```output
+Error on line 1: parameter 'a' appears twice in add()
+    1 | fn add(a, a) { return a + a }
+```
+
+```nunn
+fn with_total(xs) {
+    push(xs, sum(xs))
+    return xs
+}
+print(with_total([1, 2]))
+```
+
+```output
+Error on line 2: 'xs' is given by the function or loop around it, so it cannot change
+    2 | push(xs, sum(xs))
+  Hint: change a copy: var copy = xs
+```
+
+```nunn
+for i in 1..10 { i = i + 1 }
+```
+
+```output
+Error on line 1: 'i' is given by the function or loop around it, so it cannot change
+    1 | for i in 1..10 { i = i + 1 }
+  Hint: change a copy: var copy = i
+```
+
+```nunn
+let double = fn(x) { return x * 2 }
+```
+
+```output
+Error on line 1: expected a value but found 'fn'
+    1 | let double = fn(x) { return x * 2 }
+  Hint: a function needs a name: write fn double(x) { return x * 2 } on its own line and use the name double
+```
+
+```nunn
+let kind = if 5 > 3 { "big" } else { "small" }
+```
+
+```output
+Error on line 1: expected a value but found 'if'
+    1 | let kind = if 5 > 3 { "big" } else { "small" }
+  Hint: if gives no value: write var x = 0 first and set it inside the if
+```
+
+```nunn
+fn kind(n) { return if n > 3 { "big" } else { "small" } }
+```
+
+```output
+Error on line 1: expected a value but found 'if'
+    1 | fn kind(n) { return if n > 3 { "big" } else { "small" } }
+  Hint: write if ... { return a } else { return b }
+```
+
+```nunn
+assert(1 + 1 == 2)
+```
+
+```output
+Error on line 1: 'assert' has not been declared
+    1 | assert(1 + 1 == 2)
+  Hint: write if not (a == b) { print("what is wrong") }
+```
+
+```nunn
+print(area(2, 3))
+fn area(w, h) { return w * h }
+```
+
+```output
+Error on line 1: 'area' has not been declared
+    1 | print(area(2, 3))
+  Hint: it is declared further down: this line must come after it
+```
+
+```nunn
+let total = total + 1
+```
+
+```output
+Error on line 1: 'total' has not been declared
+    1 | let total = total + 1
+  Hint: declare it first: let total = ...
+```
+
+```nunn
+fn total(xs) { return sum(xs) }
+total = total([1, 2])
+```
+
+```output
+Error on line 2: 'total' is a function, so it cannot change
+    2 | total = total([1, 2])
+  Hint: give the variable another name
+```
+
+```nunn
+import statistics
+statistics.mean = 5
+```
+
+```output
+Error on line 2: 'statistics' is another file: only its own functions change its variables
+    2 | statistics.mean = 5
+  Hint: write a function there that changes them, and call it
+```
+
+```nunn
+record Box { size: int }
+Box.size = 5
+```
+
+```output
+Error on line 2: 'Box' is a record, so it cannot change
+    2 | Box.size = 5
+  Hint: give the variable another name
+```

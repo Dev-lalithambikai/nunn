@@ -163,6 +163,7 @@ impl Parser {
                     .map(|c| TYPE_ALIASES.iter().find(|(k, _)| *k == c).map(|(_, v)| *v).unwrap_or(c))
             });
             let hint = match suggestion {
+                _ if self.at(".") => "a record of another file is written by its own name: Account, not bank.Account".into(),
                 Some(s) => format!("did you mean '{}'?", s),
                 None => "types are int, f64, f32, text, bool, list, map, a kind like Length, or a record name".into(),
             };
@@ -275,7 +276,11 @@ impl Parser {
             self.expect("(", None)?;
             let mut params = Vec::new();
             while !self.at(")") {
+                let pline = self.peek().line;
                 let pname = self.ident("a parameter name")?;
+                if params.iter().any(|p: &Param| p.name == pname) {
+                    return Err(NunnError::new(format!("parameter '{}' appears twice in {}()", pname, name), pline));
+                }
                 let mut ty = None;
                 if self.at(":") {
                     self.next();
@@ -568,6 +573,8 @@ impl Parser {
             if matches!(&nxt.kind, Kind::Op(s) if s == "/" || s == "*" || s == "·")
                 && !nxt.nl
                 && self.is_unit(self.peek_at(1))
+                // 5 m * min(a, b): the function, not minutes
+                && !(self.peek_at(2).kind == Kind::Op("(".into()) && !self.peek_at(2).nl)
             {
                 divide = self.next().text() == "/";
                 continue;
@@ -782,6 +789,10 @@ impl Parser {
 }
 
 pub fn parse(src: &str) -> Result<Vec<Stmt>> {
-    let toks = crate::lexer::lex(src)?;
-    Parser::new(toks).program()
+    Parser::new(crate::lexer::lex(src)?).program()
+}
+
+/// The program of the module with this number (1, 2, ...): its lines say so.
+pub fn parse_module(src: &str, number: usize) -> Result<Vec<Stmt>> {
+    Parser::new(crate::lexer::lex_after(src, number * crate::error::MODULE_LINES)?).program()
 }

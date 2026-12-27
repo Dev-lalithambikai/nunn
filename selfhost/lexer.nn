@@ -101,13 +101,26 @@ fn move_point(digits: text, power: int) -> text {
     return out
 }
 
+// Line n of the module with number m is m * 1048576 + n, so a mistake says which file it is
+// in, also when another file called the function (compiler/src/error.rs, MODULE_LINES).
+var BEFORE = 0
+fn lines_before(n: int) { BEFORE = n }
+
 fn lex(source: text) -> list {
     HINT = ""
     SRC = []
     for ch in source { push(SRC, ch) }
     var toks = []
     var i = 0
-    var line = 1
+    var line = BEFORE + 1
+    if has(source, char(0)) {
+        for ch in SRC {
+            if code(ch) == 0 { break }
+            if ch == "\n" { line = line + 1 }
+        }
+        HINT = "in text, write char(0) instead"
+        return [Token("Error", "a program cannot hold the character with the number 0", line, true)]
+    }
     var nl = true
     let n = len(SRC)
     while i < n {
@@ -118,7 +131,7 @@ fn lex(source: text) -> list {
             i = i + 1
             continue
         }
-        if c == " " or c == "\t" or c == "\r" {
+        if c == " " or c == "\t" or c == "\r" or i == 0 and code(c) == 65279 {    // 65279: a mark some editors write first
             i = i + 1
             continue
         }

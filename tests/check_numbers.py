@@ -210,7 +210,7 @@ def rounding():
         for name, fn in (("floor", math.floor), ("floorf", math.floor), ("ceil", math.ceil), ("ceilf", math.ceil),
                          ("round", half_even), ("int", math.trunc)):
             if not math.isfinite(x):
-                chk(f"{name}({f(x)})", Told("cannot convert float"))
+                chk(f"{name}({f(x)})", Told("cannot become a whole number"))
                 continue
             r = fn(Fr(x))
             if -TOP <= r < TOP: chk(f"{name}({f(x)})", r)
@@ -224,7 +224,8 @@ def rounding():
             chk(f"bits(round({f(x)}, {n}))", bits(math.copysign(nearest(half_even(Fr(x) * Fr(10) ** n) / Fr(10) ** n), x)))
     for a, n, r in ((1, 10**12, 1), (-1, 10**12 + 1, -1), (-1, 10**12, 1), (0, 10**12, 0), (-1, TOP - 1, -1)):
         chk(f"powi({i(a)}, {n})", r), chk(f"{i(a)} ^ {n}", r)
-    chk("round(5 < 7, 2)", 1), chk("round(7 < 5, 2)", 0), chk("round(5 < 7, -1)", 0), chk("round(5 < 7)", 1)
+    for line in ("round(5 < 7, 2)", "round(7 < 5, 2)", "round(5 < 7, -1)", "round(5 < 7)"):
+        chk(line, Told("needs a number, not a bool"))   # decision 230
     for _ in range(100):
         a, n = whole_number(), rng.randint(-19, 4)
         r = a if n >= 0 else half_even(Fr(a, 10 ** -n)) * 10 ** -n
@@ -368,7 +369,7 @@ def sums():
     for k in (200, -200, 160, -160):
         chk(f"bits(norm([3 * 10.0^{k}, 4 * 10.0^{k}]))", Near(5 * Fr(10) ** k, 6))
         chk(f"bits(norm(tensor([3 * 10.0^{k}, 4 * 10.0^{k}])))", Near(5 * Fr(10) ** k, 6))
-    chk("mean([])", Told("division by zero")), chk("mean(tensor([]))", Told("empty"))
+    chk("mean([])", Told("the list is empty")), chk("mean(tensor([]))", Told("empty"))
 
 # ---------------------------------------------------------------- 3. units
 # From the SI brochure (9th edition) and IEC 80000-13: size in SI base units, and dimensions

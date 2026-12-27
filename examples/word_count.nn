@@ -1,0 +1,73 @@
+// Counts words in Tamil, Hindi and English, and finds the script of each.
+let passage = "நீர் இன்றி அமையாது உலகு. நீர் உயிர்; உயிர் நீர்!\n" +
+    "जल ही जीवन है। जल बचाओ, जीवन बचाओ।\n" +
+    "Water is life. Save water, save life."
+
+fn is_word(c: text) -> bool {
+    let k = char_kind(c)
+    return k == "letter" or k == "mark" or k == "number"
+}
+
+fn words_of(t: text) -> list<text> {
+    var out: list<text> = []
+    var word = ""
+    for c in lower(t) + " " {
+        if is_word(c) { word = word + c }
+        else if word != "" {
+            push(out, word)
+            word = ""
+        }
+    }
+    return out
+}
+
+fn script(word: text) -> text {
+    let n = code(word[0])
+    if n >= 2944 and n <= 3071 { return "Tamil" }
+    if n >= 2304 and n <= 2431 { return "Hindi" }
+    return "Latin"
+}
+
+// letters as a reader counts them: a vowel sign belongs to the letter before it
+fn letters(word: text) -> int {
+    var n = 0
+    for c in word { if char_kind(c) != "mark" { n = n + 1 } }
+    return n
+}
+
+// text has no < in Nunn; min() knows the order of the characters
+fn before(a: text, b: text) -> bool { return a != b and min(a, b) == a }
+
+record Count { word: text, times: int }
+
+fn sorted(counts: list<Count>) -> list<Count> {
+    var xs = counts
+    for i in 0..len(xs) - 1 {
+        var best = i
+        for j in i + 1..len(xs) - 1 {
+            if xs[j].times > xs[best].times or xs[j].times == xs[best].times and before(xs[j].word, xs[best].word) { best = j }
+        }
+        let x = xs[i]
+        xs[i] = xs[best]
+        xs[best] = x
+    }
+    return xs
+}
+
+var by_script: map<text, map<text, int>> = {}
+for w in words_of(passage) {
+    let s = script(w)
+    if not has(by_script, s) { by_script[s] = {} }
+    if has(by_script[s], w) { by_script[s][w] = by_script[s][w] + 1 } else { by_script[s][w] = 1 }
+}
+for s in keys(by_script) {
+    var counts: list<Count> = []
+    for w in keys(by_script[s]) { push(counts, Count(w, by_script[s][w])) }
+    counts = sorted(counts)
+    print(s + ":", sum(values(by_script[s])), "words,", len(counts), "different")
+    for i in 0..min(3, len(counts)) - 1 {
+        let c = counts[i]
+        print("  " + c.word, c.times, "times,", letters(c.word), "letters,", len(c.word), "characters")
+    }
+}
+print(len(lines(passage)), "lines,", len(words(passage)), "pieces between spaces")

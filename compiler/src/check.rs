@@ -27,6 +27,8 @@ struct Var {
     ty: Ty,
     mutable: bool,
     declared: Option<String>,
+    /// A parameter or a loop's variable: no `var` could make it change.
+    given: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -34,9 +36,11 @@ struct Scope {
     vars: Vec<(String, Var)>,
     /// Names this block declares anywhere, so a function body may use them before
     /// they exist: it only runs when it is called.
-    future: HashSet<String>,
+    future: HashMap<String, usize>,
     /// The first scope of a function body; scopes outside it are its closure.
     boundary: bool,
+    /// Which scope this is, the same in copies of it (FnInfo.scope).
+    id: usize,
 }
 
 impl Scope {
@@ -61,10 +65,15 @@ struct FnCtx {
 
 pub struct Checker {
     scopes: Vec<Scope>,
+    /// The variables of the ∑ seen so far, each with its line, for the hint when one is used after it.
+    sums: std::collections::HashSet<(String, usize)>,
     fns: Vec<FnCtx>,
     /// > 0 while trying a loop body to find the types its variables settle on.
     silent: usize,
     errors: Vec<NunnError>,
+    n_scopes: usize,
+    /// each module's file name and text, in the order of their numbers (1, 2, ...)
+    files: Vec<(String, String)>,
     /// Untyped `var`s changed inside some function: their type depends on calls.
     fn_assigned: HashSet<String>,
     root: PathBuf,
@@ -80,10 +89,13 @@ pub struct Checker {
 /// Checks a whole program. `root` is the program's folder, where imports start.
 pub fn check_program(prog: &[Stmt], root: &Path) -> Result<(), NunnError> {
     let mut c = Checker {
+        sums: Default::default(),
         scopes: vec![],
         fns: vec![],
         silent: 0,
         errors: vec![],
+        files: vec![],
+        n_scopes: 0,
         fn_assigned: HashSet::new(),
         root: root.to_path_buf(),
         instances: vec![],
@@ -102,15 +114,16 @@ pub fn check_program(prog: &[Stmt], root: &Path) -> Result<(), NunnError> {
 
 // ------------------------------------------------------------------ pre-passes
 
-fn declared_names(body: &[Stmt]) -> HashSet<String> {
-    let mut out = HashSet::new();
+/// The names a block declares, each with its line.
+fn declared_names(body: &[Stmt]) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
     for st in body {
         match st {
-            Stmt::Decl { name, .. } | Stmt::Fn { name, .. } | Stmt::Task { name, .. } | Stmt::Record { name, .. } => {
-                out.insert(name.clone());
+            Stmt::Decl { name, line, .. } | Stmt::Fn { name, line, .. } | Stmt::Task { name, line, .. } | Stmt::Record { name, line, .. } => {
+                out.insert(name.clone(), *line);
             }
-            Stmt::Import { alias, .. } => {
-                out.insert(alias.clone());
+            Stmt::Import { alias, line, .. } => {
+                out.insert(alias.clone(), *line);
             }
             _ => {}
         }
@@ -235,18 +248,55 @@ impl Checker {
     // -------------------------------------------------------------- errors
     fn err(&mut self, e: NunnError) -> Ty {
         if self.silent == 0 {
-            self.errors.push(e);
+            self.errors.push(e.in_file(|m| self.files.get(m - 1).cloned()));
         }
         Ty::Unknown
     }
 
     // -------------------------------------------------------------- scopes
     fn push_scope(&mut self, body: &[Stmt], boundary: bool) {
-        self.scopes.push(Scope { vars: vec![], future: declared_names(body), boundary });
+        self.n_scopes += 1;
+        self.scopes.push(Scope { vars: vec![], future: declared_names(body), boundary, id: self.n_scopes });
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, declared: Option<String>) {
-        self.scopes.last_mut().unwrap().set(name, Var { ty, mutable, declared });
+        self.scopes.last_mut().unwrap().set(name, Var { ty, mutable, declared, given: false });
+    }
+
+    /// Is it declared further down, in this block or one around it in the same function?
+    fn comes_later(&self, name: &str, line: usize) -> bool {
+        let first = self.scopes.iter().rposition(|s| s.boundary).unwrap_or(0);
+        self.scopes[first..].iter().any(|s| s.future.get(name).is_some_and(|l| *l > line))
+    }
+
+    /// A parameter or a loop's variable.
+    fn declare_given(&mut self, name: &str, ty: Ty, declared: Option<String>) {
+        self.scopes.last_mut().unwrap().set(name, Var { ty, mutable: false, declared, given: true });
+    }
+
+    fn let_error(&mut self, name: &str, line: usize) {
+        let var = self.scopes.iter().rev().find_map(|s| s.get(name));
+        let given = var.is_some_and(|v| v.given);
+        let what = match var.map(|v| &v.ty) {
+            _ if given => "",
+            Some(Ty::Module(..)) => "module",
+            Some(Ty::Fn(f)) if f.name == name => "function",
+            Some(Ty::RecType(r)) if r.name == name => "record",
+            None if matches!(builtin_ty(name), Ty::Builtin(..)) => "function",
+            _ => "",
+        };
+        self.err(if what == "module" {
+            NunnError::new(format!("'{}' is another file: only its own functions change its variables", name), line)
+                .hint("write a function there that changes them, and call it")
+        } else if !what.is_empty() {
+            NunnError::new(format!("'{}' is a {}, so it cannot change", name, what), line).hint("give the variable another name")
+        } else if given {
+            NunnError::new(format!("'{}' is given by the function or loop around it, so it cannot change", name), line)
+                .hint(format!("change a copy: var copy = {}", name))
+        } else {
+            NunnError::new(format!("'{}' was declared with let, so it cannot change", name), line)
+                .hint(format!("declare it with var {} = ... if it should change", name))
+        });
     }
 
     /// Finds a name: Some((type, mutable, declared type)), None when it does not exist.
@@ -262,7 +312,7 @@ impl Checker {
                 };
                 return Some((ty, v.mutable, v.declared.clone()));
             }
-            if crossed && s.future.contains(name) {
+            if crossed && s.future.contains_key(name) {
                 return Some((Ty::Unknown, true, None));
             }
             if s.boundary {
@@ -281,7 +331,7 @@ impl Checker {
         for s in &self.scopes {
             names.extend(s.vars.iter().map(|(n, _)| n.clone()));
             if inside_fn {
-                names.extend(s.future.iter().cloned());
+                names.extend(s.future.keys().cloned());
             }
         }
         names.sort();
@@ -499,8 +549,8 @@ impl Checker {
             return false;
         };
         if let Some((_, false, _)) = self.lookup(root) {
-            self.err(NunnError::new(format!("'{}' was declared with let, so it cannot change", root), line)
-                .hint(format!("declare it with var {} = ... if it should change", root)));
+            let root = root.to_string();
+            self.let_error(&root, line);
             return false;
         }
         true
@@ -705,7 +755,7 @@ impl Checker {
                 };
                 self.check_loop(&mut |c: &mut Checker| {
                     c.push_scope(body, false);
-                    c.declare(var, item.clone(), false, None);
+                    c.declare_given(var, item.clone(), None);
                     c.block(body);
                     c.scopes.pop();
                 });
@@ -713,16 +763,19 @@ impl Checker {
         }
     }
 
-    fn function(&mut self, _line: usize, name: &str, params: &[Param], ret: &Option<String>,
+    fn function(&mut self, line: usize, name: &str, params: &[Param], ret: &Option<String>,
                 contracts: &[Contract], body: &[Stmt]) {
+        if self.scopes.last().unwrap().get(name).is_some() {
+            self.err(NunnError::new(format!("'{}' is already declared here", name), line).hint("give one of the two another name"));
+            return;
+        }
         let info = Rc::new(FnInfo {
             name: name.to_string(),
             params: params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect(),
             ret: ret.clone(),
             body: body.to_vec(),
-            depth: self.scopes.len(),
+            scope: self.scopes.last().map_or(0, |s| s.id),
         });
-        // a function replaces any earlier value of its name, as in the interpreter
         self.declare(name, Ty::Fn(info), false, None);
         // contracts are worked out in the closure each time the task is called
         self.scopes.push(Scope { boundary: true, ..Default::default() });
@@ -747,7 +800,7 @@ impl Checker {
         self.push_scope(body, true);
         for p in params {
             let t = p.ty.as_deref().map(|t| self.place_ty(t)).unwrap_or(Ty::Unknown);
-            self.declare(&p.name, t, false, p.ty.clone());
+            self.declare_given(&p.name, t, p.ty.clone());
         }
         self.fns.push(FnCtx { name: name.to_string(), ret: ret.clone(), returns: vec![] });
         self.block(body);
@@ -765,8 +818,7 @@ impl Checker {
                     return;
                 };
                 if !mutable {
-                    self.err(NunnError::new(format!("'{}' was declared with let, so it cannot change", name), line)
-                        .hint(format!("declare it with var {} = ... if it should change", name)));
+                    self.let_error(name, line);
                     return;
                 }
                 if let Some(d) = &declared {
@@ -881,16 +933,10 @@ impl Checker {
             Err(e) => return self.err(e),
         };
         let file = key.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let in_module = |mut e: NunnError| {
-            if e.file.is_none() {
-                e.file = Some((file.clone(), src.clone()));
-            }
-            e
-        };
-        let prog = match crate::parser::parse(&src) {
+        self.files.push((file.clone(), src.clone()));
+        let prog = match crate::parser::parse_module(&src, self.files.len()) {
             Ok(p) => p,
             Err(e) => {
-                let e = in_module(e);
                 self.silent_saved(|c| c.err(e));
                 return Ty::Unknown;
             }
@@ -900,7 +946,6 @@ impl Checker {
         let saved_fns = std::mem::take(&mut self.fns);
         let saved_silent = std::mem::replace(&mut self.silent, 0);
         let saved_assigned = std::mem::replace(&mut self.fn_assigned, assigned_in_functions(&prog));
-        let before = self.errors.len();
         self.loading.push(key.clone());
         self.push_scope(&prog, false);
         self.block(&prog);
@@ -918,11 +963,6 @@ impl Checker {
                 (n.clone(), t)
             })
             .collect();
-        for e in self.errors[before..].iter_mut() {
-            if e.file.is_none() {
-                e.file = Some((file.clone(), src.clone()));
-            }
-        }
         self.scopes = saved_scopes;
         self.fns = saved_fns;
         self.silent = saved_silent;
@@ -1042,7 +1082,8 @@ impl Checker {
             return false;
         }
         if it.known() && !matches!(it, Ty::Int | Ty::Num) {
-            self.err(NunnError::new("list positions must be whole numbers", line));
+            let e = NunnError::new("list positions must be whole numbers", line);
+            self.err(if matches!(it, Ty::List(_)) { e.hint("to copy a part, push() the items you want in a loop") } else { e });
             return false;
         }
         true
@@ -1145,6 +1186,9 @@ impl Checker {
                     let names = self.all_names();
                     let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
                     let hint = match (habit(n), closest(n, &refs, 0.6)) {
+                        _ if self.sums.contains(&(n.clone(), *line)) =>
+                            format!("∑ adds only what comes right after its brackets: write ∑({} in ...) ({} * 2)", n, n),
+                        _ if self.comes_later(n, *line) => "it is declared further down: this line must come after it".into(),
                         (Some(h), _) => h.to_string(),
                         (_, Some(c)) => format!("did you mean '{}'?", c),
                         _ => format!("declare it first: let {} = ...", n),
@@ -1183,7 +1227,7 @@ impl Checker {
                 }
                 Ty::List(Box::new(Ty::Int))
             }
-            Expr::Sum(_, var, iter, body) => {
+            Expr::Sum(line, var, iter, body) => {
                 let it = self.expr(iter);
                 let item = match &it {
                     Ty::List(t) => (**t).clone(),
@@ -1192,9 +1236,10 @@ impl Checker {
                     _ => Ty::Unknown,
                 };
                 self.scopes.push(Scope::default());
-                self.declare(var, item, false, None);
+                self.declare_given(var, item, None);
                 let bt = self.expr(body);
                 self.scopes.pop();
+                self.sums.insert((var.clone(), *line));
                 match bt {
                     Ty::Int | Ty::F64 | Ty::Num | Ty::Qty(_) => bt,
                     _ => Ty::Unknown,
@@ -1330,7 +1375,8 @@ impl Checker {
             if certain && op == "+" {
                 if let (Some(n), Some(m)) = (items(a, aexpr), items(b, bexpr)) {
                     if n > 0 && m > 0 && n != m {
-                        return self.err(NunnError::new(format!("cannot add vectors of length {} and {}", n, m), line));
+                        return self.err(NunnError::new(format!("cannot add vectors of length {} and {}", n, m), line)
+                            .hint("lists add item by item, like vectors; to put one after the other, push() its items in a loop"));
                     }
                 }
             }
@@ -1536,7 +1582,7 @@ impl Checker {
                     Ty::RecType(r) => self.construct(&r, args, &ats, named, &kts, line),
                     Ty::Fn(info) => {
                         let closure = match f {
-                            Expr::Name(_, n) => self.scope_of(n, &info),
+                            Expr::Name(..) => self.scope_of(&info),
                             _ => None,
                         };
                         self.call_fn(&info, closure, args, &ats, named, &kts, line)
@@ -1596,18 +1642,10 @@ impl Checker {
         Ty::Rec(r.clone())
     }
 
-    /// How many scopes a function called by this name can see (its closure), when the
-    /// name still refers to the function defined in them.
-    fn scope_of(&self, name: &str, info: &Rc<FnInfo>) -> Option<usize> {
-        for (i, s) in self.scopes.iter().enumerate().rev() {
-            if let Some(v) = s.get(name) {
-                return match &v.ty {
-                    Ty::Fn(f) if Rc::ptr_eq(f, info) && i + 1 == info.depth => Some(i + 1),
-                    _ => None,
-                };
-            }
-        }
-        None
+    /// How many scopes a function can see (its closure), when the scope it was defined in is
+    /// still there: not when another function made it and gave it back, nor a module's.
+    fn scope_of(&self, info: &FnInfo) -> Option<usize> {
+        self.scopes.iter().rposition(|s| s.id == info.scope).map(|i| i + 1)
     }
 
     /// Checks a function's body again with the types of the values it is called with,
@@ -1634,7 +1672,7 @@ impl Checker {
                 Some(d) => self.place_ty(d),
                 None => t.clone(),
             };
-            self.declare(p, t, false, typ.clone());
+            self.declare_given(p, t, typ.clone());
         }
         self.fns.push(FnCtx { name: f.name.clone(), ret: f.ret.clone(), returns: vec![] });
         self.block(&f.body);
@@ -1716,6 +1754,7 @@ impl Checker {
             "quantize" => Some(&["t", "bits", "per_row"]),
             "read" => Some(&["p", "quantize", "key", "sha512"]),
             "write" => Some(&["p", "value", "key"]),
+            "print" => Some(&[]),
             _ => None,
         };
         if !named.is_empty() {

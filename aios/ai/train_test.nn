@@ -10,7 +10,10 @@ print(len(vocab), "characters, from", vocab[0] == "\n", "to", vocab[len(vocab) -
 seed(7)
 var p = train.init(len(vocab), 16, 1, 48, 40)
 let d = train.corpus(vocab, bs, 40)
-p = train.fit(p, d, 2, 40, 4, 120, 0.02, 40)
+// at most 0.05: with a wild rate (a changed copy had 2.5) the loss jumps about, and the last
+// digit of exp() and ^, which is the C library's and differs between processors, decides
+let rate = min(0.02, 0.05)
+p = train.fit(p, d, 2, 40, 4, 120, rate, 40)
 // a file of its own (tests may run this program several times at once)
 var tag = ""
 for b in random_bytes(8) { tag = tag + text(b) }

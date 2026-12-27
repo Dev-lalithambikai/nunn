@@ -139,7 +139,10 @@ unit_atom      = UNIT [ "²" | "³" | "^" [ "-" ] NUMBER ] ;       (* a whole nu
 2. **Units after a number.** A known unit name directly after a number literal is
    part of it: `5 kg`, `3 km/h`, `4GB`. A unit expression continues across `/`, `*`
    or `·` only while the next token is also a unit, so `5 kg * 9.8 m/s²` is
-   `(5 kg) * (9.8 m/s²)`. Units never attach to a variable: write `x * 1 m`.
+   `(5 kg) * (9.8 m/s²)`. Units never attach to a variable: write `x * 1 m`. A unit's name
+   with `(` after it is a function: `5 m * min(a, b)`. A variable with a unit's name (`g`,
+   `m`, `h`, `s`, `t`...) is not seen there: `70 kg * g` is 70 kilogram-grams; write
+   `70 kg * (g)` or `g * 70 kg`.
 3. **Ranges are inclusive,** as in mathematics: `1..3` is `[1, 2, 3]`.
 4. **Conditions must be `true` or `false`.** `if 5 { }` is an error, not "true".
 5. **`let` never changes, `var` can.** That includes list items and `push`.
@@ -206,7 +209,8 @@ unit_atom      = UNIT [ "²" | "³" | "^" [ "-" ] NUMBER ] ;       (* a whole nu
     (sums and products modulo 2^64, where `+` and `*` stop with an overflow mistake). A
     shift must be 0 to 63. They exist for cryptography and binary formats (aios/lotus/).
     `random_bytes(n)` gives n bytes (0-255) from the operating system's random source,
-    for keys and nonces (`rand()` is for simulations, not secrets); `file_sha512(path)`
+    for keys and nonces (`rand()` is for simulations, not secrets: it gives numbers on the
+    bell curve, mean 0 and standard deviation 1); `file_sha512(path)`
     gives the SHA-512 of a file's bytes as hexadecimal text, at machine speed.
     `execute(argv)` or `execute(argv, input)` runs a program: argv is a list of text
     whose first item is the program's absolute path (no shell and no PATH search, so no

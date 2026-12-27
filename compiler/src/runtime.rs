@@ -86,13 +86,17 @@ pub fn map_mut(m: &RefCell<Rc<MapData>>) -> std::cell::RefMut<'_, MapData> {
 #[derive(Clone, Debug, Default)]
 pub struct MapData {
     items: Vec<(Value, Value)>,
+    /// Each entry's number, counting up in the order they were added, and which entry a key
+    /// has: taking an entry out moves the others, but their numbers stay (both are empty in a
+    /// small map).
+    ids: Vec<usize>,
     index: std::collections::HashMap<MapKey, usize>,
 }
 
 /// Maps of up to this many entries are searched entry by entry (no index to build).
 const SMALL_MAP: usize = 8;
 
-/// A key as the index knows it: equal keys (as Python's == sees them: 1, 1.0 and true
+/// A key as the index knows it: equal keys (as Python's == sees them: 1 and 1.0
 /// are one key) give the same MapKey.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MapKey {
@@ -116,7 +120,6 @@ fn map_key(k: &Value) -> Option<MapKey> {
     match k {
         Value::Text(t) => Some(MapKey::Text(t.clone())),
         Value::Int(i) => Some(MapKey::Int(*i)),
-        Value::Bool(b) => Some(MapKey::Int(*b as i64)),
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.2e18 => Some(MapKey::Int(*f as i64)),
         Value::Float(f) => Some(MapKey::Float(f.to_bits())),
         _ => None,
@@ -125,15 +128,17 @@ fn map_key(k: &Value) -> Option<MapKey> {
 
 impl MapData {
     pub fn new(items: Vec<(Value, Value)>) -> MapData {
-        let mut m = MapData { items, index: Default::default() };
+        let mut m = MapData { items, ..Default::default() };
         m.reindex();
         m
     }
     fn reindex(&mut self) {
         self.index.clear();
+        self.ids.clear();
         if self.items.len() <= SMALL_MAP {
             return;
         }
+        self.ids.extend(0..self.items.len());
         for (i, (k, _)) in self.items.iter().enumerate() {
             if let Some(key) = map_key(k) {
                 self.index.entry(key).or_insert(i);   // the first of equal keys, as a search finds
@@ -142,11 +147,14 @@ impl MapData {
     }
     /// Where key k is (None: not in the map).
     pub fn pos(&self, k: &Value) -> Option<usize> {
+        if matches!(k, Value::Bool(_)) {
+            return None;   // true equals 1, but is not a key
+        }
         if self.items.len() <= SMALL_MAP {
             return self.items.iter().position(|(x, _)| x == k);
         }
         match map_key(k) {
-            Some(key) => self.index.get(&key).copied().filter(|p| self.items[*p].0 == *k),
+            Some(key) => self.index.get(&key).and_then(|id| self.ids.binary_search(id).ok()).filter(|p| self.items[*p].0 == *k),
             None => self.items.iter().position(|(x, _)| x == k),
         }
     }
@@ -168,17 +176,24 @@ impl MapData {
                 if self.items.len() == SMALL_MAP + 1 {
                     self.reindex();
                 } else if self.items.len() > SMALL_MAP + 1 {
-                    let (k, _) = self.items.last().unwrap();
-                    if let Some(key) = map_key(k) {
-                        self.index.insert(key, self.items.len() - 1);
+                    let id = self.ids.last().unwrap() + 1;
+                    self.ids.push(id);
+                    if let Some(key) = map_key(&self.items.last().unwrap().0) {
+                        self.index.insert(key, id);
                     }
                 }
             }
         }
     }
     pub fn remove_at(&mut self, p: usize) {
-        self.items.remove(p);
-        self.reindex();
+        let (k, _) = self.items.remove(p);
+        if self.items.len() <= SMALL_MAP {
+            return self.reindex();
+        }
+        self.ids.remove(p);
+        if let Some(key) = map_key(&k) {
+            self.index.remove(&key);
+        }
     }
 }
 
@@ -641,6 +656,27 @@ pub fn unit_text(q: &Qty) -> String {
     crate::types::base_formula(&q.dims)
 }
 
+/// The spaces trim(), words(), int() and float() leave out: Unicode's, and the four
+/// separators U+001C to U+001F, as in the interpreter.
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// A text that may hold a number, without spaces around it and with the digits of the nine
+/// scripts from Devanagari to Malayalam (128 apart in Unicode) and of Urdu as 0 to 9.
+fn digits(t: &str) -> String {
+    let digit = |c: char| match c as u32 {
+        n @ 0x966..=0xD6F if (n - 0x966) % 128 < 10 => char::from(b'0' + ((n - 0x966) % 128) as u8),
+        n @ 0x6F0..=0x6F9 => char::from(b'0' + (n - 0x6F0) as u8),
+        _ => c,
+    };
+    trim(t).chars().map(digit).collect()
+}
+
+pub fn trim(t: &str) -> &str {
+    t.trim_matches(is_space)
+}
+
 /// Inside a list, text is shown with its quotes.
 pub fn show_inner(v: &Value) -> String {
     match v {
@@ -671,8 +707,8 @@ fn too_big(line: usize) -> NunnError {
 /// A whole decimal as a whole number, for int(), round(), floor() and ceil().
 fn whole(f: f64, name: &str, line: usize) -> RtResult<Value> {
     if !f.is_finite() {
-        let what = if f.is_nan() { "NaN" } else { "infinity" };
-        return Err(err(format!("{}() could not use those values (cannot convert float {} to integer)", name, what), line));
+        let what = if f.is_nan() { "not-a-number" } else { "infinity" };
+        return Err(err(format!("{}(): {} cannot become a whole number", name, what), line));
     }
     if !(-9223372036854775808.0..9223372036854775808.0).contains(&f) {
         return Err(too_big(line));
@@ -904,7 +940,8 @@ pub fn binop(op: &str, a: &Value, b: &Value, line: usize) -> RtResult<Value> {
         if let (Value::List(x), Value::List(y)) = (a, b) {
             let (x, y) = (x.borrow(), y.borrow());
             if op == "+" && x.len() != y.len() {
-                return Err(err(format!("cannot add vectors of length {} and {}", x.len(), y.len()), line));
+                return Err(err(format!("cannot add vectors of length {} and {}", x.len(), y.len()), line)
+                    .hint("lists add item by item, like vectors; to put one after the other, push() its items in a loop"));
             }
             let items: RtResult<Vec<Value>> = x.iter().zip(y.iter()).map(|(p, q)| binop(op, p, q, line)).collect();
             return Ok(Value::list(items?));
@@ -1142,14 +1179,29 @@ pub fn negate(v: &Value, line: usize) -> RtResult<Value> {
 
 // ------------------------------------------------------------------ lists
 
+/// Writes to the output, or ends the program: quietly when nobody reads any more (`| head`).
+pub fn put_out(s: &str) {
+    use std::io::{ErrorKind, Write};
+    let mut o = std::io::stdout().lock();
+    if let Err(e) = o.write_all(s.as_bytes()).and_then(|_| o.flush()) {
+        if e.kind() == ErrorKind::BrokenPipe {
+            std::process::exit(141); // 128 + SIGPIPE, as a shell shows it
+        }
+        eprintln!("Error: the output could not be written\n  Hint: is the disk full?");
+        std::process::exit(1);
+    }
+}
+
 pub fn check_index(len: usize, idx: &Value, line: usize) -> RtResult<usize> {
     let Value::Int(i) = idx else {
-        return Err(err("list positions must be whole numbers", line));
+        let e = err("list positions must be whole numbers", line);
+        return Err(if matches!(idx, Value::List(_)) { e.hint("to copy a part, push() the items you want in a loop") } else { e });
     };
     let n = len as i64;
     if !(-n <= *i && *i < n) {
-        return Err(err(format!("position {} is outside the list (it has {} items)", i, len), line)
-            .hint(format!("positions start at 0, so the last one is {}", n - 1)));
+        return Err(err(format!("position {} is outside the list (it has {} items)", i, len), line).hint(
+            if n == 0 { "it is empty: look at len(...) first".to_string() }
+            else { format!("positions start at 0, so the last one is {}", n - 1) }));
     }
     Ok(if *i < 0 { (*i + n) as usize } else { *i as usize })
 }
@@ -1212,6 +1264,8 @@ pub fn set_index(v: &Value, idx: &Value, item: Value, line: usize) -> RtResult<(
             list_mut(l)[i] = item;
             Ok(())
         }
+        Value::Text(_) => Err(err("text cannot change in place", line)
+            .hint("make a new one, e.g. with replace(), or keep a list of its characters")),
         other => Err(err(format!("cannot index into a {}", other.type_name()), line)),
     }
 }
@@ -1314,7 +1368,17 @@ pub fn range(a: &Value, b: &Value, line: usize) -> RtResult<Value> {
         _ => None,
     };
     match (whole(a), whole(b)) {
-        (Some(x), Some(y)) => Ok(Value::list((x..=y).map(Value::Int).collect())),
+        (Some(x), Some(y)) => {
+            let n = (y as i128 - x as i128 + 1).max(0);
+            let mut list = Vec::new();
+            // checked here: a list too long for the memory must be a mistake, not a crash
+            if usize::try_from(n).map_or(true, |n| list.try_reserve_exact(n).is_err()) {
+                return Err(err(format!("this list would have {} items, more than the memory holds", n), line)
+                    .hint("a loop over the range itself needs no list: for i in 1..n { ... }"));
+            }
+            list.extend((x..=y).map(Value::Int));
+            Ok(Value::list(list))
+        }
         _ => Err(err("ranges need whole numbers, like 1..10", line)),
     }
 }
@@ -1991,7 +2055,7 @@ fn read_sealed(p: &Value, path: &std::path::Path, ext: &str, key: &[u8; 32], qua
     if path.is_dir() {
         return Err(err(format!("read(): {} is a folder", show(p)), line));
     }
-    let data = std::fs::read(path).map_err(|e| err(format!("read() could not use those values ({})", e), line))?;
+    let data = std::fs::read(path).map_err(|e| err(format!("read() could not use those values ({})", why(&e)), line))?;
     let plain = match crate::aead::open(&file_name(path), key, &data) {
         Ok(b) => b,
         Err(crate::aead::OpenError::NotSealed) => return Err(err("read(): this file is not sealed", line)
@@ -2201,7 +2265,7 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
                     match l.accept() {
                         Ok(c) => break c,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(err(format!("accept() could not use those values ({})", e), line)),
+                        Err(e) => return Err(err(format!("accept() could not use those values ({})", why(&e)), line)),
                     }
                 }
             };
@@ -2297,6 +2361,83 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
     }
 }
 
+/// What a built-in's values may be, in Nunn's words and the same in the interpreter
+/// (nunn.py, check_values; decision 230): a boolean is never a number.
+fn check_values(name: &str, args: &[Value], line: usize) -> RtResult<()> {
+    let fail = |msg: String, hint: Option<&str>| {
+        let e = err(format!("{}(): {}", name, msg), line);
+        Err(match hint {
+            Some(h) => e.hint(h),
+            None => e,
+        })
+    };
+    let Some(v) = args.first() else { return Ok(()) };
+    let one = args.len() == 1;
+    let tensor = matches!(v, Value::Tensor(_));
+    match name {
+        "abs" | "sqrt" | "floor" | "ceil" | "round" | "sin" | "cos" | "tan" | "log" | "exp" => {
+            let quantity = matches!(v, Value::Qty(_));
+            if v.is_num() || quantity && matches!(name, "abs" | "sqrt")
+                || tensor && matches!(name, "abs" | "sqrt" | "log" | "exp") {
+                return Ok(());
+            }
+            fail(format!("this needs a number, not a {}", v.type_name()),
+                 if quantity { Some("take the plain number with value(...)") } else { None })
+        }
+        "keys" | "values" if one && !matches!(v, Value::Map(_)) => {
+            fail(format!("this needs a map, not a {}", v.type_name()), None)
+        }
+        "len" if one && !tensor && !matches!(v, Value::List(_) | Value::Map(_) | Value::Text(_) | Value::Store(_)) => {
+            fail(format!("this needs a list, a map or text, not a {}", v.type_name()), None)
+        }
+        "int" | "float" if one && !v.is_num() && !matches!(v, Value::Bool(_) | Value::Text(_)) => {
+            fail(format!("this needs a number or text, not a {}", v.type_name()), None)
+        }
+        "sum" | "mean" | "norm" | "argmax" if one && !tensor => {
+            let Value::List(l) = v else {
+                return fail(format!("this needs a list of numbers, not a {}", v.type_name()), None);
+            };
+            let l = l.borrow();
+            let quantities = matches!(name, "sum" | "mean");
+            for (i, x) in l.iter().enumerate() {
+                if !x.is_num() && !(quantities && matches!(x, Value::Qty(_))) {
+                    return fail(format!("item {} of the list is a {}, not a number", i, x.type_name()), None);
+                }
+            }
+            if l.is_empty() && matches!(name, "mean" | "argmax") {
+                return fail("the list is empty".into(), None);
+            }
+            Ok(())
+        }
+        "min" | "max" if !(one && tensor) => {
+            let list;
+            let items: &[Value] = match v {
+                Value::List(l) if one => {
+                    list = l.borrow();
+                    &list
+                }
+                Value::Text(t) if one => return if t.is_empty() { fail("the text is empty".into(), None) } else { Ok(()) },
+                _ if one => {
+                    return fail(format!("this needs a list, or two values or more, not a {}", v.type_name()), None)
+                }
+                _ => args,
+            };
+            let Some(first) = items.first() else { return fail("the list is empty".into(), None) };
+            for x in items {
+                let text = matches!(x, Value::Text(_));
+                if !(x.is_num() || text || matches!(x, Value::Qty(_))) {
+                    return fail(format!("this needs numbers or text, not a {}", x.type_name()), None);
+                }
+                if text != matches!(first, Value::Text(_)) {
+                    return fail(format!("cannot compare {} and {}", first.type_name(), x.type_name()), None);
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -> RtResult<Value> {
     // the ones programs call most, before asking tensors, stores, sockets and media
     match (name, args) {
@@ -2312,6 +2453,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         ("field_mut", [obj, Value::Text(f)]) => return field_mut(obj, f, line),
         _ => {}
     }
+    check_values(name, args, line)?;
     if let Some(v) = tensor_builtin(name, args, line)? {
         return Ok(v);
     }
@@ -2330,14 +2472,6 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 terr((format!("{}(): {}", name, e.0), e.1), line)
             }
         });
-    }
-    // Python's message for going through something that is not a collection
-    if let ("sum" | "mean" | "norm", [v]) = (name, args) {
-        if matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::None | Value::Rec(_) | Value::Qty(_)
-                    | Value::Fn(_) | Value::Builtin(_)) {
-            return Err(err(format!("{}() could not use those values ('{}' object is not iterable)", name, py_type(v)),
-                           line));
-        }
     }
     let bad = || err(format!("{}() could not use those values", name), line);
     let one = || -> RtResult<&Value> { if args.len() == 1 { Ok(&args[0]) } else { Err(bad()) } };
@@ -2385,13 +2519,6 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 }
                 let quantities = matches!(x, Value::Qty(_)) || matches!(best, Value::Qty(_));
                 if !quantities && (!x.is_num() || !best.is_num()) {
-                    let plain = |v: &Value| v.is_num() || matches!(v, Value::Text(_) | Value::None | Value::List(_) | Value::Map(_));
-                    if plain(x) && plain(&best) && !matches!((x, &best), (Value::List(_), Value::List(_))) {
-                        // Python's words, which the interpreter shows
-                        let op = if name == "min" { "<" } else { ">" };
-                        return Err(err(format!("{}() could not use those values ('{}' not supported between instances of '{}' and '{}')",
-                                               name, op, py_type(x), py_type(&best)), line));
-                    }
                     return Err(bad());
                 }
                 let better = binop(if name == "min" { "<" } else { ">" }, x, &best, line).map_err(|e| prefixed(name, e))?;
@@ -2442,7 +2569,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             let want_files = name == "files";
             let mut names: Vec<String> = std::fs::read_dir(&path)
-                .map_err(|e| err(format!("{}() could not use those values ({})", name, e), line))?
+                .map_err(|e| err(format!("{}() could not use those values ({})", name, why(&e)), line))?
                 .filter_map(|e| e.ok())
                 // symbolic links are left out, so a program walking a folder is never led
                 // outside it (tests/attack/fuzz_service.py)
@@ -2467,7 +2594,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                     .hint("paths start from the program's folder"));
             }
             std::fs::remove_file(&path)
-                .map_err(|e| err(format!("delete() could not use those values ({})", e), line))?;
+                .map_err(|e| err(format!("delete() could not use those values ({})", why(&e)), line))?;
             Value::None
         }
         "bits" => match one()? {
@@ -2504,7 +2631,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             }
             let digest = std::fs::File::open(&path)
                 .and_then(|mut f| crate::sha512::of_reader(&mut f))
-                .map_err(|e| err(format!("file_sha512() could not use those values ({})", e), line))?;
+                .map_err(|e| err(format!("file_sha512() could not use those values ({})", why(&e)), line))?;
             Value::text(&digest.iter().map(|b| format!("{:02x}", b)).collect::<String>())
         }
         "execute" => {
@@ -2544,7 +2671,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             let mut stdin = child.stdin.take().unwrap();
             let feeder = std::thread::spawn(move || { let _ = stdin.write_all(input.as_bytes()); });
             let o = child.wait_with_output()
-                .map_err(|e| err(format!("execute() could not use those values ({})", e), line))?;
+                .map_err(|e| err(format!("execute() could not use those values ({})", why(&e)), line))?;
             let _ = feeder.join();
             const CAP: usize = 1 << 20;
             let mut bytes = o.stdout[..o.stdout.len().min(CAP)].to_vec();
@@ -2561,7 +2688,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 let mut b = vec![0u8; *n as usize];
                 std::fs::File::open("/dev/urandom")
                     .and_then(|mut f| f.read_exact(&mut b))
-                    .map_err(|e| err(format!("random_bytes() could not use those values ({})", e), line))?;
+                    .map_err(|e| err(format!("random_bytes() could not use those values ({})", why(&e)), line))?;
                 Value::list(b.into_iter().map(|x| Value::Int(x as i64)).collect())
             }
             Value::Int(_) => return Err(err("random_bytes(): this needs 0 to 1048576 bytes", line)),
@@ -2606,6 +2733,16 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
+            if path.is_dir() {
+                return Err(err(format!("write(): {} is a folder", show(p)), line));
+            }
+            if show(p).contains('\0') {
+                return Err(err("write(): a file's name cannot hold char(0)", line));
+            }
+            if path.symlink_metadata().is_ok_and(|m| !m.is_file() && !m.is_symlink()) {
+                // the new file would take its place
+                return Err(err(format!("write(): {} is a device or socket, not a file", show(p)), line));
+            }
             let fail = |e: crate::media::MErr| terr((format!("write(): {}", e.0), e.1), line);
             // the file's bytes are made in memory, so a sealed file's plain bytes never
             // reach the disk
@@ -2623,19 +2760,19 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             };
             if let Some(key) = key {
                 let mut nonce = [0u8; 12];
-                urandom(&mut nonce).map_err(|e| err(format!("write() could not use those values ({})", e), line))?;
+                urandom(&mut nonce).map_err(|e| err(format!("write() could not use those values ({})", why(&e)), line))?;
                 data = crate::aead::seal(&file_name(&path), &key, &nonce, &data);
             }
             // written whole to a new file next to it, then renamed over the old one: never
             // through a symbolic link planted at the name, and readers never see half a file
-            let tmp = fresh_temp(&path).map_err(|e| err(format!("write() could not use those values ({})", e), line))?;
+            let tmp = fresh_temp(&path).map_err(|e| err(format!("write() could not use those values ({})", why(&e)), line))?;
             if let Err(e) = std::fs::write(&tmp, &data) {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(err(format!("write(): cannot write this file ({})", e), line));
+                return Err(err(format!("write(): cannot write this file ({})", why(&e)), line));
             }
             std::fs::rename(&tmp, &path).map_err(|e| {
                 let _ = std::fs::remove_file(&tmp);
-                err(format!("write() could not use those values ({})", e), line)
+                err(format!("write() could not use those values ({})", why(&e)), line)
             })?;
             Value::None
         }
@@ -2716,7 +2853,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 if path.is_dir() {
                     return Err(err(format!("read(): {} is a folder", show(p)), line));
                 }
-                let data = std::fs::read(&path).map_err(|e| err(format!("read() could not use those values ({})", e), line))?;
+                let data = std::fs::read(&path).map_err(|e| err(format!("read() could not use those values ({})", why(&e)), line))?;
                 let mut h = crate::sha512::Hasher::default();
                 h.update(&data);
                 if h.finish() != want {
@@ -2742,7 +2879,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             // broken file cannot stop a program that reads files it did not write
             match std::fs::read(&path) {
                 Ok(b) => Value::text(&String::from_utf8_lossy(&b)),
-                Err(e) => return Err(err(format!("read() could not use those values ({})", e), line)),
+                Err(e) => return Err(err(format!("read() could not use those values ({})", why(&e)), line)),
             }
         }
         "split" | "lines" | "replace" | "find" | "trim" => {
@@ -2755,16 +2892,28 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             };
             match (name, &args[1..]) {
                 ("lines", []) => Value::list(text_lines(t).iter().map(|l| Value::text(l)).collect()),
-                ("trim", []) => Value::text(t.trim()),
+                ("trim", []) => Value::text(trim(t)),
                 ("split", [Value::Text(sep)]) => {
                     if sep.is_empty() {
-                        return Err(err("split() could not use those values (empty separator)", line));
+                        return Err(err("split(): what to split at must not be empty", line)
+                            .hint("loop over the text for its characters"));
                     }
                     Value::list(t.split(&**sep).map(Value::text).collect())
+                }
+                ("split", []) => {
+                    return Err(err("split(): this needs a text and what to split at", line)
+                        .hint("split(line, \",\"); words(t) splits at spaces"));
+                }
+                ("split", [v]) => {
+                    return Err(err(format!("split(): what to split at must be text, not a {}", v.type_name()), line)
+                        .hint("words(t) splits at spaces"));
                 }
                 ("replace", [Value::Text(a), Value::Text(b)]) => Value::text(&t.replace(&**a, b)),
                 ("find", [Value::Text(sub)]) => {
                     Value::Int(t.find(&**sub).map(|i| t[..i].chars().count() as i64).unwrap_or(-1))
+                }
+                ("trim", _) => {
+                    return Err(err("trim(): trim(text) removes spaces at both ends; trim(audio, start, end) cuts audio", line));
                 }
                 _ => return Err(bad()),
             }
@@ -2827,12 +2976,10 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         },
         "mean" => match one()? {
             Value::List(l) => {
-                if l.borrow().is_empty() {
-                    return Err(zero_div(line));
-                }
                 if l.borrow().iter().any(|x| matches!(x, Value::Qty(_))) {
-                    let n = Value::Int(l.borrow().len() as i64);
-                    return binop("/", &call_builtin("sum", args, line, out)?, &n, line);
+                    let total = call_builtin("sum", args, line, out).map_err(|e| renamed("mean", "sum", e))?;
+                    let n = l.borrow().len() as i64;
+                    return binop("/", &total, &Value::Int(n), line);
                 }
                 let v = nums(&l.borrow(), name, line)?;
                 let l = l.borrow();
@@ -2858,11 +3005,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::make_qty(q.value.sqrt(), q.dims.map(|p| p.div_euclid(2)), None, 1.0)
         }
         "sqrt" | "sin" | "cos" | "tan" | "log" | "exp" => {
-            let x = one()?;
-            if !x.is_num() && !matches!(x, Value::Bool(_)) {
-                return Err(not_real(name, x, line));
-            }
-            let x = x.as_f64();
+            let x = one()?.as_f64();
             float(match name {
                 "sqrt" if x < 0.0 => return Err(err("sqrt() could not use those values (math domain error)", line)),
                 "sqrt" => x.sqrt(),
@@ -2876,43 +3019,21 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
         }
         "floor" | "ceil" => {
             let x = one()?;
-            if !x.is_num() && !matches!(x, Value::Bool(_)) {
-                return Err(not_real(name, x, line));
-            }
             let f = if name == "floor" { x.as_f64().floor() } else { x.as_f64().ceil() };
             match x {
                 Value::Int(i) => Value::Int(*i),
                 _ => return whole(f, name, line),
             }
         }
-        "round" if !args.is_empty() && !args[0].is_num() && !matches!(args[0], Value::Bool(_)) => {
-            return Err(err(format!("round() could not use those values (type {} doesn't define __round__ method)",
-                                   py_type(&args[0])), line));
-        }
-        "round" if args.len() == 2 && !matches!(args[1], Value::Int(_) | Value::Bool(_) | Value::None) => {
-            let n = &args[1];
-            let falsy = matches!(n, Value::Float(f) if *f == 0.0) || matches!(n, Value::Text(t) if t.is_empty());
-            if !falsy {
-                return Err(err(format!("round() could not use those values ('{}' object cannot be interpreted as an integer)",
-                                       py_type(n)), line));
-            }
-            return call_builtin("round", &args[..1], line, out);
-        }
-        "round" if matches!(args.first(), Some(Value::Bool(_))) => {
-            let whole = Value::Int(args[0].as_f64() as i64); // true is 1, as in arithmetic
-            return call_builtin("round", &[&[whole], &args[1..]].concat(), line, out);
-        }
         "round" => match args {
-            // round(x, n) if n else round(x): a missing or "false" n means whole numbers
-            [x] | [x, Value::None | Value::Bool(false) | Value::Int(0)] if x.is_num() => {
-                match x {
-                    Value::Int(i) => Value::Int(*i),
-                    _ => return whole(round_half_even(x.as_f64()), name, line),
-                }
+            [x] | [x, Value::Int(0)] => match x {
+                Value::Int(i) => Value::Int(*i),
+                _ => return whole(round_half_even(x.as_f64()), name, line),
+            },
+            [_, n] if !matches!(n, Value::Int(_)) => {
+                return Err(err(format!("round(): the number of decimals must be a whole number, not a {}", n.type_name()), line));
             }
-            // Python treats true as 1 digit
-            [x, Value::Bool(true)] if x.is_num() => return call_builtin("round", &[x.clone(), Value::Int(1)], line, out),
-            [x, Value::Int(n)] if x.is_num() => {
+            [x, Value::Int(n)] => {
                 match x {
                     Value::Int(i) if *n > 0 => Value::Int(*i),
                     Value::Int(i) => Value::Int(round_int(*i, *n).ok_or_else(|| too_big(line))?),
@@ -2927,17 +3048,28 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::Int(i) => Value::Int(*i),
             Value::Float(f) => return whole(f.trunc(), name, line),
             Value::Bool(b) => Value::Int(*b as i64),
-            Value::Text(s) => Value::Int(s.trim().parse().map_err(|_| bad())?),
+            Value::Text(s) => {
+                let t = &digits(s);
+                let unsigned = t.strip_prefix(['+', '-']).unwrap_or(t);
+                if unsigned.is_empty() || !unsigned.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(err(format!("int(): {} is not a whole number", show_inner(&args[0])), line));
+                }
+                Value::Int(t.parse().map_err(|_| too_big(line))?)
+            }
             _ => return Err(bad()),
         },
         "float" => match one()? {
             v if v.is_num() => float(v.as_f64()),
             Value::Bool(b) => float(*b as i64 as f64),
-            Value::Text(s) => float(s.trim().parse().map_err(|_| bad())?),
+            Value::Text(s) => float(digits(s).parse().map_err(|_| {
+                err(format!("float(): {} is not a number", show_inner(&args[0])), line)
+            })?),
             _ => return Err(bad()),
         },
         "words" => match one()? {
-            Value::Text(s) => Value::list(s.split_whitespace().map(Value::text).collect()),
+            Value::Text(s) => {
+                Value::list(s.split(is_space).filter(|w| !w.is_empty()).map(Value::text).collect())
+            }
             other => return Err(err(format!("words(): this needs text, not a {}", other.type_name()), line)),
         },
         "lower" | "upper" => match one()? {
@@ -2948,7 +3080,14 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             let sep = match args.get(1) {
                 Some(Value::Text(s)) => s.to_string(),
                 None => " ".into(),
-                _ => return Err(bad()),
+                Some(v) => {
+                    return Err(match args.first() {
+                        Some(Value::List(l)) if l.borrow().iter().all(|x| matches!(x, Value::Text(_))) => {
+                            err(format!("join(): what goes between the items must be text, not a {}", v.type_name()), line)
+                        }
+                        _ => err("join(): join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")", line),
+                    })
+                }
             };
             match args.first() {
                 Some(Value::List(l)) if l.borrow().iter().all(|x| matches!(x, Value::Text(_))) => {
@@ -2957,35 +3096,21 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 _ => return Err(err("join(): join() needs a list of text, e.g. join([\"a\", \"b\"], \", \")", line)),
             }
         }
+        _ if BUILTINS.contains(&name) => return Err(bad()),
         _ => return Err(err(format!("{}() is not in the compiler yet", name), line)),
     })
 }
 
-/// The Python type name the interpreter's messages show for a value.
-fn py_type(v: &Value) -> &'static str {
-    match v {
-        Value::None => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Text(_) => "str",
-        Value::List(_) => "list",
-        Value::Map(_) => "dict",
-        Value::Rec(_) => "Record",
-        Value::Qty(_) => "Quantity",
-        Value::Fn(_) | Value::Builtin(_) => "function",
-        Value::Tensor(_) => "Tensor",
-        Value::Image(_) => "Image",
-        Value::Audio(_) => "Audio",
-        Value::Store(_) => "Store",
-        Value::Cell(_) => "cell",
-        Value::Closure(..) => "function",
-    }
+/// The system's reason, without Rust's "(os error 13)".
+fn why(e: &std::io::Error) -> String {
+    let all = e.to_string();
+    all.split(" (os error").next().unwrap_or(&all).to_string()
 }
 
-/// math.sqrt("x") and friends.
-fn not_real(name: &str, v: &Value, line: usize) -> NunnError {
-    err(format!("{}() could not use those values (must be real number, not {})", name, py_type(v)), line)
+/// A mistake of the built-in `inner`, told as one of `name`.
+fn renamed(name: &str, inner: &str, mut e: NunnError) -> NunnError {
+    e.msg = e.msg.replacen(inner, name, 1);
+    e
 }
 
 /// A built-in's unit mistakes are reported as "name(): message".

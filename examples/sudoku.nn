@@ -1,0 +1,47 @@
+// Solves a sudoku by trying: the first number that fits, and one step back when none does.
+let puzzle = ["530070000", "600195000", "098000060",
+              "800060003", "400803001", "700020006",
+              "060000280", "000419005", "000080079"]  // 0 is an empty square
+
+var grid: list<list<int>> = []
+for line in puzzle {
+    var row: list<int> = []
+    for digit in line { push(row, int(digit)) }
+    push(grid, row)
+}
+
+fn fits(r: int, c: int, n: int) -> bool {
+    for i in 0..8 { if grid[r][i] == n or grid[i][c] == n { return false } }
+    let top = floor(r / 3) * 3
+    let left = floor(c / 3) * 3
+    for i in 0..2 {
+        for j in 0..2 { if grid[top + i][left + j] == n { return false } }
+    }
+    return true
+}
+
+// Fills the squares from number `at` on (0 to 80, row by row); false when that cannot be done.
+fn solve(at: int) -> bool {
+    if at == 81 { return true }
+    let r = floor(at / 9)
+    let c = at % 9
+    if grid[r][c] != 0 { return solve(at + 1) }
+    for n in 1..9 {
+        if fits(r, c, n) {
+            grid[r][c] = n
+            if solve(at + 1) { return true }
+            grid[r][c] = 0
+        }
+    }
+    return false
+}
+
+if solve(0) {
+    for row in grid {
+        var line = ""
+        for n in row { line = line + n + " " }
+        print(trim(line))
+    }
+} else {
+    print("this sudoku has no solution")
+}
