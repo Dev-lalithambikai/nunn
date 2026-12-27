@@ -133,7 +133,7 @@ def whole_run(name, guards, **how):
              + [r"^kernel: stopped petal 1 - it did", r"fault 14 error 4$", r"^0xc000000000 is the address it wanted$"]),
         (32, "-1000", [r"^kernel: stopped petal 1 - it did", r"fault 14 error 21$", r"^0xc000000000 is the address it wanted$"]),
         (33, "0", [r"^\[1\] refused 1$", r"^\[1\] refused 2$"]),
-        (34, "-1000", [r"^\[1\] gave 13 pages back and got others ten times and more, saw no old one$",
+        (34, "-1000", [r"^\[1\] gave pages back and got others ten times and more, saw no old one$",
                        r"^kernel: stopped petal 1 - it used up its time$"])]:
         its = [x for x in lines if re.search(r"^memory on request: %d " % n, x)]
         part = lines[:lines.index(its[0]) + 1] if its else lines
@@ -148,7 +148,9 @@ def whole_run(name, guards, **how):
     good &= expect(name + ": an ended petal leaves nothing behind", lines,
                    [r"^secrets: when their petal ends, in words: 6[1-9]\d\d - after a rest: 0$",
                     r"^kernel: stopped petal 2 - it used up its time$",
-                    r"^secrets: beside a busy petal, after \d+ ticks: 0$"])
+                    r"^secrets: beside a busy petal, after \d+ ticks: 0$",
+                    r"^secrets: given back by one that lives on, in words: (4096|0) - after 2 ticks: 0$",
+                    r"^kernel: stopped petal 1 - it waits for a message nobody can send$"])
     good &= expect(name + ": nothing is lost, and all is clean", lines,
                    [r"^memory: all of it came back: true$", r"^memory: nothing is left in it: true$", r"^kernel: done$"])
     for line in lines:                          # what it measured, for whoever reads this

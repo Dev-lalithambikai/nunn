@@ -179,6 +179,19 @@ let began = clock_ticks                     // the emulator may lose ticks: then
 while tasks_ready() > 0 or clock_ticks - began < promised { hw_wait() }
 print("secrets: beside a busy petal, after", promised, "ticks:", secrets())
 forget_tasks()
+// And of pages that a petal gave back and lives on, waiting: eight and two tables. Nothing has to be
+// given back first, so one round is enough. (If the clock ticked meanwhile, some are clean already.)
+while not all_clean() { idle() }
+let then = clock_ticks
+let lives_on = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_MEMORY + RIGHT_RECEIVE, 50, 35)
+while tasks_ready() > 0 { hw_call(1, 0, 0) }
+let given_back = secrets()
+check(lives_on != 0 and task_get(lives_on, T_STATE) == WAITS and (given_back == 4096 or clock_ticks > then), 30)
+let round = hw_shr(blocks_in(page_count) + 512 * 10 + 65 * 10, 15) + 2
+for i in 1..round { hw_wait() }
+print("secrets: given back by one that lives on, in words:", given_back, "- after", round, "ticks:", secrets())
+wait_for_tasks()
+forget_tasks()
 
 while not all_clean() { idle() }
 print("memory: all of it came back:", pages_free == all_pages)

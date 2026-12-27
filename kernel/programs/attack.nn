@@ -162,22 +162,23 @@ if what == 33 {                             // started without the right to ask
 }
 if what == 34 {                             // the way to a page that went back: the processor may still
     for i in 1..63 { hw_call(9, 8, 0) }     // know it, and by now that page may be another of its own,
-    let tick = hw_call(4, 0, 0)             // or a page table. 504 pages; eight more begin a new table
+    let tick = hw_call(4, 0, 0)             // or a page table. 504 pages; nine more begin a new table
     var rounds = 0
     var seen = 0
     while rounds < 10 or hw_call(4, 0, 0) < tick + 5 {
-        hw_call(9, 5, 0)
+        let first = 1 + rounds % 5          // so that each page is now a page and now the table
+        hw_call(9, first, 0)
         let at = hw_call(9, 8, 0)
         for i in 0..7 {
             if not hw_zeros(at + 4096 * i, 512) { seen = seen + 1 }
             hw_poke64(at + 4096 * i, what)
         }
         hw_call(10, 8, 0)
-        hw_call(10, 5, 0)
+        hw_call(10, first, 0)
         rounds = rounds + 1
     }
     if seen > 0 { print("BROKEN: new pages that hold something:", seen) }
-    print("gave 13 pages back and got others ten times and more, saw no old one")
+    print("gave pages back and got others ten times and more, saw no old one")
     for i in 0..9000000000000000000 { hw_call(9 + i % 2, 8, 0) }        // and until its time is over
 }
 if what == 35 {                             // a secret in pages it gives back, and it lives on; the secret

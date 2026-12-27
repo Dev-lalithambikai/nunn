@@ -90,10 +90,15 @@ fn grow(p: int, many: int) {
 }
 
 // What the processor may still know: from the moment it is given the top table (count.s calls
-// this then) only what the tables say at that moment, or later. Pages of the heap, counted, when a
-// test has set it to -1.
+// this then) only what the tables say at that moment, or later. Pages of the heap, counted, while a
+// test watches; -1: it was told nothing.
 var known = 0
-fn forgets() { if known == -1 { known = heap_there(hw_tables()) } }
+var watched = false
+fn watch() {
+    known = -1
+    watched = true
+}
+fn forgets() { if watched { known = heap_there(hw_tables()) } }
 fn heap_there(space: int) -> int {          // reads in ways count.s does not count
     let top = table_at(space, 1)
     if top == 0 { return 0 }
@@ -117,9 +122,10 @@ fn shrink(p: int, many: int) {
     let has = m_get(p, M_HEAP)
     let want = may(many) and many <= has
     let space = m_get(p, M_SPACE)
-    known = -1
+    watch()
     cost_begin()
     let at = heap_shrink(space, has, many)
+    watched = false
     rule(hw_cleared() == cleared, 10, many)
     if not want { rule(at == 0 and hw_looks() == looks and hw_words() == words, 5, many) } else {
         let tables = tables_of(has - many, has)

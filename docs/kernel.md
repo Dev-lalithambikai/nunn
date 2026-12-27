@@ -33,16 +33,18 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 | Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode; control registers and tables of our own, whatever the loader left |
 | Memory | `core/pages.nn`, `core/blocks.nn` | 4 KiB pages; one byte each says what the page is and names who has it; a page that comes back is cleaned before anyone else gets it, at the clock's ticks or when the kernel has nothing else to do; counts for every 2 MiB say where to look, so no search is long |
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs; a page may be shared, one way |
+| Memory on request | `core/heap.nn` | a petal that runs asks for more pages, eight a call at most, and gives the last ones back; they are one piece, so it says how many and never where |
 | Programs | `core/program.nn` | loads ELF files, trusting no number in them, up to the petal's limit on memory; no page can be both changed and run |
 | Turns | `core/tasks.nn`, `core/ends.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each; what an ended one had is given back and cleaned in slices |
-| Asking | `core/gate.nn` | one gate, eight calls, a right for each |
+| Asking | `core/gate.nn` | one gate, ten calls, a right for all but giving way and ending |
 | Messages | `core/messages.nn` | one whole number from a petal to another it was given the right to send to |
 | Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped; so is a kernel that finds the mark at the end of one of its stacks gone |
 
 Left out: every device but a serial port and the timer, files, the network, more than one
-core, asking for memory while a program runs, starting programs from outside (the three test programs are inside the kernel
-file), memory above 4 GiB, and decimals or vector registers in programs
-(using them is a fault, so nothing can leak from one program to another through them).
+core, a memory manager for programs (they can ask for pages, eight at a time, and must share them
+out themselves), starting programs from outside (the four test programs are inside the kernel file),
+memory above 4 GiB, and decimals or vector registers in programs (using them is a fault, so nothing
+can leak from one program to another through them).
 
 Everything about x86-64 is in `kernel/x86-64/`. ARM64 and RISC-V get a folder each with
 the same functions: start, trap entry, page table bits (`tables.nn`), frame, clock, and
@@ -115,6 +117,12 @@ as the wall:
   never promises more than there is, so a petal gets all of its own, whatever the others do,
   and a start that cannot be promised is refused. The kernel itself takes no page after its
   start.
+- **Memory on request, without addresses.** With the right to, a petal asks for one to eight pages
+  and gets them behind the last ones, cleaned, never to be run; or it gives the last ones back. It gets
+  all it asked for or nothing. It cannot say where, so it cannot name what is not its own. When pages
+  go back while it runs, the processor is made to forget the way to them (and through the page tables
+  that went with them) before the call is over, so nobody can get or clean a page that a program can
+  still reach. One call takes the work of 26,428 looks at most in 4 GiB, 0.26 ms where it was measured.
 - **Nothing is left behind.** When a petal ends, its pages and page tables are given to nobody
   until the kernel has cleaned them. First it gives them back, then it cleans them, both in
   slices whenever it has nothing else to do and at every tick of the clock, so there is a time
@@ -123,7 +131,8 @@ as the wall:
   too) and B blocks in all, it is (520 t + 8 h) / 8,192 + (B + 512 k + 65 D) / 32,768 ticks of
   10 ms, both rounded up, and one more: 0.03 s for 256 KiB, 2.1 s for 256 MiB in 4 GiB. While
   others end too it is 23,036 and not 32,768, and whatever they do 3 s at most for 128 MiB of
-  memory and 42 s for 4 GiB. Until its last page is back nobody gets the petal's place, its
+  memory and 43 s for 4 GiB. What a petal gives back while it lives on needs only the second part:
+  0.02 s for eight pages. Until its last page is back nobody gets the petal's place, its
   promise of memory or what others may send to it. The petal's registers are gone from the
   kernel's stack at the next tick, the last message sent to it at once. No petal pays for this
   time with its own. A page it shared stays as long as the other petal lives.
@@ -138,8 +147,9 @@ as the wall:
 `programs/attack.nn` tries 22 ways out, to send and receive without the right, to write to a
 page it may only read, to find pages that are not its own, to leave marks for the next petal in
 registers the kernel might forget, to make the kernel work with its flags, to read low memory
-through a table of the processor, and ends with a secret in its memory, its registers and a
-message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file of
+through a table of the processor, to ask for memory and give it back in 25 wrong ways, to use pages it
+gave back, and ends with a secret in its memory, its registers and a message, which the kernel then
+looks for in all of its memory; `programs/greedy.s` is a file of
 960 bytes that asks for 257 MiB, again and again, also while what it had before goes back;
 `tests/search.nn` makes every search for a page the longest there is. Not covered: a line that
 is printed holds the clock, on a real serial port for 22 ms with 256 characters; a petal can
@@ -154,8 +164,8 @@ Linux stays until each step is better than what it replaces, for the founder to 
 
 1. **Now**: an experiment in the emulator, beside AIOS.
 2. **Useful alone**: messages between petals (done, one number each), memory shared on
-   purpose (done, one page, one way), several cores, a memory manager so that ordinary Nunn
-   (text, lists, maps) runs in a petal.
+   purpose (done, one page, one way), memory on request (done, the kernel's part), several cores, a
+   memory manager in the program so that ordinary Nunn (text, lists, maps) runs in a petal.
 3. **One petal with one job**: under AIOS on Linux, a virtual machine that runs our kernel
    with a single sensitive part inside, such as the Owner Gates or the key store. Linux
    does the devices, and a hole in Linux programs does not reach the keys as easily. This

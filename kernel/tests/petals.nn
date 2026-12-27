@@ -21,7 +21,7 @@ fn asks_the_gate() {
     let more = random(5) < 3
     var want = may(many) and hw_and(task_get(now, T_RIGHTS), 512) != 0
     var tables = 0
-    known = -1
+    watch()
     if more {
         if want { tables = tables_of(has, has + many) }
         want = want and held + many + tables <= page_most(now)
@@ -42,6 +42,7 @@ fn asks_the_gate() {
         }
     }
     if not want { rule(answer == -1 and task_get(now, T_HEAP) == has and page_held(now) == held, 5, many) }
+    watched = false
 }
 
 var started = 0
