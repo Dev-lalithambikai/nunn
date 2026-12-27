@@ -1,0 +1,6 @@
+// ... and a mistake in the program's own function that a module called names the program
+import mods.troubles as t
+fn half(x) {
+    return x / 0
+}
+print(t.call(half, 1))

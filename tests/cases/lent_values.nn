@@ -1,0 +1,58 @@
+// values are never shared by accident: lists given to functions, given back, and changed meanwhile
+var g = [[1, 2], [3]]
+fn all() { return g }
+for v in all() { push(g, v) }
+print(g)
+var log = []
+fn change(x) { g[0] = x
+  push(log, len(g))
+  return x }
+fn peek(xs) { change([0])
+  return xs }
+print(peek(g), g)
+fn inner(xs) { return xs[0] }
+var a = [[1], [2]]
+var b = inner(a)
+push(b, 9)
+a[0][0] = 7
+print(a, b, inner(a))
+fn keep(xs) { fn get() { return xs }
+  return get }
+let k = keep(a)
+a[1] = 5
+print(k(), a)
+fn local_one() { var z = [1]
+  let y = z
+  push(z, 2)
+  return z }
+var p = local_one()
+var q = p
+push(p, 3)
+print(p, q, local_one())
+fn both(xs, ys) { push(log, 1)
+  return [xs, ys] }
+var pair = both(a, a)
+pair[0][0] = "changed"
+print(pair, a)
+for row in g { print(peek(row)) }
+fn swap_first(m: map) -> map { var t = m
+  t["k"] = 1
+  return t }
+var m = {"k": 0}
+print(swap_first(m), m, all() == g)
+fn part_of(xs) { for x in xs { return x }
+  return none }
+var r = part_of(g)
+push(r, "r")
+print(r, g)
+record R { xs: list }
+var rr = R([1])
+fn f1(r) { return r }
+var r2 = f1(rr)
+push(r2.xs, 5)
+print(rr, r2)
+fn late(xs) { push(log, xs)
+  return log }
+var l2 = late(a)
+a[0] = "later"
+print(l2[-1], log[-1])

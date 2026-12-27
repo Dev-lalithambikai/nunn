@@ -1,0 +1,3 @@
+// a mistake in a function of a module names that file, not the program that called it (decision 233)
+import mods.troubles as t
+print(t.typed(1))

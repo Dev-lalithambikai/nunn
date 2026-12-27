@@ -1,0 +1,22 @@
+// what is inside [ ] on the way to a place that changes runs once (it ran twice, in the
+// interpreter and compiled, when a record field came after it; decision 234)
+record P { items: list<int>, g: list<list<int>> }
+var ps = [P([1], [[1]]), P([2], [[2]]), P([3], [[3]])]
+var n = 0
+fn next() { n = n + 1  print("call", n)  return n % 3 }
+ps[next()].items[0] = 9
+print(n, ps)
+push(ps[next()].items, 7)
+print(n, ps)
+ps[next()].g[0][0] = 5
+print(n)
+push(ps[next()].g[0], 5)
+print(n)
+var m = {"a": [1, 2]}
+m["a"][next() % 2] = 4
+push(m["a"], next())
+print(n, m)
+var q: list<list<int>> = [[1], [2]]
+push(q[next() % 2], next())
+q[next() % 2][0] = next()
+print(n, q)

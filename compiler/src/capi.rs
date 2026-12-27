@@ -14,6 +14,7 @@ pub type V = *mut Value;
 
 extern "C" {
     fn gn_fail(line: i64, msg: *const c_char, hint: *const c_char) -> !;
+    fn gn_module_file(number: i64);
     fn gn_print_text(s: *const c_char);
     fn gn_print_bytes(s: *const c_char, n: i64);
 }
@@ -437,6 +438,12 @@ pub unsafe extern "C" fn gn_v_qty(value: f64, dims: *const i64, label: *const c_
 pub unsafe extern "C" fn gn_v_builtin_call(name: *const c_char, n: i64, args: *const V, line: i64) -> V {
     let arg = |i: usize| get(*args.add(i)).clone();
     let (name, line, mut out) = (text(name), line as usize, String::new());
+    if name == "module_file" {
+        if let Value::Int(m) = arg(0) {
+            gn_module_file(m);
+        }
+        return new(Value::None);
+    }
     // one or two values need no room on the heap
     let r = match n {
         1 => runtime::call_builtin(name, &[arg(0)], line, &mut out),
@@ -512,11 +519,18 @@ pub unsafe extern "C" fn gn_v_field_type(o: V, name: *const c_char) -> *const c_
     let Value::Rec(r) = get(o) else { return std::ptr::null() };
     let table = &*std::ptr::addr_of!(RECORDS);
     let f = text(name);
-    match table.0[r.rtype].fields.iter().find(|(n, ..)| **n == *f) {
-        Some((_, _, t)) => *t,
-        None => std::ptr::null(),
+    let Some((_, t, c)) = table.0[r.rtype].fields.iter().find(|(n, ..)| **n == *f.trim_end_matches("[]")) else {
+        return std::ptr::null();
+    };
+    if !f.ends_with("[]") {
+        return *c;
     }
+    // inside the field: worked out once for each record type and place in the program (its name is a constant)
+    let known = FIELD_TYPES.get().get_or_insert_with(Default::default);
+    known.entry((r.rtype, name as usize)).or_insert_with(|| CString::new(crate::types::type_inside(t, f)?).ok())
+        .as_ref().map_or(std::ptr::null(), |t| t.as_ptr())
 }
+static FIELD_TYPES: Single<Option<std::collections::HashMap<(usize, usize), Option<CString>>>> = Single(std::cell::UnsafeCell::new(None));
 
 /// The program's folder, where file paths start.
 /// The command line of a native program: argv[1..] become args().
