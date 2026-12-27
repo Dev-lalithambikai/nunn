@@ -7,6 +7,8 @@ computer.
 
     cd compiler && cargo build --release && cd ..
     sh kernel/tests/core.sh          # its core as an ordinary program
+    sh kernel/tests/fast.sh          # its memory: every state of tiny machines; its way in
+    python3 kernel/tests/mistakes.py # mistakes planted in it: the tests must catch each
     sh kernel/build.sh               # kernel/out/kernel.elf
     python3 kernel/tests/run.py      # started in QEMU, its serial output checked
 
@@ -28,17 +30,17 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 
 | Part | Where | How |
 | --- | --- | --- |
-| Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode |
-| Memory | `core/pages.nn` | 4 KiB pages, one byte of bookkeeping each; every page is cleared before it is given out |
+| Start | `x86-64/boot.s` | from a Multiboot loader (QEMU's own) to 64-bit mode; control registers and tables of our own, whatever the loader left |
+| Memory | `core/pages.nn` | 4 KiB pages; one byte each says what the page is and names who has it; a page that comes back is cleaned before anyone else gets it, at the clock's ticks or when the kernel has nothing else to do |
 | Walls | `core/spaces.nn` | page tables; the kernel's part is closed to programs; a page may be shared, one way |
-| Programs | `core/program.nn` | loads ELF files, trusting no number in them; no page can be both changed and run |
-| Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each |
+| Programs | `core/program.nn` | loads ELF files, trusting no number in them, up to the petal's limit on memory; no page can be both changed and run |
+| Turns | `core/tasks.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each; what an ended one left behind is cleaned away |
 | Asking | `core/gate.nn` | one gate, eight calls, a right for each |
 | Messages | `core/messages.nn` | one whole number from a petal to another it was given the right to send to |
 | Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped |
 
 Left out: every device but a serial port and the timer, files, the network, more than one
-core, starting programs from outside (the three test programs are inside the kernel
+core, asking for memory while a program runs, starting programs from outside (the three test programs are inside the kernel
 file), memory above 4 GiB, and decimals or vector registers in programs
 (using them is a fault, so nothing can leak from one program to another through them).
 
@@ -80,9 +82,17 @@ as the wall:
 - **A petal is an address space.** A program's page tables show its own code, data and
   stack. The kernel's memory is in the same tables, marked as closed to programs. Other
   petals are not there at all, so there is nothing to attack them with.
+- **Every page carries a name.** The kernel keeps one byte for each page: free, the kernel's
+  own, a table of petal 3, petal 3's own page, or shared by petals 3 and 5, where 3 may write
+  and 5 only read. A page is given back only by who is named in it, and nothing in the kernel
+  can show a page "by its address": a page is shown when it is taken, to the petal it was
+  taken for. So a mistake elsewhere cannot hand a petal a page table or another petal's
+  page when memory is given back; the kernel notices and stops.
 - **One gate.** The only way out is one trap instruction with a number and two values.
   Programs have no access to device ports, other processor tables or the
-  processor's time counter (a fine clock helps attacks through the caches).
+  processor's time counter (a fine clock helps attacks through the caches). The processor's
+  other ways into a kernel (`syscall`, `sysenter`, call gates in a local table) are switched
+  off, and the kernel works with flags of its own, whatever a program has set.
 - **Rights are given at the start.** Each task has one bit for each call it may make. A
   petal without the right to print is refused, whatever it runs.
 - **Petals talk only where the kernel allowed it.** A right to send names one petal and
@@ -100,14 +110,33 @@ as the wall:
   and SMAP, following one by mistake is a fault too.
 - **Limits.** A petal has a time budget; when it is used up, the petal is stopped and its
   memory taken back. It pays for the time it really had, by the processor's own time
-  counter, so giving way just before the clock ticks saves nothing.
+  counter, so giving way just before the clock ticks saves nothing. And it has a limit on
+  memory, its page tables and shared pages counted. The limit is a promise too: the kernel
+  never promises more than there is, so a petal gets all of its own, whatever the others do,
+  and a start that cannot be promised is refused. The kernel itself takes no page after its
+  start.
+- **Nothing is left behind.** When a petal ends, its pages and page tables are given to nobody
+  until the kernel has cleaned them. It does that whenever it has nothing else to do, and a
+  slice at every tick of the clock when it is never idle, so there is a time after which nothing
+  of the petal is in memory any more: for a machine of N pages, (N + 64 D) / 32,768 ticks of
+  10 ms, where D counts the pages to clean, those that other petals leave meanwhile too. Whatever
+  they do it is 65 N / 32,768 ticks at most: 0.65 s for 128 MiB, 21 s for 4 GiB. The petal's
+  registers are gone from the kernel's stack at the next tick, the last message sent to it at
+  once. No petal pays for this time with its own. A page it shared stays as long as the other
+  petal lives.
 - What a program prints carries its petal's number, and control characters are replaced.
 
-`programs/attack.nn` tries 22 ways out, to send and receive without the right, and to
-write to a page it may only read. Not covered: attacks through the processor's caches
-and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every petal's
-tables, which an old Intel processor would leak), devices that write to memory by
-themselves (needs the IOMMU), and random placement of the kernel.
+`programs/attack.nn` tries 22 ways out, to send and receive without the right, to write to a
+page it may only read, to find pages that are not its own, to leave marks for the next petal in
+registers the kernel might forget, to make the kernel work with its flags, to read low memory
+through a table of the processor, and ends with a secret in its memory, its registers and a
+message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file
+of 960 bytes that asks for 257 MiB. Not covered: a line that is printed holds the clock, on a real
+serial port for 22 ms with 256 characters; a petal can tell from how long a tick takes
+that another has ended; attacks through the processor's caches and guessing (Meltdown,
+Spectre and their kind; the kernel's memory is in every petal's tables, which an old Intel
+processor would leak), devices that write to memory by themselves (needs the IOMMU), and
+random placement of the kernel.
 
 ## From Linux to this, step by step
 

@@ -40,5 +40,6 @@ fn message_receive(frame: int) -> int {
     task_set(task_now, T_FROM, from)
     task_set(task_now, T_BOX_FROM, 0)
     frame_answer(frame, task_get(task_now, T_BOX))
+    task_set(task_now, T_BOX, 0)            // it is the petal's now: the kernel keeps nothing of it
     return frame
 }
