@@ -55,6 +55,7 @@ MORE = [
     ("messages_test", "who may be written to may ask for memory too", MESSAGES, "hw_or(task_get(to, T_RIGHTS), RIGHT_RECEIVE)", "hw_or(task_get(to, T_RIGHTS), RIGHT_RECEIVE + 512)"),
     ("gate_test", "the right to send to petal 1 is the right to ask for memory", MESSAGES, "let RIGHT_SEND = 65536 ", "let RIGHT_SEND = 256 "),
     ("gate_test", "the size of the heap lies where the sender of the last message does", TASKS, "let T_HEAP = 96 ", "let T_HEAP = 80 "),
+    ("gate_test", "the size of the heap lies where the sender of a waiting message does", TASKS, "let T_HEAP = 96 ", "let T_HEAP = 72 "),
     ("gate_test", "the size of the heap lies in the record of the next petal", TASKS, "let T_HEAP = 96 ", "let T_HEAP = 128 "),
     ("gate_test", "a petal that waits for a message loses its heap", MESSAGES, "        task_set(task_now, T_STATE, WAITS)\n",
      "        task_set(task_now, T_STATE, WAITS)\n        task_set(task_now, T_HEAP, 0)\n"),

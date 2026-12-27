@@ -20,9 +20,9 @@ code (`sh kernel/tests/fast.sh cost`, a 2.3 GHz Xeon shared with others, 4 GiB o
 | Fifteen of them | 985,980 of 1,047,551 pages | Nothing is left for anyone else | the others have all they were promised |
 | Clearing 256 MiB | 32 to 42 ms (0.5 to 0.6 microseconds a page) | Cannot be done in one go | in slices of at most 497 pages, 0.25 to 0.43 ms, at each tick and when the kernel has nothing else to do |
 | Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal | 6 to 9 ms in all (every page is checked and counted), in slices of 0.09 to 0.17 ms |
-| After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it | 256 MiB of 4 GiB are gone after 2.1 s at most on a machine that is never idle (1.5 s in the test), if no other petal ends meanwhile; after 43 s at most, whatever others do; after about 60 ms on an idle one |
+| After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it | 256 MiB of 4 GiB are gone after 2.1 s at most on a machine that is never idle (1.5 s in the test), if no other petal ends meanwhile (what one gives back and lives on it cleans itself, at once); after 43 s at most, whatever others do; after about 60 ms on an idle one |
 | A page table shown to a program, by a mistake of the kernel | accepted | The bookkeeping does not know what a page is **for** | cannot be asked for |
-| More memory while a program runs | cannot be asked for | No lists, maps or text | eight pages a call, 2 to 6 microseconds; the worst call 0.2 ms, the longest 0.26 (once 0.64 beside other tests); and they can be given back |
+| More memory while a program runs | cannot be asked for | No lists, maps or text | eight pages a call, 2 to 7 microseconds; the worst call 0.2 ms, the longest 0.26 (once 0.64 beside other tests); eight given back and cleaned, 5 to 6 microseconds |
 
 Also missing: a memory manager inside programs (so still no lists, maps or text, though a petal
 can ask for memory now); large pages; memory above 4 GiB; anything but a refusal when memory
@@ -294,7 +294,8 @@ neither kept nor cleared, so one petal could leave a mark there for the next. No
 clears them.
 
 *Nobody pays for it:* the time of a slice is taken out of the turn it falls into, or a neighbour
-that leaves much behind would use up the time of whoever runs. *What stays:* what the petal gave
+that leaves much behind would use up the time of whoever runs. (Since step 5: for what petals that
+ended have left. A living one cleans what it gives back itself, and pays.) *What stays:* what the petal gave
 away. That is the code it ended with, for who started it; a message a living petal has not
 taken yet; and a shared page while the other petal lives, whose page it is then.
 
@@ -427,7 +428,7 @@ slice takes is taken from the 32,768 of the cleaner at the same tick, so a tick 
 tables only: at worst five searches (the first time; four after it), five pages cleared and one
 copied, 0.1 to 0.2 ms. A petal of L pages takes at most (L - 1) (N / 512 + 522) looks to find them,
 9 L + 93 more for its tables and the file, and L - 1 cleared pages, plus what the ticks do
-meanwhile (counted for 64 pages in 4 GiB, each in a block of its own: 162,288, and 162,579 is the
+meanwhile (counted for 64 pages in 4 GiB, each in a block of its own: 162,468, and 162,579 is the
 bound).
 
 | Way | The clock waits | Price |
@@ -442,7 +443,7 @@ petal may ask for a start, the kernel must take turns with the others while it l
 
 *When a petal's data is gone,* the formula of step 3 with both parts. The petals that ended before
 it and itself have t tables and h other pages; after that D pages are to be cleaned, in k blocks,
-those counted that others leave meanwhile; N pages are N / 512 blocks:
+those counted that others leave when they end meanwhile; N pages are N / 512 blocks:
 
     (520 t + 8 h) / 8,192 ticks, rounded up, until all is given back; then
     (N / 512 + 512 k + 65 D) / 32,768 ticks, rounded up, and one more
@@ -548,12 +549,13 @@ it.
 *What must always be true:* what a petal has asked for is one piece, its heap: h pages from 256
 GiB into its part on. They are there, its own, to be changed and not to be run, nothing is behind
 them, and there are h / 512 + h / 262,144 tables for them (each rounded up), no other. A page that
-went back reaches nobody, not even the cleaner, before the processor has forgotten the way to it.
+went back reaches nobody, and is not cleaned, before the processor has forgotten the way to it; and
+it is clean when the call is over.
 
 | Call | Answers | Refused (-1), and nothing has changed |
 | --- | --- | --- |
-| 9, more memory: 1 to 8 pages | the address of the first, right behind the last ones; all hold zeros | any other number; more than the petal may have, their tables counted; without the right |
-| 10, the last 1 to 8 pages back | the address where the heap ends now | any other number; more than there are; without the right |
+| 9, more memory: 1 to 8 pages | the address of the first, right behind the last ones; all hold zeros | any other number; more than the petal may have, their tables counted; more than its part has room for (256 GiB in all); without the right |
+| 10, the last 1 to 8 pages back | the address where the heap ends now; what was in the pages is gone | any other number; more than there are; without the right |
 
 *The place.* The kernel always takes the next one. So a program says how many and never where, and
 most of the attack cannot be said at all: there is no call by which it could name its stack, its
@@ -561,7 +563,8 @@ file, a shared page, the kernel, an address that is none, the middle of a page, 
 As in step 1: what cannot be said needs no check. One number for each petal is kept, h. Were it
 wrong (a mistake, or a bit that turned over), no page of another petal would change: of 222 wrong
 ones tried with both calls the kernel notices 122 at once and stops, 9 when the petal ends, and
-with the other 91 all pages come back.
+with the other 91 all pages come back. Of 512 wrong in many bits, one for each entry of the petal's
+top table, call 9 refuses all, and call 10 stops the kernel at once for all but the petal's own entry.
 
 | Way | A program says | Looks for a place, 4 GiB | Tables for h pages | Price |
 | --- | --- | --- | --- | --- |
@@ -578,21 +581,25 @@ that changes.
 
 *How many at once* follows from the bound. A new page needs a search and at worst a clearing, and
 n pages can need two new tables, for the next 2 MiB and the next GiB (the plan said three; the
-third is there because every petal has a stack). With n pages that is
+third is there because every petal has a stack). Beside the searches each page takes 9 looks: twice
+whose space it is, the three entries on the way, whose table each of them leads to, and its own
+place. And 3 to begin with: whose space it is, what the petal has and what it may have. That is
 
-    (n + 2) (N / 512 + 522) + 11 n looks, and n + 2 pages cleared, each worth 64
+    (n + 2) (N / 512 + 522) + 9 n + 3 looks, and n + 2 pages cleared, each worth 64
 
 A tick may do the work of 32,768 looks, about half a millisecond. For 4 GiB ten pages would stay
-below that; it is eight, 32 KiB: 25,788 looks and ten pages cleared, the work of 26,428. (With 64
+below that; it is eight, 32 KiB: 25,775 looks and ten pages cleared, the work of 26,415. (With 64
 GiB one search alone has 33,290, so the third level of counts of step 4 must come with that
-memory.) To give back n pages takes 11 n + 9 looks at most and no clearing.
+memory.) To give back and clean a page takes 14 looks (four entries, three times whose table, four in
+`page_give`, three to clean it), a table that goes with it 7, and there is 1 to begin with: with two
+tables 14 n + 15 looks and n + 2 pages cleared, for eight pages the work of 767.
 
 | Measured (`sh kernel/tests/fast.sh cost_calls`, 2.3 GHz Xeon as above; without the way into the kernel and out of it) | Time |
 | --- | --- |
-| Eight pages more, clean ones | 1.8 microseconds |
-| Eight pages more, all to be cleaned first | 6.1 to 6.6 microseconds |
-| Eight pages back | 1.4 microseconds |
-| The worst call we could make: 4 GiB in use but for ten pages, each in a block of its own where the search looks last, and two tables to make | 0.17 to 0.2 ms, the longest of 64 0.21 to 0.26 ms (once 0.64, while other tests ran on the same processor) |
+| Eight pages more, clean ones | 2.1 to 2.2 microseconds |
+| Eight pages more, all to be cleaned first | 6.2 to 6.6 microseconds |
+| Eight pages back, and cleaned | 4.9 to 6 microseconds (1.3 of them without the cleaning) |
+| The worst call we could make: 4 GiB in use but for ten pages, each in a block of its own where the search looks last, all to be cleaned first, and two tables to make | 0.17 to 0.2 ms, the longest of 64 0.21 to 0.26 ms (once 0.64, while other tests ran on the same processor) |
 
 Interrupts are off during a call and come in as soon as it is over, so a petal that calls again
 and again delays a tick by one call at most. It pays for its calls, as for all its time. At the
@@ -602,7 +609,8 @@ tick giving back and cleaning do the same work as always, whatever it does.
 that with the limit. What is below the limit is there (step 2), so after that nothing can run out
 in the middle, and nothing has to be undone. If a page is not there all the same, a count or a
 promise is wrong, by a mistake of the kernel: it stops. (Step 4 said a wrong count means a
-refusal. For memory on request it means this.) A table goes back with the last page it led to: the
+refusal. For memory on request it means this.) It stops as well when a table on the way is not this
+petal's; it looks before it reads or writes in it. A table goes back with the last page it led to: the
 one whose entry was the table's first, for nothing is behind it.
 
 *What the processor may still know.* It keeps what it found in page tables: the way to a page
@@ -631,14 +639,23 @@ performed", and time alone does not make the processor forget.) New pages need n
 a place that was empty is not kept, and what was there before was forgotten in the call that took
 it.
 
-*When what was in them is gone.* The formula of step 4 without its first part, for nothing has to
-be given back first. From the call on, with D pages to clean in k blocks, those that others leave
-meanwhile counted:
+*Who cleans what goes back.* The petal, in its own call and its own time, as soon as the processor
+has forgotten the way. So what was in the pages is gone when the call is over, and nobody waits
+longer because of it. Until a review on the same day the kernel's cleaner did this at the ticks. Then
+a petal with 15 pages at most that lives on, asks and gives back 100 times between two ticks kept every
+page of 1 GiB dirty, for as long as it liked: what a petal of 64 pages that had ended had left was gone
+after 396 ticks, not after 1. (In 4 GiB it can be 66 N / 32,768 = 2,112, 21 s.) Nobody paid for that
+work of the cleaner, a slice at each tick, and the others found no clean page any more.
 
-    (N / 512 + 512 k + 65 D) / 32,768 ticks, rounded up, and one more
+| Way | The secret of 64 pages, as above (3 ticks are promised) | Eight pages back | Price |
+| --- | --- | --- | --- |
+| The call cleans what it takes back (chosen) | gone after 1 tick | 5 to 6 microseconds, whatever others do | an idle machine would have cleaned them for nothing |
+| The cleaner does it, at the ticks (before) | 396 ticks | 1.3 microseconds | who makes the work does not pay for it, and all others wait |
+| The same, but dirty pages are taken before clean ones | 1 or 2 ticks | 1.3 microseconds | eight more take 6.4 microseconds and not 2.1 as long as anything is dirty anywhere, which tells every petal that another has ended; and petals leave their own blocks for dirty pages elsewhere, which steps 3 and 4 avoid |
+| The same, but a petal stays in its block while that has a page, clean or dirty | 2 ticks; more than 3 beside one that gives back 1,600 pages | 1.3 microseconds | not enough |
 
-That is 2 ticks (20 ms) for eight pages in 4 GiB and 134 (1.3 s) for 256 MiB. It is 23,036 and not
-32,768 while petals that ended give back. A heap also makes the end of its petal longer, by its
+So D in the formula of step 4 counts what petals leave when they end, and nothing else. A heap also
+makes the end of its petal longer, by its
 tables: 15 petals have at most 182 + 2 tables each, and one for each 512 and each 262,144 pages
 there are. So the longest time of step 4, whatever others do, is 1,325 + 3,006 = 4,331 ticks for 4
 GiB (43 s, not 42), and 209 + 95 = 304 for 128 MiB (3 s, as before).
@@ -647,63 +664,98 @@ GiB (43 s, not 42), and 209 + 95 = 304 for 128 MiB (3 s, as before).
 was missing. The attack succeeds against the simplest wrong version, the same without the write to
 CR3. In a stand-in for the emulator (the whole kernel as a Linux process, not QEMU) that keeps old
 ways until CR3 is written, `programs/attack.nn` (34) then found something 4,956 times in pages
-that should have held only zeros, and the honest `programs/primes.nn` its own old numbers. In this
-version: 25 wrong ways to say it are refused (31); a fault comes at the first look at a page that
-went back (31), and when it runs what it wrote (32); without the right both calls are refused
-(33); and there are only zeros in every new page while it gives back and asks again, across the
-end of a page table, until its time is over (34).
+that should have held only zeros, and the honest `programs/primes.nn` its own old numbers. (Since the
+pages are cleaned in the call, the kernel stops there instead: the petal has written by the old way
+into what is a page table by now.) In this version: 25 wrong ways to say it are refused (31); a fault
+comes at the first look at a page that went back (31), and when it runs what it wrote (32); without the
+right both calls are refused (33); there are only zeros in every new page while it gives back and asks
+again, across the end of a page table, ten times and for five ticks at least (then it goes on without a
+look until its time is over, 34); and beside one that asks and gives back without end (36) the secret
+of a petal that ended is gone in the time promised without that one. With the cleaner doing the
+petal's work 6,145 words of it were left then (in the stand-in, 128 MiB).
 
 *Tested,* like the steps before:
 - Every state of tiny machines with the two calls beside all other steps, 1 to 8 pages and 247
-  wrong numbers in each (`tests/asking.nn`): 496,099 states, 14,852,841 steps, with ends at once
-  and page by page; also where a heap comes to the end of a table for 2 MiB and of one for a GiB,
-  and for one petal with which page is which. The states of step 4 as before, 549,463.
+  wrong numbers in each (`tests/asking.nn`): 512,721 states, 15,222,805 steps, with ends at once
+  and page by page; also where a heap comes to the end of a table for 2 MiB, of one for a GiB and of
+  the petal's part, and for one petal with which page is which. The states of step 4 as before, 549,463.
 - 1.1 million random steps more against the model (seeds 20261228, 314, 2718281), in which petals
-  ask or give back 617,832 times: 394,787 pages came, 297,019 went, the largest heap had 1,040.
+  ask or give back 611,242 times: 401,818 pages came, 299,421 went, the largest heap had 1,168.
   300,000 steps of whole lives, in which 30,460 pages came through the gate.
-- The bound on purpose (`tests/heap.nn`): 1,024 times the worst call, 23,705 to 25,534 looks and
-  ten pages cleared, 97 looks to give them back. And a heap of 1 GiB and 100 pages up and down,
-  each address and each table looked at.
-- That the processor is told, once, and only after the last page and the last empty table have
-  gone from the tables: the tests look into them at that very moment.
+- The bound on purpose (`tests/heap.nn`): 1,024 times the worst call, 23,727 to 25,556 looks and
+  ten pages cleared, 127 looks and ten pages cleared to give them back. And a heap of 1 GiB and 100
+  pages up and down, each address and each table looked at, with the marks in the tables that the
+  processor sets when it uses them. What is written is counted too since the review: never more
+  than was looked at. (Not counted is the copying of a file's pages when a program is loaded.)
+- That the processor is told, once, only after the last page and the last empty table have gone from
+  the tables, and before any of them is cleaned: the tests look at that very moment. And that CR3 is
+  written then, whatever was in it.
 - A secret in pages that a petal gives back and lives on (`tests/lives_on.nn`): 8, 5,000 and
-  65,536 pages, and 8 beside one that gives back 1,600 at every tick; nowhere after the promised
-  ticks.
-- 37 wrong entries on the way to a heap's last page: nothing of others goes back. 35 are noticed
-  at once. Two lead to another page or table of the petal's own: that goes back, and it is noticed
-  at its end.
-- The gate by itself (`tests/gate_test.nn`), and the calls by the real way in and out
+  65,536 pages, nowhere when the last call is over. And one in 64, 5,000 and 65,536 pages of a petal
+  that ends beside one that asks and gives back all the time, 8 pages or 1,600: gone after the ticks
+  promised without that one, though it could have used every page of memory before.
+- 170 wrong entries on the way through a heap of one page or two, with both calls: nothing of others
+  changes, in the byte map or in a page. 160 are noticed at once. Ten lead to another page or table of
+  the petal's own, which the kernel cannot tell from the right one: that is noticed when the petal
+  ends, and until then it can reach a page that went back.
+- The gate by itself (`tests/gate_test.nn`): each right a bit of its own, each number the kernel keeps
+  for a petal a word of its own, who pays for a call; and the calls by the real way in and out
   (`tests/trap.nn`).
-- 32 planted mistakes (`tests/planted_heap.py`), each caught by the test meant for it; with those
-  of the steps before 183. And once by hand every number, comparison and statement of the new code
-  changed, one at a time, 154 changes: that showed four gaps in the tests, closed now, and one line
-  that did nothing, gone now; three more change nothing.
+- 57 planted mistakes (`tests/planted_heap.py`), each caught by the test meant for it; with those
+  of the steps before 208. And once by hand, before the review, every number, comparison and statement
+  of the new code changed, one at a time, 154 changes: that showed four gaps in the tests, closed now,
+  and one line that did nothing, gone now; three more change nothing.
 - In the emulator, with 8 MiB, 128 MiB (with the processor's guards and without) and 4 GiB: the
-  hostile programs above, each beside a program that needs memory (it finds the 12,251 primes
+  hostile programs above, 31 to 34 each beside a program that needs memory (it finds the 12,251 primes
   below 131,072 in 32 pages, gives them back and asks again), and the look for a secret in all
-  memory while the petal that gave it back lives: 4,096 words when it has given its pages back,
-  none two ticks later.
+  memory while the petal that has it lives: 4,096 words before it gives its pages back, none after. And
+  two starts in which the kernel damages a petal's page tables itself: it says so and stops.
 - Once by hand, in the stand-in: 42 runs with other seeds, amounts of memory and clocks, some with
   a tick during every call: 45,067 petals of every kind, started at random. 3,872 of them asked,
   wrote, looked and gave back at random until they were done, 4,252,965 pages in all: each page
   was empty when it came and kept what was written there. The stand-in remembers every page it has
   shown since the last write to CR3, as a processor may, and in the last 24 runs every page table
   it came through: all of them must still be the petal's own, at every tick or at every trap, and
-  they were. Without the write to CR3 it stops at the first.
+  they were. Without the write to CR3 it stops at the first. RANDOM_LIVES
 
-*The steps before, corrected:* a slice of giving back can do 32 looks' worth too much, not 8: a
-page and the tables above it can each be the last entry of theirs. The cleaner has that much less
+*The steps before, corrected:* a slice of giving back can do more than 8 looks' worth too much: a page
+and the tables above it can each be the last entry of theirs. That is 24 with the petals the kernel
+makes now, and 32 were one to have a page in the last GiB of its part. The cleaner has that much less
 at the same tick, so the bound of a tick holds. And a program file may no longer ask for the upper
 half of its part.
 
 *Not covered:* giving back from the middle, see above. A memory manager in the program: this is
-only what it asks. A petal that asks and gives back again and again uses up the clean pages, by
-the times above up to 25,000 at a tick; then others must have theirs cleaned first, 6.4
-microseconds for eight instead of 1.8, until the cleaner has caught up. It can also leave one page
-in each of many blocks, which step 6 must prevent. When memory is short every search is the
-longest (step 4). More than one processor: the others would have to be told too. How long it takes
-to find all ways again after a write to CR3 was not measured: a program may not do that. What
-AMD's manual says about it was not read.
+only what it asks. A petal can leave one page in each of many blocks (2,030 pages are enough for all
+of 4 GiB, in half a second), which step 6 must prevent. When memory is short every search is the
+longest (step 4). *How long a call takes tells a petal something about the others:* eight clean pages come
+in 2 microseconds, eight that must be cleaned first in 6, and a search is longer when others' blocks
+lie in its way. A petal has no finer clock than the tick, but it can count how many calls a tick has
+room for. It can no longer use up the clean pages by itself, so this shows most when memory is nearly
+full or a large petal has just ended; giving back takes as long whatever others do. More than one
+processor: the others would have to be told too. How long it takes to find all ways again after a
+write to CR3 was not measured: a program may not do that. What AMD's manual says about it was not read.
+
+*After a review* (28 Dec 2026) by a helper that had not seen the code before. It found no fault that a
+program can reach. Two show only when the kernel's own memory is damaged already:
+- A wrong entry in the tables of a heap could lead call 10 to the petal's own top table. There it took
+  away the entry of the kernel's own part, and then gave that table to the processor: the machine
+  would have started again in silence. Now an entry goes only when its page was the petal's, and the
+  kernel stops before the tables are used again.
+- Call 9 did not look whose tables it came through, as call 10 does. Of 60 wrong entries it noticed 6;
+  with 30 it wrote into pages that were not the petal's tables, the kernel's own among them, and in
+  three of these another petal saw the new page. Now it looks before it reads or writes. That takes 9
+  looks a page instead of 6 (and one for each new table); the bounds of `space_add`, `space_share`
+  and of loading a program stay what they were.
+
+And three things were missing. A living petal could hold up the cleaning for all others (above, "who
+cleans what goes back"). A petal's part ends after 256 GiB of heap, and behind that call 9 would have
+stopped the kernel instead of refusing; no petal can have so much yet. And of 44 mistakes that the review planted
+the tests let 16 through, 13 of them the whole kernel too: nobody compared the rights with
+each other, nor the places of what the kernel keeps for a petal, or looked at the instruction that makes the
+processor forget, at who pays for a call, at lines printed from memory that was asked for, at the
+tables of more than 1 GiB; and what is written was not counted. All 16 are planted now, and nine
+more for what is new. Five sentences here and in `docs/kernel.md` were wrong or too strong; they are
+corrected where they stand.
 
 **6. Large pages**, for AI models above all, given where they are used most, and memory above
 4 GiB. When there are several cores, each works in blocks of its own.
@@ -729,7 +781,7 @@ of tables that holds only the way in. Needed before any real computer.
 
 ## Easy to read
 
-- The whole kernel for one processor family under 5,000 lines (today about 2,000), no file
+- The whole kernel for one processor family under 5,000 lines (today about 2,300), no file
   above 200. seL4 is about 9,000 and has been proved; Linux is tens of millions.
 - One idea a file, a first line that says what the file is for, names in plain words.
 - Every rule above is a line in `tests/rules.nn` or beside it, and a test that fails says

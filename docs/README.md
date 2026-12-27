@@ -3706,15 +3706,24 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     The price: a page in the middle goes back only with all behind it, which costs nobody
     anything while a limit is a promise. It gets all it asked for or nothing, its page tables
     counted. Eight pages follow from the bound: with two tables ten searches and ten pages
-    cleared, the work of 26,428 looks in 4 GiB, where a tick may do 32,768; measured 0.2 ms,
-    the longest 0.26 (once 0.64 beside other tests), usually 2 to 6 microseconds. When pages
+    cleared, the work of 26,415 looks in 4 GiB, where a tick may do 32,768; measured 0.2 ms,
+    the longest 0.26 (once 0.64 beside other tests), usually 2 to 7 microseconds. When pages
     go back while their petal runs, the processor may still know the way to them and through
     their page tables. On a nearly full machine such a table was a page the petal could write
     one call later, which would have been all of memory. So the processor is made to forget
-    everything before the call ends, by one write to CR3. What was in the pages is gone after
-    2 ticks for eight of them. Tested as in decision 310: 496,099 states of tiny machines
-    with the two calls, also at the borders of page tables, 1.1 million random steps more,
-    the worst call on purpose, 32 planted mistakes (183 in all), hostile programs beside one
-    that finds primes in the memory it gets. A slice of giving back can do 32 looks too much
-    and not 8 (corrected in the tests; the bound of a tick holds). Not there yet: a memory
-    manager in the program, which text, lists and maps need.
+    everything before the call ends, by one write to CR3. Then the call cleans the pages, in the
+    petal's own time: eight take 5 to 6 microseconds instead of 1.3. Chosen over leaving that to the
+    kernel's cleaner, as it was until a review the same day: a petal with 15 pages at most
+    could keep every page of 1 GiB dirty for as long as it lived, nobody paid for the cleaning, and
+    a secret of another that had ended was gone after 396 ticks and not after 1. Tested as in
+    decision 310: 512,721 states of tiny machines with the two calls, also at the borders of page
+    tables and at the end of a petal's part, 1.1 million random steps more, the worst call on
+    purpose, 57 planted mistakes (208 in all), hostile programs beside one that finds primes in the
+    memory it gets. The review found no fault that a program can reach, and two that show only when
+    the kernel's own memory is damaged: call 10 could take the kernel's part out of the tables in
+    use, so that the machine would have started again in silence, and call 9 went through tables
+    that were not the petal's. Both are mended, and 16 of its 44 planted mistakes that no test had
+    noticed are planted now. A slice of giving back can do more than 8 looks too much, 24
+    (corrected in the tests; the bound of a tick holds). Not hidden: how long a call for memory takes
+    tells whether clean pages are left. Not there yet: a memory manager in the program, which
+    text, lists and maps need.
