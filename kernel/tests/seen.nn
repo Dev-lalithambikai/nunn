@@ -25,8 +25,36 @@ fn exact_key() -> int {
     return k
 }
 
+// With memory on request two petals, and of each: its size, whether it has ended, its five tables, what
+// it sees at its three places, and what of its heap is not back yet.
+fn heap_key() -> int {
+    var k = m_dirty
+    for p in 1..petals {
+        var size = 0
+        if m_get(p, M_MOST) == small { size = 1 }
+        if m_get(p, M_MOST) == middle { size = 2 }
+        if m_get(p, M_MOST) == large { size = 3 }
+        k = 8 * k + 2 * size + m_get(p, M_ENDS)
+        k = 32 * k + 16 * m_byte(p, M_TOP) + 8 * m_byte(p, M_GIB) + 4 * m_byte(p, M_GIB + 1) + 2 * m_byte(p, M_LARGE) + m_byte(p, M_LARGE + 8)
+        var shared = m_byte(p, M_SHOWN + 64)            // with whom is clear: there are two
+        if shared > 3 { shared = 3 + hw_shr(shared, 4) }
+        k = 32 * (4 * k + m_byte(p, M_SHOWN + 1)) + 4 * shared + m_byte(p, M_SHOWN)
+        var heap = 0                        // 0: it has none, not even tables for one
+        if m_get(p, M_HEAP) != 0 {
+            let has = m_get(p, M_HEAP) - heap_from
+            let low = m_get(p, M_LOW) - heap_from
+            rule(has < 16 and low >= 0 and low < 16, 0, has)
+            heap = 256 + 16 * has + low
+            heap = 16 * heap + 4 * (m_get(p, M_LOW2) - hw_shr(heap_from, 9)) + m_get(p, M_LOW3)
+        }
+        k = 8192 * k + heap
+    }
+    return k
+}
+
 fn key() -> int {
     if exact { return exact_key() }
+    if heaps { return heap_key() }
     var k = m_dirty
     for p in 1..petals {
         var size = 0                        // 0: there is no such petal; its top table is there

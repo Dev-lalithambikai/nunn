@@ -3,7 +3,6 @@
 // kernel's stacks, and rule 9: when a petal's pages go back, the processor no longer uses its
 // tables.
 fn hw_greedy() -> int { return 0 }
-fn hw_tables() -> int { return 0 }          // the tables in use, by the last hw_use_tables()
 fn hw_stacks() -> int { return 0 }
 fn hw_boot_stack() -> int { return 0 }
 fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }

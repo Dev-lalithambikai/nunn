@@ -16,11 +16,17 @@ __wrap_hw_fill:
     shrq $12, %rax
     addq %rax, cleared(%rip)
     jmp __real_hw_fill
-# and which page tables are used is remembered: a program may not say it to the processor.
+# and which page tables are used is remembered: a program may not say it to the processor. A test
+# that has a function forgets() is asked just then what is in them.
     .globl __wrap_hw_use_tables
+    .weak nunn_forgets
 __wrap_hw_use_tables:
     movq %rdi, tables(%rip)
-    ret
+    movabsq $nunn_forgets, %rax
+    testq %rax, %rax
+    jz 1f
+    jmp *%rax
+1:  ret
     .macro read name
     .globl hw_\name
 hw_\name:

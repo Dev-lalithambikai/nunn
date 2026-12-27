@@ -6,7 +6,6 @@
 fn hw_interrupt(stub: int) -> int { return 0 }
 fn hw_plain_flags() { }
 fn hw_flags_inside() -> int { return 0 }
-fn hw_tables() -> int { return 0 }
 fn hw_let_in_code() -> int { return 0 }
 let ALL_FLAGS = 2362581                     // carry, parity, adjust, zero, sign, direction, overflow,
 let KEEPS_FLAGS = 2360320                   // AC, ID; the last ones no sum changes

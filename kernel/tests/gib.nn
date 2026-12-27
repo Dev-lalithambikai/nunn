@@ -1,7 +1,6 @@
 // A machine of 1 GiB on which petals of any size run and end, for tests/secrets.nn and
 // tests/ticks.nn: with the kernel's own tasks.nn and ends.nn, and the work of each tick of the
 // clock counted.
-fn hw_count(at: int, words: int, value: int) -> int { return 0 }
 fn hw_stacks() -> int { return 0 }
 fn hw_boot_stack() -> int { return 0 }
 fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }

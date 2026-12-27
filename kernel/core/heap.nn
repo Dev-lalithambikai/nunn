@@ -30,8 +30,9 @@ fn heap_grow(space: int, has: int, many: int) -> int {
 // anew. Interrupts are off, so nobody gets or cleans any of them before that.
 fn heap_shrink(space: int, has: int, many: int) -> int {
     if many < 1 or many > HEAP_MOST or many > has { return 0 }
+    let who = space_owner(space)
     give_good = true
-    for i in 1..many { heap_drop(space, 1, HEAP_AT + 4096 * (has - i), space_owner(space)) }
+    for i in 1..many { heap_drop(space, 1, HEAP_AT + 4096 * (has - i), who) }
     hw_use_tables(space)
     if not give_good { return -1 }
     return HEAP_AT + 4096 * (has - many)

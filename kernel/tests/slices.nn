@@ -25,6 +25,7 @@ fn m_give_next(p: int) {
         m_table_back(p)
         return
     }
+    if m_heap_next(p) { return }            // what it asked for lies behind all that (heaps.nn)
     m_put(p, M_TOP, 0)                      // the one table all else hung on, then the top one
     m_table_back(p)
 }
@@ -59,7 +60,9 @@ fn give_on(p: int, work: int) -> bool {     // true: it has nothing left
     var entries = read - 2 * given          // two words for each page: the counts; and
     if done == 1 { entries = entries - 3 }  // three to end the promise
     rule(done >= 0 and (done == 1 or give_left <= 0), 10, done)             // it does all its work
-    rule(entries <= work + 1 and entries + 8 * given <= work + 9, 10, entries)      // and no more
+    var over = 8                            // and no more but the last page; at the end of a heap's table
+    if m_get(p, M_HEAP) > 0 { over = 32 }   // that one, and the one above it, may go with it
+    rule(entries <= work + 1 and entries + 8 * given <= work + 1 + over, 10, entries)
     rule(hw_looks() - looks <= 3 * given + 4 and hw_cleared() == cleared, 10, hw_looks() - looks)
     rule(given > 0 or work < first, 10, first)              // a slice that can reach a page does
     for i in 1..given { m_give_next(p) }

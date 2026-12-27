@@ -16,6 +16,7 @@ fn new_space(p: int, most: int) {
     cost_end(1, 0, 8)
     rule((space != 0) == want, 0, p)
     m_set(p, M_SPACE, space)
+    if want { heap_begins(p) }
 }
 
 fn new_promise(p: int, most: int) {         // to a petal that has one already

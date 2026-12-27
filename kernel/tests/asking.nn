@@ -1,0 +1,21 @@
+// Every state a tiny machine can reach when petals ask for memory while they run and give it back
+// (core/heap.nn), beside every other step of tests/states.nn, in every order; and in each state every
+// number that must be refused. Then the same where a heap comes to the end of a page table, and of
+// one for a GiB.
+heaps = true
+block_bits = 2
+places = 2
+sliced = true
+heap_from = 510
+explore(2, 14, 5, 8, 12)
+sliced = false
+heap_from = 262142
+explore(2, 14, 5, 8, 12)
+sliced = true
+explore(2, 14, 5, 8, 12)
+sliced = false
+heap_from = 0
+places = 3
+explore(2, 12, 5, 7, 12)
+sliced = true
+explore(2, 12, 5, 7, 12)
