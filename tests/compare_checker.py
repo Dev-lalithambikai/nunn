@@ -166,8 +166,10 @@ def main():
                 elsewhere += 1   # an operator this run never worked out (a branch not taken)
                 continue
             at = re.match(r"Error on line (\d+)", checked)
-            if not ran and at and int(at.group(1)) not in EXECUTED:
-                elsewhere += 1   # a statement this run never reached (a loop that ran 0 times)
+            if (not ran or not line(ran)) and at and int(at.group(1)) not in EXECUTED:
+                # a statement this run never reached: a loop that ran 0 times, or a mistake
+                # that has no line came first (too many calls inside each other)
+                elsewhere += 1
                 continue
             alarms += 1
             if "-v" in sys.argv:
