@@ -745,8 +745,8 @@ only what it asks. When memory is short every search is the longest (step 4). *H
 takes tells a petal something about the others:* eight clean pages come in 2 microseconds, eight
 that must be cleaned first in 6, and a search is longer when others' blocks lie in its way. A
 petal has no finer clock than the tick, but it can count how many calls a tick has room for. It
-can no longer use up the clean pages by itself, so this shows most when memory is nearly full or a
-large petal has just ended; giving back takes as long whatever others do. More than one processor:
+can no longer use up more clean pages than it may have, so this shows most when memory is nearly
+full or a large petal has just ended; giving back takes as long whatever others do. More than one processor:
 the others would have to be told too. How long it takes to find all ways again after a write to
 CR3 was not measured: a program may not do that. What AMD's manual says about it was not read.
 

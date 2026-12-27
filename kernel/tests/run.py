@@ -5,8 +5,8 @@
 
 One start goes through every milestone (a line, memory, traps and clock, two tasks taking
 turns, programs in petals, hostile programs, messages, memory on request, what petals leave
-behind); the others each make the kernel itself do something wrong, which it must report instead of
-starting again in silence."""
+behind); the others each make the kernel itself do something wrong, or damage a petal's page tables,
+which it must report instead of starting again in silence."""
 import re
 import subprocess
 import sys
