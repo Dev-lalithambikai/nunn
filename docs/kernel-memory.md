@@ -684,8 +684,10 @@ end of a page table, until its time is over (34).
 - Once by hand, in the stand-in: 18 runs with other seeds, amounts of memory and clocks, some with
   a tick during every call: 25,174 petals of every kind, started at random. 2,161 of them asked,
   wrote, looked and gave back at random until they were done, 2,346,188 pages in all: each page
-  was empty when it came and kept what was written there, and at every tick what the processor
-  could still reach was the petal's own.
+  was empty when it came and kept what was written there. And the stand-in remembers every page
+  and every page table it came through since the last write to CR3, as a processor may: at every
+  trap all of them must still be the petal's own. They were (79,074 looks at tables in one run);
+  without the write to CR3 it stops at the first.
 
 *The steps before, corrected:* a slice of giving back can do 32 looks' worth too much, not 8: a
 page and the tables above it can each be the last entry of theirs. The cleaner has that much less

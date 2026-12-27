@@ -2,7 +2,7 @@
 # Runs tests/NAME.nn with the kernel's memory code as a Linux program: the same machine
 # code as in the kernel, on real memory, hundreds of times faster than tests/core.sh.
 #   sh kernel/tests/fast.sh          # every test
-#   sh kernel/tests/fast.sh cost     # what things cost, measured; nothing in it can fail
+#   sh kernel/tests/fast.sh cost cost_calls    # what things cost, measured; nothing in it can fail
 set -eu
 cd "$(dirname "$0")/.."
 nunnc=${NUNNC:-../compiler/target/release/nunnc}
