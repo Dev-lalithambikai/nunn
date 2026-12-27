@@ -1,10 +1,12 @@
 // Address spaces: what a petal can see. A space is a tree of page tables. Entry 0 of the
 // top table is the kernel's, the same in every space and closed to programs; a program's
-// own pages are in [SPACE_FROM, SPACE_END), 512 GiB to 1 TiB (entry 1).
+// own pages are in [SPACE_FROM, SPACE_END), 512 GiB to 1 TiB (entry 1): what its file asks for in
+// the lower half, what it asks for while it runs from HEAP_AT on (heap.nn).
 // Nothing here takes the address of a page to show: a page is shown when it is taken, to
 // those the allocator has it for, so there is no way to say "show this one" and be wrong.
 let SPACE_FROM = 549755813888
 let SPACE_END = 1099511627776
+let HEAP_AT = 824633720832
 
 // A new space for petal `who` (1 to 15) with nothing in it but the kernel, and the promise of
 // `most` pages. 0: so many are not left to promise, or its place still belongs to another.

@@ -26,7 +26,7 @@ for name in ${*:-trap above bytes finding promises damage limit cleaning search 
         cc -c tests/trap.s -o out/fast_trap.o
         way_in="--wrap=hw_out8 -z muldefs out/fast_trap.o out/fast_way_in.o" ;;     # linux.s and count.s come first
     esac
-    cat $m/cpu.nn $m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn tests/whole.nn $help "tests/$name.nn" > "out/$name.nn"
+    cat $m/cpu.nn $m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/heap.nn core/program.nn tests/whole.nn $help "tests/$name.nn" > "out/$name.nn"
     "$nunnc" check "out/$name.nn" > /dev/null
     "$nunnc" asm "out/$name.nn" > "out/$name.linux.s"
     python3 bare.py < "out/$name.linux.s" > "out/$name.s"

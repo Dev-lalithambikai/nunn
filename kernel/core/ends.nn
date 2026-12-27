@@ -35,9 +35,7 @@ fn space_end(id: int, space: int) {
     ending = hw_or(ending, hw_shl(id, at))
 }
 
-// A slice of giving back, for one petal after another. If something in a petal's tables is not
-// its own, or some of its pages are gone, a mistake in the kernel could let another petal see
-// them, so the kernel stops.
+// A slice of giving back, for one petal after another.
 fn give_back(work: int) {
     give_left = work
     while ending != 0 and give_left > 0 {
@@ -45,11 +43,15 @@ fn give_back(work: int) {
         let done = space_give(task_get(id, T_LEFT))
         if done == 0 { return }
         ending = hw_shr(ending, 4)
-        if done < 0 {
-            print("kernel: the memory of task", id, "was damaged")
-            hw_halt()
-        }
+        if done < 0 { memory_damaged(id) }
     }
+}
+
+// Something in a petal's tables is not its own, or some of its pages are gone: a mistake in the
+// kernel, by which another petal could see them. So the kernel stops.
+fn memory_damaged(id: int) {
+    print("kernel: the memory of task", id, "was damaged")
+    hw_halt()
 }
 
 // The kernel's stack for a task that ended holds what was in its registers. In use it has its
