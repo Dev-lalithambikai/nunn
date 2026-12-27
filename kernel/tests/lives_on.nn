@@ -42,32 +42,42 @@ gives_back(8)
 gives_back(5000)
 gives_back(65536)
 
-// A petal with a secret ends beside one that lives and asks and gives back `each` pages `often` times
-// between two ticks. The time is the one promised when nobody else ends.
-fn ends_beside(pages: int, each: int, often: int) {
+// A petal with a secret ends beside one that lives and asks and gives back `each` pages again and again:
+// first so often that it could have used every page there is, then 50 times at every tick. The secret is
+// gone in the time promised when nobody else ends.
+fn ends_beside(pages: int, each: int) {
     let other = asks(each + hw_shr(each, 9) + 10)
     let keeps = petal(pages, SECRET, 0)
+    for n in 0..hw_shr(all, 3) {            // each of these 8 pages, or 1,600 with the next 200
+        if each == 8 or n % 200 == 0 {
+            gets(other, each, 7)
+            gives(other, each)
+        }
+    }
     for p in 1..page_count - 1 {            // the worst place: the cleaner has just passed by its pages
         if hw_peek8(page_map + p - 1) == own(keeps) { clean_next = p }
     }
     let promised = promise(to_give(keeps), pages, hw_shr(pages + 511, 9) + 1, false)
     stop(keeps)
     let began = ticks
+    var gone = 0
     while ticks - began < promised {
-        for n in 1..often {
+        for n in 1..50 {
+            if each > 8 and n > 1 { break }
             gets(other, each, 7)
             gives(other, each)
         }
         tick()
+        if gone == 0 and (pages < 1000 or (ticks - began) % 16 == 0) and secrets() == 0 { gone = ticks - began }
     }
     let after = secrets()
-    print("a petal of", pages, "pages ended beside one that asks and gives back", each, "pages", often, "times a tick: after", promised, "ticks its secret is in", after)
+    print("a petal of", pages, "pages ended beside one that asks and gives back", each, "all the time: after", promised, "ticks its secret is in", after, "- gone after", gone)
     rule(after == 0, 6, after)
     stop(other)
     nothing_left()
 }
-ends_beside(64, 8, 50)
-ends_beside(64, 1600, 1)
-ends_beside(5000, 8, 50)
-ends_beside(65536, 8, 50)
+ends_beside(64, 8)
+ends_beside(64, 1600)
+ends_beside(5000, 8)
+ends_beside(65536, 8)
 print("lives on: one tick did the work of", most_work, "looks at most")

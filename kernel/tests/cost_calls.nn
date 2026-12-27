@@ -16,12 +16,13 @@ hw_poke64(kernel, 4096 + TABLE_ENTRY)
 pages_ready()
 
 // the usual call: eight pages of the petal's own block, in a table that is there; clean ones, or all
-// must be cleaned first
+// must be cleaned first. What goes back is clean when the call is over, so here it is made dirty again.
 let one = space_new(kernel, 1, 20000)
 space_add(one, SPACE_FROM, true, false)
 fn usual(clean: bool) {
     var beats = 0
     var back = 0
+    if not clean { for p in 512 * 32..COUNT - 1 { if page_kind(4096 * p) == FREE { page_set(p, DIRTY) } } }
     while clean and pages_free < 20000 { pages_clean(32768) }
     for i in 0..2047 {
         let t = hw_time()
@@ -44,16 +45,16 @@ usual(true)
 let bad = space_new(kernel, 3, 17)
 space_add(bad, SPACE_FROM, true, false)
 entry_at(bad, HEAP_AT + 4096 * 262143, 3)
-var left = 0
+fn is_left(p: int) -> bool { return p % 512 == 300 and hw_shr(p, 9) % 200 == 41 and p < 512 * 1900 }     // ten
 for p in 512 * 32..COUNT - 1 {
     if page_kind(4096 * p) != DIRTY and page_kind(4096 * p) != FREE { continue }
-    if p % 512 == 300 and hw_shr(p, 9) % 200 == 41 and left < 10 { left = left + 1  page_set(p, DIRTY)  continue }
-    page_set(p, KERNEL)
+    if is_left(p) { page_set(p, DIRTY) } else { page_set(p, KERNEL) }
 }
 fn worst(cold: bool) {
     var all = 0
     var most = 0
     for i in 1..64 {
+        for b in 32..1899 { if is_left(512 * b + 300) { page_set(512 * b + 300, DIRTY) } }
         if cold { hw_fill(MINE, i, 25165824) }
         let t = hw_time()
         heap_grow(bad, 262144, 8)

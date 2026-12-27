@@ -152,7 +152,7 @@ fn shrink(p: int, many: int) {
         let tables = tables_of(has - many, has)
         let looked = hw_looks() - looks
         let read = hw_words() - words
-        rule(hw_writes() - writes == 7 * (many + tables), 10, hw_writes() - writes)
+        let wrote = hw_writes() - writes
         m_set(p, M_HEAP, has - many)
         m_set(p, M_HELD, m_get(p, M_HELD) - many - tables)
         m_set(p, M_TABLES, m_get(p, M_TABLES) - tables)
@@ -162,6 +162,7 @@ fn shrink(p: int, many: int) {
         rule(told == 1, 10, told)           // once: all else has to be looked up again after it
         rule(here == many + tables, 10, here)               // it cleans what it gives back, nothing else
         rule(looked <= 6 * many + 3 * tables + 1 and read <= 8 * many + 4 * tables, 10, read)
+        rule(wrote == 7 * (many + tables), 10, wrote)
         rule(at == HEAP + 4096 * (has - many), 0, has)
     }
 }
