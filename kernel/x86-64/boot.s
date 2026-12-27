@@ -131,8 +131,8 @@ tss:  .skip 104
     .p2align 4
 boot_magic: .skip 8
 boot_info:  .skip 8
-boot_stack: .skip 32768                         # task 0's stack: main.nn's own variables take 7 KiB,
-boot_stack_top:                                 # a tick in the middle of a start 9 KiB more
+boot_stack: .skip 32768                         # task 0's stack: main.nn's own variables take 8 KiB,
+boot_stack_top:                                 # a start with a tick in the middle of it 8 KiB more
     .skip 8192
 fault_stack_top:
     .skip 8192
