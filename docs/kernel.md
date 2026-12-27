@@ -123,7 +123,7 @@ as the wall:
   what is not its own. When pages go back while it runs, the processor is made to forget the
   way to them (and through the page tables that went with them) before the call is over, so
   nobody can get or clean a page that a program can still reach. One call takes the work of
-  26,428 looks at most in 4 GiB, 0.26 ms where it was measured.
+  26,428 looks at most in 4 GiB; the longest measured was 0.26 ms.
 - **Nothing is left behind.** When a petal ends, its pages and page tables are given to nobody
   until the kernel has cleaned them. First it gives them back, then it cleans them, both in
   slices whenever it has nothing else to do and at every tick of the clock, so there is a time
