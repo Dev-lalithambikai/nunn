@@ -21,7 +21,7 @@ for name in ${*:-trap above bytes finding promises damage limit cleaning search 
     trap)                                       # with the kernel's own trap.s and all it calls
         help="$m/places.nn core/tasks.nn core/ends.nn core/messages.nn $m/machine.nn core/gate.nn tests/model.nn"
         mkdir -p out/none
-        for p in hello attack talk; do : > "out/none/$p.elf"; done
+        for p in hello attack talk primes; do : > "out/none/$p.elf"; done
         cc -c -Wa,-Iout/none $m/trap.s -o out/fast_way_in.o
         cc -c tests/trap.s -o out/fast_trap.o
         way_in="--wrap=hw_out8 -z muldefs out/fast_trap.o out/fast_way_in.o" ;;     # linux.s and count.s come first

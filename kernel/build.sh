@@ -19,7 +19,7 @@ for f in boot trap cpu runtime program; do
     [ $f = trap ] || cc -c $m/$f.s -o out/$f.o
 done
 link() { ld -nostdlib -static -z max-page-size=4096 -z noexecstack "$@"; }
-for p in hello attack talk; do
+for p in hello attack talk primes; do
     bare $p $m/cpu.nn programs/$p.nn
     link -T $m/program.ld -s -o out/$p.elf out/$p.o out/program.o out/cpu.o out/runtime.o
 done

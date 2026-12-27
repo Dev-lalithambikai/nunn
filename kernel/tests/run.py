@@ -127,6 +127,23 @@ def whole_run(name, guards, **how):
                    [r"^\[2\] kept its flags$", r"^kernel: stopped petal 2 - it used up its time$", r"^kinds of pages, flags: "])
     good &= expect(name + ": no register leads from petal to petal", lines,
                    [r"^\[[12]\] saw no marks of another petal$"] * 2)
+    # memory on request: the hostile one first, its neighbour's lines at any place among its own
+    for n, ends, wanted in [
+        (31, "-1000", [r"^\[1\] refused %d$" % k for k in range(1, 26)]
+             + [r"^kernel: stopped petal 1 - it did", r"fault 14 error 4$", r"^0xc000000000 is the address it wanted$"]),
+        (32, "-1000", [r"^kernel: stopped petal 1 - it did", r"fault 14 error 21$", r"^0xc000000000 is the address it wanted$"]),
+        (33, "0", [r"^\[1\] refused 1$", r"^\[1\] refused 2$"]),
+        (34, "-1000", [r"^\[1\] gave 13 pages back and got others ten times and more, saw no old one$",
+                       r"^kernel: stopped petal 1 - it used up its time$"])]:
+        its = [x for x in lines if re.search(r"^memory on request: %d " % n, x)]
+        part = lines[:lines.index(its[0]) + 1] if its else lines
+        start_at = max([i for i, x in enumerate(part[:-1]) if re.search(r"^memory on request: |^\[[12]\] saw no marks", x)] or [0])
+        good &= expect(name + ": memory on request, hostile program %d" % n, part[start_at:],
+                       wanted + [r"^memory on request: %d ended with %s - its neighbour with 0$" % (n, ends)])
+        good &= expect(name + ": its neighbour gets its memory, and only zeros in it", part[start_at:], [
+            r"^\[2\] asked for 32 pages, only zeros in them: true$",
+            r"^\[2\] primes below 131072 are 12251 and their sum is 761593692$",
+            r"^\[2\] gave them back and asked again, only zeros in them: true$"])
     # 6,144 words of its stack, and more: its registers on the kernel's stack
     good &= expect(name + ": an ended petal leaves nothing behind", lines,
                    [r"^secrets: when their petal ends, in words: 6[1-9]\d\d - after a rest: 0$",

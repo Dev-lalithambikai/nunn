@@ -123,6 +123,21 @@ check(marks != 0 and marks_too != 0, 21)
 wait_for_tasks()
 forget_tasks()
 
+// Memory on request: a program that needs it, beside hostile ones that say every wrong number, run
+// what they wrote there, have no right to ask, or give back and ask again until their time is over.
+for n in 31..34 {
+    var rights = everything + RIGHT_MEMORY
+    if n == 33 { rights = everything }
+    var most = PAGES
+    if n == 34 { most = 600 }               // more than one page table leads to
+    let asks_wrong = petal_start(hw_attack(), hw_attack_end() - hw_attack(), rights, 50, most, n)
+    let needs = start_program(hw_primes(), hw_primes_end(), everything + RIGHT_MEMORY, 500, 0)
+    check(asks_wrong != 0 and needs != 0, 29)
+    wait_for_tasks()
+    print("memory on request:", n, "ended with", task_get(asks_wrong, T_CODE), "- its neighbour with", task_get(needs, T_CODE))
+    forget_tasks()
+}
+
 // What a petal leaves behind: a secret in its pages, in its registers when it ends and in a
 // message it sent. The kernel never has the secret itself as one word, or it would find its own.
 fn secrets() -> int {
