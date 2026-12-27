@@ -160,7 +160,7 @@ for i in 0..59999 {
     while page_kind(4096 * place) != DIRTY { place = (place + 1) % COUNT }
     page_set(place, own(1))
     page_held_add(1, 1)
-    hw_poke64(entry_at(scattered, SPACE_FROM + 4096 * i, true), hw_or(4096 * place, entry_flags(true, false)))
+    hw_poke64(entry_at(scattered, SPACE_FROM + 4096 * i, 1), hw_or(4096 * place, entry_flags(true, false)))
 }
 for n in 1024..COUNT - 1 {
     let kind = page_kind(4096 * n)

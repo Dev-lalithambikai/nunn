@@ -43,7 +43,7 @@ usual(true)
 // the worst: all in use but ten pages, each in a block of its own, and the eight need two tables
 let bad = space_new(kernel, 3, 17)
 space_add(bad, SPACE_FROM, true, false)
-entry_at(bad, HEAP_AT + 4096 * 262143, true)
+entry_at(bad, HEAP_AT + 4096 * 262143, 3)
 var left = 0
 for p in 512 * 32..COUNT - 1 {
     if page_kind(4096 * p) != DIRTY and page_kind(4096 * p) != FREE { continue }

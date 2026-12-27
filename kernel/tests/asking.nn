@@ -21,6 +21,12 @@ heap_from = 262142
 explore(2, 14, 5, 8, 12)
 sliced = false
 explore(2, 14, 5, 8, 12)
+// And to the end of a petal's part of memory: there is room for four pages more.
+heap_from = ROOM - 4
+explore(2, 14, 5, 8, 12)
+sliced = true
+explore(2, 14, 5, 8, 12)
+sliced = false
 heap_from = 0
 // One petal, but which page is which counts too, and where the next search and the cleaner go on.
 exact = true

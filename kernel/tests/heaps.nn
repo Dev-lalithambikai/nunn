@@ -1,8 +1,9 @@
 // Memory on request (core/heap.nn) as steps of the tests, like those in calls.nn: worked out in the
 // model, done by the kernel's own code, compared and counted. The numbers are those of
 // docs/kernel-memory.md, not the kernel's own: 8 pages a call; the first page 256 GiB into a petal's
-// part; a table for each 512 pages begun, and one for each 262,144.
+// part, and room for 256 GiB; a table for each 512 pages begun, and one for each 262,144.
 let HEAP = 824633720832
+let ROOM = 67108864                         // pages
 // On a tiny machine no heap has 512 pages. So that one can come to the end of a table there, every
 // heap may be said to have `heap_from` pages from the start: the tables for the last of them are
 // there, the pages are not, and no test gives them back.
@@ -15,7 +16,7 @@ fn heap_begins(p: int) {                    // for a petal that has just come
     rule(m_table(p, M_TOP) and m_page(p) and m_page(p), 0, p)       // the test promised it four pages
     m_set(p, M_TABLES, m_get(p, M_TABLES) + 2)
     m_cleaned = 0
-    rule(entry_at(m_get(p, M_SPACE), HEAP + 4096 * (heap_from - 1), true) != 0, 0, p)
+    rule(entry_at(m_get(p, M_SPACE), HEAP + 4096 * (heap_from - 1), p) != 0, 0, p)
     m_set(p, M_HEAP, heap_from)
     m_set(p, M_LOW, heap_from)
     m_set(p, M_LOW2, begun(heap_from, 512) - 1)
@@ -69,18 +70,21 @@ fn grow(p: int, many: int) {
     let has = m_get(p, M_HEAP)
     var tables = 0
     if may(many) { tables = tables_of(has, has + many) }
-    let want = may(many) and m_get(p, M_HELD) + tables + many <= m_get(p, M_MOST)
+    let want = may(many) and has + many <= ROOM and m_get(p, M_HELD) + tables + many <= m_get(p, M_MOST)
     if want {
         for i in 1..tables + many { rule(m_page(p), 5, p) }
         m_set(p, M_TABLES, m_get(p, M_TABLES) + tables)
         m_set(p, M_HEAP, has + many)
     }
     let space = m_get(p, M_SPACE)
+    watch()
     cost_begin()
     let at = heap_grow(space, has, many)
-    // a search for each page and table, and what the way through the tables and the books takes: with
-    // n pages and t tables 6 n + t + 3 looks more, at most the 11 n of docs/kernel-memory.md
-    if want { cost_end(tables + many, 2 * many + tables + 1, 7 * many + 3 * tables + 2) } else { cost_end(0, 1, 2) }
+    watched = false
+    rule(told == 0, 10, told)               // new pages need nothing: all else would be looked up again
+    // a search for each page and table, and what the way through the tables and the books takes: for each
+    // of n pages 5 looks and 4 words more, and 1 and 2 to begin with: 9 n + 3
+    if want { cost_end(tables + many, 5 * many + 1, 7 * many + 3 * tables + 2) } else { cost_end(0, 1, 2) }
     if not want { rule(at == 0, 5, many) } else {
         rule(at == HEAP + 4096 * has, 0, has)
         for i in 0..many - 1 {
@@ -92,19 +96,23 @@ fn grow(p: int, many: int) {
 
 // What the processor may still know: from the moment it is given the top table (count.s calls
 // this then) only what the tables say at that moment, or later. Pages of the heap and the tables that
-// lead to them, counted, while a test watches; and how often it was told.
+// lead to them, counted, while a test watches; and how often it was told. Until then no page is cleaned:
+// it might still be written to.
 var known = 0
 var told = 0
+var cleaned_then = 0
 var watched = false
 fn watch() {
     known = -1
     told = 0
+    cleaned_then = hw_cleared()
     watched = true
 }
 fn forgets() {
     if not watched { return }
     known = heap_there(hw_tables())
     told = told + 1
+    rule(hw_cleared() == cleaned_then, 9, hw_cleared() - cleaned_then)
 }
 fn heap_there(space: int) -> int {          // reads in ways count.s does not count
     let top = table_at(space, 1)
@@ -139,21 +147,21 @@ fn shrink(p: int, many: int) {
     cost_begin()
     let at = heap_shrink(space, has, many)
     watched = false
-    rule(hw_cleared() == cleared, 10, many)
-    if not want { rule(at == 0 and hw_looks() == looks and hw_words() == words and told == 0, 5, many) } else {
+    let here = hw_cleared() - cleared
+    if not want { rule(at == 0 and hw_looks() == looks and hw_words() == words and here == 0 and told == 0, 5, many) } else {
         let tables = tables_of(has - many, has)
         let looked = hw_looks() - looks
         let read = hw_words() - words
         m_set(p, M_HEAP, has - many)
         m_set(p, M_HELD, m_get(p, M_HELD) - many - tables)
         m_set(p, M_TABLES, m_get(p, M_TABLES) - tables)
-        m_back(many + tables)
+        m_left = m_left + many + tables     // and they are clean already
         // rule 9: the processor was told, and after the last page and table had gone from the tables
         rule(known == heap_all(p) and hw_tables() == space, 9, known)
         rule(told == 1, 10, told)           // once: all else has to be looked up again after it
-        rule(looked <= 5 * many + 2 * tables + 1 and read <= 6 * many + 2 * tables, 10, read)
+        rule(here == many + tables, 10, here)               // it cleans what it gives back, nothing else
+        rule(looked <= 6 * many + 3 * tables + 1 and read <= 8 * many + 4 * tables, 10, read)
         rule(at == HEAP + 4096 * (has - many), 0, has)
-        spoil()
     }
 }
 // Every number a program should not say, beside what it has: refused, and nothing happens.

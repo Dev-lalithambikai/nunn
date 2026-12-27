@@ -45,7 +45,7 @@ fn heap_key() -> int {
             let low = m_get(p, M_LOW) - heap_from
             rule(has < 16 and low >= 0 and low < 16, 0, has)
             heap = 256 + 16 * has + low
-            heap = 16 * heap + 4 * (m_get(p, M_LOW2) - hw_shr(heap_from, 9)) + m_get(p, M_LOW3)
+            heap = 16 * heap + 4 * (m_get(p, M_LOW2) - hw_shr(heap_from, 9)) + m_get(p, M_LOW3) - hw_shr(heap_from, 18)
         }
         k = 8192 * k + heap
     }

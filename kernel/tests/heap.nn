@@ -12,6 +12,15 @@ fn random(n: int) -> int {
 }
 fn work_done() -> int { return hw_looks() + hw_words() }
 
+// How many tables the kernel counts for a heap of any size this memory could hold: one more with each
+// page that is the first of 2 MiB, and with each that is the first of a GiB.
+var tables = 0
+for n in 0..COUNT {
+    rule(heap_tables(n) == tables, 5, n)
+    if n % 512 == 0 { tables = tables + 1 }
+    if n % 262144 == 0 { tables = tables + 1 }
+}
+
 // A heap of 1 GiB and 100 pages: each address, each table when it is needed and not before, nothing
 // behind it; then back to nothing in batches of any size.
 pages_start(1048576, COUNT)
@@ -31,6 +40,14 @@ fn as_it_should_be(has: int) {
     if has == 0 { return }
     let entry = space_entry(large, HEAP + 4096 * has - 1)
     rule(page_kind(hw_and(entry, ADDRESS)) == own(1) and hw_and(entry, WRITE) != 0 and not entry_runs(entry), 4, has)
+    // the petal writes there: then the processor sets its marks (accessed, dirty) in every entry on the way,
+    // and the kernel must not take them for a part of the address
+    var table = large
+    for level in 1..4 {
+        let slot = table + 8 * hw_and(hw_shr(HEAP + 4096 * has - 1, 48 - 9 * level), 511)
+        table = hw_and(hw_peek64(slot), ADDRESS)
+        hw_poke64(slot, hw_or(hw_peek64(slot), 96))
+    }
 }
 var has = 0
 rule(heap_grow(large, 0, 9) == 0 and page_held(1) == 5, 10, 9)              // eight a call, not more
@@ -39,7 +56,7 @@ while has < 262244 {
     if has % 512 > 490 or has > 262100 { many = 1 + random(8) }
     let then = work_done()
     rule(heap_grow(large, has, many) == HEAP + 4096 * has, 0, has)
-    rule(work_done() - then <= (many + tables_of(has, has + many)) * WORST + 11 * many, 10, has)
+    rule(work_done() - then <= (many + tables_of(has, has + many)) * WORST + 9 * many + 3, 10, has)
     has = has + many
     as_it_should_be(has)
 }
@@ -49,12 +66,15 @@ while has > 0 {
     if many > has { many = has }
     let then = work_done()
     rule(heap_shrink(large, has, many) == HEAP + 4096 * (has - many), 0, has)
-    rule(work_done() - then <= 11 * many + 4 * tables_of(has - many, has) + 1, 10, has)
+    rule(work_done() - then <= 14 * many + 7 * tables_of(has - many, has) + 1, 10, has)
     has = has - many
     as_it_should_be(has)
     calls = calls + 1
 }
-rule(pages_left() == all - 5 and pages_free + pages_dirty == all - 5, 8, pages_left())
+rule(pages_left() == all - 5 and pages_dirty == 0, 8, pages_left())          // clean, each of them
+rule(heap_grow(large, 0, 8) == HEAP, 0, 8)
+as_it_should_be(8)
+rule(space_back(large) and pages_left() == all and pages_dirty == 5 + 8 + 2, 8, pages_dirty)         // what an ended one had waits
 print("heap: up to 1 GiB and 100 pages and back to nothing in", calls, "calls: every address, every table where it is needed only")
 
 pages_start(1048576, COUNT)
@@ -63,17 +83,18 @@ rule(page_take(KERNEL) == kernel, 0, kernel)
 hw_poke64(kernel, 4096 + TABLE_ENTRY)
 pages_ready()
 
-// All memory is in use but ten pages, each in a block of its own, where a search looks last. A petal
-// whose heap ends with a GiB asks for eight pages: they need two tables more. It gives all ten back
-// and asks again.
+// All memory is in use but ten pages, each in a block of its own, where a search looks last, and none of
+// them is clean. A petal whose heap ends with a GiB asks for eight pages: they need two tables more. It
+// gives all ten back, clean; then they are made dirty again, as if a petal had ended, and it asks again.
 let bad = space_new(kernel, 1, 17)
 rule(space_add(bad, SPACE_FROM, true, false) != 0, 0, 1)
-rule(entry_at(bad, HEAP + 4096 * 262143, true) != 0 and page_held(1) == 7, 0, page_held(1))
+rule(entry_at(bad, HEAP + 4096 * 262143, 1) != 0 and page_held(1) == 7, 0, page_held(1))
 rule(pages_promise(2, pages_spare), 5, pages_spare)
+fn is_left(p: int) -> bool { return p % 512 == PLACE and hw_shr(p, 9) % 200 == 7 and p < 512 * 2000 }       // ten
 var left = 0
 for p in 512 * FIRST..COUNT - 1 {           // by hand: nobody cleans 4 GiB for this
     if page_kind(4096 * p) != DIRTY { continue }
-    if p % 512 == PLACE and hw_shr(p, 9) % 200 == 7 and left < 10 { left = left + 1  continue }
+    if is_left(p) { left = left + 1  continue }
     page_set(p, own(2))
     page_held_add(2, 1)
 }
@@ -94,11 +115,25 @@ for i in 1..1024 {
     rule(hw_cleared() - cleared_then == 10, 10, i)
     rule(heap_grow(bad, 262152, 1) == 0, 5, i)              // it has all it may, and there is no more
     let then_back = work_done()
-    rule(heap_shrink(bad, 262152, 8) == HEAP + 1073741824 and pages_left() == 10, 8, i)
+    let cleared_back = hw_cleared()
+    rule(heap_shrink(bad, 262152, 8) == HEAP + 1073741824 and pages_free == 10 and pages_dirty == 0, 8, i)
     if work_done() - then_back > back { back = work_done() - then_back }
+    rule(hw_cleared() - cleared_back == 10, 10, i)
+    for b in FIRST..2047 { if is_left(512 * b + PLACE) { page_set(512 * b + PLACE, DIRTY) } }
 }
-print("heap: 4 GiB, all in use but ten pages: eight of them and two for tables take", least, "to", most, "looks and 10 pages cleared; to give them back", back)
-rule(most <= 10 * WORST + 11 * 8 and most + 64 * 10 <= 32768, 10, most)
+print("heap: 4 GiB, all in use but ten pages: eight of them and two for tables take", least, "to", most, "looks and 10 pages cleared; to give them back", back, "and 10")
+rule(most <= 10 * WORST + 9 * 8 + 3 and most + 64 * 10 <= 32768, 10, most)
 rule(least > 9 * WORST, 0, least)           // nearly the worst indeed, each time
-rule(back <= 11 * 8 + 4 * 2 + 1, 10, back)
+rule(back <= 14 * 8 + 7 * 2 + 1, 10, back)
 counts_right()
+
+// The last page of a petal's part is the last there can be: nobody has so much memory yet, so all the
+// pages before it are only said to be there.
+machine_start(40)
+new_space(1, 30)
+add_page(1, 0, true, false)
+let part = m_get(1, M_SPACE)
+rule(entry_at(part, HEAP + 4096 * (ROOM - 1), 1) != 0 and page_held(1) == 7, 0, page_held(1))
+rule(heap_grow(part, ROOM - 4, 5) == 0 and heap_grow(part, ROOM - 4, 8) == 0 and heap_grow(part, ROOM, 1) == 0 and page_held(1) == 7, 5, 5)
+rule(heap_grow(part, ROOM - 4, 4) == HEAP + 4096 * (ROOM - 4) and page_held(1) == 11 and heap_grow(part, ROOM, 1) == 0, 5, 4)
+rule(heap_shrink(part, ROOM, 4) == HEAP + 4096 * (ROOM - 4) and page_held(1) == 7, 5, 4)

@@ -21,11 +21,13 @@ fn asks_the_gate() {
     let more = random(5) < 3
     var want = may(many) and hw_and(task_get(now, T_RIGHTS), 512) != 0
     var tables = 0
+    let dirty = pages_dirty
     watch()
     if more {
         if want { tables = tables_of(has, has + many) }
         want = want and held + many + tables <= page_most(now)
         gate(5000000, 9, many, 0)
+        rule(told == 0, 10, told)
         if want {
             rule(answer == HEAP + 4096 * has and task_get(now, T_HEAP) == has + many and page_held(now) == held + many + tables, 5, many)
             for i in has..has + many - 1 { rule(hw_next(hw_and(space_entry(task_get(now, T_SPACE), HEAP + 4096 * i), ADDRESS), 0) == 512, 6, i) }
@@ -39,6 +41,7 @@ fn asks_the_gate() {
             rule(answer == HEAP + 4096 * (has - many) and task_get(now, T_HEAP) == has - many and page_held(now) == held - many - tables, 5, many)
             // the processor was told, after they had gone, and their tables
             rule(known == has - many + tables_of(0, has - many) and told == 1, 9, known)
+            rule(pages_dirty == dirty, 6, pages_dirty)      // and what went back is clean
             went = went + many
         }
     }
