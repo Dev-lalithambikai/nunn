@@ -199,6 +199,9 @@ whatever way is easiest for you; the next session will pick it up.
   next start from this stick finds them there. Run it again after each change; `aios-keep
   off` deletes them. They are **not encrypted**: whoever has the stick can read them. There
   is room for about 60 MB.
+- In UEFI mode Ubuntu's loader (shim) may store one setting in the computer's firmware, not
+  on its disk: the oldest loaders it still accepts. Windows is not affected; an old Linux on
+  the same computer may need an update before it starts with Secure Boot on.
 - The firmware checks the loader and the kernel under Secure Boot, but not AIOS itself (that
   needs your own key, [secure-boot.md](secure-boot.md)); the models are checked by AIOS.
 - Keyboards other than PS/2 and USB ones (a few tablets and thin laptops from 2015 on have
