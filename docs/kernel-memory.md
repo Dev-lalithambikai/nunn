@@ -598,10 +598,10 @@ with two tables 14 n + 15 looks and n + 2 pages cleared, for eight pages the wor
 
 | Measured (`sh kernel/tests/fast.sh cost_calls`, 2.3 GHz Xeon as above; without the way into the kernel and out of it) | Time |
 | --- | --- |
-| Eight pages more, clean ones | 2.1 to 2.2 microseconds |
-| Eight pages more, all to be cleaned first | 6.2 to 6.6 microseconds |
-| Eight pages back, and cleaned | 4.9 to 6 microseconds (1.3 of them without the cleaning) |
-| The worst call we could make: 4 GiB in use but for ten pages, each in a block of its own where the search looks last, all to be cleaned first, and two tables to make | 0.17 to 0.2 ms, the longest of 64 0.21 to 0.26 ms (once 0.64, while other tests ran on the same processor) |
+| Eight pages more, clean ones | 2.1 to 2.3 microseconds |
+| Eight pages more, all to be cleaned first | 6.2 to 7.4 microseconds |
+| Eight pages back, and cleaned | 4.9 to 6.2 microseconds (1.3 of them without the cleaning) |
+| The worst call we could make: 4 GiB in use but for ten pages, each in a block of its own where the search looks last, all to be cleaned first, and two tables to make | 0.17 to 0.2 ms, the longest of 64 0.21 to 0.26 ms (once 0.4 and once 0.64: others share this processor) |
 
 Interrupts are off during a call and come in as soon as it is over, so a petal that calls again
 and again delays a tick by one call at most. It pays for its calls, as for all its time. At the
@@ -719,10 +719,11 @@ stand-in, 128 MiB).
   others that no test noticed change nothing.
 - In the emulator, with 8 MiB, 128 MiB (with the processor's guards and without) and 4 GiB: the
   hostile programs above, 31 to 34 each beside a program that needs memory (it finds the 12,251
-  primes below 131,072 in 32 pages, gives them back and asks again), and the look for a secret in
-  all memory while the petal that has it lives: 4,096 words before it gives its pages back, none
-  after. And two starts in which the kernel damages a petal's page tables itself: it says so and
-  stops.
+  primes below 131,072 in 32 pages, gives them back and asks again); beside the one that asks and
+  gives back without end (36) nothing is left of an ended petal's secret after the 11 to 13 ticks
+  promised; and the look for a secret in all memory while the petal that has it lives: 4,096 words
+  before it gives its pages back, none after. And two starts in which the kernel damages a petal's
+  page tables itself: it says so and stops.
 - Once by hand, in the stand-in: 42 runs with other seeds, amounts of memory and clocks, some with
   a tick during every call: 45,067 petals of every kind, started at random. 3,872 of them asked,
   wrote, looked and gave back at random until they were done, 4,252,965 pages in all: each page
