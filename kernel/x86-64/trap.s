@@ -76,6 +76,7 @@ hw_\name:
     place stubs, trap_stubs
     place idt, idt
     place tss, tss
+    place boot_stack, boot_stack
     place stacks, task_stacks
     place text_end, text_end
     place kernel_end, kernel_end
