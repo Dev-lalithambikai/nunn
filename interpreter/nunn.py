@@ -1136,6 +1136,7 @@ def _from_json(t):
         if isinstance(v, list): return [fix(x, deep + 1) for x in v]
         return {fix(k): fix(x, deep + 1) for k, x in v.items()}
     try:
+        if T.nested(t): raise ValueError("nested too deep")
         return fix(json.loads(t, parse_constant=no_constant))
     except (ValueError, RecursionError):
         raise TensorError("this is not valid JSON", 'JSON looks like {"name": [1, 2.5, true, null]}')
@@ -2564,12 +2565,13 @@ if __name__ == "__main__":
         import prompt
         prompt.main(sys.modules[__name__])
         sys.exit(0)
-    status = [0]
+    status = [1]       # (what a crash of the interpreter itself gives)
     def _main():
         if T.np is not None:
             T.np.seterr(all="ignore")   # numpy's error state is per thread (tensors.py)
         try:
             main()
+            status[0] = 0
         except SystemExit as e:
             status[0] = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
         except BaseException:

@@ -6,6 +6,7 @@ earlier versions had (decision 220: whatever is put there must have no effect).
 Each attack is followed by an honest question; the service must still answer it (a
 service that one app can stop is a denial of service for every app). Attacks:
   - bytes that are not UTF-8, on the socket and in an ask file
+  - requests with nothing in them, and hundreds of odd ones
   - a very long line, a line with no end, a connection that never sends
   - many connections at once
   - an answers file planted as a symbolic link to a file outside the service's folder
@@ -15,7 +16,7 @@ service that one app can stop is a denial of service for every app). Attacks:
 
     python3 tests/attack/fuzz_service.py
 """
-import os, pathlib, socket, subprocess, sys, tempfile, time
+import os, pathlib, random, socket, subprocess, sys, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 NUNNC = ROOT / "compiler" / "target" / "release" / "nunnc"
@@ -86,6 +87,19 @@ def main():
         except OSError:
             pass
         alive(name)
+    # requests with nothing in them, and with characters programs get wrong (decision 254)
+    rng, odd = random.Random(5), [chr(c) for c in (0x130, 0xDF, 0x149, 0x345, 0x200D, 0xFEFF, 0x1F468, 0, 0x7F, 0x2028, 11, 13)]
+    odd += ["{", "\\ud800", "<tool_call>", "<|im_end|>", "%", "=", "-1", "9" * 20, "//", "..", '"', " ", "\t", ":", "water", "boil"]
+    starts = ["", "complete:", "complete: ", "complete:complete:", "agent:", "agent: ", "picture: ", "READ ", "WRITE ", "SEND "]
+    for i in range(300):
+        q = starts[i % len(starts)] + "".join(rng.choice(odd) for _ in range(rng.choice([0, 1, 2, 5, 40]) if i >= len(starts) else 0))
+        try:
+            got = ask_socket(sock, q.encode() + b"\n", 20)
+        except OSError:
+            got = b""
+        if proc.poll() is not None or b"<timeout>" in got:
+            alive(f"the request {q[:60]!r}")
+            break
     many = tmp / "hold"      # one app holding more connections than a process may have files
     many.write_text("import resource, socket, sys, time\nresource.setrlimit(resource.RLIMIT_NOFILE, (4096, 4096))\nheld = []\n"
                     "end = time.time() + 6\nwhile time.time() < end:\n    s = socket.socket(socket.AF_UNIX); s.setblocking(False)\n"

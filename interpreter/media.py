@@ -66,25 +66,30 @@ def read_png(data):
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise MediaError("this is not a PNG file")
     pos, idat, ihdr = 8, [], None
+    damaged = MediaError("damaged PNG")
     while pos + 8 <= len(data):
         n, kind = struct.unpack(">I4s", data[pos:pos + 8])
         body = data[pos + 8:pos + 8 + n]
-        if len(body) < n: raise MediaError("damaged PNG")
-        if kind == b"IHDR": ihdr = body
+        if len(body) < n: raise damaged
+        if kind == b"IHDR": ihdr = struct.unpack(">IIBBBBB", body[:13]) if n >= 13 else None
         elif kind == b"IDAT": idat.append(body)
         elif kind == b"IEND": break
         pos += 12 + n
-    if ihdr is None or len(ihdr) < 13: raise MediaError("damaged PNG")
-    w, h, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", ihdr[:13])
+    if ihdr is None: raise damaged
+    w, h, depth, colour, _, _, interlace = ihdr
     channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(colour)
     if depth != 8 or channels is None or interlace:
         raise MediaError("this PNG uses a format Nunn cannot read yet",
                          "8-bit gray, RGB or RGBA without interlacing is supported")
-    try: raw = zlib.decompressobj().decompress(b"".join(idat))
-    except zlib.error: raise MediaError("damaged PNG")
-    size = h * (1 + w * channels)
-    if not size or not w or len(raw) < size: raise MediaError("damaged PNG")
-    raw = np.frombuffer(raw[:size], np.uint8).reshape(h, 1 + w * channels)
+    # (never more than the picture needs: a small file can unpack to a thousand times its size)
+    need, packed = h * (1 + w * channels), b"".join(idat)
+    if not w or not h or need // 1100 > len(packed): raise damaged
+    try:
+        raw = zlib.decompressobj().decompress(packed, need)
+    except zlib.error:
+        raise damaged
+    if len(raw) < need: raise damaged
+    raw = np.frombuffer(raw, np.uint8).reshape(h, 1 + w * channels)
     out = np.zeros((h, w * channels), np.int32)
     bpp = channels
     for y in range(h):
@@ -221,6 +226,7 @@ def read_wav(data):
     kind, ch, rate, _, _, bits = struct.unpack("<HHIIHH", fmt[:16])
     if kind != 1: raise fail(f"unknown format: {kind}")
     if ch == 0: raise fail("bad # of channels")
+    if rate == 0: raise fail("0 samples a second")
     width = (bits + 7) // 8
     if width not in (1, 2): raise MediaError(f"{width * 8}-bit WAV files are not supported yet", "use 16-bit PCM")
     raw = raw[:len(raw) // (width * ch) * (width * ch)]   # a file cut short: the whole frames of it

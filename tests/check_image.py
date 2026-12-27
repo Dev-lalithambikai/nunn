@@ -137,7 +137,8 @@ def stick(controller, *boot):
 
 def bad_stick(times):
     """The options of stick() for one that gives an error in the middle of the initramfs, this
-    many times (0: always). GRUB and the BIOS ask 28 times before they give up a read."""
+    many times (0: always). GRUB and the BIOS ask 13 to 28 times before they give up a read,
+    by the machine this runs on: 30 stop the first start always, and never the third."""
     initramfs = (OUT / "aios.cpio.gz").read_bytes()
     with open(OUT / "aios-usb.img", "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         sector = image.find(initramfs[len(initramfs) // 2 & ~4095:][:4096]) // 512
@@ -274,7 +275,7 @@ def start_by_screen(name):
     tmp = pathlib.Path(tempfile.mkdtemp())
     accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
     options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
-    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(40) if name == "bios-badread" else stick(usb, "bootindex=0")),
+    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(30) if name == "bios-badread" else stick(usb, "bootindex=0")),
                 *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
     try:
         # the second screen is open long before the model is loaded: read the first from there

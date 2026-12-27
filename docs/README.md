@@ -3648,6 +3648,72 @@ in which they were missed:
     19. Longer programs of several files: a record of another file is made as bank.Account(...)
         but its type is written Account; bank.Account as a type too would be what people try.
 
+250. Files that lie (25 Dec 2026; tests/attack/fuzz_files.py). read() of GGUF, safetensors,
+    ONNX, .pth, PNG, PPM and WAV files and from_json, attacked with some 400 files made by
+    hand and thousands changed by chance, compiled and interpreted. Broken before: sizes
+    whose product wraps past 2^64 (a crash, or 17 GB asked for by a file of 90 bytes), rows
+    without columns, thousands of tensors on the same bytes (2 GB from a file of 1 MB),
+    tables of 100,000 names (compared one with another: minutes), a small picture unpacked
+    whole however much came out. Now a shape read from a file has at most 64 sizes, a
+    product that fits, and, when it is empty, sizes no larger than the file or 2^20; the
+    tensors together claim no more bytes than the file has (files that share bytes are
+    refused: no program we know writes them, and .pth, where sharing is normal, keeps its
+    own rule, decision 135); lengths are compared with what is left before memory is taken;
+    lists in GGUF settings nest at most 32 deep and JSON 900 in both (the interpreter took
+    more); a picture stops unpacking at its own size. The safetensors reader's own small JSON
+    parser is gone (json.rs reads the header, so sizes and offsets must be whole numbers).
+    A crash of the interpreter itself now ends with status 1, not 0. Whole models
+    (tests/attack/fuzz_model.py): a config.json or GGUF setting of 2^40 heads or layers filled
+    tables for hours, and an added token without a character was found everywhere, for ever;
+    counts are now at most 65536 (no model has more), and such a token is left out.
+
+251. Two ways out of an app petal, closed (25 Dec 2026; tests/attack/fuzz_petal.py). An app
+    started from the owner's terminal could type into it (ioctl TIOCSTI): the owner's shell
+    then ran the line, outside the petal, as the owner. Newer kernels can be built without
+    that call, older ones have it; the seccomp filter now refuses it, and TIOCLINUX, by the
+    32 bits the kernel reads. And a file or folder left open by whoever started the petal
+    stayed open inside: an open folder is a way round the petal's own root. aios-confine now
+    closes all but standard input, output and error. Not used by anything of ours (Nunn's
+    files are closed when it starts a program). A new session for each petal (setsid) would
+    also stop the typing, but would take Ctrl-C away from the owner. Also: HOME's owner is
+    looked at again after it is bound, so changing it for a link in between gives nothing.
+    Tried and held: memory through memfd, /tmp, System V shared memory and socket buffers,
+    /proc's own switches, processes, other apps' files, the network. Not limited: how much
+    an app writes into its own HOME (it can fill the disk), and its share of the processor.
+
+252. The lock screen and the Owner Gates, attacked at the keyboard (25 Dec 2026;
+    tests/attack/fuzz_lock.py, fuzz_owner.py). Broken before: tries at several consoles at the
+    same moment were counted as one, so five wrong PINs were not the limit, and the same
+    five codes opened the gates more than once; pulling the plug within seconds could take
+    back a wrong PIN, or the deletion of the keys after a duress PIN; one key file that could
+    not be deleted, or a state that could not be written, saved the keys after it; a clock
+    set back (a dead battery) made a wait of an hour one of years; a terminal that went away
+    counted as wrong PINs. Now aios-lock and aios-gates hold a lock (flock) for each try, and
+    aios-lock has the disk written (sync) before it shows any answer; the keys are deleted
+    first, by rm, which goes on after a failure, with the copies a power cut in the middle of
+    a write may have left; no wait is longer than an hour; an empty line is not a try. The
+    duress PIN and a wrong one do the same steps and take the same time (medians of 20 within
+    2 ms). Programs that call aios-pin or aios-owner directly must take the lock themselves.
+    flock is needed (util-linux or busybox): aios-lock --set says so before PINs are set. Still
+    true (decisions 110, 222): whoever has the disk can guess PINs without limit, reset the
+    count, or put back an older state; deleting is not erasing on flash storage; and after a
+    duress PIN the agents' memory is visibly empty.
+
+253. The stick before 4 January, looked at without an emulator (25 Dec 2026; decisions 210 to
+    215; tests/attack/fuzz_stick.py). Changed: Ctrl+C in the middle of aios-keep left the
+    stick writable; files that did not all fit into memory at the next start were brought
+    back in part without a word, and the next aios-keep would have put those few in the place
+    of all of them. Now the owner is told, and aios-keep refuses for that start. Read and
+    found right: only a disk on USB with this image's own number is mounted, read-only; no
+    drivers for the computer's own disks; nothing on the stick outside the image is run;
+    models are checked by signature; aios-report shows no serial number, address or question.
+    True, and worth knowing: whoever has the stick can change AIOS itself on it (with Secure
+    Boot only the loaders and the kernel are checked, as the first screen says). And with
+    UEFI, Ubuntu's loader (shim) may write one setting into the computer's firmware memory,
+    not its disk: the oldest loaders it still accepts (SbatLevel, shim's sbat.c). Windows is
+    not affected; an old Linux on the same computer may then refuse to start with Secure Boot
+    on until it is updated.
+
 240. How speed is compared (25 Dec 2026; tests/bench/run.py, docs/benchmarks.md). The same
     answers first, then time; the programs take turns; median and spread; every program
     starts with a clean environment, because this one held numpy to one thread and old
