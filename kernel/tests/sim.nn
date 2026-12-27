@@ -9,6 +9,9 @@ fn mistake(what: text) {
     print("FAILED:", what)
     let stop = [0][1]                       // a mistake, so the test ends here
 }
+fn check(good: bool, what: text) {
+    if not good { mistake(what) }
+}
 
 fn hw_and(a: int, b: int) -> int { return bit_and(a, b) }
 fn hw_or(a: int, b: int) -> int { return bit_or(a, b) }

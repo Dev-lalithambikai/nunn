@@ -1,30 +1,58 @@
-// The page allocator: which 4 KiB pages of memory are free. One byte a page:
-// 0 not ours (or not memory), 1 free, 2 handed out, 3 to 255 shared: held 2 to 254 times.
+// The page allocator: what each 4 KiB page of memory is, one byte a page. The byte is two
+// halves, 16 * a + b, and each half names a petal (its task's number, 1 to 15) or is 0:
+//   a, a    petal a's own page
+//   a, b    shared by two: petal a may write it, petal b may only read it
+//   0, b    a table of petal b (spaces.nn)
+//   0, 0    not ours, or not memory;    3, 0  the kernel's own
+//   1, 0    free: it holds only zeros;    2, 0  nobody has it, but it is not cleaned yet
+// So at most one petal may write a page, and it comes back only from those it names.
+// shortcut: two names of 4 bits do while there are 16 tasks and two holders are enough;
+// after that a page needs two bytes.
+let FREE = 16
+let DIRTY = 32
+let KERNEL = 48
 // shortcut: taking a page looks at the bytes one after another, from where the last
 // search ended; a list of free pages is faster and hides mistakes such as giving twice.
 var page_map = 0
 var page_count = 0
 var pages_free = 0
+var pages_dirty = 0                         // a petal's data is in them until pages_clean()
 var page_next = 0
+var clean_next = 0                          // where pages_clean() goes on
+// Behind the map two numbers for each petal, and for the kernel at 0: how many pages name
+// it, and the most it may have. A petal's most is also promised to it, so always:
+//   pages_left() = pages_spare + for every petal (most - held) + pages shared by two
+// and a petal that has less than its most always gets a page, whatever the others do.
+var page_books = 0
+var pages_spare = 0                         // promised to nobody yet
 
 fn page_of(at: int) -> int { return hw_shr(at, 12) }
+
+// The map and the books for `count` pages, in bytes.
+fn pages_size(count: int) -> int { return hw_and(count + 7, -8) + 256 }
 
 fn pages_start(map_at: int, count: int) {
     page_map = map_at
     page_count = count
     pages_free = 0
+    pages_dirty = 0
     page_next = 0
-    hw_fill(map_at, 0, count)
+    clean_next = 0
+    hw_fill(map_at, 0, pages_size(count))
+    page_books = map_at + pages_size(count) - 256
+    pages_spare = 0
+    hw_poke64(page_books + 8, count)        // the kernel has no limit until pages_ready()
 }
 
-// Memory that may be used, [from, end): only pages wholly inside it.
+// Memory that may be used, [from, end): only pages wholly inside it. Whatever ran before the
+// kernel has left something in them.
 fn pages_add(from: int, end: int) {
     var last = page_of(end)
     if last > page_count { last = page_count }
     for p in page_of(from + 4095)..last - 1 {
         if hw_peek8(page_map + p) == 0 {
-            hw_poke8(page_map + p, 1)
-            pages_free = pages_free + 1
+            hw_poke8(page_map + p, DIRTY)
+            pages_dirty = pages_dirty + 1
         }
     }
 }
@@ -34,48 +62,122 @@ fn pages_remove(from: int, end: int) {
     var last = page_of(end + 4095)
     if last > page_count { last = page_count }
     for p in page_of(from)..last - 1 {
-        if hw_peek8(page_map + p) == 1 {
-            pages_free = pages_free - 1
+        if hw_peek8(page_map + p) == DIRTY {
+            pages_dirty = pages_dirty - 1
         }
         hw_poke8(page_map + p, 0)
     }
 }
 
-// A page filled with zeros, so nothing passes from one program to another; 0 = no more.
-fn page_take() -> int {
-    if pages_free == 0 { return 0 }
+// The pages nobody has, clean or not.
+fn pages_left() -> int { return pages_free + pages_dirty }
+
+// The start is over: from here on the kernel takes no page for itself, and what is left can
+// be promised to petals.
+fn pages_ready() {
+    hw_poke64(page_books + 8, page_held(0))
+    pages_spare = pages_left()
+}
+
+fn page_held(who: int) -> int { return hw_peek64(page_books + 16 * who) }
+fn page_most(who: int) -> int { return hw_peek64(page_books + 16 * who + 8) }
+fn page_held_add(who: int, more: int) { hw_poke64(page_books + 16 * who, page_held(who) + more) }
+
+// From now on petal `who` may have `most` pages, its tables and shared pages counted: never
+// more, and these for certain. 0 ends it. False: so many are not left to promise, or it has
+// more already.
+fn pages_promise(who: int, most: int) -> bool {
+    if who < 1 or who > 15 or most < page_held(who) or most - page_most(who) > pages_spare { return false }
+    pages_spare = pages_spare - most + page_most(who)
+    hw_poke64(page_books + 16 * who + 8, most)
+    return true
+}
+
+// What a page can be taken for: KERNEL, a petal's number (a table of it) or own(petal).
+fn own(who: int) -> int { return 17 * who }
+fn page_use(kind: int) -> bool {
+    let who = hw_and(kind, 15)
+    return kind == KERNEL or who != 0 and (kind == who or kind == own(who))
+}
+
+// What the page at an address is; 0 where there is none.
+fn page_kind(at: int) -> int {
+    if hw_and(at, 4095) != 0 or page_of(at) >= page_count { return 0 }
+    return hw_peek8(page_map + page_of(at))
+}
+
+fn page_after(p: int) -> int { if p + 1 == page_count { return 0 } else { return p + 1 } }
+
+// A page filled with zeros, so nothing passes from one program to another; 0 = no more for
+// this one. At worst page_count looks, and one page cleared when no clean one is left.
+fn page_take(kind: int) -> int {
+    let who = hw_and(kind, 15)
+    if pages_left() == 0 or not page_use(kind) or page_held(who) >= page_most(who) { return 0 }
+    var want = FREE
+    if pages_free == 0 { want = DIRTY }
     for i in 1..page_count {
         let p = page_next
-        page_next = page_next + 1
-        if page_next == page_count { page_next = 0 }
-        if hw_peek8(page_map + p) == 1 {
-            hw_poke8(page_map + p, 2)
+        page_next = page_after(p)
+        if hw_peek8(page_map + p) == want {
+            if want == DIRTY { page_clean(p) }
+            hw_poke8(page_map + p, kind)
             pages_free = pages_free - 1
-            hw_fill(p * 4096, 0, 4096)
+            page_held_add(who, 1)
             return p * 4096
         }
     }
     return 0
 }
 
-// One holder more for a page that is out: it is free again when each has given it back.
-// False: it is not out, or has 254 holders.
-fn page_share(at: int) -> bool {
-    let p = page_of(at)
-    if at < 0 or hw_and(at, 4095) != 0 or p >= page_count { return false }
-    let state = hw_peek8(page_map + p)
-    if state < 2 or state > 254 { return false }
-    hw_poke8(page_map + p, state + 1)
+fn page_clean(p: int) {
+    hw_fill(p * 4096, 0, 4096)
+    hw_poke8(page_map + p, FREE)
+    pages_dirty = pages_dirty - 1
+    pages_free = pages_free + 1
+}
+
+// Cleans pages nobody has any more, going round the map from where it stopped the last time,
+// until `work` is done: a look is 1, a page cleared 64 more. So every page that is dirty now is
+// clean after page_count looks, whoever makes others dirty meanwhile. At worst `work` looks, or
+// work / 65 pages cleared, rounded up.
+fn pages_clean(work: int) {
+    var left = work
+    while left > 0 and pages_dirty > 0 {
+        let p = clean_next
+        clean_next = page_after(p)
+        left = left - 1
+        if hw_peek8(page_map + p) == DIRTY {
+            page_clean(p)
+            left = left - 64
+        }
+    }
+}
+
+// A petal's own page gets a second holder, who may only read it and pays for it too. One look.
+fn page_share(at: int, writer: int, reader: int) -> bool {
+    if writer < 1 or writer > 15 or reader < 1 or reader > 15 or reader == writer { return false }
+    if page_kind(at) != own(writer) or page_held(reader) >= page_most(reader) { return false }
+    hw_poke8(page_map + page_of(at), 16 * writer + reader)
+    page_held_add(reader, 1)
     return true
 }
 
-// Takes a page back from one holder. False: it was not handed out, which is a mistake in the kernel.
-fn page_give(at: int) -> bool {
-    let p = page_of(at)
-    if hw_and(at, 4095) != 0 or p >= page_count { return false }
-    let state = hw_peek8(page_map + p)
-    if state < 2 { return false }
-    hw_poke8(page_map + p, state - 1)
-    if state == 2 { pages_free = pages_free + 1 }
+// Takes a page back from who has it, as what it was taken for: it is nobody's and waits for
+// pages_clean(), or, when it was shared, the other's own from now on. One look. False: it is
+// not theirs, which is a mistake in the kernel.
+fn page_give(at: int, kind: int) -> bool {
+    if not page_use(kind) { return false }
+    let is = page_kind(at)
+    let who = hw_and(kind, 15)
+    var left = DIRTY
+    if is != kind {
+        let a = hw_shr(is, 4)
+        let b = hw_and(is, 15)
+        if kind != own(who) or a == 0 or b == 0 or a != who and b != who { return false }
+        left = own(a + b - who)
+    }
+    hw_poke8(page_map + page_of(at), left)
+    if left == DIRTY { pages_dirty = pages_dirty + 1 }
+    page_held_add(who, -1)
     return true
 }

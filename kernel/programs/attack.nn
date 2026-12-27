@@ -75,4 +75,42 @@ if what == 26 {                             // petal 2 reads it, and must not ch
     hw_poke64(SHARED, 1)
     print("BROKEN: changed what it may only read")
 }
+if what == 27 {                             // looks for memory that is not its own, page by page:
+    var seen = 0                            // the gate reads for it, so nothing stops it
+    for i in 1..512 { if hw_call(3, MY_STACK - 4096 * i, 1) != -1 { seen = seen + 1 } }
+    for i in 16..511 { if hw_call(3, MY_STACK + 4096 * i, 1) != -1 { seen = seen + 1 } }
+    for i in 0..511 { if hw_call(3, MY_STACK - 2097152 + 1073741824 * i, 1) != -1 { seen = seen + 1 } }
+    if seen > 0 { print("BROKEN: it sees pages that are not its own:", seen) }
+    print("looked at 1520 places, saw", seen)
+    // and the processor would look up entries of a local table for it, if there were one; its
+    // own code segment (27) it may ask for
+    if not hw_descriptor(27) { print("BROKEN: the processor does not answer") }
+    for i in 0..8191 { if hw_descriptor(8 * i + 7) { seen = seen + 1 } }
+    if seen > 0 { print("BROKEN: a local table of the processor:", seen) }
+    print("asked for 8192 entries of a local table, saw", seen)
+}
+if what == 28 {                             // has a secret wherever it can, and ends; the secret
+    let secret = (1000000 + what) * 4294967296 + 20261225       // is not in this file as one word
+    for i in 0..6143 { hw_poke64(MY_STACK + 8 * i, secret) }    // 48 of the 64 KiB of its stack
+    hw_call(6, 2, secret)                   // a message, where it may send one
+    hw_call(2, 0, secret)                   // and a register, when it ends
+}
+if what == 29 {                             // marks what the kernel does not keep for a program
+    var seen = 0
+    for i in 1..3 {
+        seen = seen + hw_marks()            // the other's marks, if any come through
+        hw_call(1, 0, 0)
+    }
+    if seen > 0 { print("BROKEN: marks of another petal:", seen) } else { print("saw no marks of another petal") }
+}
+if what == 30 {                             // sets the flags that change how instructions work (the
+    let mine = 2376704                      // direction, nested task, alignment and ID flags), goes
+    hw_flags(mine)                          // through the gate with them and into every tick
+    for i in 1..3 { hw_call(1, 0, 0) }
+    let tick = hw_call(4, 0, 0)
+    while hw_call(4, 0, 0) == tick { }
+    if hw_and(hw_flags(0), mine) != mine { print("BROKEN: its own flags are gone") }
+    print("kept its flags")
+    for i in 0..9000000000000000000 { }
+}
 if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }
