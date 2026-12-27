@@ -161,7 +161,7 @@ fn shrink(p: int, many: int) {
         rule(known == heap_all(p) and hw_tables() == space, 9, known)
         rule(told == 1, 10, told)           // once: all else has to be looked up again after it
         rule(here == many + tables, 10, here)               // it cleans what it gives back, nothing else
-        rule(looked <= 6 * many + 3 * tables + 1 and read <= 8 * many + 4 * tables, 10, read)
+        rule(looked == 6 * many + 3 * tables + 1 and read == 8 * many + 4 * tables, 10, read)
         rule(wrote == 7 * (many + tables), 10, wrote)
         rule(at == HEAP + 4096 * (has - many), 0, has)
     }

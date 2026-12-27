@@ -80,4 +80,23 @@ ends_beside(64, 8)
 ends_beside(64, 1600)
 ends_beside(5000, 8)
 ends_beside(65536, 8)
+
+// Nor does it use up one block after another and leave a page in each, so that no whole block is left for
+// others: a petal that keeps one page more after every 200 such calls has all of them in one block.
+let stays = asks(400)
+for n in 0..255 {
+    let space = task_get(stays, T_SPACE)
+    rule(heap_grow(space, n, 1) != 0, 5, n)
+    for i in 1..100 { rule(heap_grow(space, n + 1, 8) != 0 and heap_shrink(space, n + 9, 8) != 0, 5, i) }
+}
+var in_blocks = 0
+for b in 0..blocks_in(page_count) - 1 {
+    var its = 0
+    for p in 512 * b..512 * b + 511 { if hw_and(hw_peek8(page_map + p), 15) == stays { its = 1 } }
+    in_blocks = in_blocks + its
+}
+print("a petal that kept 256 pages, and asked and gave back 200 times for each, has them in", in_blocks, "block")
+rule(in_blocks == 1, 10, in_blocks)
+stop(stays)
+nothing_left()
 print("lives on: one tick did the work of", most_work, "looks at most")
