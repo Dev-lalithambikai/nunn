@@ -1,0 +1,27 @@
+// records in lists: read and change fields, pass the list to functions
+record Body {
+    x: f64
+    v: f64
+    hits: int = 0
+}
+fn energy(bs: list<Body>) -> f64 {
+    var e = 0.0
+    for b in bs { e = e + 0.5 * b.v * b.v }
+    return e
+}
+var bodies = []
+for i in 0..999 { push(bodies, Body(i * 1.0, (i % 7) * 0.25)) }
+var e = 0.0
+for step in 0..299 {
+    for i in 0..len(bodies) - 1 {
+        bodies[i].x = bodies[i].x + bodies[i].v * 0.01
+        if bodies[i].x > 500.0 {
+            bodies[i].v = 0.0 - bodies[i].v
+            bodies[i].hits = bodies[i].hits + 1
+        }
+    }
+    e = e + energy(bodies)
+}
+var hits = 0
+for b in bodies { hits = hits + b.hits }
+print(e, hits, bodies[3])

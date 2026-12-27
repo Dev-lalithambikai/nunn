@@ -62,6 +62,8 @@ python3 tests/compare_stores.py                  # random vector-store programs:
 python3 tests/compare_closures.py                # random programs with nested functions: same results
 python3 tests/compare_sharing.py                 # random programs that hand values around and change them: never through another name
 python3 tests/compare_random.py                  # random programs, and every built-in on every kind of value: interpreted = compiled
+python3 tests/compare_lists.py                   # random programs with lists of numbers of every kind: same results, native too
+python3 tests/speed/run.py                       # seconds five small ordinary programs take, median of five runs
 python3 tests/check_guide.py                     # every example in docs/guide.md prints what it says
 python3 tests/check_habits.py                    # what people used to Python or Rust write first (tests/habits.md): the right hint from all three
 python3 tests/check_packages.py                  # packages: a changed, missing or added file is refused by all three

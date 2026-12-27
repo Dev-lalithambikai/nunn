@@ -413,12 +413,24 @@ pub(crate) fn writes(i: &Inst) -> Vec<Reg> {
     }
 }
 
+/// The runtime's function for items that are machine numbers: gn_v_at, gn_v_at_i64, gn_v_at_f64.
+pub(crate) fn typed(func: &str, t: IrTy) -> String {
+    match t {
+        IrTy::Val => func.to_string(),
+        IrTy::F64 => format!("{}_f64", func),
+        _ => format!("{}_i64", func),
+    }
+}
+
 /// Which `val` registers never need to exist as boxed values: written once, and only
 /// printed, passed to a maths built-in, divided as whole numbers or unboxed again.
 pub(crate) fn lazy_regs(f: &Func, live: &[bool]) -> HashMap<Reg, Origin> {
     let mut lazy: HashMap<Reg, Origin> = HashMap::new();
     let mut def_count: HashMap<Reg, usize> = HashMap::new();
     let insts: Vec<&Inst> = f.blocks.iter().enumerate().filter(|(b, _)| live[*b]).flat_map(|(_, bl)| &bl.insts).collect();
+    for w in insts.iter().flat_map(|i| writes(i)) {
+        *def_count.entry(w).or_default() += 1;
+    }
     for inst in &insts {
         let d = match inst {
             Inst::ConstV(d, Value::Text(s)) => Some((*d, Origin::Text(s.to_string()))),
@@ -437,14 +449,13 @@ pub(crate) fn lazy_regs(f: &Func, live: &[bool]) -> HashMap<Reg, Origin> {
             _ => None,
         };
         if let Some((d, o)) = d {
-            lazy.insert(d, o);
-        }
-        for w in writes(inst) {
-            *def_count.entry(w).or_default() += 1;
+            // a register written more than once is a variable: keep it real (and so what is
+            // worked out from it)
+            if def_count[&d] == 1 && !f.params.contains(&d) {
+                lazy.insert(d, o);
+            }
         }
     }
-    // a register written more than once is a variable: keep it real
-    lazy.retain(|r, _| def_count.get(r).copied().unwrap_or(0) == 1 && !f.params.contains(r));
     loop {
         let before = lazy.len();
         let mut drop: HashSet<Reg> = HashSet::new();
@@ -906,7 +917,18 @@ impl<'a> Gen<'a> {
                         self.here(&done);
                         self.emit("movq %rdx, %rax");
                     }
-                    other => return Err(unsupported(format!("the whole-number operator {}", other))),
+                    "bit_and" | "bit_or" | "bit_xor" | "wrap_add" | "wrap_mul" => {
+                        let ins = match *op {
+                            "bit_and" => "andq", "bit_or" => "orq", "bit_xor" => "xorq", "wrap_add" => "addq", _ => "imulq",
+                        };
+                        self.emit(&format!("{} {}, %rax", ins, slot(*b)));
+                    }
+                    func => {
+                        self.emit("movq %rax, %rdi");
+                        self.emit(&format!("movq {}, %rsi", slot(*b)));
+                        self.emit(&format!("movq ${}, %rdx", line));
+                        self.emit(&format!("call gn_{}", func));
+                    }
                 }
                 self.emit(&format!("movq %rax, {}", slot(*d)));
             }
@@ -1019,6 +1041,21 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("movq {}, %rdi", slot(*s)));
                 self.emit("call gn_v_len");
                 self.emit(&format!("movq %rax, {}", slot(*d)));
+            }
+            Index(d, a, i, line) if ty(*i) == IrTy::I64 => {
+                let func = typed("gn_v_at", ty(*d));
+                if ty(*d) == IrTy::Val {
+                    self.call_val(*d, &func, &[*a, *i], Some(*line));
+                } else {
+                    self.call_words(&func, &[*a, *i], *line);
+                    self.emit(&format!("movq %rax, {}", slot(*d)));
+                }
+            }
+            SetIndex(a, i, v, _, line) if ty(*v) != IrTy::Val => {
+                self.call_words(&typed("gn_v_set", ty(*v)), &[*a, *i, *v], *line);
+            }
+            Push(l, v, _, line) if ty(*v) != IrTy::Val => {
+                self.call_words(&typed("gn_v_push", ty(*v)), &[*l, *v], *line);
             }
             Index(d, a, i, line) => self.call_val(*d, "gn_v_index", &[*a, *i], Some(*line)),
             SetIndex(a, i, v, c, line) => {
@@ -1397,6 +1434,15 @@ impl<'a> Gen<'a> {
         }
         self.emit(&format!("call {}", func));
         self.set_val(d);
+    }
+
+    /// Calls a runtime function with registers as they are (a decimal as its bits) and the line.
+    fn call_words(&mut self, func: &str, args: &[Reg], line: usize) {
+        for (i, a) in args.iter().enumerate() {
+            self.emit(&format!("movq {}, {}", slot(*a), INT_ARGS[i]));
+        }
+        self.emit(&format!("movq ${}, {}", line, INT_ARGS[args.len()]));
+        self.emit(&format!("call {}", func));
     }
 
     fn check(&mut self, s: Reg, c: &TypeCheck, line: usize) {
