@@ -148,12 +148,12 @@ fn take_looks() -> int { return hw_shl(1, block_bits) + 2 }
 fn take_words() -> int { return blocks_in(page_count) + 5 }         // and three each caller counts
 var looks = 0
 var words = 0
-var writes = 0
+var written = 0
 var cleared = 0
 fn cost_begin() {
     looks = hw_looks()
     words = hw_words()
-    writes = hw_writes()
+    written = hw_writes()
     cleared = hw_cleared()
 }
 fn cost_end(taken: int, more_looks: int, most_words: int) {
@@ -162,7 +162,7 @@ fn cost_end(taken: int, more_looks: int, most_words: int) {
     rule(hw_looks() - looks <= taken * take_looks() + more_looks, 10, hw_looks() - looks)
     rule(hw_words() - words <= taken * take_words() + most_words, 10, hw_words() - words)
     // nothing is written but what was looked at just before, so writes need no bound of their own
-    rule(hw_writes() - writes <= hw_looks() - looks + hw_words() - words, 10, hw_writes() - writes)
+    rule(hw_writes() - written <= hw_looks() - looks + hw_words() - words, 10, hw_writes() - written)
 }
 
 fn new_page(page: int) {                    // zeros when it comes; then a number of its own

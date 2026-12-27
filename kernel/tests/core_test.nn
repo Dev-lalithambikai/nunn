@@ -80,6 +80,7 @@ for round in 1..6 {
     check(space_byte(space, 4096) == -1 and space_byte(space, -1) == -1, "the kernel's part is closed")
     check(space_byte(space, SPACE_END) == -1 and space_byte(space, SPACE_END - 1) == -1, "nothing there")
     check(space_add(space, SPACE_FROM + 4096 * 50, true, true) == 0, "nothing to change and run")
+    for bit in 0..11 { check(space_add(space, SPACE_FROM + 4096 * 50 + shift_left(1, bit), true, false) == 0, "no page begins there") }
     check(space_back(space) and pages_left() == before, "a space gives all its pages back")
 }
 for who in [0, -1, 16, 17, 34, KERNEL, 255] { check(space_new(kernel, who, 9) == 0, "no such petal") }

@@ -3718,7 +3718,7 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     a secret of another that had ended was gone after 396 ticks and not after 1. Tested as in
     decision 310: 512,721 states of tiny machines with the two calls, also at the borders of page
     tables and at the end of a petal's part, 1.1 million random steps more, the worst call on
-    purpose, 57 planted mistakes (208 in all), hostile programs beside one that finds primes in the
+    purpose, 58 planted mistakes (209 in all), hostile programs beside one that finds primes in the
     memory it gets. The review found no fault that a program can reach, and two that show only when
     the kernel's own memory is damaged: call 10 could take the kernel's part out of the tables in
     use, so that the machine would have started again in silence, and call 9 went through tables

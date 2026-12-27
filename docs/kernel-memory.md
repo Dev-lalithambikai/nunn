@@ -712,10 +712,11 @@ stand-in, 128 MiB).
 - The gate by itself (`tests/gate_test.nn`): each right a bit of its own, each number the kernel
   keeps for a petal a word of its own, who pays for a call; and the calls by the real way in and
   out (`tests/trap.nn`).
-- 57 planted mistakes (`tests/planted_heap.py`), each caught by the test meant for it; with those
-  of the steps before 208. And once by hand, before the review, every number, comparison and
-  statement of the new code changed, one at a time, 154 changes: that showed four gaps in the
-  tests, closed now, and one line that did nothing, gone now; three more change nothing.
+- 58 planted mistakes (`tests/planted_heap.py`), each caught by the test meant for it; with those
+  of the steps before 209. And once by hand every number, comparison and statement of the new code
+  changed, one at a time: 154 changes before the review and 188 after it, in what it had led to.
+  That showed five gaps in the tests, closed now, and two lines that did nothing, gone now; the
+  others that no test noticed change nothing.
 - In the emulator, with 8 MiB, 128 MiB (with the processor's guards and without) and 4 GiB: the
   hostile programs above, 31 to 34 each beside a program that needs memory (it finds the 12,251
   primes below 131,072 in 32 pages, gives them back and asks again), and the look for a secret in
@@ -728,7 +729,10 @@ stand-in, 128 MiB).
   was empty when it came and kept what was written there. The stand-in remembers every page it has
   shown since the last write to CR3, as a processor may, and in the last 24 runs every page table
   it came through: all of them must still be the petal's own, at every tick or at every trap, and
-  they were. Without the write to CR3 it stops at the first. RANDOM_LIVES
+  they were. Without the write to CR3 it stops at the first. Then the same on the code as it is
+  after the review, with petals that also send each other messages and print lines from the memory
+  they asked for: 80 runs with 8 to 47 MiB, 24,168 petals, 1,357,826 pages by the 1,482 that asked
+  until they were done, 10,558,729 traps, and nothing found.
 
 *The steps before, corrected:* a slice of giving back can do more than 8 looks' worth too much: a
 page and the tables above it can each be the last entry of theirs. That is 24 with the petals the
@@ -765,8 +769,9 @@ mistakes that the review planted the tests let 16 through, 13 of them the whole 
 compared the rights with each other, nor the places of what the kernel keeps for a petal, or
 looked at the instruction that makes the processor forget, at who pays for a call, at lines
 printed from memory that was asked for, at the tables of more than 1 GiB; and what is written was
-not counted. All 16 are planted now, and nine more for what is new. Five sentences here and in
-`docs/kernel.md` were wrong or too strong; they are corrected where they stand.
+not counted. All 16 are planted now, and ten more for what is new or was found on the way. Five
+sentences here and in `docs/kernel.md` were wrong or too strong; they are corrected where they
+stand.
 
 **6. Large pages**, for AI models above all, given where they are used most, and memory above
 4 GiB. When there are several cores, each works in blocks of its own.

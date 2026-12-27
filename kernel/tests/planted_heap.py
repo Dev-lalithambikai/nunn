@@ -76,6 +76,7 @@ MORE = [
     ("heap", "call 9 reads every new page once more, to be sure", HEAP, "        if space_add(space, HEAP_AT + 4096 * i, true, false) == 0 { return -1 }\n",
      "        let page = space_add(space, HEAP_AT + 4096 * i, true, false)\n        if page == 0 or not hw_zeros(page, 512) { return -1 }\n"),
     ("steps", "a table that goes back is emptied word by word", HEAP, "    return i == 0\n", "    if i == 0 and level > 1 { for k in 0..511 { hw_poke64(table + 8 * k, 0) } }\n    return i == 0\n"),
+    ("core_test", "an odd address is taken for that of a page", SPACES, " or hw_and(at, 4095) != 0 { return 0 }", " or hw_and(at, 4094) != 0 { return 0 }"),
     ("gate_test", "whoever asks for memory gets it, without the right", GATE,
      "    if (number == 9 or number == 10) and hw_and(task_get(task_now, T_RIGHTS), RIGHT_MEMORY) != 0 {", "    if number == 9 or number == 10 {"),
     ("gate_test", "the gate takes the second value for the number of pages", GATE, "memory_call(number, a)", "memory_call(number, b)"),

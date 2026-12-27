@@ -152,7 +152,7 @@ fn shrink(p: int, many: int) {
         let tables = tables_of(has - many, has)
         let looked = hw_looks() - looks
         let read = hw_words() - words
-        let wrote = hw_writes() - writes
+        let wrote = hw_writes() - written
         m_set(p, M_HEAP, has - many)
         m_set(p, M_HELD, m_get(p, M_HELD) - many - tables)
         m_set(p, M_TABLES, m_get(p, M_TABLES) - tables)
