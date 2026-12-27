@@ -183,7 +183,7 @@ forget_tasks()
 // given back first, so one round is enough. (If the clock ticked meanwhile, some are clean already.)
 while not all_clean() { idle() }
 let then = clock_ticks
-let lives_on = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_MEMORY + RIGHT_RECEIVE, 50, 35)
+let lives_on = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_MEMORY + RIGHT_RECEIVE, 500, 35)
 while tasks_ready() > 0 { hw_call(1, 0, 0) }
 let given_back = secrets()
 check(lives_on != 0 and task_get(lives_on, T_STATE) == WAITS and (given_back == 4096 or clock_ticks > then), 30)
