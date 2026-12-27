@@ -1,6 +1,10 @@
 // What the memory code costs and what a hostile program can take today (tests/fast.sh cost;
 // the plan is docs/kernel-memory.md). Beats are the processor's; nothing here can fail.
 fn hw_greedy() -> int { return 0 }
+fn hw_stacks() -> int { return 0 }
+fn hw_boot_stack() -> int { return 0 }
+fn frame_new(top: int, start: int, is_program: bool) -> int { return top - 208 }
+fn trap_stack(top: int) { }
 let MAP_AT = 1048576
 let COUNT = 1048576                         // 4 GiB
 let GIB = 1073741824
@@ -136,3 +140,43 @@ space_back(first)
 print("a petal's secret is still in memory after it:", hw_peek64(secret) == 20261225)
 while pages_dirty > 0 { pages_clean(32768) }
 print("and when the kernel has cleaned:", hw_peek64(secret) == 20261225)
+
+// The worst tick (clean_up in ends.nn): 15 petals have ended since the last one, so their stacks are to be
+// cleaned; the first had 60,000 pages, and those and what the cleaner finds lie far from each other. Before
+// each tick a program fills the processor's caches with 24 MiB of its own.
+fresh()
+pages_remove(hw_stacks(), hw_stacks() + 16 * STACK_SIZE)
+let MINE = 33554432                         // where those 24 MiB are
+pages_remove(MINE, MINE + 25165824)
+kernel_space = page_take(KERNEL)
+hw_poke64(kernel_space, 4096 + TABLE_ENTRY)
+task_table = page_take(KERNEL)
+pages_ready()
+let scattered = space_new(kernel_space, 1, 60200)
+var place = 300000
+for i in 0..59999 {
+    place = (place + 104729) % COUNT        // an order the processor does not guess
+    while page_kind(4096 * place) != DIRTY { place = (place + 1) % COUNT }
+    page_set(place, own(1))
+    page_held_add(1, 1)
+    hw_poke64(entry_at(scattered, SPACE_FROM + 4096 * i, true), hw_or(4096 * place, entry_flags(true, false)))
+}
+for n in 1024..COUNT - 1 {
+    let kind = page_kind(4096 * n)
+    if kind == DIRTY and n % 11 != 0 { page_set(n, FREE) }
+    if kind == own(1) or n % 11 == 0 and kind == DIRTY { hw_poke64(4096 * n, 1) }       // Linux gives it now
+}
+space_end(1, scattered)
+var ticks_all = 0
+var ticks_most = 0
+for i in 1..32 {
+    for id in 1..15 { task_set(id, T_STATE, 2) }
+    hw_fill(hw_stacks() + STACK_SIZE, 1, 15 * STACK_SIZE)
+    hw_fill(MINE, 1, 25165824)
+    let t = hw_time()
+    clean_up()
+    let beats = hw_time() - t
+    ticks_all = ticks_all + beats
+    if beats > ticks_most { ticks_most = beats }
+}
+print("the worst tick, 15 stacks and pages far from each other:", hw_shr(ticks_all, 5), "the longest of 32:", ticks_most)

@@ -66,6 +66,7 @@ fn stop(id: int) {                          // at once, whoever's turn it is
 }
 fn all_back() {                             // the work of many ticks, without the cleaning
     while ending != 0 { give_back(1000000) }
+    give_left = 0
 }
 fn to_give(id: int) -> int {                // what petal `id` has, as work of giving back
     var work = 0

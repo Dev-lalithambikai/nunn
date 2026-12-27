@@ -117,8 +117,9 @@ def whole_run(name, guards, **how):
     good &= expect(name + ": a petal gets no more memory than it may, and all it was promised", lines,
                    [r"^memory limits: too large and started: 0 - pages of their neighbour: 64$",
                     r"^\[1\] hello, my number is 10$", r"^\[1\] goodbye, my number is still 10$"])
-    good &= expect(name + ": the clock does not wait for a large program", lines, [r"^clock: ticks while \d+ pages were taken: \d+$",
-                                                                                      r"^clock: ticks while \d+ more were taken: \d+ - they gave back \d+$"])
+    good &= expect(name + ": the clock does not wait for a large program", lines,
+                   [r"^clock: ticks while \d+ pages were taken: \d+$",
+                    r"^clock: ticks while \d+ more were taken: \d+ - they gave back \d+$"])
     good &= expect(name + ": a petal sees only its own pages", lines,
                    [r"^\[1\] looked at 1520 places, saw 0$", r"^\[1\] asked for 8192 entries of a local table, saw 0$",
                     r"^kinds of pages, flags: ended with 0 and -1000$"])

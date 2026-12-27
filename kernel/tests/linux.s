@@ -2,7 +2,7 @@
 # speed (tests/fast.sh): memory from 64 KiB to 4 GiB is asked of Linux at exactly those
 # addresses, so an address means the same as in the kernel.
     .text
-    .globl _start, putc, stop, hw_stop, hw_next, hw_same, hw_mix, hw_count
+    .globl _start, putc, stop, hw_stop, hw_next, hw_same, hw_mix, hw_count, hw_stacks, hw_boot_stack
 _start:
     movl $9, %eax                               # mmap(64 KiB, 4 GiB - 64 KiB,
     movl $0x10000, %edi
@@ -25,6 +25,10 @@ __wrap_hw_let_in:                               # has one
     jz 1f
     jmp *%rax
 1:  ret
+hw_stacks:                                      # room for the tasks' stacks (tasks.nn); the kernel's
+hw_boot_stack:                                  # own has the first place here
+    movl $0x8400000, %eax
+    ret
 hw_stop:                                        # a test failed
 stop:
     movl $1, %edi

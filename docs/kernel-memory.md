@@ -16,7 +16,7 @@ code (`sh kernel/tests/fast.sh cost`, a 2.3 GHz Xeon shared with others, 4 GiB o
 | What | Before the plan | Why it matters | Since steps 1 to 4 |
 | --- | --- | --- | --- |
 | The worst search for one free page | 1,048,576 looks, 6 to 10 ms | A clock tick is 10 ms, and the clock stands still meanwhile | 2,570 looks, 0.02 to 0.04 ms |
-| A program file of 960 bytes | takes 65,732 pages (257 MiB), 55 to 72 ms with the clock stopped | There is a limit on time, **none on memory** | stopped at its limit: with 64 pages after 0.06 to 0.09 ms; the clock ticks after each page |
+| A program file of 960 bytes | takes 65,732 pages (257 MiB), 55 to 72 ms with the clock stopped | There is a limit on time, **none on memory** | stopped at its limit: with 64 pages after 0.06 to 0.09 ms, 1.2 ms when memory is short; the clock ticks after each page |
 | Fifteen of them | 985,980 of 1,047,551 pages | Nothing is left for anyone else | the others have all they were promised |
 | Clearing 256 MiB | 32 to 42 ms (0.5 to 0.6 microseconds a page) | Cannot be done in one go | in slices of at most 497 pages, 0.25 to 0.43 ms, at each tick and when the kernel has nothing else to do |
 | Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal | 6 to 9 ms in all (every page is checked and counted), in slices of 0.09 to 0.17 ms |
@@ -74,8 +74,9 @@ a number, and the tests name it.
 **Tables.** With 4 levels of 512 entries, a program whose pages lie in g different GiB and m
 different 2 MiB needs 2 + g + m tables. A file with 16 parts can reach g = 33 and m = 145
 (each part crosses a border at both levels, and the stack): 180 tables, and with 16 x 4,096 +
-16 pages that is the 65,732 measured. Sixteen parts of one page each need 36 tables for 32
-pages: **more tables than pages**, so tables must count in the limit (rule 5).
+16 pages that is the 65,732 measured. A shared page can need two more, 182. Sixteen parts of one
+page each need 36 tables for 32 pages: **more tables than pages**, so tables must count in the
+limit (rule 5).
 
 **Looking for a page.** One after another: on average 1/f looks when a share f of the pages
 is free, but N when a hostile petal arranges it, again and again. With a count of free pages
@@ -97,8 +98,8 @@ Two pages in a hundred, scattered, and there is not one large page left. So the 
 petal are taken from blocks of its own: when it ends, whole blocks come back. The price is at
 most one half-used block a petal, still open to others when memory is short.
 
-**Cleaning.** At most 497 pages at a tick (about a quarter of a millisecond, 3% of the time)
-cleans 194 MiB a second. Finding them costs looks as well: with N pages of memory, D of them to
+**Cleaning.** At most 497 pages at a tick (0.25 to 0.43 ms, 3 to 4% of the time) cleans 194 MiB
+a second. Finding them costs looks as well: with N pages of memory, D of them to
 clean in k blocks of 512, and 32,768 looks or their worth at a tick (a page cleaned counts for 64
 more), all are clean after (N / 512 + 512 k + 65 D) / 32,768 ticks. What a petal of 256 MiB
 leaves in 4 GiB is clean after 134 ticks on a machine that is never idle, once it was given
@@ -381,9 +382,14 @@ not back yet is exactly what its tables still lead to, because each entry goes w
 
 *If a count were wrong* (a mistake, or a bit of memory that turned over): the byte decides what a
 page is, the count only where to look. Too low, and pages are not found: a petal may be refused
-a page it was promised, or a dirty page stays dirty, with what is in it. Too high, and one block
-is searched for nothing. Never does anyone get a page that somebody has (3,888 wrong counts
-tried). So the counts are compared with the bytes after every step of the tests.
+a page it was promised, or a dirty page stays dirty, with what is in it. Too high, and the search
+goes into a block that has none: the petal is refused, each time it asks, though there are pages
+in other blocks. Never does anyone get a page that somebody has (3,888 wrong counts tried: 690
+times a refusal though there was a page). The kernel could count such a block again and go on. It
+does not, on purpose: no order of calls we tried makes a count wrong, a bit that turns over can hit
+the bytes or a page table as well, and a repair in silence would hide a mistake of ours. What can
+happen is a refusal, or old data that stays in a page nobody has. The tests compare the counts with
+the bytes again and again (below).
 
 *The search:* a petal goes on in the block of the last page it took. When that has none, it gets
 the next block in which nobody has a page; when there is no such block, memory is short and it
@@ -416,13 +422,15 @@ slice takes is taken from the 32,768 of the cleaner at the same tick, so a tick 
 
 *Loading:* after each page the loader lets the clock tick. So the clock waits for one page and its
 tables only: at worst five searches (the first time; four after it), five pages cleared and one
-copied, 0.1 to 0.2 ms. A petal of L pages takes at most (L - 1) (N / 512 + 522) looks and L - 1
-cleared pages in all, plus what the ticks do meanwhile.
+copied, 0.1 to 0.2 ms. A petal of L pages takes at most (L - 1) (N / 512 + 522) looks to find them,
+9 L + 93 more for its tables and the file, and L - 1 cleared pages, plus what the ticks do
+meanwhile (counted for 64 pages in 4 GiB, each in a block of its own: 162,288, and 162,579 is the
+bound).
 
 | Way | The clock waits | Price |
 | --- | --- | --- |
 | All at once (before) | 55 to 72 ms for 256 MiB | |
-| The clock may tick after each page (chosen) | for one page | nobody else has a turn until the petal is ready: 0.1 ms for 64 pages, 70 ms for 256 MiB |
+| The clock may tick after each page (chosen) | for one page | nobody else has a turn until the petal is ready: 0.1 ms for 64 pages, 1.2 ms when these are the only ones left and far from each other, 70 ms for 256 MiB |
 | The same, and the others have their turns | for one page | the new petal's neighbours could run before the kernel has said who may send to whom; needs a start in two steps |
 | In slices at the ticks, like giving back | 0.1 ms | where it stopped is kept for each petal, and a file is refused when nobody asks any more |
 
@@ -440,7 +448,7 @@ those counted that others leave meanwhile; N pages are N / 512 blocks:
 A round of the cleaner is a look at the count of each block, at the pages of those with something
 to clean, and for each page cleaned one more at the count and 64; a slice may begin with one look
 at a count more, which is less than a tick in all. Whatever others do, D is N at most and k is
-N / 512, and 15 petals have at most 180 tables each (above, the tables). The cleaner does not wait
+N / 512, and 15 petals have at most 182 tables each (above, the tables). The cleaner does not wait
 for the first part to end, so it is sooner than this: 152 ticks for 256 MiB in the test, not 207.
 
 | Memory | What has ended | Ticks at most | In step 3 |
@@ -449,8 +457,8 @@ for the first part to end, so it is sooner than this: 152 ticks for 256 MiB in t
 | 4 GiB | a petal of 256 KiB, and nothing else meanwhile | 3 (30 ms) | 33 |
 | 4 GiB | a petal of 256 MiB, and nothing else meanwhile | 73 + 134 = 207 (2.1 s) | 160 |
 | 4 GiB | a petal of 256 KiB, and one of 256 MiB just after it | 1 + 190 = 191 (1.9 s) | 161 |
-| 128 MiB | whatever others do | 201 + 95 = 296 (3 s) | 65 |
-| 4 GiB | whatever others do | 1,193 + 3,006 = 4,199 (42 s) | 2,080 |
+| 128 MiB | whatever others do | 203 + 95 = 298 (3 s) | 65 |
+| 4 GiB | whatever others do | 1,195 + 3,006 = 4,201 (42 s) | 2,080 |
 
 Small petals are gone sooner, large ones later: step 3 counted only the cleaning, and the clock
 stood still while pages were given back. On an idle machine 256 MiB take about 60 ms.
@@ -463,13 +471,19 @@ stood still while pages were given back. On an idle machine 256 MiB take about 6
 | `space_share` | 7 (N / 512 + 522) + 28 | 7 | 0.2 to 0.3 ms |
 | `pages_clean(w)` | w, and 2 for each page | (w + 64) / 66 | 0.25 to 0.43 ms for w = 32,768 |
 | `give_back(w)` | w, and what 8 for each page stands for | 0 | 0.09 to 0.17 ms for w = 9,732 |
-| `clean_up`, at a tick | 32,768 with what is given back, and 15 stacks | 60 + 497 | 0.3 to 0.47 ms |
+| `clean_up`, at a tick | 32,768 with what is given back, and 15 stacks | 60 + 497 | 0.3 to 0.47 ms; with most to do 0.34 to 0.57, single ticks 0.8 |
 | `petal_start`, from one moment the clock may tick to the next | 5 (N / 512 + 522) + 30 | 5, or 4 for the stack | 0.1 to 0.2 ms |
 
 Times are from the 2.3 GHz Xeon above, which was slower that evening than when step 3 was
 measured (its slice of cleaning, 0.24 to 0.31 ms then, took 0.33 to 0.41 just before this step).
 The usual page costs more than before, because one more number is kept: a clean one 0.09 to 0.1
 microseconds (0.07 to 0.08 before), and 65,732 of them loaded 57 to 67 ms (55 to 57 before).
+
+*The longest tick* comes when 15 petals have ended since the last one and the pages lie far from
+each other: 0.34 to 0.57 ms on average, by the hour (`fast.sh cost`). So it is about half a
+millisecond, the goal of rule 10, and not surely below it. Three quarters of the work would do that
+on average, and then what a petal leaves would stay in memory a third longer. We keep the work: a
+tick has 10 ms, such a one is rare, and what is promised is the bound in looks.
 
 *The attack* (`tests/search.nn`), on 4 GiB with every page in use. A petal that has a page in each
 block gives one back and takes one, so that the page left always lies just behind the place where
@@ -478,7 +492,8 @@ in all four ways tried. And what a petal can do today, start and end again and a
 64 pages it may have are the only ones, far from each other: before, the clock waited for
 1,049,151 looks at every start; now for 12,871 at most, and for 2,311 when it ends.
 
-*Tested:* the counts against the bytes after every step of everything below. Every state of the
+*Tested:* the counts against the bytes in every state, after each step of the whole lives, after
+every eighth random step and at the end of the attack on the search. Every state of the
 machines of step 3 again, with blocks of 2, 4 and 512 pages, and of new ones in which a petal that
 ended gives back one page a step while the other goes on: 549,463 states, 15,125,555 steps (once
 by hand also 5 pages in every detail with such ends: 713,871 states, 7,843,753 steps). 1.2 million
@@ -486,10 +501,13 @@ random steps with 309,093 slices of giving back, of 1 to 8,192 looks, and 75,084
 among them (the seeds of step 2); 300,000 steps of whole lives with 44,960 slices and 30,312
 ticks in the middle of a start (seed 20261225). Every pattern of free, dirty and used pages on
 small maps, with every place to start (58,000), where the page must come from the right block;
-472,608 slices of cleaning. A secret is gone within the promised ticks in five cases, also beside
-a hostile petal that ends at every tick. All the work of a tick is that of 32,839 looks at most,
-the stacks included. 37 more planted mistakes, 130 in all, all caught. In QEMU, new: the clock must
-go on ticking while the hostile file gets 20,000 pages.
+472,608 slices of cleaning. A secret is gone within the promised ticks in seven cases, also beside
+a hostile petal that ends at every tick, and when 60,000 pages of another were left to clean before
+it (121 ticks of 123). The worst tick, when 15 petals have ended since the last one, does the work
+of 36,464 looks (`tests/ticks.nn`; its bound is 32,768 and 60 pages of the kernel's stacks at 64,
+36,608), and none does less than promised while there is enough to do. 37 more planted mistakes, 130
+in all, all caught. In QEMU, new: the clock must go on ticking while the hostile file gets 20,000
+pages, and when it is loaded again at once, those ticks must give back what the first one had.
 
 *The plan corrected:* a petal leaves "at most one half-used block" only when the blocks it got were
 clean all over. Clean pages come first (step 3), so it leaves a block for another when only
@@ -501,6 +519,19 @@ block finds that out again by looking at every count: 2,570 looks on average, no
 count of such blocks would end that, one more truth). While a petal is put together its neighbours
 have no turn. More than 4 GiB. A line that is printed still holds the clock (step 3). The times
 are measured, not proved: the bounds are in looks.
+
+*After a review* (28 Dec 2026) by a helper that had not seen the code before. It found no fault in
+the kernel's code, though it ran the whole kernel as a Linux process, with a tick at every chance,
+290 maps of memory and 88,070 petals started at random. But of the 38 mistakes it planted the tests
+let 19 through, 15 of them the whole kernel too, and eight sentences here and in decision 313 were wrong
+or too strong; they are corrected where they stand. The 19 are planted now (151 in all, all caught):
+damage found in the middle of giving back, pages that are in no table any more, ticks in the middle
+of a start, the least and the most that a tick must do (`tests/ticks.nn`), a real tick, its registers
+and the stack it is on (`tests/trap.nn`), memory full of rubbish at the start. The stack the kernel
+itself runs on has a mark at its end like the others: 12 KiB instead of its 32 would have run over
+the task state segment, and every test would have passed. In the emulator the hostile file now comes
+a second time at once, and one trial no longer fails when the clock ticks just as a petal ends. And a
+test that was stopped from outside no longer counts as one that caught a mistake.
 
 **5. Memory on request** (rules 5, 9, 10). Two calls: more pages, and give them back. The kernel
 chooses the address, the limit decides, a page never comes with the right to run. In batches, so

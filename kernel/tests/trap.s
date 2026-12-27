@@ -58,7 +58,7 @@ __wrap_hw_out8:                                 # trap() tells the interrupt con
 hw_flags_inside:
     movq inside(%rip), %rax
     ret
-# what only the kernel itself has and no test uses (the stacks are those of count.s)
+# what only the kernel itself has and no test uses (the stacks are those of linux.s)
     .globl idt, text_end, kernel_end, nunn_turns_a, nunn_turns_b, boot_stack, task_stacks
 idt: text_end: kernel_end: nunn_turns_a: nunn_turns_b: boot_stack: task_stacks:
     .bss

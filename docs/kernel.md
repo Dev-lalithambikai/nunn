@@ -130,7 +130,7 @@ as the wall:
 - **The clock does not wait.** Everything the kernel does with memory has a bound, written
   beside the function and counted by the tests: a page is found after 2,570 looks at most in 4
   GiB (before, 1,048,576, as often as a hostile petal liked), a tick gives back and cleans for
-  less than half a millisecond, and while a program is loaded the clock may tick after each
+  about half a millisecond at worst, and while a program is loaded the clock may tick after each
   page. Its neighbours have no turn until it is loaded, though: enough while only the kernel
   starts programs.
 - What a program prints carries its petal's number, and control characters are replaced.
@@ -140,12 +140,13 @@ page it may only read, to find pages that are not its own, to leave marks for th
 registers the kernel might forget, to make the kernel work with its flags, to read low memory
 through a table of the processor, and ends with a secret in its memory, its registers and a
 message, which the kernel then looks for in all of its memory; `programs/greedy.s` is a file of
-960 bytes that asks for 257 MiB; `tests/search.nn` makes every search for a page the longest
-there is. Not covered: a line that is printed holds the clock, on a real serial port for 22 ms
-with 256 characters; a petal can tell from how long a tick takes that another has ended; attacks
-through the processor's caches and guessing (Meltdown, Spectre and their kind; the kernel's
-memory is in every petal's tables, which an old Intel processor would leak), devices that write
-to memory by themselves (needs the IOMMU), and random placement of the kernel.
+960 bytes that asks for 257 MiB, again and again, also while what it had before goes back;
+`tests/search.nn` makes every search for a page the longest there is. Not covered: a line that
+is printed holds the clock, on a real serial port for 22 ms with 256 characters; a petal can
+tell from how long a tick takes that another has ended; attacks through the processor's caches
+and guessing (Meltdown, Spectre and their kind; the kernel's memory is in every petal's tables,
+which an old Intel processor would leak), devices that write to memory by themselves (needs the
+IOMMU), and random placement of the kernel.
 
 ## From Linux to this, step by step
 

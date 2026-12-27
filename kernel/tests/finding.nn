@@ -92,9 +92,11 @@ print("searching:", tried, "patterns of free and dirty pages and places to start
 print("  and from a block of its own while there is one")
 
 // A count that is wrong (a mistake in the kernel, or a bit of memory that turned over): no page is
-// given out but one that is free or dirty, and no page changes but that one.
+// given out but one that is free or dirty, and no page changes but that one. But a petal may be refused,
+// each time it asks, though there are pages.
 tried = 0
 var found = 0
+var refused = 0
 block_bits = 1
 for pattern in 0..80 {                      // four pages in three blocks, each free, dirty or somebody's
     for b in 8..10 {
@@ -121,9 +123,13 @@ for pattern in 0..80 {                      // four pages in three blocks, each 
                         found = found + 1
                     } else { rule(hw_peek8(page_map + n) == was, 1, pattern) }
                 }
+                if page == 0 and pattern > 0 {
+                    refused = refused + 1
+                    rule(page_take(own(15)) == 0, 1, pattern)
+                }
                 tried = tried + 1
             }
         }
     }
 }
-print("wrong counts:", tried, "tried, a page found all the same", found, "times, never one that somebody has")
+print("wrong counts:", tried, "tried, a page found all the same", found, "times, never one that somebody has;", refused, "times refused though there was one")
