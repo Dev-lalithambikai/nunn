@@ -39,5 +39,8 @@ MORE = [
     ("gate_test", "what was refused is remembered all the same", GATE, "    if at == 0 { return -1 }\n    if number == 9 {", "    if number == 9 {"),
     ("gate_test", "the kernel goes on after damage in a heap", GATE, "    if at < 0 { memory_damaged(task_now) }\n", ""),
     ("gate_test", "a new petal has the heap of the one before it", TASKS, "    task_set(id, T_HEAP, 0)\n", ""),
+    ("damage", "nobody notices that a promised page was not there", HEAP, "i, true, false) == 0 { return -1 }", "i, true, false) == 1 { return -1 }"),
+    ("loader_test", "a file may not have the first page of its part", PROGRAM, "if at < SPACE_FROM or at > HEAP_AT", "if at <= SPACE_FROM or at > HEAP_AT"),
+    ("loader_test", "a file may not have the last page before memory on request", PROGRAM, "at > HEAP_AT - in_memory", "at >= HEAP_AT - in_memory"),
     ("loader_test", "a file may lie where memory on request goes", PROGRAM, "at > HEAP_AT - in_memory or", "at >= SPACE_END or"),
 ]

@@ -78,8 +78,9 @@ fn grow(p: int, many: int) {
     let space = m_get(p, M_SPACE)
     cost_begin()
     let at = heap_grow(space, has, many)
-    // what docs/kernel-memory.md says: a search for each page and table, and 11 looks more a page
-    if want { cost_end(tables + many, 8 * many + 4, 11 * many + 3 * tables + 8) } else { cost_end(0, 4, 8) }
+    // a search for each page and table, and what the way through the tables and the books takes: with
+    // n pages and t tables 6 n + t + 3 looks more, at most the 11 n of docs/kernel-memory.md
+    if want { cost_end(tables + many, 2 * many + tables + 1, 7 * many + 3 * tables + 2) } else { cost_end(0, 1, 2) }
     if not want { rule(at == 0, 5, many) } else {
         rule(at == HEAP + 4096 * has, 0, has)
         for i in 0..many - 1 {

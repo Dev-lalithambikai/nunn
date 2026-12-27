@@ -674,9 +674,9 @@ end of a page table, until its time is over (34).
   at its end.
 - The gate by itself (`tests/gate_test.nn`), and the calls by the real way in and out
   (`tests/trap.nn`).
-- 29 planted mistakes (`tests/planted_heap.py`), each caught by the test meant for it; with those
-  of the steps before 180. And once by hand every number, comparison and statement of the new code
-  changed, one at a time, 154 changes: that showed one gap in the tests, closed now, and one line
+- 32 planted mistakes (`tests/planted_heap.py`), each caught by the test meant for it; with those
+  of the steps before 183. And once by hand every number, comparison and statement of the new code
+  changed, one at a time, 154 changes: that showed four gaps in the tests, closed now, and one line
   that did nothing, gone now; three more change nothing.
 - In the emulator: the hostile programs above, each beside a program that needs memory (it finds
   the 12,251 primes below 131,072 in 32 pages, gives them back and asks again), and the look for a

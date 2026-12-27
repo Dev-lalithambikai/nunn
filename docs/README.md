@@ -3713,8 +3713,8 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     have been all of memory. So the processor is made to forget everything before the call
     ends, by one write to CR3. What was in the pages is gone after 2 ticks for eight of them.
     Tested as in decision 310: 496,099 states of tiny machines with the two calls, also at
-    the borders of page tables, 1.1 million random steps more, the worst call on purpose, 29
-    planted mistakes (180 in all), hostile programs beside one that finds primes in the
+    the borders of page tables, 1.1 million random steps more, the worst call on purpose, 32
+    planted mistakes (183 in all), hostile programs beside one that finds primes in the
     memory it gets. A slice of giving back can do 32 looks too much and not 8 (corrected in
     the tests; the bound of a tick holds). Not there yet: a memory manager in the program,
     which text, lists and maps need.
