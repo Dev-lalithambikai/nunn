@@ -41,6 +41,7 @@ for i in 1..3 {
         turn(0)
     }
 }
+clean_up()
 check(task_get(1, T_CODE) == KILLED and given == 1 and send(1, 1) == -1, "waiting early saves no time")
 
 // two that wait for each other
@@ -55,6 +56,7 @@ message_receive(5000008)
 message_receive(5000016)
 check(task_now == 0 and tasks_ready() == 0, "nobody left")
 tasks_stop_waiting()
+clean_up()
 check(task_get(1, T_CODE) == KILLED and task_get(2, T_CODE) == KILLED and given == 2, "both stopped")
 
 // random talk of five, against what each must have received: nothing lost, doubled or

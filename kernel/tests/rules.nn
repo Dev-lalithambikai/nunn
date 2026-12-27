@@ -111,6 +111,7 @@ fn all_rules() {
     rule(all == total, 8, all)
     rule(free == pages_free and free + dirty == m_left, 8, free)
     rule(dirty == pages_dirty and dirty == m_dirty, 6, dirty)
+    counts_right()                          // rule 10: where to look is known
     // every promise can be kept: a shared page was paid for twice
     rule(pages_spare == m_spare and free + dirty == pages_spare + promised + shared, 5, free)
 }
@@ -133,7 +134,7 @@ fn refuse_all(size: int) {
             }
         }
         if kind == 0 or kind > 15 {         // no petal's table: it is nobody's space
-            rule(space_add(at, SPACE_FROM + 8192, true, false) == 0 and not space_give(at), 2, n)
+            rule(space_add(at, SPACE_FROM + 8192, true, false) == 0 and not space_back(at), 2, n)
             rule(not space_share(at, other), 2, n)
         }
     }

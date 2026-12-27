@@ -1,5 +1,5 @@
-// Turns, time, places and ends of tasks (core/tasks.nn), with clock.nn around it. Prints
-// "tasks: ok".
+// Turns, time, places and starts of tasks (core/tasks.nn), with clock.nn around it. Prints
+// "tasks: ok". Their ends: ends_test.nn.
 // round robin, and the kernel (0) only when nobody else can
 begin()
 for id in 1..3 { check(task_new(1, 100000 * id, 0, 0, 0) == id, "numbers in order") }
@@ -9,10 +9,13 @@ for id in [1, 2, 3, 1, 2, 3, 1] {
 }
 time = time + 1
 task_end(0, 5)
-check(task_now == 2 and task_get(1, T_CODE) == 5 and task_get(1, T_STATE) == 2 and given == 1, "an end")
+check(task_now == 2 and task_get(1, T_CODE) == 5 and task_get(1, T_STATE) == 2 and given == 0, "an end")
+clean_up()
+check(given == 1, "its memory goes back at the next tick")
 check(task_get(1, T_TIME) == 7 * 2 + 1 and task_get(2, T_TIME) == 14, "time paid by who had it")
 task_end(0, 0)
 task_end(0, 0)
+clean_up()
 check(task_now == 0 and tasks_ready() == 0 and given == 3, "back to the kernel")
 turn(1000)
 check(task_now == 0, "nobody but the kernel")
@@ -25,6 +28,7 @@ turn(500)                                   // the kernel's own time is not the 
 turn(299)
 check(task_now == 1 and task_get(1, T_TIME) == 299, "not yet")
 turn(1)
+clean_up()
 check(task_now == 0 and task_get(1, T_CODE) == KILLED and given == 1, "stopped at its limit")
 
 // one that always gives way just before the tick, beside one that never does
@@ -48,33 +52,14 @@ for i in 0..3 {
     turn(100)
 }
 check(task_get(1, T_CODE) == KILLED and task_get(1, T_TIME) == 300, "stopped by its own time")
-cleaning = 0
-
-// what was in the registers of a task that ended is gone from the kernel's stack at the next
-// tick, and before the next task at its place; the stacks of the living stay
 begin()
-for state in 0..3 {
-    let at = hw_stacks() + 2 * STACK_SIZE
-    check(task_new(1, 200000, 0, 0, 0) == 2, "at place 2")
-    hw_poke64(at + STACK_SIZE - 8, 77)
-    task_set(2, T_BOX, 77)
-    task_set(2, T_STATE, state)
-    clean_up()
-    let alive = state == 1 or state == WAITS
-    check((hw_peek64(at) == STACK_MARK) == alive and (hw_peek64(at + STACK_SIZE - 8) == 77) == alive, "its stack")
-    hw_poke64(at, STACK_MARK)               // as if the clock had not ticked
-    hw_poke64(at + STACK_SIZE - 8, 77)
-    task_set(2, T_STATE, 0)
-    check(task_new(1, 200000, 0, 0, 0) == 2 and hw_peek64(at + STACK_SIZE - 8) == 0, "nothing for the next one")
-    task_stop(2, 5)
-    check(task_get(2, T_BOX) == 0 and task_get(2, T_CODE) == 5, "no message stays")
-    task_set(2, T_STATE, 0)
-}
-
-// a kernel with nothing else to do cleans slice by slice, letting the clock tick after each
-pages_dirty = 3
-for i in 1..5 { idle() }
-check(let_in == 3 and pages_dirty == 0 and slept == 2, "then it sleeps")
+task_new(1, 100000, 0, 3, 0)
+turn(0)
+time = time + 60                            // the clock ticks in the middle of its turn
+clean_up()
+turn(0)
+check(task_get(1, T_TIME) == 60, "but it pays for what it had before the tick")
+cleaning = 0
 
 // all places taken, and each of them counts; a stack that ran over
 begin()
@@ -88,37 +73,17 @@ check(halted == 0, "all well")
 hw_poke64(hw_stacks() + 15 * STACK_SIZE, 0)
 next_turn(5000000)
 check(halted == 1, "a stack that ran over is noticed")
+begin()
+starting = true                             // it is used most when the clock ticks in the middle of a start
+hw_poke64(stack_end(0), 0)
+next_turn(5000000)
+check(halted == 2, "the kernel's own as well")
+begin()
+starting = false
+for id in 1..15 { task_new(1, kernel_space, 0, 0, 0) }
 for id in 1..15 { task_set(id, T_STATE, WAITS) }
 tasks_stop_waiting()
 for id in 1..15 { check(task_get(id, T_STATE) == 2 and task_get(id, T_CODE) == KILLED, "nobody waits for ever") }
-
-// a place that was used before: the next one there gets nothing of it, and only a program's rights;
-// when it has ended, nothing leads to its pages any more, which may be another petal's by now
-begin()
-given = 0
-for field in 0..15 { task_set(4, 8 * field, 77) }
-task_set(4, T_STATE, 0)
-task_set(4, T_BOX, 0)                       // task_stop() and message_receive() leave none there
-check(task_new(1, 400000, 5, 3, 9) == 4 and as_program, "a program, not a part of the kernel")
-check(task_get(4, T_TIME) == 0 and task_get(4, T_CODE) == 0, "it pays for its own time only")
-check(task_get(4, T_BOX_FROM) == 0 and task_get(4, T_FROM) == 0, "nobody wrote to it yet")
-check(task_get(4, T_RIGHTS) == 5 and task_get(4, T_MOST) == 300 and task_get(4, T_NUMBER) == 9, "what it was given")
-task_stop(4, 0)
-check(given == 1 and task_get(4, T_SPACE) == kernel_space, "its space is forgotten when it was given back")
-task_stop(4, 0)
-check(given == 1, "and not given back twice")
-
-// memory that was damaged: the kernel stops, at whatever moment it finds out
-begin()
-halted = 0
-task_new(1, 100000, 0, 0, 0)
-check(halted == 0, "nothing is wrong yet")
-damaged = true
-task_stop(1, 0)
-check(halted == 1, "a petal's memory was damaged: the kernel stops")
-begin()
-check(petal_start(0, 1, 5, 3, 24, 9) == 0 and halted == 2, "also when a start is refused")
-damaged = false
 
 // a program has the place its space was made for, and only when nobody has it
 begin()
@@ -130,17 +95,17 @@ for state in 1..3 {
     check(task_place() == 2 and task_new(1, 100000, 0, 0, 0) == 0, "ready, ended or waiting: still taken")
 }
 
-begin()
-promised = 1
-check(task_place() == 2, "a place is free when the last page of the one before is back")
-promised = 0
-
 // a program file: a place, a space with its limit, then the program; or nothing at all
+begin()
 given = 0
 check(petal_start(77, 1, 5, 3, 24, 9) == 1 and task_get(1, T_SPACE) == 100000, "started")
 check(task_get(1, T_RIGHTS) == 5 and task_get(1, T_MOST) == 300 and task_get(1, T_NUMBER) == 9, "with what it may")
-check(petal_start(0, 1, 5, 3, 24, 9) == 0 and given == 1 and task_place() == 2, "a bad file leaves nothing")
+check(petal_start(0, 1, 5, 3, 24, 9) == 0 and given == 0 and task_place() == 3, "a bad file")
+clean_up()
+check(given == 1 and task_place() == 2, "leaves nothing")
 check(petal_start(77, 1, 5, 3, 0, 9) == 0 and given == 1 and task_place() == 2, "nor one without memory")
-for id in 2..15 { check(petal_start(77, 1, 5, 3, 24, 9) == id, "15 petals") }
+for id in 2..15 { check(petal_start(77, 1, 5, 3, 24, 9) == id, "one at each place") }
 check(petal_start(77, 1, 5, 3, 24, 9) == 0 and given == 1, "no 16th petal")
+turn(1)
+check(task_now == 1, "after a start the turns go on")
 print("tasks: ok")

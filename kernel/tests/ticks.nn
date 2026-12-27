@@ -1,0 +1,54 @@
+// What one tick of the clock does with the memory of ended petals (clean_up in core/ends.nn),
+// when there is more to do than it has time for. No more than docs/kernel-memory.md says (tick in
+// gib.nn counts), or the clock waits longer than promised; and no less, or a petal's data stays
+// in memory longer than promised. The numbers are those of the document, not the kernel's own:
+// whoever changes one must change the other.
+while pages_dirty > 0 { clean_up() }
+
+// Nobody gives back: the cleaner has all of the tick, (32,768 + 64) / 66 pages. The first tick
+// still goes the way to where they are, and cleans the petal's stack.
+fn cleaning_only() {
+    let before = petal(60000, 2, 0)
+    stop(before)
+    all_back()
+    task_set(before, T_STATE, 0)
+    for t in 1..2 { tick() }
+    rule(tick_cleaned == 497 and pages_dirty > 58000, 10, tick_cleaned)
+}
+
+// The worst tick: 15 petals have ended since the last one, and nobody gave back then. Their
+// stacks, four pages each; a slice of giving back for the first of them, a large one whose pages
+// are `far` from each other; and 23,036 for the cleaner, less up to 8 that the slice took too
+// much: 349 pages or 350.
+fn worst(limit: int, from: int, far: int) {
+    cleaning_only()
+    its_part = from
+    apart = far
+    let large = petal(limit, 2, 0)
+    its_part = SPACE_FROM
+    apart = 4096
+    for i in 2..15 { petal(100, 2, 0) }
+    let all_its = to_give(large)
+    stop(large)
+    for id in 1..15 { if id != large { stop(id) } }
+    tick()
+    let gave = all_its - to_give(large)
+    print("ticks: at the worst one 15 stacks and", tick_cleaned - 60, "pages are cleaned and", limit - page_held(large), "given back, the work of", tick_work, "looks")
+    // each slice gets 8,192 further, but the looks at a table count only when that is back too
+    rule(tick_cleaned >= 60 + 349 and gave > 8192 - 520, 10, gave)
+    let began = ticks - 1
+    let promised = hw_shr(all_its, 13) + 1
+    while page_most(large) != 0 { tick() }
+    print("  a petal of", limit, "pages has given all back after", ticks - began, "ticks; promised are", promised)
+    rule(ticks - began <= promised, 10, ticks - began)
+    while not all_clean() { tick() }
+    rule(pages_free == all and pages_spare == all, 8, pages_free)
+    for id in 1..15 { task_set(id, T_STATE, 0) }
+}
+worst(60000, SPACE_END - 268435456, 4096)       // at the end of its part: the way to where the last slice stopped is long
+worst(2600, SPACE_END - 3221225472, LARGE_PAGE) // nearly as many tables as pages: the most looks
+
+// Nothing is left to do: nothing is done, but a look at each task and its stack.
+tick()
+rule(tick_cleaned == 0 and tick_work < 100, 10, tick_work)
+print("ticks: none did the work of more than", most_work, "looks; one with nothing to do", tick_work)
