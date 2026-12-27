@@ -7,8 +7,9 @@
 fn below(table: int, slot: int) -> int { return hw_and(hw_peek64(table + 8 * slot), ADDRESS) }
 
 fn set_up() {
-    machine_start(40)
-    for p in 1..4 { new_space(p, 10) }
+    machine_start(46)
+    new_space(1, 16)
+    for p in 2..4 { new_space(p, 10) }
     for p in 1..3 {
         add_page(p, 0, true, false)
         add_page(p, 1, false, true)
@@ -56,7 +57,7 @@ fn attack(level: int, page: int, name: int) {
     if name == LOST { rule(missing == 1, 8, missing) } else { rule(missing == 0 or one_slice < 9999 and name == 2, 8, 100 * level + name) }
     // and the others still have all of theirs
     for p in 2..4 { rule(space_back(m_get(p, M_SPACE)), 1, p) }
-    rule(pages_left() == 40 - missing, 8, pages_free)
+    rule(pages_left() == 46 - missing, 8, pages_free)
     tried = tried + 1
 }
 
@@ -86,42 +87,57 @@ for size in 0..1 { for level in 1..4 {
 } }
 print("damage:", tried, "wrong or missing entries, each noticed when the petal ends, nothing of others given away")
 
-// The same on the way to the last page of a heap, when its petal gives that page back and lives on
-// (core/heap.nn). Noticed at once, but for two that lead to another page or last table of its own: then
-// that goes back, which is no harm to others, and it is found when the petal ends.
+// The same on the way through a heap of one page or two while its petal lives on and asks for a page more
+// (9) or gives the last one back (10; core/heap.nn). The kernel notices it at once, before it reads or
+// writes in what is not a table of this petal, so nothing of others changes; and the tables in use keep
+// the kernel's own part, or it could not say what it found. It cannot tell the petal's own tables from
+// each other, nor its pages: such an entry it notices when the petal ends.
+let COPY = 142606336                        // every page as it was
 tried = 0
+var quiet_ones = 0
 one_slice = 1000000
-for level in 2..4 {
-    for what in 1..LOST {
-        if what == LOST and level < 4 { continue }
-        set_up()
-        let space = m_get(1, M_SPACE)
-        rule(heap_grow(space, 0, 2) == HEAP, 5, what)
-        var table = below(space, 1)         // the way is entry 1, 256, 0, and 1 for the second page
-        var slot = 256
-        if level > 2 { table = below(table, 256)  slot = 0 }
-        if level > 3 { table = below(table, 0)  slot = 1 }
-        let entry = table + 8 * slot
-        let right = hw_and(hw_peek64(entry), ADDRESS)
-        if what == LOST { hw_poke64(entry, 0) } else {
-            hw_poke64(entry, hw_or(hw_and(hw_peek64(entry), -4503599627366401), wrong_page(what)))
-        }
-        hw_copy(SEEN, MACHINE, page_count)
-        let done = heap_shrink(space, 2, 1)
-        let quiet = what == 7 and level == 4 or what == 3 and level == 3
-        rule((done == -1) != quiet, 1, 100 * level + what)
-        for n in 0..page_count - 1 {        // nothing but its own came back, and the right page did not
-            let was = hw_peek8(SEEN + n)
-            if hw_peek8(page_map + n) != was {
-                rule(hw_peek8(page_map + n) == DIRTY and (was == 1 or was == own(1)) and 4096 * n != right, 1, 100 * level + what)
+fn others_as_before(call: int, right: int) {
+    for n in 17..page_count - 1 {
+        let was = hw_peek8(SEEN + n)
+        let is = hw_peek8(page_map + n)
+        let its = was == 1 or was == own(1)
+        if is == was { rule(its or hw_same(4096 * n, COPY + 4096 * n, 4096), 2, n) } else {
+            // only its own came back, clean, and not the page the entry should lead to; only what nobody had came
+            if call == 10 { rule(its and is == FREE and 4096 * n != right, 1, n) } else {
+                rule((was == FREE or was == DIRTY) and (is == 1 or is == own(1)), 1, n)
             }
         }
-        if quiet { rule(not space_back(space), 1, what) }
-        for p in 2..4 { rule(space_back(m_get(p, M_SPACE)), 1, p) }
-        tried = tried + 1
     }
 }
-print("damage:", tried, "wrong or missing entries on the way to a heap's last page, nothing of others given away")
+for call in 9..10 { for has in 1..2 { for level in 1..4 { for what in 1..LOST {
+    if what == LOST and level < 4 or call == 9 and level == 4 { continue }
+    set_up()
+    let space = m_get(1, M_SPACE)
+    rule(heap_grow(space, 0, has) == HEAP, 5, what)
+    var table = space                       // the way is entry 1, 256, 0, and that of the last page
+    var slot = 1
+    if level > 1 { table = below(table, 1)  slot = 256 }
+    if level > 2 { table = below(table, 256)  slot = 0 }
+    if level > 3 { table = below(table, 0)  slot = has - 1 }
+    let right = below(table, slot)
+    if what == LOST { hw_poke64(table + 8 * slot, 0) } else {
+        hw_poke64(table + 8 * slot, hw_or(hw_and(hw_peek64(table + 8 * slot), -4503599627366401), wrong_page(what)))
+    }
+    hw_copy(SEEN, MACHINE, page_count)
+    for n in 17..page_count - 1 { hw_copy(COPY + 4096 * n, 4096 * n, 4096) }
+    var done = 0
+    var quiet = what == 7 and level == 4 or what == 3 and level == 3
+    if call == 9 {
+        done = heap_grow(space, has, 1)
+        quiet = (what == 2 or what == 3) and (level == 1 or level == 3 and has == 2)        // an empty entry of its own
+    } else { done = heap_shrink(space, has, 1) }
+    rule((done == -1) != quiet and hw_peek64(space) == hw_peek64(KERNEL_PAGE), 1, 1000 * call + 100 * level + what)
+    others_as_before(call, right)
+    if quiet { rule(not space_back(space), 1, what)  quiet_ones = quiet_ones + 1 }
+    for p in 2..4 { rule(space_back(m_get(p, M_SPACE)), 1, p) }
+    tried = tried + 1
+} } } }
+print("damage:", tried, "wrong or missing entries on the way through a heap, nothing of others changed; noticed at once", tried - quiet_ones, "- when the petal ends", quiet_ones)
 
 // The kernel keeps one number about a heap, how many pages it has. If that were wrong (a mistake, or a
 // bit of memory that turned over): every small one said instead of every small true one, with both
@@ -150,7 +166,7 @@ for true_one in 0..5 { for said in 0..7 { for many in 1..3 { for call in 9..10 {
         let is = hw_peek8(page_map + n)
         if is == was { continue }
         if call == 9 { rule((was == FREE or was == DIRTY) and (is == 1 or is == own(1)), 1, n) }
-        if call == 10 { rule((was == 1 or was == own(1)) and is == DIRTY, 1, n) }
+        if call == 10 { rule((was == 1 or was == own(1)) and (is == FREE or is == DIRTY), 1, n) }
     }
     let good = space_back(space)
     for n in 0..page_count - 1 { if hw_peek8(page_map + n) == 1 or hw_peek8(page_map + n) == own(1) { lost = lost + 1 } }
@@ -160,6 +176,19 @@ for true_one in 0..5 { for said in 0..7 { for many in 1..3 { for call in 9..10 {
     tried = tried + 1
 } } } }
 print("damage:", tried, "wrong numbers for the size of a heap, noticed at once", at_once, "at the petal's end", at_end, "- harmless", tried - at_once - at_end)
+
+// And numbers wrong in many bits: the way to the last page they mean begins at each entry of the petal's
+// top table in turn, at 0 with the kernel's part. Only the petal's own (1) leads to a page: the first of
+// its file goes back, with its tables, which the kernel notices when the petal ends. And no page comes
+// where the petal's part of memory is over.
+for k in 0..511 {
+    set_up()
+    let space = m_get(1, M_SPACE)
+    let said = hw_shr(hw_shl(1, 48) + hw_shl(k, 39) - HEAP, 12) + 1
+    hw_copy(SEEN, MACHINE, 64)
+    rule(heap_grow(space, said, 1) == 0 and (heap_shrink(space, said, 1) == -1) == (k != 1), 1, k)
+    rule(hw_same(SEEN, MACHINE, 64) == (k != 1) and hw_peek64(space) == hw_peek64(KERNEL_PAGE) and space_back(space) == (k != 1), 1, k)
+}
 
 // And a page that was promised and cannot be found, because a count is wrong (tests/finding.nn has them
 // all): the kernel says that it is its own mistake, not that the petal may not have more.

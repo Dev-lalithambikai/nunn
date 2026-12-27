@@ -187,6 +187,10 @@ if what == 35 {                             // a secret in pages it gives back, 
         for k in 0..3 { hw_poke8(at + 8 * i + k, hw_shr(20261225, 8 * k)) }
         for k in 0..2 { hw_poke8(at + 8 * i + 4 + k, hw_shr(1000028, 8 * k)) }
     }
+    hw_call(7, 0, 0)                        // it waits: the kernel looks for the secret, and lets it go on
     hw_call(10, 8, 0)
-    hw_call(7, 0, 0)                        // nobody writes to it: it waits
+    hw_call(7, 0, 0)                        // the kernel looks again, and nobody writes any more
+}
+if what == 36 {                             // asks and gives back without end, so that the kernel has more to
+    while true { for n in 1..8 { hw_call(9, n, 0)  hw_call(10, n, 0) } }        // clean than it has time for
 }

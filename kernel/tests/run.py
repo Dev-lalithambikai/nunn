@@ -148,8 +148,10 @@ def whole_run(name, guards, **how):
     good &= expect(name + ": an ended petal leaves nothing behind", lines,
                    [r"^secrets: when their petal ends, in words: 6[1-9]\d\d - after a rest: 0$",
                     r"^kernel: stopped petal 2 - it used up its time$",
-                    r"^secrets: beside a busy petal, after \d+ ticks: 0$",
-                    r"^secrets: given back by one that lives on, in words: (4096|0) - after 2 ticks: 0$",
+                    r"^secrets: beside a busy petal, 30 after \d+ ticks: 0$",
+                    r"^kernel: stopped petal 2 - it used up its time$",
+                    r"^secrets: beside a busy petal, 36 after \d+ ticks: 0$",
+                    r"^secrets: of one that lives on, in words: 4096 - when it has given them back: 0$",
                     r"^kernel: stopped petal 1 - it waits for a message nobody can send$"])
     good &= expect(name + ": nothing is lost, and all is clean", lines,
                    [r"^memory: all of it came back: true$", r"^memory: nothing is left in it: true$", r"^kernel: done$"])
@@ -180,6 +182,10 @@ def main():
     ]:
         lines = start(test=n, seconds=30)
         expect("reported: " + name, lines, wanted)
+    # page tables that are in use and lead to the kernel's own part: noticed before it is lost
+    for n, name in (6, "gives a page back"), (7, "asks for one more"):
+        expect("reported: a petal's page tables are damaged when it " + name, start(test=n, seconds=30),
+               [r"^kernel: the memory of task 1 was damaged$"], forbidden=("BROKEN", "FAILED"))
     # a processor without 64 bits is told apart, not crashed on
     expect("a 32-bit processor", start(cpu="qemu32", seconds=5), [r"^This processor has no 64-bit mode"])
     print("kernel: %s" % ("%d FAILED" % failed if failed else "all tests passed"))

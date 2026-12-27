@@ -15,8 +15,7 @@ wait_for_tasks()
 print("programs: ended with", task_get(one, T_CODE), "and", task_get(two, T_CODE))
 forget_tasks()
 
-let ATTACKS = 21
-for n in 1..ATTACKS {
+for n in 1..21 {
     var rights = everything
     if n == 16 { rights = RIGHT_NUMBER }
     let bad = start_program(hw_attack(), hw_attack_end(), rights, 50, n)
@@ -138,22 +137,8 @@ for n in 31..34 {
     forget_tasks()
 }
 
-// What a petal leaves behind: a secret in its pages, in its registers when it ends and in a
-// message it sent. The kernel never has the secret itself as one word, or it would find its own.
-fn secrets() -> int {
-    var found = 0
-    for p in 1..page_count - 1 {
-        if page_kind(p * 4096) == FREE {
-            if not hw_zeros(p * 4096, 512) { found = found + 1 }
-            continue
-        }
-        for i in 0..511 {
-            let at = p * 4096 + 8 * i
-            if hw_peek32(at) == 20261225 and hw_peek32(at + 4) == 1000028 { found = found + 1 }
-        }
-    }
-    return found
-}
+// What a petal leaves behind: a secret in its pages, in its registers when it ends and in a message
+// it sent (secrets() in main.nn looks for it).
 let keeps = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
 check(keeps != 0, 22)
 // The kernel gives way like a petal here, with interrupts off: when it goes on, no tick can have
@@ -163,33 +148,38 @@ let left_behind = secrets()
 while not all_clean() { idle() }
 print("secrets: when their petal ends, in words:", left_behind, "- after a rest:", secrets())
 forget_tasks()
-// The same beside a petal that never gives way and has set every flag it may: the kernel cleans
-// at the ticks only, with flags of its own. The time it promises is that to give back all of both,
-// a table 520 and a page 8 of 8,192 at a tick; then one round of looks, at the count of each block
-// and the pages of blocks with something to clean, and 65 more for each of their pages.
-let keeps_too = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
-var in_blocks = 512 * 2 * PAGES             // at worst each of their pages has a block of its own
+// The same beside a petal that never gives way and has set every flag it may (30), or that asks for
+// memory and gives it back without end (36): the kernel cleans at the ticks only, with flags of its own.
+// It promises that time in which it gives back all of both, a table 520 and a page 8 of 8,192 at a tick,
+// and then goes round once: a look at each count and at each page of blocks with something to clean
+// (at worst each of their pages has a block of its own), and 65 more for each of their pages.
+var in_blocks = 512 * 2 * PAGES
 if in_blocks > page_count { in_blocks = page_count }
-let to_give = hw_shr(520 * 2 * PAGES, 13) + 1
-let promised = to_give + hw_shr(blocks_in(page_count) + in_blocks + 65 * 2 * PAGES, 15) + 2
-let busy = start_program(hw_attack(), hw_attack_end(), everything, promised, 30)
-check(keeps_too != 0 and busy != 0, 23)
-messages_allow(keeps_too, busy)
-let began = clock_ticks                     // the emulator may lose ticks: then a few more
-while tasks_ready() > 0 or clock_ticks - began < promised { hw_wait() }
-print("secrets: beside a busy petal, after", promised, "ticks:", secrets())
-forget_tasks()
-// And of pages that a petal gave back and lives on, waiting: eight and two tables. Nothing has to be
-// given back first, so one round is enough. (If the clock ticked meanwhile, some are clean already.)
+let round = hw_shr(blocks_in(page_count) + in_blocks + 65 * 2 * PAGES, 15) + 2
+let promised = hw_shr(520 * 2 * PAGES, 13) + 1 + round
+for n in 30..36 {
+    if n > 30 and n < 36 { continue }
+    while not all_clean() { idle() }
+    let keeps_too = start_program(hw_attack(), hw_attack_end(), everything, 50, 28)
+    let busy = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_MEMORY, promised, n)
+    check(keeps_too != 0 and busy != 0, 23)
+    messages_allow(keeps_too, busy)
+    let began = clock_ticks                 // the emulator may lose ticks: then a few more
+    while tasks_ready() > 0 or clock_ticks - began < promised { hw_wait() }
+    print("secrets: beside a busy petal,", n, "after", promised, "ticks:", secrets())
+    forget_tasks()
+}
+// And of one that lives on: it waits with the secret in eight pages, is sent a message, gives them back
+// and waits again. They and their tables are clean when its call is over.
 while not all_clean() { idle() }
-let then = clock_ticks
-let lives_on = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_MEMORY + RIGHT_RECEIVE, 500, 35)
+let lives_on = start_program(hw_attack(), hw_attack_end(), everything + RIGHT_MEMORY, 500, 35)
+messages_allow(0, lives_on)
 while tasks_ready() > 0 { hw_call(1, 0, 0) }
-let given_back = secrets()
-check(lives_on != 0 and task_get(lives_on, T_STATE) == WAITS and (given_back == 4096 or clock_ticks > then), 30)
-let one_round = hw_shr(blocks_in(page_count) + 512 * 10 + 65 * 10, 15) + 2
-for i in 1..one_round { hw_wait() }
-print("secrets: given back by one that lives on, in words:", given_back, "- after", one_round, "ticks:", secrets())
+let it_has = secrets()
+check(lives_on != 0 and message_send(lives_on, 0) == 0, 30)
+while tasks_ready() > 0 { hw_call(1, 0, 0) }
+check(task_get(lives_on, T_STATE) == WAITS and pages_dirty == 0, 31)
+print("secrets: of one that lives on, in words:", it_has, "- when it has given them back:", secrets())
 wait_for_tasks()
 forget_tasks()
 

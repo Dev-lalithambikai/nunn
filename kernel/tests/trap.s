@@ -1,7 +1,7 @@
 # What the processor does around a trap, for tests/trap.nn: the kernel's own x86-64/trap.s runs
 # as a Linux program (tests/fast.sh). Source: Intel SDM volume 3, 6.14 (interrupts in 64-bit mode).
     .text
-    .globl hw_interrupt, hw_ask, hw_plain_flags, hw_flags_inside, hw_let_in_code, __wrap_hw_out8
+    .globl hw_interrupt, hw_ask, hw_plain_flags, hw_flags_inside, hw_let_in_code, hw_use_tables_code, __wrap_hw_out8
     .macro each_register does                   # with a number of its own for each
     .set n, 1000
     .irp r, rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15
@@ -66,6 +66,9 @@ hw_plain_flags:                                 # for the test's own code after 
     ret
 hw_let_in_code:                                 # where the kernel's own hw_let_in is (cpu.s): a program
     leaq __real_hw_let_in(%rip), %rax           # may look at it, not run it
+    ret
+hw_use_tables_code:                             # and hw_use_tables, the same
+    leaq __real_hw_use_tables(%rip), %rax
     ret
 __wrap_hw_out8:                                 # trap() tells the interrupt controller: no program
     pushfq                                      # may, so here the kernel's own flags are kept

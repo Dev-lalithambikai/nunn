@@ -11,7 +11,7 @@ mkdir -p out
 for f in tests/linux tests/count $m/cpu $m/runtime; do cc -c $f.s -o "out/fast_$(basename $f).o"; done
 for name in ${*:-trap above bytes finding promises damage limit cleaning search heap ticks states asking steps petals secrets lives_on}; do
     help="tests/model.nn tests/calls.nn tests/heaps.nn tests/slices.nn tests/rules.nn"
-    count="out/fast_count.o --wrap=hw_peek8 --wrap=hw_peek64 --wrap=hw_fill --wrap=hw_use_tables"
+    count="out/fast_count.o --wrap=hw_peek8 --wrap=hw_peek64 --wrap=hw_zeros --wrap=hw_poke8 --wrap=hw_poke64 --wrap=hw_fill --wrap=hw_use_tables"
     way_in=
     case $name in
     states | asking) help="$help tests/seen.nn tests/explore.nn" ;;

@@ -7,6 +7,7 @@ for id in 1..4 { task_new(1, 100000 * id, 0, 0, 0) }
 turn(1)
 check(send(2, 5) == -1 and send(1, 5) == -1 and send(0, 5) == -1, "no right, no message")
 messages_allow(1, 2)
+check(task_get(1, T_RIGHTS) == 262144 and task_get(2, T_RIGHTS) == 128, "bit 16 + 2, bit 7, and no other right")
 check(send(3, 5) == -1, "a right for one is not for another")
 check(send(66, 5) == -1 and send(-62, 5) == -1 and send(16, 5) == -1, "no such petal")
 check(send(2, -1) == -1, "answers below 0 are the gate's")

@@ -8,6 +8,7 @@ fn hw_ask(number: int, a: int, b: int) -> int { return 0 }
 fn hw_plain_flags() { }
 fn hw_flags_inside() -> int { return 0 }
 fn hw_let_in_code() -> int { return 0 }
+fn hw_use_tables_code() -> int { return 0 }
 let ALL_FLAGS = 2362581                     // carry, parity, adjust, zero, sign, direction, overflow,
 let KEEPS_FLAGS = 2360320                   // AC, ID; the last ones no sum changes
 let SECRET = 90
@@ -67,7 +68,7 @@ rule(hw_ask(9, 0, 3) == -1 and hw_ask(9, 9, 0) == -1 and hw_ask(10, 4, 0) == -1 
 rule(hw_ask(10, 1, 0) == FIRST + 8192 and page_held(id) == had + 4 and space_byte(stays, FIRST + 8192) == -1, 5, 10)
 rule(space_byte(stays, FIRST + 8191) == 0 and hw_ask(9, 1, 0) == FIRST + 8192, 5, 9)
 rule(hw_ask(10, 3, 0) == FIRST and page_held(id) == had and hw_ask(10, 1, 0) == -1 and hw_tables() == stays, 9, page_held(id))
-while pages_dirty > 0 { pages_clean(CLEAN_WORK) }
+rule(pages_dirty == 0, 6, pages_dirty)      // it cleaned them itself
 
 // A petal of 1,300 pages has ended: one tick cleans 497 of them (ends.nn: 32,768 looks or their
 // worth) and not more, or the clock would wait longer than the kernel promises.
@@ -100,5 +101,8 @@ rule(hw_peek64(stack_end(id)) == STACK_MARK and hw_interrupt(CLOCK) == 0 and hw_
 // ret. An interrupt comes in only after the one that follows sti (Intel SDM volume 2, STI), so
 // without it, never.
 rule(hw_peek32(hw_let_in_code()) == 3287978235, 10, hw_peek32(hw_let_in_code()))        // 0xC3FA90FB
+// And the way to make the processor forget (rule 9): CR3 is written, also when that value is in it
+// already, as it is whenever a petal gives memory back: movq %rdi, %cr3, ret and nothing before.
+rule(hw_peek32(hw_use_tables_code()) == 3286180367, 9, hw_peek32(hw_use_tables_code()))         // 0xC3DF220F
 print("trap: a petal's flags and registers stay its own, what it left is clean, its neighbour's pages are as they were;")
 print("  a tick does its work once, before the turn changes, also in the kernel itself; memory comes on request and goes back")

@@ -18,5 +18,12 @@ for name in ${*:-core_test loader_test tasks_test ends_test messages_test gate_t
     esac
     cat tests/sim.nn $files "tests/$name.nn" > "out/$name.nn"
     "${NUNNC:-../compiler/target/release/nunnc}" build "out/$name.nn" -o "out/$name"
-    "out/$name"
+    said="out/$name.txt" status=0
+    "out/$name" > "$said" || status=$?
+    cat "$said"
+    [ $status = 0 ] || exit $status
+    # in these two the memory of petal 1 is damaged, twice: the kernel must say whose it is
+    case $name in ends_test | gate_test)
+        [ "$(grep -c '^kernel: the memory of task 1 was damaged$' "$said")" = 2 ] || { echo "FAILED: whose memory was damaged"; exit 1; } ;;
+    esac
 done
