@@ -123,7 +123,8 @@ as the wall:
   what is not its own. When pages go back while it runs, the processor is made to forget the
   way to them (and through the page tables that went with them) before the call is over, so
   nobody can get or clean a page that a program can still reach. One call takes the work of
-  26,428 looks at most in 4 GiB; the longest measured was 0.26 ms.
+  26,428 looks at most in 4 GiB: measured 0.2 ms, the longest 0.26 (once 0.64, while other
+  tests ran on the same processor).
 - **Nothing is left behind.** When a petal ends, its pages and page tables are given to nobody
   until the kernel has cleaned them. First it gives them back, then it cleans them, both in
   slices whenever it has nothing else to do and at every tick of the clock, so there is a time
@@ -132,8 +133,8 @@ as the wall:
   too) and B blocks in all, it is (520 t + 8 h) / 8,192 + (B + 512 k + 65 D) / 32,768 ticks of
   10 ms, both rounded up, and one more: 0.03 s for 256 KiB, 2.1 s for 256 MiB in 4 GiB. While
   others end too it is 23,036 and not 32,768, and whatever they do 3 s at most for 128 MiB of
-  memory and 43 s for 4 GiB. What a petal gives back while it lives on needs only the second part:
-  0.02 s for eight pages. Until its last page is back nobody gets the petal's place, its
+  memory and 43 s for 4 GiB. What a petal gives back while it lives on needs only the second
+  part: 0.02 s for eight pages. Until its last page is back nobody gets the petal's place, its
   promise of memory or what others may send to it. The petal's registers are gone from the
   kernel's stack at the next tick, the last message sent to it at once. No petal pays for this
   time with its own. A page it shared stays as long as the other petal lives.

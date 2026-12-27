@@ -3707,14 +3707,14 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     anything while a limit is a promise. It gets all it asked for or nothing, its page tables
     counted. Eight pages follow from the bound: with two tables ten searches and ten pages
     cleared, the work of 26,428 looks in 4 GiB, where a tick may do 32,768; measured 0.2 ms,
-    the longest 0.26, usually 2 to 6 microseconds. When pages go back while their petal runs,
-    the processor may still know the way to them and through their page tables. On a nearly
-    full machine such a table was a page the petal could write one call later, which would
-    have been all of memory. So the processor is made to forget everything before the call
-    ends, by one write to CR3. What was in the pages is gone after 2 ticks for eight of them.
-    Tested as in decision 310: 496,099 states of tiny machines with the two calls, also at
-    the borders of page tables, 1.1 million random steps more, the worst call on purpose, 32
-    planted mistakes (183 in all), hostile programs beside one that finds primes in the
-    memory it gets. A slice of giving back can do 32 looks too much and not 8 (corrected in
-    the tests; the bound of a tick holds). Not there yet: a memory manager in the program,
-    which text, lists and maps need.
+    the longest 0.26 (once 0.64 beside other tests), usually 2 to 6 microseconds. When pages
+    go back while their petal runs, the processor may still know the way to them and through
+    their page tables. On a nearly full machine such a table was a page the petal could write
+    one call later, which would have been all of memory. So the processor is made to forget
+    everything before the call ends, by one write to CR3. What was in the pages is gone after
+    2 ticks for eight of them. Tested as in decision 310: 496,099 states of tiny machines
+    with the two calls, also at the borders of page tables, 1.1 million random steps more,
+    the worst call on purpose, 32 planted mistakes (183 in all), hostile programs beside one
+    that finds primes in the memory it gets. A slice of giving back can do 32 looks too much
+    and not 8 (corrected in the tests; the bound of a tick holds). Not there yet: a memory
+    manager in the program, which text, lists and maps need.

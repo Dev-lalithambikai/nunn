@@ -22,7 +22,7 @@ code (`sh kernel/tests/fast.sh cost`, a 2.3 GHz Xeon shared with others, 4 GiB o
 | Giving 256 MiB back | 1.2 to 2.5 ms | Grows with the petal | 6 to 9 ms in all (every page is checked and counted), in slices of 0.09 to 0.17 ms |
 | After a petal has ended | **its data is still in memory** until the page is used again | Any mistake elsewhere could show it | 256 MiB of 4 GiB are gone after 2.1 s at most on a machine that is never idle (1.5 s in the test), if no other petal ends meanwhile; after 43 s at most, whatever others do; after about 60 ms on an idle one |
 | A page table shown to a program, by a mistake of the kernel | accepted | The bookkeeping does not know what a page is **for** | cannot be asked for |
-| More memory while a program runs | cannot be asked for | No lists, maps or text | eight pages a call, 2 to 6 microseconds, the longest call measured 0.26 ms; and they can be given back |
+| More memory while a program runs | cannot be asked for | No lists, maps or text | eight pages a call, 2 to 6 microseconds; the worst call 0.2 ms, the longest 0.26 (once 0.64 beside other tests); and they can be given back |
 
 Also missing: a memory manager inside programs (so still no lists, maps or text, though a petal
 can ask for memory now); large pages; memory above 4 GiB; anything but a refusal when memory
@@ -678,16 +678,18 @@ end of a page table, until its time is over (34).
   of the steps before 183. And once by hand every number, comparison and statement of the new code
   changed, one at a time, 154 changes: that showed four gaps in the tests, closed now, and one line
   that did nothing, gone now; three more change nothing.
-- In the emulator: the hostile programs above, each beside a program that needs memory (it finds
-  the 12,251 primes below 131,072 in 32 pages, gives them back and asks again), and the look for a
-  secret in all memory while the petal that gave it back lives.
-- Once by hand, in the stand-in: 18 runs with other seeds, amounts of memory and clocks, some with
-  a tick during every call: 25,174 petals of every kind, started at random. 2,161 of them asked,
-  wrote, looked and gave back at random until they were done, 2,346,188 pages in all: each page
-  was empty when it came and kept what was written there. And the stand-in remembers every page
-  and every page table it came through since the last write to CR3, as a processor may: at every
-  trap all of them must still be the petal's own. They were (79,074 looks at tables in one run);
-  without the write to CR3 it stops at the first.
+- In the emulator, with 8 MiB, 128 MiB (with the processor's guards and without) and 4 GiB: the
+  hostile programs above, each beside a program that needs memory (it finds the 12,251 primes
+  below 131,072 in 32 pages, gives them back and asks again), and the look for a secret in all
+  memory while the petal that gave it back lives: 4,096 words when it has given its pages back,
+  none two ticks later.
+- Once by hand, in the stand-in: 42 runs with other seeds, amounts of memory and clocks, some with
+  a tick during every call: 45,067 petals of every kind, started at random. 3,872 of them asked,
+  wrote, looked and gave back at random until they were done, 4,252,965 pages in all: each page
+  was empty when it came and kept what was written there. The stand-in remembers every page it has
+  shown since the last write to CR3, as a processor may, and in the last 24 runs every page table
+  it came through: all of them must still be the petal's own, at every tick or at every trap, and
+  they were. Without the write to CR3 it stops at the first.
 
 *The steps before, corrected:* a slice of giving back can do 32 looks' worth too much, not 8: a
 page and the tables above it can each be the last entry of theirs. The cleaner has that much less
