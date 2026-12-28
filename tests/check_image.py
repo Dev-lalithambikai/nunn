@@ -137,8 +137,8 @@ def stick(controller, *boot):
 
 def bad_stick(times):
     """The options of stick() for one that gives an error in the middle of the initramfs, this
-    many times (0: always). GRUB and the BIOS ask 13 to 28 times before they give up a read,
-    by the machine this runs on: 30 stop the first start always, and never the third."""
+    many times (0: always). GRUB and the BIOS ask 10 to 31 times before they give up a read,
+    by the machine this runs on: 60 stop the first start always, and at most six."""
     initramfs = (OUT / "aios.cpio.gz").read_bytes()
     with open(OUT / "aios-usb.img", "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         sector = image.find(initramfs[len(initramfs) // 2 & ~4095:][:4096]) // 512
@@ -275,15 +275,17 @@ def start_by_screen(name):
     tmp = pathlib.Path(tempfile.mkdtemp())
     accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
     options = ("" if fw in ("bios", "uefi") else ",smm=on") + (",i8042=off" if keyboard == "usb" else "")
-    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(30) if name == "bios-badread" else stick(usb, "bootindex=0")),
+    m = Machine(f"screen-{name}", "-machine", machine + options, *accel, "-smp", 2, "-m", 4096, "-vga", "std", *firmware(fw, tmp), *(bad_stick(60) if name == "bios-badread" else stick(usb, "bootindex=0")),
                 *(["-device", "usb-kbd,bus=usb.0"] if keyboard == "usb" else []), *disk(inside))
     try:
         # the second screen is open long before the model is loaded: read the first from there
         # (no key before GRUB has read the kernel and the initramfs: one would stop its countdown)
-        # (a BIOS start that says the stick could not be read: Esc, as it says, and once more, at most twice)
+        # (a BIOS start that says the stick could not be read: Esc, as it says, at most twice; with the 60 errors of
+        # bios-badread as often as it takes to use them up)
         m.qmp("set-action", reboot="reset")
         begun, files = time.time(), sum((OUT / f).stat().st_size for f in ("vmlinuz", "aios.cpio.gz"))
         stall, again, before = name == "bios-stall", 0, 0
+        most = 12 if name == "bios-badread" else 2
         down, patience = int(name[-1]) - 1 if "-line" in name else 0, 300
         if down == 2:
             # and the models: a BIOS reads USB 2 slowly (150 s, or 370 MB in 300 s, on two runners)
@@ -292,7 +294,7 @@ def start_by_screen(name):
 
         def unread():
             """Whether GRUB said the stick could not be read; then Esc was pressed."""
-            shown = m.vga_text() if fw == "bios" and again < 2 else ""
+            shown = m.vga_text() if fw == "bios" and again < most else ""
             if "could not be read from the stick" not in shown:
                 return False
             print(f"        {name}: after {time.time() - begun:.0f} s and {m.reads()['stick'][1] - before} bytes:", *re.findall(r"error: [^\0]{1,60}", shown), flush=True)

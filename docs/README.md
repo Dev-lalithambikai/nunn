@@ -3105,8 +3105,9 @@ Key decisions so far:
     goes away GRUB's second `linux` started a kernel without its command line, so without
     libata.force=disable: it attached the computer's own disk (the emulated one; no stick was
     ever given out with this). (d) Tested with read errors made on purpose (check_image.py):
-    bios-badread, 30 failing reads and then none (40 until 27 Dec: on some machines that
-    was too many for three starts); bios-stall, nothing for 20 seconds; and a
+    bios-badread, 60 failing reads and then none (30 until 28 Dec: a start asks 10 to 31
+    times by the machine, so some never saw the message and some needed more than the three
+    starts allowed; now it presses Esc until the errors are used up); bios-stall, nothing for 20 seconds; and a
     stick that is never readable. When the message comes up in the other BIOS tests, they do
     what it says, at most twice, and print it.
 
