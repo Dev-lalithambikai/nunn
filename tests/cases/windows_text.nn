@@ -1,0 +1,9 @@
+﻿// Saved by a Windows editor: a mark (BOM) before the text and CRLF at the ends of lines.
+// lines() and names in Tamil work the same as in any other file.
+let கணிதம் = [1, 2, 3]
+print("வணக்கம்", sum(கணிதம்))
+fn double(x: int) -> int {
+    return x * 2   // a comment before the line's end
+}
+print(double(21))
+print(len("ab"), lines("one\r\ntwo\n"))

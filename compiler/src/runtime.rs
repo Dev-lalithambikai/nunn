@@ -1821,6 +1821,13 @@ fn nums(items: &[Value], name: &str, line: usize) -> RtResult<Vec<f64>> {
 // from 1 in each run; messages are lines (send() writes one, receive() reads one, ""
 // once the other side has closed).
 
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+// Rust's standard library has no local sockets on Windows: these stand in so the code below
+// reads the same, but none is ever made there (listen() and connect() say so)
+#[cfg(windows)]
+use std::net::{TcpListener as UnixListener, TcpStream as UnixStream};
+
 enum Sock {
     Server(Listener, Vec<Stream>, Option<std::path::PathBuf>),
     Conn(Stream, Vec<u8>),
@@ -1828,7 +1835,7 @@ enum Sock {
 
 /// A connection: a local (Unix) socket, or TCP to the owner's own network (decision 131).
 enum Stream {
-    U(std::os::unix::net::UnixStream),
+    U(UnixStream),
     T(std::net::TcpStream),
 }
 
@@ -1866,7 +1873,8 @@ impl std::io::Write for Stream {
 }
 
 enum Listener {
-    U(std::os::unix::net::UnixListener),
+    #[cfg_attr(windows, allow(dead_code))]
+    U(UnixListener),
     T(std::net::TcpListener),
 }
 
@@ -1979,16 +1987,59 @@ struct Sockets {
 
 static SOCKETS: std::sync::Mutex<Sockets> = std::sync::Mutex::new(Sockets { count: 0, open: Vec::new() });
 
+#[cfg(unix)]
 extern "C" {
     fn signal(sig: i32, handler: usize) -> usize;
+    #[cfg(not(target_os = "macos"))]
     fn getsockopt(fd: i32, level: i32, name: i32, value: *mut u8, len: *mut u32) -> i32;
+    #[cfg(target_os = "macos")]
+    fn getpeereid(fd: i32, uid: *mut u32, gid: *mut u32) -> i32;
 }
 
-/// Writing to a closed connection is a mistake the program sees, not a signal that ends it.
+/// Lets a local socket hold as many unread bytes as Linux does: macOS gives 8 KB, and a
+/// program that is its own reader would wait for itself after a long line.
+#[cfg(unix)]
+fn roomy(_socket: &impl std::os::unix::io::AsRawFd) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        extern "C" {
+            fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+        }
+        for name in [0x1001, 0x1002] {
+            setsockopt(_socket.as_raw_fd(), 0xffff, name, &212992, 4); // SO_SNDBUF, SO_RCVBUF
+        }
+    }
+}
+
+/// Writing to a closed connection is a mistake the program sees, not a signal that ends it
+/// (Windows has no such signal).
 fn ignore_sigpipe() {
+    #[cfg(unix)]
     unsafe {
         signal(13, 1); // SIGPIPE, SIG_IGN
     }
+}
+
+/// The user the other side of a local socket runs as, from the kernel; None when it has gone.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn peer_uid(c: &UnixStream) -> Option<u32> {
+    use std::os::unix::io::AsRawFd;
+    let mut cred = [0u8; 12]; // SO_PEERCRED: pid, uid, gid
+    let mut len = 12u32;
+    let r = unsafe { getsockopt(c.as_raw_fd(), 1, 17, cred.as_mut_ptr(), &mut len) };
+    (r == 0 && len == 12).then(|| u32::from_ne_bytes([cred[4], cred[5], cred[6], cred[7]]))
+}
+
+#[cfg(target_os = "macos")]
+fn peer_uid(c: &UnixStream) -> Option<u32> {
+    use std::os::unix::io::AsRawFd;
+    let (mut uid, mut gid) = (0u32, 0u32);
+    (unsafe { getpeereid(c.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
+}
+
+#[cfg(windows)]
+fn peer_uid(_: &UnixStream) -> Option<u32> {
+    None
 }
 
 /// A new, empty file next to `path` that nobody else made (create_new refuses a name
@@ -2036,6 +2087,22 @@ fn file_name(path: &std::path::Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+/// Random bytes from the operating system.
+#[cfg(windows)]
+fn urandom(b: &mut [u8]) -> std::io::Result<()> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(alg: *mut u8, buf: *mut u8, len: u32, flags: u32) -> i32;
+    }
+    // 2: BCRYPT_USE_SYSTEM_PREFERRED_RNG; anything but 0 is a failure. At most 1 MiB is asked.
+    match unsafe { BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), b.len() as u32, 2) } {
+        0 => Ok(()),
+        e => Err(std::io::Error::other(format!("BCryptGenRandom gave {:#x}", e))),
+    }
+}
+
+/// Random bytes from the operating system.
+#[cfg(not(windows))]
 fn urandom(b: &mut [u8]) -> std::io::Result<()> {
     use std::io::Read;
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(b))
@@ -2087,7 +2154,6 @@ const MAX_LINE: usize = 1 << 20;
 
 fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Value>> {
     use std::io::Read;
-    use std::os::unix::net::{UnixListener, UnixStream};
     if !matches!(name, "listen" | "connect" | "accept" | "waiting" | "send" | "receive" | "close" | "peer"
                        | "send_bytes" | "receive_bytes") {
         return Ok(None);
@@ -2153,23 +2219,37 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
             }
         }
         let path = file_path(name, &args[0], line)?;
-        ignore_sigpipe();
-        if name == "listen" {
+        #[cfg(windows)]
+        let _ = path;
+        #[cfg(windows)]
+        return Err(fail(format!("local sockets such as {} are not in Nunn for Windows yet", p),
+                        Some("use an address on this machine, e.g. tcp:127.0.0.1:5000")));
+        #[cfg(unix)]
+        return if name == "listen" {
             use std::os::unix::fs::FileTypeExt;
+            ignore_sigpipe();
             if let Ok(m) = std::fs::symlink_metadata(&path) {
                 if m.file_type().is_socket() {
                     let _ = std::fs::remove_file(&path); // left over from an earlier run
                 }
             }
-            return match UnixListener::bind(&path) {
-                Ok(l) => Ok(Some(add(&mut st, Sock::Server(Listener::U(l), Vec::new(), Some(path.clone()))))),
+            match UnixListener::bind(&path) {
+                Ok(l) => {
+                    roomy(&l); // the connections it accepts take it over
+                    Ok(Some(add(&mut st, Sock::Server(Listener::U(l), Vec::new(), Some(path.clone())))))
+                }
                 Err(_) => Err(fail(format!("could not listen at {}", p),
                                    Some("the folder must exist and the path be shorter than 108 bytes"))),
-            };
-        }
-        return match UnixStream::connect(&path) {
-            Ok(c) => Ok(Some(add(&mut st, Sock::Conn(Stream::U(c), Vec::new())))),
-            Err(_) => Err(fail(format!("nothing is listening at {}", p), Some("start the server with listen() first"))),
+            }
+        } else {
+            ignore_sigpipe();
+            match UnixStream::connect(&path) {
+                Ok(c) => {
+                    roomy(&c);
+                    Ok(Some(add(&mut st, Sock::Conn(Stream::U(c), Vec::new()))))
+                }
+                Err(_) => Err(fail(format!("nothing is listening at {}", p), Some("start the server with listen() first"))),
+            }
         };
     }
     let n = match &args[0] {
@@ -2195,19 +2275,15 @@ fn socket_builtin(name: &str, args: &[Value], line: usize) -> RtResult<Option<Va
     };
     match name {
         "peer" => {
-            // the user the other side runs as, from the kernel (SO_PEERCRED: pid, uid, gid)
-            use std::os::unix::io::AsRawFd;
+            // the user the other side runs as
             let Sock::Conn(c, _) = &st.open[at].1 else { unreachable!() };
             let Stream::U(c) = c else {
                 return Ok(Some(Value::Int(-1))); // another machine: no uid (pool.nn authenticates by key)
             };
-            let mut cred = [0u8; 12];
-            let mut len = 12u32;
-            let r = unsafe { getsockopt(c.as_raw_fd(), 1, 17, cred.as_mut_ptr(), &mut len) };
-            if r != 0 || len != 12 {
-                return Err(fail("the other side has gone".into(), Some("ask peer() right after accept()")));
+            match peer_uid(c) {
+                Some(uid) => Ok(Some(Value::Int(uid as i64))),
+                None => Err(fail("the other side has gone".into(), Some("ask peer() right after accept()"))),
             }
-            Ok(Some(Value::Int(u32::from_ne_bytes([cred[4], cred[5], cred[6], cred[7]]) as i64)))
         }
         "close" => {
             if let (_, Sock::Server(_, _, Some(path))) = st.open.remove(at) {
@@ -2559,7 +2635,12 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             Value::Map(m) => Value::list(m.borrow().iter().map(|(_, v)| v.clone()).collect()),
             _ => return Err(bad()),
         },
-        "exists" => Value::Bool(file_path(name, one()?, line)?.exists()),
+        "exists" => {
+            let path = file_path(name, one()?, line)?;
+            // "x/" and "x/." are there only when x is a folder, which Windows does not check
+            let folder = cfg!(windows) && ["/", "/.", "\\", "\\."].iter().any(|end| show(&args[0]).ends_with(end));
+            Value::Bool(if folder { path.is_dir() } else { path.exists() })
+        }
         "files" | "folders" => {
             let p = one()?;
             let path = file_path(name, p, line)?;
@@ -2638,7 +2719,11 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             // execute(argv) or execute(argv, input): runs a program (no shell, no PATH
             // search) and gives [exit status, its output (standard output, then standard
             // error, each cut at 1 MiB)]; a signal is 128 + its number (decision 115)
-            let usage = || err("execute(): this needs a list of text starting with an absolute program path, e.g. execute([\"/bin/ls\", \"/home\"])", line);
+            let usage = || err(if cfg!(windows) {
+                "execute(): this needs a list of text starting with an absolute program path, e.g. execute([\"C:/Windows/System32/where.exe\", \"cmd\"])"
+            } else {
+                "execute(): this needs a list of text starting with an absolute program path, e.g. execute([\"/bin/ls\", \"/home\"])"
+            }, line);
             if args.is_empty() || args.len() > 2 {
                 return Err(bad());
             }
@@ -2648,7 +2733,7 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 }
                 _ => return Err(usage()),
             };
-            if !argv[0].starts_with('/') || argv.iter().any(|a| a.contains('\0')) {
+            if !std::path::Path::new(&argv[0]).is_absolute() || argv.iter().any(|a| a.contains('\0')) {
                 return Err(usage());
             }
             let input = match args.get(1) {
@@ -2657,14 +2742,15 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
                 Some(other) => return Err(err(format!("execute(): the input is text, not a {}", other.type_name()), line)),
             };
             use std::io::Write;
-            use std::os::unix::process::ExitStatusExt;
             use std::process::{Command, Stdio};
             // a missing program is an error on every machine; some emulators (qemu-user)
             // hide the failed start from Rust, so the file is checked first
             if std::fs::metadata(&argv[0]).is_err() {
                 return Err(err(format!("execute(): could not start {}", argv[0]), line));
             }
-            let mut child = Command::new(&argv[0]).args(&argv[1..])
+            // (Windows' cmd.exe would take the /c of C:/Windows/System32/cmd.exe for an option)
+            let program = if cfg!(windows) { argv[0].replace('/', "\\") } else { argv[0].clone() };
+            let mut child = Command::new(program).args(&argv[1..])
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
                 .spawn()
                 .map_err(|_| err(format!("execute(): could not start {}", argv[0]), line))?;
@@ -2678,16 +2764,17 @@ pub fn call_builtin(name: &str, args: &[Value], line: usize, out: &mut String) -
             bytes.extend_from_slice(&o.stderr[..o.stderr.len().min(CAP)]);
             let status = match o.status.code() {
                 Some(c) => c as i64,
-                None => 128 + o.status.signal().unwrap_or(0) as i64,
+                #[cfg(unix)]
+                None => 128 + std::os::unix::process::ExitStatusExt::signal(&o.status).unwrap_or(0) as i64,
+                #[cfg(windows)]
+                None => 128, // never: a Windows program always ends with a code
             };
             Value::list(vec![Value::Int(status), Value::text(&String::from_utf8_lossy(&bytes))])
         }
         "random_bytes" => match one()? {
             Value::Int(n) if (0..=1 << 20).contains(n) => {
-                use std::io::Read;
                 let mut b = vec![0u8; *n as usize];
-                std::fs::File::open("/dev/urandom")
-                    .and_then(|mut f| f.read_exact(&mut b))
+                urandom(&mut b)
                     .map_err(|e| err(format!("random_bytes() could not use those values ({})", why(&e)), line))?;
                 Value::list(b.into_iter().map(|x| Value::Int(x as i64)).collect())
             }

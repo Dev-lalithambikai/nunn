@@ -58,6 +58,22 @@ fn main() -> ExitCode {
 
 fn real_main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
+    // installed under the name nunn (docs/install.md) it runs programs: nunn hello.nn words...
+    let nunn = args.first().and_then(|a| std::path::Path::new(a).file_stem()).is_some_and(|n| n.eq_ignore_ascii_case("nunn"));
+    if args.len() == 2 && args[1] == "--version" {
+        println!("Nunn {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if nunn && (args.len() == 1 || matches!(args[1].as_str(), "--help" | "-h")) {
+        println!("Nunn {}: write a program in a file, for example hello.nn, and run it with:  nunn hello.nn\n\
+                  nunn test my_folder runs its tests, nunn fmt hello.nn tidies a file\n\
+                  (nunnc has the other tools: nunnc check hello.nn finds mistakes without running)", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if nunn {
+        installed_tool(&mut args);
+        args.insert(1, "run".into());
+    }
     // options: -o out, --target name
     let mut build_out = None;
     let mut target = Target::host();
@@ -106,6 +122,13 @@ fn real_main() -> ExitCode {
                 _ => e.to_string().split(" (os error").next().unwrap_or_default().to_string(),
             };
             eprintln!("Error: cannot read {}: {}", args[2], why);
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                eprintln!("  hint: a program is saved as UTF-8 text (in Notepad: Save as, Encoding: UTF-8)");
+            }
+            if nunn && e.kind() == std::io::ErrorKind::NotFound {
+                eprintln!("  hint: nunn hello.nn runs the file hello.nn in this folder; {} shows the files here",
+                          if cfg!(windows) { "dir" } else { "ls" });
+            }
             return ExitCode::from(2);
         }
     };
@@ -134,13 +157,13 @@ fn real_main() -> ExitCode {
             if std::env::var("NUNN_NO_OPT").is_err() {
                 opt::optimise(&mut module);
             }
-            let abs = std::fs::canonicalize(root).unwrap_or(root.to_path_buf());
+            let abs = whole_path(root);
             let asm = match target {
-                Target::X86_64 => x86::generate(&module, &src, &abs.to_string_lossy())?,
-                Target::Arm64 => arm64::generate(&module, &src, &abs.to_string_lossy())?,
-                Target::I686 => i386::generate(&module, &src, &abs.to_string_lossy())?,
-                Target::Armv7 => armv7::generate(&module, &src, &abs.to_string_lossy())?,
-                Target::Riscv64 => riscv64::generate(&module, &src, &abs.to_string_lossy())?,
+                Target::X86_64 => x86::generate(&module, &src, &abs)?,
+                Target::Arm64 => arm64::generate(&module, &src, &abs)?,
+                Target::I686 => i386::generate(&module, &src, &abs)?,
+                Target::Armv7 => armv7::generate(&module, &src, &abs)?,
+                Target::Riscv64 => riscv64::generate(&module, &src, &abs)?,
             };
             if args[1] == "asm" {
                 runtime::put_out(&format!("{}", asm));
@@ -170,7 +193,7 @@ fn real_main() -> ExitCode {
                 runtime::put_out(&format!("{}", module));
                 return Ok(());
             }
-            runtime::set_root(&std::fs::canonicalize(root).unwrap_or(root.to_path_buf()).to_string_lossy());
+            runtime::set_root(&whole_path(root));
             let mut machine = vm::Vm::new(&module);
             machine.live = true;
             let result = machine.run();
@@ -189,6 +212,36 @@ fn real_main() -> ExitCode {
             eprintln!("{}", e.pretty(&src));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// nunn test my_folder, nunn fmt my_folder: the tools installed beside this program
+/// (devtools/). They hear from here what only Linux tells a Nunn program: the folder they were
+/// started in, and what runs a program.
+fn installed_tool(args: &mut Vec<String>) {
+    if !matches!(args[1].as_str(), "test" | "fmt") || std::path::Path::new(&args[1]).exists() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else { return };
+    let tool = exe.with_file_name("devtools").join(format!("{}.nn", args[1]));
+    let Ok(here) = std::env::current_dir() else { return };
+    if tool.is_file() {
+        let slashes = |p: &std::path::Path| if cfg!(windows) { whole_path(p).replace('\\', "/") } else { whole_path(p) };
+        let nunn = exe.with_file_name(if cfg!(windows) { "nunn.exe" } else { "nunn" });
+        args[1] = slashes(&tool);
+        // (not whole_path for nunn: a link's own name says that it runs programs)
+        let nunn = if cfg!(windows) { slashes(&nunn) } else { nunn.to_string_lossy().into_owned() };
+        args.splice(2..2, ["--started".into(), slashes(&here), nunn]);
+    }
+}
+
+/// The folder's whole path, for paths a program gives. (Windows' own form of it,
+/// \\?\C:\..., is cut to C:\...: many programs do not take it.)
+fn whole_path(root: &std::path::Path) -> String {
+    let p = std::fs::canonicalize(root).unwrap_or(root.to_path_buf()).to_string_lossy().into_owned();
+    match p.strip_prefix(r"\\?\") {
+        Some(short) if cfg!(windows) && short.as_bytes().get(1) == Some(&b':') => short.to_string(),
+        _ => p,
     }
 }
 
@@ -271,6 +324,11 @@ impl Target {
 /// the program runs on any Linux of that kind.
 fn build(asm: &str, out: &str, target: Target) -> error::Result<()> {
     let fail = |msg: String| error::NunnError::new(msg, 0);
+    // the code generators write programs for Linux (decision 291 says what Windows would take)
+    if cfg!(any(windows, target_os = "macos")) {
+        return Err(fail("nunnc build makes programs for Linux only, and needs Linux to do it".into())
+            .hint("run the program with nunnc run"));
+    }
     let dir = std::env::temp_dir().join(format!("nunnc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| fail(format!("cannot make a work folder ({})", e)))?;
     let (s, c) = (dir.join("program.s"), dir.join("nunn_rt.c"));

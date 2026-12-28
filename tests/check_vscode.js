@@ -80,7 +80,8 @@ const WANT = { Kw: /^(keyword\.control|keyword\.operator\.word|storage\.type|con
   Id: /^(variable|entity|support|keyword\.other\.unit|storage\.modifier\.contract|constant\.language\.nunn|keyword\.(control\.import|operator\.word))/, Op: /^(keyword\.operator|)$|^keyword\.operator\.nunn|^keyword\.other\.unit|^entity\.name\.namespace/ };
 let pieces = 0, wrong = [];
 said.split("NEXT FILE\n").slice(1).forEach((block, n) => {
-  const text = fs.readFileSync(path.join(ROOT, files[n]), "utf8").split("\n");
+  // as VS Code shows a file: without the mark (BOM) and the \r a Windows editor writes
+  const text = fs.readFileSync(path.join(ROOT, files[n]), "utf8").replace(/^\ufeff/, "").split(/\r?\n/);
   const seen = new Map();
   for (const row of block.split("\n").filter(Boolean)) {
     const [, kind, line, col, raw] = /^(\w+) (\d+) (\d+) (.*)$/su.exec(row);

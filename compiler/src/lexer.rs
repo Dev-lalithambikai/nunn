@@ -119,6 +119,9 @@ pub fn lex_after(src: &str, before: usize) -> Result<Vec<Tok>> {
         }
         true
     };
+    if starts_with(0, "\u{feff}") {
+        i = 1; // the mark some Windows editors put before UTF-8 text
+    }
     while i < chars.len() {
         let c = chars[i];
         if c == '\n' {

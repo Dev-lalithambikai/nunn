@@ -3272,6 +3272,85 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
     everything is); root sees everything; and an app can still notice that the service is
     busy, not with whose question or what.
 
+290. Nunn on Windows and macOS (24 Dec 2026). nunnc builds on both from the same source, still
+    without outside crates, and `nunnc run` runs every test program there except the ones
+    tests/run_tests.py lists by name with the reason (12 on Windows; on macOS one,
+    which reads Linux's /proc). What was
+    Unix only: random numbers come from BCryptGenRandom on Windows; local sockets (a path)
+    say they are not there on Windows yet, since Rust's library has none, and
+    tcp:127.0.0.1:... works; execute() takes a Windows path; "x/." is a folder only, as on
+    Linux; the program's folder is C:\... and not \\?\C:\... . On macOS local sockets get
+    Linux's 208 KB instead of 8 KB, else a program that reads its own long line waits for
+    ever. Everywhere: text appears at each print() on a terminal, not at the end; a mark
+    (BOM) that Windows editors put before UTF-8 text is skipped by all three lexers; a
+    program saved as UTF-16 is told to be saved as UTF-8. Tamil prints in the console
+    whatever its code page (Rust writes UTF-16 to it). Installed as nunn, the same program
+    runs a file without the word run. .gitattributes keeps every file's bytes the same.
+
+291. Native .exe files: not done, and what they would take (24 Dec 2026). A Windows user has
+    no assembler, linker or C library to link with: Microsoft's are several GB, MinGW some
+    hundred MB. So nunnc build says it needs Linux. The way there: (a) the assembly can stay
+    as it is, with Linux's calling convention, if the runtime's functions (capi.rs, about
+    130) are declared extern "sysv64" on Windows, and so are the calls back into the program;
+    (b) runtime/nunn_rt.c (127 lines) moves to Rust, so no C compiler is needed; (c) nunnc
+    writes the .exe itself: an assembler for the instructions x86.rs uses and a PE writer
+    that puts the program into a copy of the runtime made beforehand. (c) is the work, some
+    weeks, and Linux would gain from it too (no gcc). A smaller step on the way: nunn.exe with
+    the program behind it in one file, which runs like nunnc run and no faster.
+
+292. Packages (24 Dec 2026). .github/workflows/platforms.yml builds them, runs all programs with
+    them, installs and removes them as a user does, and keeps them with SHA256SUMS as the
+    run's artifact nunn-packages for 90 days. It publishes nothing. Linux is built with GCC
+    and glibc 2.17 of manylinux2014 (2014), and the workflow fails when a newer glibc is
+    needed; it is tried on CentOS 7 to today's Fedora and Arch. A static program (musl) would
+    also run on Alpine, but its library would not link on the user's glibc system, which
+    nunnc build needs. Windows links Visual C++'s library in, so nothing is installed first,
+    and is tried on Server 2022 and 2025 and on Windows 11.
+
+293. Installers (24 Dec 2026). tools/install.sh and tools/install.ps1 install for the user alone,
+    without root or administrator, refuse a package whose SHA-256 is not the one in
+    SHA256SUMS, start the new nunnc before the old one is replaced, touch nothing that is
+    not theirs, and remove everything again (tests/check_install.py). The numbers come from
+    the same place as the package, so they find damage, not a taken-over account; that needs a
+    signature.
+
+294. Open, for the founder: publishing and signing (24 Dec 2026). Nothing is released.
+    docs/install.md says what signing takes. Until a release exists the one-line installs
+    say that they could not download.
+    To publish: (a) on GitHub, Actions, platforms, the newest green run on main, Artifacts:
+    download nunn-packages and unpack it (five files: four packages and SHA256SUMS); (b)
+    Releases, Draft a new release, tag v0.1.0 on main, attach the five files under the names
+    they have; (c) leave "Set as a pre-release" off, since the installers ask for the latest
+    release and GitHub does not count pre-releases, and press Publish release. Then the
+    status note at the top of docs/install.md can go. All five files must be from the same run.
+295. sum(), mean() and norm() take numbers only, in the interpreter too (25 Dec 2026). It gave
+    4 for sum([1, 2, true]), Python's answer, where compiled programs stop and where 1 + true
+    is a mistake in both; and its message for text was Python's. Changed: the interpreter,
+    not the test that found it (tests/compare_native.py, on the new windows_text.nn). Seen
+    beside it and left for whoever owns the language: in the interpreter mean([]) ends in
+    Python's own trace, min([1, true]) gives an answer and min([1, "a"]) shows Python's words;
+    mean([1 m, 2 m]) works in the interpreter only.
+    (28 Dec 2026: the code for it is now agent G's, decision 230, whose message names the item.)
+
+296. nunn test and nunn fmt (25 Dec 2026). The packages hold devtools/, editor/vscode/, tools.md
+    and the six files of selfhost/ the tools import (docs/findings-l.md). Options to start
+    them: (a) their whole path, which a beginner cannot be asked for, and which left the test
+    runner useless on Windows and macOS, where a Nunn program cannot learn the folder it was
+    started in; (b) a new built-in for that folder, a change of the language in three
+    places; (c) nunn knows the two names, starts the tool beside itself and passes it the
+    folder and what runs a program (--started). (c). A file of the user's named just "test"
+    or "fmt" comes first, and nunnc run is as before. tests/check_install.py tries both
+    tools, and the language server over the socket VS Code uses on Windows, on every system.
+
+297. Nunn's own library is in the packages (25 Dec 2026). lib/ is beside nunnc, where decision
+    270 looks for it, and library.md is with the other pages. Windows and macOS have no
+    /proc, so the parser in selfhost/, and with it the mistakes shown in VS Code, did not find
+    it there and would have called `import dates` a mistake. Options: (a) hand the tools the
+    folder, as --started does; (b) `../lib`: a program's paths start from its own folder, and
+    lib/ is beside devtools/ and selfhost/, in the packages as here. (b), three lines.
+    Limit: dates.now() and dates.today() stop with a message on Windows, which has no `date`
+    program; the clock belongs in the language (docs/findings-k.md, missing 2).
+
 221. An app's picture goes to the AI service through the socket (24 Dec 2026; tracker row
     40). A request is one line, `picture: <base64> question`; the service never opens a file
     for an app. Options for the bytes: (a) raw bytes after a line that says how many: then

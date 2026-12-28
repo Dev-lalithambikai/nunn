@@ -1,6 +1,21 @@
 # Tools for writing Nunn
 
-Run these in the folder of this repository. Every line here starts with
+**With Nunn installed** ([install.md](install.md)), on Windows, Linux and Mac, in the folder of
+your own programs:
+
+| I want to | Type |
+| --- | --- |
+| run a program | `nunn hello.nn` |
+| run my tests | `nunn test my_folder` |
+| tidy my files | `nunn fmt my_folder` |
+| find mistakes without running | `nunnc check hello.nn` |
+| write Nunn in VS Code | see [below](#vs-code) |
+
+Where this page says `python3 interpreter/nunn.py devtools/test.nn`, type `nunn test`; for
+`devtools/fmt.nn`, `nunn fmt`. The prompt is not in the installed Nunn yet. (Have you a file
+named just `test` or `fmt` in that folder? Then `nunn test` runs that file.)
+
+**From this repository**, run these in its folder. Every line here starts with
 `python3 interpreter/nunn.py`; with nunnc built, `compiler/target/release/nunnc run` does the
 same and is many times faster.
 
@@ -94,7 +109,9 @@ that runs the file. It works without the internet.
 
 1. In VS Code press Ctrl+Shift+P (Cmd+Shift+P on a Mac), type
    `Developer: Install Extension from Location`, press Enter.
-2. Choose the folder `editor/vscode` in this repository.
+2. Choose the folder `editor/vscode` in this repository, or in the installed Nunn. That one is
+   on Windows `%LOCALAPPDATA%\Programs\Nunn\editor\vscode` (paste it in the window's address
+   bar), on Linux and Mac `~/.local/share/nunn/editor/vscode`.
 3. Open a `.nn` file.
 
 Keep the repository where it is: the extension runs the tools in it. (If you copied the
@@ -117,7 +134,8 @@ If nothing happens, look at *View, Output, Nunn*.
   field `x` in the file.
 - No renaming of a name everywhere, no other editors, no step-by-step debugging inside VS Code
   (use `--debug` in a terminal).
-- On a Mac, give the test runner and the formatter full paths (`/Users/me/shapes`), and the
-  test runner also `--with "python3 /full/path/interpreter/nunn.py"`. On Windows the test
-  runner does not work yet. (Only Linux tells a Nunn program where it was started.)
+- Run from this repository on a Mac (the installed `nunn test` and `nunn fmt` need none of
+  this), give the test runner and the formatter full paths (`/Users/me/shapes`), and the
+  test runner also `--with "python3 /full/path/interpreter/nunn.py"`. From the repository on Windows
+  the test runner does not work. (Only Linux tells a Nunn program where it was started.)
 - The prompt needs Python: a compiled Nunn has none.

@@ -125,6 +125,8 @@ def lex(src):
         raise NunnError("a program cannot hold the character with the number 0",
                         src.count("\n", 0, src.index("\0")) + 1, "in text, write char(0) instead")
     toks, i, line, nl = [], 0, 1, True
+    if src.startswith("\ufeff"):
+        i = 1   # the mark some Windows editors put before UTF-8 text
     while i < len(src):
         c = src[i]
         if c == "\n":
@@ -2623,7 +2625,7 @@ def read_program(path):
     except OSError as e:
         why = {FileNotFoundError: "there is no such file", IsADirectoryError: "it is a folder"}.get(type(e), e.strerror)
     except UnicodeDecodeError:
-        why = "it is not UTF-8 text"
+        why = "it is not UTF-8 text\n  hint: a program is saved as UTF-8 text (in Notepad: Save as, Encoding: UTF-8)"
     print(f"Error: cannot read {path}: {why}", file=sys.stderr)
     sys.exit(2)
 

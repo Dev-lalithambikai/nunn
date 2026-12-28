@@ -1,0 +1,3 @@
+# files are the same bytes on every system: the tests and packages depend on it (Windows'
+# git would otherwise change the ends of lines)
+* -text

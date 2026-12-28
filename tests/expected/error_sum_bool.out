@@ -1,0 +1,2 @@
+Error on line 3: sum(): item 2 of the list is a bool, not a number
+    3 | print(sum(xs))
