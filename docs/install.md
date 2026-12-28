@@ -6,7 +6,7 @@ administrator rights. Nunn goes into your own folder and one command removes it 
 Windows 10 and 11 come first. Another computer: [Linux](#linux), [Mac](#mac),
 [Android phone](phone-test.md).
 
-> **Status (25 Dec 2026): there is no public download yet**, so the one-line installs below
+> **Status (28 Dec 2026): there is no public download yet**, so the one-line installs below
 > stop with "could not download" until the founder publishes the first release. Until then
 > the packages are on GitHub, for anyone signed in there: open
 > [Actions, platforms](https://github.com/Dev-lalithambikai/nunn/actions/workflows/platforms.yml?query=branch%3Amain+is%3Asuccess),
