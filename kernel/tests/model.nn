@@ -3,8 +3,11 @@
 // tests/rules.nn compares them.
 fn hw_looks() -> int { return 0 }           // counted in count.s
 fn hw_words() -> int { return 0 }
+fn hw_writes() -> int { return 0 }
 fn hw_cleared() -> int { return 0 }
-fn hw_next(page: int, from: int) -> int { return 0 }        // these three are in linux.s
+fn hw_tables() -> int { return 0 }          // the tables in use, by the last hw_use_tables()
+fn hw_next(page: int, from: int) -> int { return 0 }        // these four are in linux.s
+fn hw_count(at: int, words: int, value: int) -> int { return 0 }
 fn hw_same(a: int, b: int, bytes: int) -> bool { return true }
 fn hw_stop() { }
 
@@ -66,6 +69,10 @@ let M_MOST = 24                             // and how many it was promised
 let M_ENDS = 32                             // 1: it has ended, and gives back what it has
 let M_TOP = 64                              // a byte for each table it can have: one for all,
 let M_GIB = 72                              // one for each GiB
+let M_HEAP = 80                             // how many pages it has asked for (heaps.nn), and when it has
+let M_LOW = 88                              // ended the first of them that is not back yet, the first of
+let M_LOW2 = 96                             // the tables that lead to them, one for each 2 MiB,
+let M_LOW3 = 104                            // and one for each GiB
 let M_LARGE = 128                           // and one for each 2 MiB
 let M_SHOWN = 512                           // 0 nothing, 1 to change, 2 to read, 3 to run,
                                             // 16 + q shared with q to change, 32 + q to read
@@ -141,10 +148,12 @@ fn take_looks() -> int { return hw_shl(1, block_bits) + 2 }
 fn take_words() -> int { return blocks_in(page_count) + 5 }         // and three each caller counts
 var looks = 0
 var words = 0
+var written = 0
 var cleared = 0
 fn cost_begin() {
     looks = hw_looks()
     words = hw_words()
+    written = hw_writes()
     cleared = hw_cleared()
 }
 fn cost_end(taken: int, more_looks: int, most_words: int) {
@@ -152,6 +161,8 @@ fn cost_end(taken: int, more_looks: int, most_words: int) {
     m_cleaned = 0
     rule(hw_looks() - looks <= taken * take_looks() + more_looks, 10, hw_looks() - looks)
     rule(hw_words() - words <= taken * take_words() + most_words, 10, hw_words() - words)
+    // nothing is written but what was looked at just before, so writes need no bound of their own
+    rule(hw_writes() - written <= hw_looks() - looks + hw_words() - words, 10, hw_writes() - written)
 }
 
 fn new_page(page: int) {                    // zeros when it comes; then a number of its own

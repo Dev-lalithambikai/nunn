@@ -63,6 +63,16 @@ if test == 2 { hw_poke64(hw_stubs(), 0) }
 if test == 3 { hw_jump(hw_stacks()) }
 if test == 4 { hw_bad_stack() }
 if test == 5 { print("too big:", all_pages + 9223372036854775807) }
+if test == 6 or test == 7 {                 // a petal's tables, in use, lead back to the first of them,
+    let space = space_new(kernel_space, 1, 20)              // where the kernel's own part begins, when it
+    heap_grow(space, 0, 5)                  // gives a page back (6) or asks for one more (7)
+    hw_poke64(hw_and(hw_peek64(space + 8), ADDRESS) + 8 * 256, hw_or(space, TABLE_ENTRY))
+    task_now = 1
+    task_set(1, T_SPACE, space)
+    task_set(1, T_HEAP, 5)
+    hw_use_tables(space)
+    memory_call(16 - test, 1)
+}
 if test > 0 and test < 9 { print("BROKEN: the kernel did not notice") }
 
 clock_start()
@@ -81,6 +91,22 @@ fn clean_pages() -> int {                   // looks into every free page
         if page_kind(p * 4096) == FREE and hw_zeros(p * 4096, 512) { n = n + 1 }
     }
     return n
+}
+// The secret of programs/attack.nn, in words, in every page. The kernel never has it as one word itself, or
+// it would find its own.
+fn secrets() -> int {
+    var found = 0
+    for p in 1..page_count - 1 {
+        if page_kind(p * 4096) == FREE {
+            if not hw_zeros(p * 4096, 512) { found = found + 1 }
+            continue
+        }
+        for i in 0..511 {
+            let at = p * 4096 + 8 * i
+            if hw_peek32(at) == 20261225 and hw_peek32(at + 4) == 1000028 { found = found + 1 }
+        }
+    }
+    return found
 }
 while pages_dirty > 0 { idle() }
 check(pages_free == all_pages and clean_pages() == all_pages, 20)

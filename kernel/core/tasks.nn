@@ -13,6 +13,7 @@ let T_BOX = 64                              // a message that waits for it (mess
 let T_BOX_FROM = 72                         // and who sent that (0: there is none)
 let T_FROM = 80                             // who sent the last one it took
 let T_LEFT = 88                             // its space when it has ended, until all is back (ends.nn)
+let T_HEAP = 96                             // how many pages it has asked for while it ran (heap.nn)
 let WAITS = 3                               // T_STATE of a task that waits for a message
 let STACK_SIZE = 16384
 let STACK_MARK = 5641957371852402           // at the end of each stack (stack_end): still there?
@@ -63,6 +64,7 @@ fn task_new(start: int, space: int, rights: int, most_ticks: int, number: int) -
     task_set(id, T_CODE, 0)
     task_set(id, T_BOX_FROM, 0)
     task_set(id, T_FROM, 0)
+    task_set(id, T_HEAP, 0)
     task_set(id, T_STATE, 1)
     return id
 }

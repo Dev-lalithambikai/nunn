@@ -19,7 +19,7 @@ fn program_part(image: int, size: int, header: int, space: int) -> bool {
     if in_memory < 1 or in_memory > PROGRAM_MOST { return false }
     if in_file < 0 or in_file > in_memory { return false }
     if offset < 0 or offset > size or in_file > size - offset { return false }
-    if at < SPACE_FROM or at >= SPACE_END or hw_and(at, 4095) != 0 { return false }
+    if at < SPACE_FROM or at > HEAP_AT - in_memory or hw_and(at, 4095) != 0 { return false }
     for i in 0..page_of(in_memory + 4095) - 1 {
         let start = i * 4096
         let page = space_add(space, at + start, can_write, can_run)

@@ -1,10 +1,12 @@
 // Address spaces: what a petal can see. A space is a tree of page tables. Entry 0 of the
 // top table is the kernel's, the same in every space and closed to programs; a program's
-// own pages are in [SPACE_FROM, SPACE_END), 512 GiB to 1 TiB (entry 1).
+// own pages are in [SPACE_FROM, SPACE_END), 512 GiB to 1 TiB (entry 1): what its file asks for in
+// the lower half, what it asks for while it runs from HEAP_AT on (heap.nn).
 // Nothing here takes the address of a page to show: a page is shown when it is taken, to
 // those the allocator has it for, so there is no way to say "show this one" and be wrong.
 let SPACE_FROM = 549755813888
 let SPACE_END = 1099511627776
+let HEAP_AT = 824633720832
 
 // A new space for petal `who` (1 to 15) with nothing in it but the kernel, and the promise of
 // `most` pages. 0: so many are not left to promise, or its place still belongs to another.
@@ -22,30 +24,35 @@ fn space_owner(space: int) -> int {
     return kind
 }
 
-// Where the last-level entry for an address is, or 0. With `make`, missing tables are made.
-fn entry_at(space: int, at: int, make: bool) -> int {
+// Where the last-level entry for an address is, or 0. `who` is 0: it is only looked for. Else missing
+// tables are made for this petal, and each on the way must be its own: whatever were written into
+// another page, somebody else might see it, or lose what was there.
+fn entry_at(space: int, at: int, who: int) -> int {
     var table = space
     for level in 1..3 {
         let slot = table + 8 * hw_and(hw_shr(at, 48 - 9 * level), 511)
         var entry = hw_peek64(slot)
         if entry == 0 {
-            if not make { return 0 }
-            let page = page_take(space_owner(space))
+            if who == 0 { return 0 }
+            let page = page_take(who)
             if page == 0 { return 0 }
             entry = hw_or(page, TABLE_ENTRY)
             hw_poke64(slot, entry)
         }
         table = hw_and(entry, ADDRESS)
+        if who != 0 and page_kind(table) != who { return 0 }
     }
     return table + 8 * hw_and(hw_shr(at, 12), 511)
 }
 
 // Where an entry that shows nothing yet can be written. 0: not a petal's space, outside the
-// program's part, something is there already, or its tables would be more than its most.
+// program's part, something is there already, its tables would be more than its most, or one on the
+// way is not its own (a mistake in the kernel).
 fn entry_free(space: int, at: int) -> int {
-    if space_owner(space) == 0 { return 0 }
+    let who = space_owner(space)
+    if who == 0 { return 0 }
     if at < SPACE_FROM or at >= SPACE_END or hw_and(at, 4095) != 0 { return 0 }
-    let slot = entry_at(space, at, true)
+    let slot = entry_at(space, at, who)
     if slot != 0 and hw_peek64(slot) != 0 { return 0 }
     return slot
 }
@@ -65,7 +72,7 @@ fn space_add(space: int, at: int, can_write: bool, can_run: bool) -> int {
 // The entry that shows a program's address, or 0 when the program has nothing there.
 fn space_entry(space: int, at: int) -> int {
     if at < SPACE_FROM or at >= SPACE_END { return 0 }
-    let slot = entry_at(space, at, false)
+    let slot = entry_at(space, at, 0)
     if slot == 0 { return 0 }
     return hw_peek64(slot)
 }
@@ -103,7 +110,7 @@ fn space_share(writer: int, reader: int) -> bool {
 // What a petal had goes back in slices, so that the clock never waits long for it. This much of
 // a slice is left: an entry looked at is 1, a page given back 8 more.
 var give_left = 0
-var give_good = true                        // false: something there was not the petal's
+var give_good = true                        // false: something was not the petal's (the kernel stops)
 
 // Gives back all that a table leads to, a table after what it leads to itself, and takes each
 // entry away with its page: so what is still to do is what the tables still say, and the next

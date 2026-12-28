@@ -5,9 +5,12 @@
 //   3 print a line (address, length to 256)    4 the clock's ticks    5 my number
 //   6 send (petal, a whole number): messages.nn has the rights and the answers
 //   7 wait for a message and take it           8 which petal sent the last one I took
+//   9 more memory (1 to 8 pages): the address of the first, right behind the last ones (heap.nn)
+//   10 the last so many of those pages back: where my memory ends now
 let RIGHT_PRINT = 8                         // bit 3, for call 3
 let RIGHT_CLOCK = 16
 let RIGHT_NUMBER = 32
+let RIGHT_MEMORY = 512                      // bit 9, for calls 9 and 10
 
 fn gate(frame: int, number: int, a: int, b: int) -> int {
     if number == 1 {
@@ -23,6 +26,9 @@ fn gate(frame: int, number: int, a: int, b: int) -> int {
     if number == 8 and hw_and(task_get(task_now, T_RIGHTS), RIGHT_RECEIVE) != 0 {
         answer = task_get(task_now, T_FROM)
     }
+    if (number == 9 or number == 10) and hw_and(task_get(task_now, T_RIGHTS), RIGHT_MEMORY) != 0 {
+        answer = memory_call(number, a)
+    }
     if number >= 3 and number <= 5 {
         if hw_and(task_get(task_now, T_RIGHTS), hw_shl(1, number)) != 0 {
             if number == 3 { answer = print_for(a, b) }
@@ -32,6 +38,18 @@ fn gate(frame: int, number: int, a: int, b: int) -> int {
     }
     frame_answer(frame, answer)
     return frame
+}
+
+// Calls 9 and 10. `many` may be any number until heap.nn has accepted it.
+fn memory_call(number: int, many: int) -> int {
+    let space = task_get(task_now, T_SPACE)
+    let has = task_get(task_now, T_HEAP)
+    var at = 0
+    if number == 9 { at = heap_grow(space, has, many) } else { at = heap_shrink(space, has, many) }
+    if at < 0 { memory_damaged(task_now) }
+    if at == 0 { return -1 }
+    if number == 9 { task_set(task_now, T_HEAP, has + many) } else { task_set(task_now, T_HEAP, has - many) }
+    return at
 }
 
 // Prints a program's line after its petal's number, so it cannot pass for the kernel;

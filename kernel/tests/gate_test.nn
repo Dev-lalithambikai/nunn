@@ -1,0 +1,128 @@
+// The gate (core/gate.nn) with clock.nn around it: which call needs which right, what comes back, and
+// what the kernel remembers of the memory a petal asked for. The work of calls 9 and 10 is that of
+// core/heap.nn; here two functions stand for it. Prints "gate: ok".
+let SPACE_FROM = 549755813888
+let SPACE_END = 1099511627776
+var clock_ticks = 77
+var printed = 0
+fn hw_putc(c: int) { printed = printed + 1 }
+var ends_at = SPACE_END                     // where the petal's memory ends now
+fn space_byte(space: int, at: int) -> int { if at < ends_at { return 65 } else { return -1 } }
+var takes = 0                               // how long the two calls take,
+var work = 0                                // what they answer next, and what they were asked:
+var asked = [0, 0, 0, 0]                    // which, the space, how many pages there are, how many more
+fn heap_grow(space: int, has: int, many: int) -> int {
+    asked = [9, space, has, many]
+    time = time + takes
+    return work
+}
+fn heap_shrink(space: int, has: int, many: int) -> int {
+    asked = [10, space, has, many]
+    time = time + takes
+    return work
+}
+fn call(number: int, a: int, b: int) -> int {
+    let frame = 5000000 + task_now * 8
+    answers[frame] = 12345
+    check(gate(frame, number, a, b) == frame, "it goes on")
+    return answers[frame]
+}
+fn start(rights: int) {                     // petal 1, beside another
+    begin()
+    check(task_new(1, 100000, rights, 0, 42) == 1 and task_new(1, 200000, 0, 0, 0) == 2, "two petals")
+    turn(1)
+    check(task_now == 1, "its turn")
+}
+
+// each right is one bit, and no two are the same: those for calls and the 15 to send
+var rights = [RIGHT_PRINT, RIGHT_CLOCK, RIGHT_NUMBER, RIGHT_RECEIVE, RIGHT_MEMORY]
+for n in 1..15 { push(rights, hw_shl(RIGHT_SEND, n)) }
+var bits = 0
+for right in rights {
+    check(right > 0 and hw_and(right, right - 1) == 0 and hw_and(bits, right) == 0, "a right has a bit of its own")
+    bits = hw_or(bits, right)
+}
+
+// what the kernel keeps for a petal: each number has a word of its own, in the petal's own record
+begin()
+let fields = [T_STATE, T_FRAME, T_SPACE, T_RIGHTS, T_TIME, T_MOST, T_NUMBER, T_CODE, T_BOX, T_BOX_FROM, T_FROM, T_LEFT, T_HEAP]
+for i in 0..12 { task_set(4, fields[i], 100 + i) }
+for i in 0..12 { check(task_get(4, fields[i]) == 100 + i, "a word of its own") }
+for i in 0..15 { check(task_get(3, 8 * i) == 0 and task_get(5, 8 * i) == 0, "none of its neighbours'") }
+
+// each right opens its own call, and no other; without any only the calls that need none
+let calls = {3: 8, 4: 16, 5: 32, 8: 128, 9: 512, 10: 512}
+work = 700000
+for bit in 0..31 {
+    for number in -20..40 {
+        if number == 1 or number == 2 or number == 7 { continue }           // they change whose turn it is
+        start(shift_left(1, bit))
+        var a = 3
+        var b = 0
+        if number == 3 { a = SPACE_FROM  b = 5 }
+        let answer = call(number, a, b)
+        if has(calls, number) and calls[number] == shift_left(1, bit) { check(answer != -1, "a call it may make") } else {
+            check(answer == -1, "refused")
+            check(task_get(1, T_HEAP) == 0, "and nothing remembered")
+        }
+    }
+}
+
+// a line may lie in memory it asked for, but not where that has gone back
+start(8)
+let heap = 824633720832
+check(call(3, heap, 5) == 5, "a line in memory it asked for")
+ends_at = heap + 4096
+printed = 0
+check(call(3, ends_at - 4, 5) == -1 and call(3, ends_at, 1) == -1 and printed == 0, "not where that went back")
+
+// memory: any number goes to heap.nn as it is, with the petal's own space and what it has; what comes
+// is remembered, what is refused changes nothing
+let most = 9223372036854775807
+start(512)
+for many in [1, 8, 9, 0, -1, most, -most - 1, 824633720832] {
+    for number in 9..10 {
+        task_set(1, T_HEAP, 20)
+        work = 0
+        check(call(number, many, 5) == -1 and task_get(1, T_HEAP) == 20, "refused, and as before")
+        check(asked[0] == number and asked[1] == 100000 and asked[2] == 20 and asked[3] == many, "asked as it was said")
+    }
+}
+work = 4096 * 200000000
+check(call(9, 8, 0) == work and task_get(1, T_HEAP) == 28, "eight more")
+check(call(9, 1, 0) == work and task_get(1, T_HEAP) == 29, "one more")
+check(call(10, 3, 0) == work and task_get(1, T_HEAP) == 26, "three went back")
+check(task_get(2, T_HEAP) == 0 and halted == 0, "its own number only")
+
+// it stays while the petal waits for a message, and when it takes one
+messages_allow(2, 1)
+gate(5000008, 7, 0, 0)
+check(task_now == 2 and task_get(1, T_STATE) == WAITS and message_send(1, 5) == 0, "it waited, and one came")
+turn(0)
+check(task_now == 1 and answers[5000008] == 5 and call(8, 0, 0) == 2 and task_get(1, T_HEAP) == 26, "what it asked for is still there")
+
+// whoever asks or gives back pays for the time that takes, once
+start(512)
+takes = 30
+call(9, 8, 0)
+call(10, 8, 0)
+turn(10)
+check(task_get(1, T_TIME) == 70, "its calls are its own time")
+takes = 0
+start(512)
+task_set(1, T_HEAP, 20)
+
+// a mistake in the kernel: it stops
+for number in 9..10 {
+    halted = 0
+    work = -1
+    call(number, 2, 0)
+    check(halted == 1, "the kernel stops when a petal's memory is damaged")
+}
+
+// a new petal has no memory of the one before it
+task_stop(1, 0)
+clean_up()
+task_set(1, T_STATE, 0)
+check(task_new(1, 100000, 512, 0, 0) == 1 and task_get(1, T_HEAP) == 0, "it begins with none")
+print("gate: ok")

@@ -86,6 +86,8 @@ hw_\name:
     place attack_end, attack_program_end
     place talk, talk_program
     place talk_end, talk_program_end
+    place primes, primes_program
+    place primes_end, primes_program_end
     place greedy, greedy_program
     place greedy_end, greedy_program_end
     place turns_a, nunn_turns_a
@@ -134,5 +136,8 @@ attack_program_end:
     .p2align 4
 talk_program:   .incbin "talk.elf"
 talk_program_end:
+    .p2align 4
+primes_program: .incbin "primes.elf"
+primes_program_end:
     .include "programs/greedy.s"
     .section .note.GNU-stack,"",@progbits
