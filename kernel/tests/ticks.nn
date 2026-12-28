@@ -18,7 +18,7 @@ fn cleaning_only() {
 
 // The worst tick: 15 petals have ended since the last one, and nobody gave back then. Their
 // stacks, four pages each; a slice of giving back for the first of them, a large one whose pages
-// are `far` from each other; and 23,036 for the cleaner, less up to 8 that the slice took too
+// are `far` from each other; and 23,036 for the cleaner, less up to 32 that the slice took too
 // much: 349 pages or 350.
 fn worst(limit: int, from: int, far: int) {
     cleaning_only()

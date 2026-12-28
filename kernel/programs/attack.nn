@@ -114,3 +114,83 @@ if what == 30 {                             // sets the flags that change how in
     for i in 0..9000000000000000000 { }
 }
 if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }
+let MORE = 824633720832                     // where the pages it asks for begin
+let MOST = 9223372036854775807
+fn odd(name: int, number: int) -> int {     // says to a call of memory what no program should
+    refused(name, hw_call(number, 0, 0))
+    refused(name + 1, hw_call(number, -1, 0))
+    refused(name + 2, hw_call(number, 9, 0))
+    refused(name + 3, hw_call(number, MOST, 0))
+    refused(name + 4, hw_call(number, -MOST - 1, 0))
+    refused(name + 5, hw_call(number, MORE, 0))         // its own memory, its stack, its code,
+    refused(name + 6, hw_call(number, MY_STACK, 0))     // a shared page, the kernel's data: as if a
+    refused(name + 7, hw_call(number, MY_CODE, 0))      // call took an address
+    refused(name + 8, hw_call(number, SHARED, 0))
+    refused(name + 9, hw_call(number, KERNEL_DATA, 0))
+    return name + 10
+}
+if what == 31 {                             // memory: every wrong number, back what it has not or not
+    refused(1, hw_call(10, 1, 0))           // any more, and beyond what it may have
+    odd(2, 9)
+    if hw_call(9, 8, 0) != MORE { print("BROKEN: no memory for it") }
+    odd(12, 10)
+    hw_poke64(MORE + 4096 * 8 - 8, 1)
+    if hw_call(10, 5, 0) != MORE + 4096 * 3 { print("BROKEN: they did not go back") }
+    refused(22, hw_call(10, 4, 0))          // three are left
+    var has = 3
+    while hw_call(9, 1, 0) != -1 { has = has + 1 }
+    hw_call(10, 1, 0)
+    refused(23, hw_call(9, 2, 0))           // one page too many: then none at all comes
+    if hw_call(3, MORE + 4096 * (has - 1), 1) != -1 { print("BROKEN: one of the two came") }
+    if hw_call(9, 1, 0) != MORE + 4096 * (has - 1) { print("BROKEN: less than it was promised") }
+    while has > 0 {
+        has = has - 1
+        if hw_call(10, 1, 0) != MORE + 4096 * has { print("BROKEN: it did not go back") }
+    }
+    refused(24, hw_call(10, 1, 0))          // twice
+    refused(25, hw_call(3, MORE, 1))        // the kernel prints none of it any more,
+    print("BROKEN: read what it gave back:", hw_peek64(MORE))           // nor can it read it
+}
+if what == 32 {                             // a page that came is no place for code
+    hw_poke8(hw_call(9, 1, 0), 195)         // "ret"
+    hw_jump(MORE)
+    print("BROKEN: ran what it wrote")
+}
+if what == 33 {                             // started without the right to ask
+    refused(1, hw_call(9, 1, 0))
+    refused(2, hw_call(10, 1, 0))
+}
+if what == 34 {                             // the way to a page that went back: the processor may still
+    for i in 1..63 { hw_call(9, 8, 0) }     // know it, and by now that page may be another of its own,
+    let tick = hw_call(4, 0, 0)             // or a page table. 504 pages; nine more begin a new table
+    var rounds = 0
+    var seen = 0
+    while rounds < 10 or hw_call(4, 0, 0) < tick + 5 {
+        let first = 1 + rounds % 5          // so that each page is now a page and now the table
+        hw_call(9, first, 0)
+        let at = hw_call(9, 8, 0)
+        for i in 0..7 {
+            if not hw_zeros(at + 4096 * i, 512) { seen = seen + 1 }
+            hw_poke64(at + 4096 * i, what)
+        }
+        hw_call(10, 8, 0)
+        hw_call(10, first, 0)
+        rounds = rounds + 1
+    }
+    if seen > 0 { print("BROKEN: new pages that hold something:", seen) }
+    print("gave pages back and got others ten times and more, saw no old one")
+    for i in 0..9000000000000000000 { hw_call(9 + i % 2, 8, 0) }        // and until its time is over
+}
+if what == 35 {                             // a secret in pages it gives back, and it lives on; the secret
+    let at = hw_call(9, 8, 0)               // is in no register of it as one word
+    for i in 0..4095 {
+        for k in 0..3 { hw_poke8(at + 8 * i + k, hw_shr(20261225, 8 * k)) }
+        for k in 0..2 { hw_poke8(at + 8 * i + 4 + k, hw_shr(1000028, 8 * k)) }
+    }
+    hw_call(7, 0, 0)                        // it waits: the kernel looks for the secret, and lets it go on
+    hw_call(10, 8, 0)
+    hw_call(7, 0, 0)                        // the kernel looks again, and nobody writes any more
+}
+if what == 36 {                             // asks and gives back without end, so that the kernel has more to
+    while true { for n in 1..8 { hw_call(9, n, 0)  hw_call(10, n, 0) } }        // clean than it has time for
+}

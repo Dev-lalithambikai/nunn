@@ -1,0 +1,143 @@
+// How tests/states.nn and tests/asking.nn find every state a tiny machine can reach. From each state
+// found, each step is taken once by the kernel's own code; the rules are checked, and a state not
+// seen before is remembered (seen.nn). States that differ only in which page is which count as one
+// (tests/finding.nn and tests/cleaning.nn try every place a page can be found at). And in each
+// state every call that must be refused is made.
+let KEPT = 142606336                        // the state being tried, to come back to
+var moves = 0
+var tidy = false                            // the kernel cleans all after every step
+
+// A step as a number: 256 * petal, and 1 to 3 start with that size, 4 end, 5 to 7 promise it
+// that size instead, 8 + q share with petal q, or 16 + 4 * place + how; 256 + 28: the kernel
+// cleans one page. With `heaps` also 32 + n: it asks for n pages, and 48 + n: it gives n back, n from 0
+// to 9. With `sliced` a petal that ends does not give all back at once: it only ends, and then
+// each step 4 gives one page back. False: it makes no sense now.
+var sliced = false
+var heaps = false
+var places = 3                              // how many of the three it may ask for
+fn take(move: int, only_ask: bool) -> bool {
+    let p = hw_shr(move, 8)
+    let what = hw_and(move, 255)
+    if what == 28 {
+        if p > 1 or m_dirty == 0 { return false }
+        // the smallest slices there are: two looks, or one page wherever it is
+        if not only_ask { if exact { clean_some(2) } else { clean_some(64) } }
+        return true
+    }
+    if what == 0 or (m_get(p, M_SPACE) == 0) != (what < 4) { return false }
+    if m_get(p, M_ENDS) == 1 {              // no more for it but its end
+        if what != 4 { return false }
+        if not only_ask { give_on(p, next_page(p)) }
+        return true
+    }
+    if what > 28 {
+        let many = what % 16
+        // before it asks it has a stack, so the first table is there; and no test gives back what
+        // is only said to be there
+        if not heaps or what < 32 or what > 57 or many > 9 or m_byte(p, M_TOP) == 0 { return false }
+        if what >= 48 and many > m_get(p, M_HEAP) - heap_from and heap_from > 0 { return false }
+    }
+    if what > 15 and what < 28 and what >= 16 + 4 * places { return false }
+    if what > 7 and what < 16 {
+        if what == 8 or what - 8 > petals or m_get(what - 8, M_SPACE) == 0 or m_get(what - 8, M_ENDS) == 1 { return false }
+    }
+    if only_ask { return true }
+    if what == 1 { new_space(p, small) }
+    if what == 2 { new_space(p, middle) }
+    if what == 3 { new_space(p, large) }
+    if what == 4 { if sliced { m_set(p, M_ENDS, 1) } else { give_space(p) } }
+    if what == 5 { new_promise(p, small) }
+    if what == 6 { new_promise(p, middle) }
+    if what == 7 { new_promise(p, large) }
+    if what > 8 and what < 16 { share_page(p, what - 8) }
+    if what >= 32 and what < 48 { grow(p, what - 32) }
+    if what >= 48 { shrink(p, what - 48) }
+    if what >= 16 and what < 28 {
+        var a = hw_shr(what - 16, 2)
+        if a == places - 1 { a = 64 }       // the last is always the one where shared pages go
+        let how = hw_and(what, 3)           // 0 to read, 1 to change, 2 to run, 3 both: refused
+        add_page(p, a, hw_and(how, 1) != 0, how > 1)
+    }
+    if tidy { clean_all() }
+    return true
+}
+fn clean_all() {
+    clean_some(4096)
+    clean_next = 0
+}
+fn begin(pages: int) {
+    machine_start(pages)
+    if tidy { clean_all() }
+}
+
+// The way to a state again, from the start, by the kernel's own code.
+fn go_to(state: int, pages: int) {
+    if state == 0 { begin(pages) } else {
+        go_to(hw_peek64(STATES + 24 * state + 8), pages)
+        take(hw_peek64(STATES + 24 * state + 16), false)
+    }
+}
+
+// Back to the state kept: the map, the model, and of the pages the tables and those that are
+// something else now. Whatever else changed would be a mistake, and stays for all_rules().
+fn bring_back(size: int) {
+    for n in 17..page_count - 1 {
+        let kind = hw_peek8(KEPT + n)
+        if kind != hw_peek8(MACHINE + n) or kind != 0 and kind < 16 or kind == KERNEL {
+            hw_copy(4096 * n, KEPT + 4096 * n - MACHINE, 4096)
+        }
+    }
+    hw_copy(MACHINE, KEPT, 4096)
+    hw_copy(model, KEPT + model - MACHINE, size + MACHINE - model)
+}
+
+fn explore(how_many: int, pages: int, a: int, b: int, c: int) {
+    // or key() would mix them up
+    rule(how_many < 4 and a < 32 and b < 32 and c < 32 and (not heaps or how_many < 3), 0, c)
+    petals = how_many
+    small = a
+    middle = b
+    large = c
+    states = 0
+    moves = 0
+    hw_fill(TABLE, 0, 8 * TABLE_SIZE)
+    begin(pages)
+    all_rules()
+    remember(0, 0)
+    let size = machine_size(page_count)
+    var state = 0
+    while state < states {
+        go_to(state, pages)
+        rule(key() == hw_peek64(STATES + 24 * state), 0, state)
+        hw_copy(KEPT, MACHINE, size)
+        let next_clean = clean_next
+        let free = pages_free
+        let dirty = pages_dirty
+        let spare = pages_spare
+        let births_then = births
+        refuse_all(large)
+        if heaps { for p in 1..petals { if m_get(p, M_SPACE) != 0 and m_get(p, M_ENDS) == 0 { heap_refuses(p) } } }
+        rule(hw_same(KEPT, MACHINE, size) and pages_free == free and pages_dirty == dirty and pages_spare == spare, 0, state)
+        for p in 1..petals {
+            for what in 0..57 {
+                if take(256 * p + what, true) {
+                    take(256 * p + what, false)
+                    all_rules()
+                    moves = moves + 1
+                    remember(state, 256 * p + what)
+                    bring_back(size)
+                    clean_next = next_clean
+                    pages_free = free
+                    pages_dirty = dirty
+                    m_left = free + dirty
+                    m_dirty = dirty
+                    pages_spare = spare
+                    m_spare = spare
+                    births = births_then
+                }
+            }
+        }
+        state = state + 1
+    }
+    print("states:", petals, "petals,", pages, "pages, promised", a, b, "or", c, "each:", states, "states,", moves, "steps, all rules hold")
+}

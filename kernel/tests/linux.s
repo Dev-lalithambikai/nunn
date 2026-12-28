@@ -25,6 +25,9 @@ __wrap_hw_let_in:                               # has one
     jz 1f
     jmp *%rax
 1:  ret
+    .weak __wrap_hw_use_tables                  # nor may it change the tables: count.s remembers which it
+__wrap_hw_use_tables:                           # should be, and where nothing is counted this does nothing
+    ret
 hw_stacks:                                      # room for the tasks' stacks (tasks.nn); the kernel's
 hw_boot_stack:                                  # own has the first place here
     movl $0x8400000, %eax

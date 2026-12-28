@@ -1,0 +1,184 @@
+// Memory on request (core/heap.nn) as steps of the tests, like those in calls.nn: worked out in the
+// model, done by the kernel's own code, compared and counted. The numbers are those of
+// docs/kernel-memory.md, not the kernel's own: 8 pages a call; the first page 256 GiB into a petal's
+// part, and room for 256 GiB; a table for each 512 pages begun, and one for each 262,144.
+let HEAP = 824633720832
+let ROOM = 67108864                         // pages
+// On a tiny machine no heap has 512 pages. So that one can come to the end of a table there, every
+// heap may be said to have `heap_from` pages from the start: the tables for the last of them are
+// there, the pages are not, and no test gives them back.
+var heap_from = 0
+fn begun(pages: int, each: int) -> int { return hw_shr(pages + each - 1, each_bits(each)) }
+fn each_bits(each: int) -> int { if each == 512 { return 9 } else { return 18 } }
+
+fn heap_begins(p: int) {                    // for a petal that has just come
+    if heap_from == 0 { return }
+    rule(m_table(p, M_TOP) and m_page(p) and m_page(p), 0, p)       // the test promised it four pages
+    m_set(p, M_TABLES, m_get(p, M_TABLES) + 2)
+    m_cleaned = 0
+    rule(entry_at(m_get(p, M_SPACE), HEAP + 4096 * (heap_from - 1), p) != 0, 0, p)
+    m_set(p, M_HEAP, heap_from)
+    m_set(p, M_LOW, heap_from)
+    m_set(p, M_LOW2, begun(heap_from, 512) - 1)
+    m_set(p, M_LOW3, begun(heap_from, 262144) - 1)
+}
+
+// Is an entry of a table in the part for the heap; and does the model have there what it leads to?
+// `here` is the way to it, 9 bits a level.
+fn heap_part(level: int, here: int) -> bool { return level > 1 and hw_shr(here, 9 * (level - 2)) >= 768 }
+fn heap_has(p: int, level: int, here: int) -> bool {
+    let n = here - hw_shl(768, 9 * (level - 2))
+    if level == 4 { return n >= m_get(p, M_LOW) and n < m_get(p, M_HEAP) }
+    if level == 3 { return n >= m_get(p, M_LOW2) and n < begun(m_get(p, M_HEAP), 512) }
+    return n >= m_get(p, M_LOW3) and n < begun(m_get(p, M_HEAP), 262144)
+}
+// What goes back next of the heap of a petal that has ended (m_give_next in slices.nn), pages in the
+// order of their addresses, each table after all it leads to. False: nothing is left.
+fn m_heap_next(p: int) -> bool {
+    let has = m_get(p, M_HEAP)
+    let low = m_get(p, M_LOW)
+    let low2 = m_get(p, M_LOW2)
+    let low3 = m_get(p, M_LOW3)
+    if low < has and low < 512 * (low2 + 1) and low2 < 512 * (low3 + 1) {
+        m_set(p, M_LOW, low + 1)
+        m_back(1)
+        return true
+    }
+    if low2 < begun(has, 512) and low2 < 512 * (low3 + 1) { m_set(p, M_LOW2, low2 + 1) } else {
+        if low3 < begun(has, 262144) { m_set(p, M_LOW3, low3 + 1) } else {
+            for field in 0..3 { m_set(p, M_HEAP + 8 * field, 0) }
+            return false
+        }
+    }
+    m_table_back(p)
+    return true
+}
+
+// The tables that the pages from..to - 1 are the first to need.
+fn tables_of(from: int, to: int) -> int {
+    var n = 0
+    for i in from..to - 1 {
+        if i % 512 == 0 { n = n + 1 }
+        if i % 262144 == 0 { n = n + 1 }
+    }
+    return n
+}
+fn may(many: int) -> bool { return many >= 1 and many <= 8 }
+
+fn grow(p: int, many: int) {
+    step = step + 1
+    let has = m_get(p, M_HEAP)
+    var tables = 0
+    if may(many) { tables = tables_of(has, has + many) }
+    let want = may(many) and has + many <= ROOM and m_get(p, M_HELD) + tables + many <= m_get(p, M_MOST)
+    if want {
+        for i in 1..tables + many { rule(m_page(p), 5, p) }
+        m_set(p, M_TABLES, m_get(p, M_TABLES) + tables)
+        m_set(p, M_HEAP, has + many)
+    }
+    let space = m_get(p, M_SPACE)
+    watch()
+    cost_begin()
+    let at = heap_grow(space, has, many)
+    watched = false
+    rule(told == 0, 10, told)               // new pages need nothing: all else would be looked up again
+    // a search for each page and table, and what the way through the tables and the books takes: for each
+    // of n pages 5 looks and 4 words more, and 1 and 2 to begin with: 9 n + 3
+    if want { cost_end(tables + many, 5 * many + 1, 7 * many + 3 * tables + 2) } else { cost_end(0, 1, 2) }
+    if not want { rule(at == 0, 5, many) } else {
+        rule(at == HEAP + 4096 * has, 0, has)
+        for i in 0..many - 1 {
+            let entry = space_entry(space, at + 4096 * i)
+            new_page(hw_and(entry, ADDRESS))
+        }
+    }
+}
+
+// What the processor may still know: from the moment it is given the top table (count.s calls
+// this then) only what the tables say at that moment, or later. Pages of the heap and the tables that
+// lead to them, counted, while a test watches; and how often it was told. Until then no page is cleaned:
+// it might still be written to.
+var known = 0
+var told = 0
+var cleaned_then = 0
+var watched = false
+fn watch() {
+    known = -1
+    told = 0
+    cleaned_then = hw_cleared()
+    watched = true
+}
+fn forgets() {
+    if not watched { return }
+    known = heap_there(hw_tables())
+    told = told + 1
+    rule(hw_cleared() == cleaned_then, 9, hw_cleared() - cleaned_then)
+}
+fn heap_there(space: int) -> int {          // reads in ways count.s does not count
+    let top = table_at(space, 1)
+    if top == 0 { return 0 }
+    var n = 0
+    var g = hw_next(top, 256)
+    while g < 512 {
+        let third = table_at(top, g)
+        var m = hw_next(third, 0)
+        while m < 512 {
+            n = n + 1 + 512 - hw_count(table_at(third, m), 512, 0)
+            m = hw_next(third, m + 1)
+        }
+        n = n + 1
+        g = hw_next(top, g + 1)
+    }
+    return n
+}
+fn table_at(table: int, i: int) -> int { return hw_and(hw_peek32(table + 8 * i), 4294963200) }
+
+fn heap_all(p: int) -> int {                // what heap_there() must find of a petal that lives
+    let has = m_get(p, M_HEAP)
+    return has - m_get(p, M_LOW) + begun(has, 512) - m_get(p, M_LOW2) + begun(has, 262144) - m_get(p, M_LOW3)
+}
+
+fn shrink(p: int, many: int) {
+    step = step + 1
+    let has = m_get(p, M_HEAP)
+    let want = may(many) and many <= has
+    let space = m_get(p, M_SPACE)
+    watch()
+    cost_begin()
+    let at = heap_shrink(space, has, many)
+    watched = false
+    let here = hw_cleared() - cleared
+    if not want { rule(at == 0 and hw_looks() == looks and hw_words() == words and here == 0 and told == 0, 5, many) } else {
+        let tables = tables_of(has - many, has)
+        let looked = hw_looks() - looks
+        let read = hw_words() - words
+        let wrote = hw_writes() - written
+        m_set(p, M_HEAP, has - many)
+        m_set(p, M_HELD, m_get(p, M_HELD) - many - tables)
+        m_set(p, M_TABLES, m_get(p, M_TABLES) - tables)
+        m_left = m_left + many + tables     // and they are clean already
+        // rule 9: the processor was told, and after the last page and table had gone from the tables
+        rule(known == heap_all(p) and hw_tables() == space, 9, known)
+        rule(told == 1, 10, told)           // once: all else has to be looked up again after it
+        rule(here == many + tables, 10, here)               // it cleans what it gives back, nothing else
+        rule(looked == 6 * many + 3 * tables + 1 and read == 8 * many + 4 * tables, 10, read)
+        rule(wrote == 7 * (many + tables), 10, wrote)
+        rule(at == HEAP + 4096 * (has - many), 0, has)
+    }
+}
+// Every number a program should not say, beside what it has: refused, and nothing happens.
+fn heap_refuses(p: int) {
+    for odd in 4..62 {                      // a bit alone, all below it, and both below 0
+        let bit = hw_shl(1, odd)
+        for many in 0..1 {
+            grow(p, bit - many)
+            shrink(p, bit - many)
+            grow(p, many - bit)
+            shrink(p, many - bit)
+        }
+    }
+    for many in -3..0 { grow(p, many)  shrink(p, many) }
+    for many in 9..14 { grow(p, many)  shrink(p, many) }
+    grow(p, hw_shl(1, 63))                  // the smallest number there is
+    shrink(p, hw_shl(1, 63))
+}

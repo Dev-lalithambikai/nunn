@@ -1,8 +1,8 @@
 // The attack on the search for a page (rule 10), on 4 GiB with every page in use. A hostile petal
 // has one page in each block, gives one back and takes it again, so that every search is the
 // longest there is. Before 25 Dec 2026 that was a look at each of 1,048,576 pages, 6 to 10 ms
-// with the clock standing still, as often as it liked. (A petal ends and starts again to do
-// this today; when it may ask for memory, step 5, it can do it with every call.)
+// with the clock standing still, as often as it liked. (A petal can do it by ending and starting
+// again, and since step 5 with every call for more memory: tests/heap.nn.)
 fn hw_greedy() -> int { return 0 }
 let COUNT = 1048576
 let WORST = 2048 + 512 + 10                 // the count of each block, the pages of one, the books

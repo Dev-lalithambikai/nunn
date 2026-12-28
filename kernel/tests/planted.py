@@ -139,7 +139,7 @@ MISTAKES = [
     ("ends_test", "a new petal is told who wrote to the one before", TASKS, "    task_set(id, T_FROM, 0)\n", ""),
     ("ends_test", "a new petal pays for the time of the one before", TASKS, "    task_set(id, T_TIME, 0)\n", ""),
     ("ends_test", "an ended petal still leads to its old space", ENDS, "        task_set(id, T_SPACE, kernel_space)\n", ""),
-    ("ends_test", "the kernel goes on after damaged memory", ENDS, "was damaged\")\n            hw_halt()\n", "was damaged\")\n"),
+    ("ends_test", "the kernel goes on after damaged memory", ENDS, "was damaged\")\n    hw_halt()\n", "was damaged\")\n"),
     ("ends_test", "every program starts with the kernel's rights", TASKS, "start, space != kernel_space)", "start, false)"),
     ("tasks_test", "traps of a petal land on its neighbour's stack", TASKS,
      "trap_stack(hw_stacks() + (id + 1) * STACK_SIZE)", "trap_stack(hw_stacks() + id * STACK_SIZE)"),

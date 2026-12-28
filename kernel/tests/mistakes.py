@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plants mistakes (planted.py) in a copy of the kernel's code, one at a time, and sees that the
+"""Plants mistakes (planted.py, planted_heap.py) in a copy of the kernel's code, one at a time, and sees that the
 tests catch each of them: tests that never fail say nothing.
 
     python3 kernel/tests/mistakes.py          # all of them
@@ -21,13 +21,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from planted import MISTAKES, PAGES
+from planted_heap import MORE
 
 HERE = Path(__file__).resolve().parent.parent
 NUNNC = os.environ.get("NUNNC", str(HERE.parent / "compiler" / "target" / "release" / "nunnc"))
 # the longest first: nothing waits for it at the end
 TESTS = [(name, ["sh", "tests/%s.sh" % script, name]) for script, names in (
-    ("fast", "states steps petals secrets finding bytes cleaning limit search ticks promises damage above trap"),
-    ("core", "loader_test core_test multiboot_test messages_test tasks_test ends_test")) for name in names.split()]
+    ("fast", "states asking steps petals secrets lives_on finding bytes cleaning limit search heap ticks promises damage above trap"),
+    ("core", "loader_test core_test multiboot_test messages_test tasks_test ends_test gate_test")) for name in names.split()]
 # what the shell answers when a program ended by its own fault
 CRASHES = [128 + s for s in (signal.SIGILL, signal.SIGTRAP, signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGSEGV)]
 
@@ -67,7 +68,7 @@ def attempt(job):
 
 
 def main():
-    chosen = [m for m in MISTAKES if " ".join(sys.argv[1:]) in m[1]]
+    chosen = [m for m in MISTAKES + MORE if " ".join(sys.argv[1:]) in m[1]]
     # no mistake at all, each test by itself: every one must pass, or what follows means nothing
     jobs = [(("", "nothing is wrong", PAGES, "let FREE = 16", "let FREE = 16"), [test]) for test in TESTS]
     # a mistake: the test that is meant for it, and all the others only when that notices nothing

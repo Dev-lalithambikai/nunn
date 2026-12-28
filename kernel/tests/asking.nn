@@ -1,0 +1,35 @@
+// Every state a tiny machine can reach when petals ask for memory while they run and give it back
+// (core/heap.nn), beside every other step of tests/states.nn, in every order; and in each state every
+// number that must be refused. First on machines like those there.
+heaps = true
+block_bits = 2
+explore(2, 12, 5, 7, 12)
+sliced = true
+explore(2, 12, 5, 7, 12)
+// Larger ones, where a page of the file (or the stack) and the shared one are enough beside the heap.
+places = 2
+explore(2, 18, 7, 9, 18)
+sliced = false
+explore(2, 18, 7, 9, 18)
+// Where a heap comes to the end of a page table, and of one for a GiB: 510 or 262,142 of its pages are
+// only said to be there, but for their tables (heaps.nn).
+heap_from = 510
+explore(2, 14, 5, 8, 12)
+sliced = true
+explore(2, 14, 5, 8, 12)
+heap_from = 262142
+explore(2, 14, 5, 8, 12)
+sliced = false
+explore(2, 14, 5, 8, 12)
+// And to the end of a petal's part of memory: there is room for four pages more.
+heap_from = ROOM - 4
+explore(2, 14, 5, 8, 12)
+sliced = true
+explore(2, 14, 5, 8, 12)
+sliced = false
+heap_from = 0
+// One petal, but which page is which counts too, and where the next search and the cleaner go on.
+exact = true
+same_births = true
+block_bits = 1
+explore(1, 6, 4, 5, 6)

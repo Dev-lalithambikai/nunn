@@ -4,9 +4,9 @@
     sh kernel/build.sh && python3 kernel/tests/run.py
 
 One start goes through every milestone (a line, memory, traps and clock, two tasks taking
-turns, programs in petals, hostile programs, messages, what ended petals leave behind); the others
-each make the kernel itself do something wrong, which it must report instead of starting again in
-silence."""
+turns, programs in petals, hostile programs, messages, memory on request, what petals leave
+behind); the others each make the kernel itself do something wrong, or damage a petal's page tables,
+which it must report instead of starting again in silence."""
 import re
 import subprocess
 import sys
@@ -127,11 +127,32 @@ def whole_run(name, guards, **how):
                    [r"^\[2\] kept its flags$", r"^kernel: stopped petal 2 - it used up its time$", r"^kinds of pages, flags: "])
     good &= expect(name + ": no register leads from petal to petal", lines,
                    [r"^\[[12]\] saw no marks of another petal$"] * 2)
+    # memory on request: the hostile one first, its neighbour's lines at any place among its own
+    for n, ends, wanted in [
+        (31, "-1000", [r"^\[1\] refused %d$" % k for k in range(1, 26)]
+             + [r"^kernel: stopped petal 1 - it did", r"fault 14 error 4$", r"^0xc000000000 is the address it wanted$"]),
+        (32, "-1000", [r"^kernel: stopped petal 1 - it did", r"fault 14 error 21$", r"^0xc000000000 is the address it wanted$"]),
+        (33, "0", [r"^\[1\] refused 1$", r"^\[1\] refused 2$"]),
+        (34, "-1000", [r"^\[1\] gave pages back and got others ten times and more, saw no old one$",
+                       r"^kernel: stopped petal 1 - it used up its time$"])]:
+        its = [x for x in lines if re.search(r"^memory on request: %d " % n, x)]
+        part = lines[:lines.index(its[0]) + 1] if its else lines
+        start_at = max([i for i, x in enumerate(part[:-1]) if re.search(r"^memory on request: |^\[[12]\] saw no marks", x)] or [0])
+        good &= expect(name + ": memory on request, hostile program %d" % n, part[start_at:],
+                       wanted + [r"^memory on request: %d ended with %s - its neighbour with 0$" % (n, ends)])
+        good &= expect(name + ": its neighbour gets its memory, and only zeros in it", part[start_at:], [
+            r"^\[2\] asked for 32 pages, only zeros in them: true$",
+            r"^\[2\] primes below 131072 are 12251 and their sum is 761593692$",
+            r"^\[2\] gave them back and asked again, only zeros in them: true$"])
     # 6,144 words of its stack, and more: its registers on the kernel's stack
     good &= expect(name + ": an ended petal leaves nothing behind", lines,
                    [r"^secrets: when their petal ends, in words: 6[1-9]\d\d - after a rest: 0$",
                     r"^kernel: stopped petal 2 - it used up its time$",
-                    r"^secrets: beside a busy petal, after \d+ ticks: 0$"])
+                    r"^secrets: beside a busy petal, 30 after \d+ ticks: 0$",
+                    r"^kernel: stopped petal 2 - it used up its time$",
+                    r"^secrets: beside a busy petal, 36 after \d+ ticks: 0$",
+                    r"^secrets: of one that lives on, in words: 4096 - when it has given them back: 0$",
+                    r"^kernel: stopped petal 1 - it waits for a message nobody can send$"])
     good &= expect(name + ": nothing is lost, and all is clean", lines,
                    [r"^memory: all of it came back: true$", r"^memory: nothing is left in it: true$", r"^kernel: done$"])
     for line in lines:                          # what it measured, for whoever reads this
@@ -161,6 +182,10 @@ def main():
     ]:
         lines = start(test=n, seconds=30)
         expect("reported: " + name, lines, wanted)
+    # page tables that are in use and lead to the kernel's own part: noticed before it is lost
+    for n, name in (6, "gives a page back"), (7, "asks for one more"):
+        expect("reported: a petal's page tables are damaged when it " + name, start(test=n, seconds=30),
+               [r"^kernel: the memory of task 1 was damaged$"], forbidden=("BROKEN", "FAILED"))
     # a processor without 64 bits is told apart, not crashed on
     expect("a 32-bit processor", start(cpu="qemu32", seconds=5), [r"^This processor has no 64-bit mode"])
     print("kernel: %s" % ("%d FAILED" % failed if failed else "all tests passed"))

@@ -1,0 +1,40 @@
+// A program that needs memory while it runs: it asks for 128 KiB, eight pages at a time, finds the
+// primes below 131,072 in them (a byte for each number), gives all back and asks again. What it
+// gets then holds zeros, not what it had written there.
+var mine = 0                                // where its memory begins
+var pages = 0
+
+fn more(most: int) {
+    while pages < most {
+        let at = hw_call(9, 8, 0)
+        if at < 0 { print("BROKEN: no more memory after", pages, "pages") }
+        if at < 0 { return }
+        if pages == 0 { mine = at }
+        if at != mine + 4096 * pages { print("BROKEN: not right behind the last ones") }
+        pages = pages + 8
+        hw_call(1, 0, 0)                    // let the others go on
+    }
+}
+fn zeros() -> bool { return hw_zeros(mine, 512 * pages) }
+
+more(32)
+print("asked for", pages, "pages, only zeros in them:", zeros())
+var primes = 0
+var sum = 0
+for n in 2..4096 * pages - 1 {
+    if hw_peek8(mine + n) != 0 { continue }
+    primes = primes + 1
+    sum = sum + n
+    var m = n * n
+    while m < 4096 * pages {
+        hw_poke8(mine + m, 1)
+        m = m + n
+    }
+}
+print("primes below", 4096 * pages, "are", primes, "and their sum is", sum)
+while pages > 0 {
+    pages = pages - 8
+    if hw_call(10, 8, 0) != mine + 4096 * pages { print("BROKEN: they did not go back") }
+}
+more(32)
+print("gave them back and asked again, only zeros in them:", zeros())

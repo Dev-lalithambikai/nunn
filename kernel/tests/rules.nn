@@ -26,14 +26,22 @@ fn walk(table: int, level: int, who: int, path: int) -> int {
             rule(entry == hw_peek64(KERNEL_PAGE), 2, i)
         } else { if level < 4 {
             rule(entry == hw_or(below, TABLE_ENTRY) and (level > 1 or i == 1), 2, here)
-            var field = M_TOP
-            if level == 2 { field = M_GIB + i }
-            if level == 3 { field = M_LARGE + 8 * hw_and(path, 511) + i }
-            rule(here > 0 and i < 8 and m_byte(who, field) == 1, 0, here)
+            if not heap_part(level, here) {
+                var field = M_TOP
+                if level == 2 { field = M_GIB + i }
+                if level == 3 { field = M_LARGE + 8 * hw_and(path, 511) + i }
+                rule(here > 0 and i < 8 and m_byte(who, field) == 1, 0, here)
+            } else { rule(heap_has(who, level, here), 0, here) }
             found = found + walk(below, level + 1, who, here)
         } else {
-            rule(i < 8, 0, here)
-            page_rules(entry, below, who, 64 * hw_and(hw_shr(path, 9), 7) + 8 * hw_and(path, 7) + i)
+            if heap_part(level, here) {     // its own, to be changed and not to be run
+                rule(heap_has(who, level, here), 0, here)
+                page_rules(entry, below, who, 1, here)
+            } else {
+                rule(i < 8, 0, here)
+                let a = 64 * hw_and(hw_shr(path, 9), 7) + 8 * hw_and(path, 7) + i
+                page_rules(entry, below, who, m_byte(who, M_SHOWN + a), a)
+            }
             found = found + 1
         } }
         i = hw_next(table, i + 1)
@@ -41,8 +49,8 @@ fn walk(table: int, level: int, who: int, path: int) -> int {
     return found
 }
 
-// A page that petal `who` sees at place `a`.
-fn page_rules(entry: int, page: int, who: int, a: int) {
+// A page that petal `who` sees at place `a`, as what the model says is there.
+fn page_rules(entry: int, page: int, who: int, shown: int, a: int) {
     let kind = page_kind(page)
     let writer = hw_shr(kind, 4)
     let reader = hw_and(kind, 15)
@@ -52,7 +60,6 @@ fn page_rules(entry: int, page: int, who: int, a: int) {
     rule(not writes or writer == who, 3, a)
     rule(not (writes and runs) and (writer == reader or not runs), 4, a)
     see(page, who)
-    let shown = m_byte(who, M_SHOWN + a)
     let other = hw_and(shown, 15)
     if shown < 4 { rule(kind == own(who) and shown != 0, 0, a) }
     if hw_shr(shown, 4) == 1 { rule(kind == 16 * who + other, 0, a) }
