@@ -7,7 +7,9 @@ protected. The decisions behind it are 330 to 336 in [README.md](README.md).
 Status (30 Dec 2026): **works in the emulator, not tried on any real laptop.** An emulator
 has one plain, well-known sound chip and no loudspeaker: it cannot show that a real laptop's
 speaker is loud enough or that its built-in microphone is the one AIOS picks. It is on the
-branch `wip/agent-p-sound` and not in the image for the laptop test of 4 January 2027.
+branch `wip/agent-p-sound` and not in the image for the laptop test of 4 January 2027. The
+whole USB image with it passes every check of the workflow `laptop` (run 52769837233, on the
+branch `wip/laptop-sound`; its **aios-usb-image** is the one to write to a stick for this).
 
 ## Three commands to try on a laptop
 
