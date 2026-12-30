@@ -38,6 +38,17 @@ for d in /sys/block/*; do
     case $(readlink -f "$d") in */usb*) DISKS="$DISKS $n (USB)" ;; *) DISKS="$DISKS $n (NOT USB: please tell us)" ;; esac
 done
 line disks "seen by AIOS:${DISKS:- none}; stick: $(get $RUN/stick.txt || echo not used)"
+# what can play and record, by the kernel's own list; or the sound device that has no driver
+SOUND=$(sed -n 's/^[0-9-]*: \([^:]*\) : [^:]* :/\1:/p' /proc/asound/pcm 2>/dev/null | sed -E 's/ *: *playback [0-9]+ *: *capture [0-9]+/ (plays, records)/; s/ *: *playback [0-9]+/ (plays)/; s/ *: *capture [0-9]+/ (records)/' | sort -u | tr '\n' ',' | sed 's/ *,$//; s/,/, /g')
+if [ -z "$SOUND" ]; then
+    for d in /sys/bus/pci/devices/*; do
+        case $(get "$d/class") in 0x040[138]*) SOUND="$SOUND $(get "$d/vendor" | cut -c3-):$(get "$d/device" | cut -c3-)" ;; esac
+    done
+    [ -z "$SOUND" ] || SOUND="a sound device without a driver that works here:$SOUND"
+fi
+line sound "${SOUND:-no sound device seen by AIOS}"
+[ ! -e $RUN/sound-play.txt ] && [ ! -e $RUN/sound-record.txt ] ||
+    line "" "aios-play: $(get $RUN/sound-play.txt | tail -n 1 | cut -c1-24 | grep . || echo not tried); aios-record: $(get $RUN/sound-record.txt | tail -n 1 | grep -o 'loudest.*[0-9] %' || get $RUN/sound-record.txt | tail -n 1 | grep . || echo not tried)"
 line start "stick after $(at stick) s, AI service after $(at service) s, ready after $(at ready) s"
 line model "$(grep -E '^(chose|no installed model|refused)' $RUN/ai.log 2>/dev/null | tail -n 1)"
 read -r SECS WORDS ANSWER 2>/dev/null < $RUN/first-answer.txt && line speed "first answer: $WORDS words in $SECS s: $ANSWER"

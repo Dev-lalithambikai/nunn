@@ -12,4 +12,10 @@ case "$me $#" in
     *) echo "usage: aios-record FILE.wav SECONDS"; exit 2 ;;
 esac
 aios-sound-on
-exec /usr/lib/aios/aios-sound "$@"
+OUT=/run/aios/sound-$1.new
+# (what came of it is a line of aios-report)
+/usr/lib/aios/aios-sound "$@" > "$OUT" 2>&1
+status=$?
+cat "$OUT"
+mv "$OUT" "/run/aios/sound-$1.txt"
+exit $status

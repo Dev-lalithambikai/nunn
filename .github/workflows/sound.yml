@@ -1,22 +1,47 @@
-# Sound in the AIOS image (docs/sound.md; decisions 330 to 336)
+# Sound in the AIOS image (docs/sound.md; decisions 330 to 336): the image with its drivers,
+# started on emulated computers with an Intel HD Audio card, a USB one and none
+# (tests/check_sound.py). The founder's USB image has a workflow of its own: laptop.yml.
 name: sound
 on:
   push:
-    branches: ['wip/agent-p-**']
-    paths: ['.github/workflows/sound.yml']
+    branches: [main, 'wip/agent-p-**']
+    paths: ['compiler/src/bin/aios-sound.rs', 'aios/image/**', 'aios/lotus/aios-mic.nn', 'aios/lotus/aios-petal', 'tools/make_image.sh',
+            'tests/check_sound.py', 'tests/attack/screen_thief.c', '.github/workflows/sound.yml']
+  workflow_dispatch:
 jobs:
-  probe:
+  sound:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [hda, usb, none, attack]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q kmod zstd
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static kmod zstd qemu-system-x86 qemu-system-gui pulseaudio pulseaudio-utils && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - run: sh tools/make_image.sh "" out
+      - run: python3 tests/check_sound.py out ${{ matrix.what }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sound-${{ matrix.what }}
+          path: |
+            sound-*.log
+            *.wav
+          retention-days: 7
+  # how much bigger and slower the image is than without sound (the commit before it)
+  time:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: {path: old, ref: 76359dc5865ac27681efaab6f2d1ca92b19b1f86}
+      - run: sudo apt-get update -q && sudo apt-get install -y -q busybox-static kmod zstd qemu-system-x86 && if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm; fi
+      - run: sh tools/make_image.sh "" out && sh old/tools/make_image.sh "" out-old
       - run: |
-          B=$(sh tools/get_modules.sh); R=$(ls $B/lib/modules); cd $B/lib/modules/$R/kernel
-          find sound -name '*.ko*' | grep -E 'hda|usb/|core/|intel|soundcore|loop' | xargs ls -l | awk '{print $5, $9}'
-          for m in snd-hda-intel snd-usb-audio $(find sound -path '*hda/codecs*' -name '*.ko*' -printf '%f\n' | sed 's/\.ko.*//'); do echo "== $m"; modprobe -C /dev/null -d $B -S $R --show-depends $m | sed 's|.*/||' | tr '\n' ' '; echo; done
-          for m in snd-hda-core snd-hda-intel snd-intel-dspcfg snd; do echo "== $m"; modinfo -b $B -k $R -p $m; done
-          cat $B/boot/config-* 2>/dev/null | grep -E 'SND_(HDA|USB|PCM_OSS|DYNAMIC|CTL|SOC_SOF)|SOUND' | head -80 || true
-      - run: |
-          apt-get download linux-firmware && ls -l linux-firmware*; dpkg -c linux-firmware*.deb | grep -E 'intel/(sof|avs|sof-tplg|sof-ipc4)' | awk '{s+=$3; n++} END {print s, n}'; dpkg -c linux-firmware*.deb | grep -E 'intel/sof' | awk '{print $3,$6}' | head -60
-          apt-get download firmware-sof-signed && ls -l firmware-sof*; dpkg -c firmware-sof*.deb | awk '{print $3,$6,$7,$8}' | grep -v / | head; dpkg -c firmware-sof*.deb | awk '{print $3,$6}' | sort -n | tail -80; dpkg -x firmware-sof*.deb f; du -sh f; cat f/usr/share/doc/firmware-sof-signed/copyright | head -80
+          for f in out out-old; do ls -l $f/aios.cpio.gz; du -sb $f/fs $f/fs/lib/aios-modules; done
+          cd out/fs; tar cz lib/aios-modules | wc -c; tar cz -C ../../out-old/fs lib/aios-modules | wc -c
+          for f in $(cat lib/aios-modules/sound); do echo "$(stat -c %s lib/aios-modules/$f.ko) $(gzip -c lib/aios-modules/$f.ko | wc -c) $f"; done
+          for f in usr/lib/aios/aios-sound usr/local/bin/aios-mic; do echo "$(stat -c %s $f) $(gzip -c $f | wc -c) $f"; done
+      - run: python3 tests/check_sound.py out time out-old
