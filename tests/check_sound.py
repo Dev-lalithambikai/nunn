@@ -56,7 +56,7 @@ class Machine:
                 time.sleep(0.05)
         self.text = ""
         self.until("=== AIOS: ready ===", 300)
-        self.until("aios:/# ", 30)
+        self.until("aios:~# ", 30)
         self.n = 0
         self.run("stty -echo; dmesg -n 1")
 
@@ -83,7 +83,7 @@ class Machine:
         self.n += 1
         # (the marker is cut in two, so that an echo of the typed line is not taken for it)
         self.s.sendall(f"{command}\necho \"END\"\"{self.n}.\"\n".encode())
-        return self.until(f"END{self.n}.", seconds).replace("aios:/# ", "").strip()
+        return self.until(f"END{self.n}.", seconds).replace("aios:~# ", "").replace("\x1b[6n", "").strip()
 
     def file(self, path):
         return gzip.decompress(base64.b64decode(re.sub(r"[^A-Za-z0-9+/=]", "", self.run(f"gzip -c {path} | base64", 120))))
@@ -260,7 +260,7 @@ def none(out):
     mods = [l.split()[0].replace("_", "-") for l in m.run("cat /proc/modules").splitlines()]
     want = [l.replace("_", "-") for l in m.run("cat /lib/aios-modules/order").split()]
     check("no sound card: exactly the drivers of before", sorted(mods) == sorted(want), sorted(set(mods) ^ set(want)))
-    check("no sound card: nothing of sound runs", m.run("ls -d /proc/asound /dev/snd /run/aios/mic 2>/dev/null; pidof aios-mic; cat /run/aios/modules.txt") == "")
+    check("no sound card: nothing of sound runs", m.run("ls -d /proc/asound /dev/snd /run/aios/mic 2>/dev/null; pgrep -f 'aios-mic.nn guard' | grep -v $$; cat /run/aios/modules.txt") == "")
     r = m.run("aios-report")
     check("aios-report says so, on one screen", "no sound device seen by AIOS" in r and len(r.splitlines()) <= 23, r)
     print(r)
@@ -354,7 +354,7 @@ def attack(out):
     time.sleep(0.5)
     check("aios-mic stop closes it at once", ok and state() == "closed" and SIGN not in m.top_line()[0], (ok, said, state(), m.top_line()))
     ok = listening("")
-    m.run("kill -9 $(pidof aios-mic)")
+    m.run("pkill -9 -f 'aios-mic.nn guard'")
     time.sleep(1.5)
     check("without its guard the microphone closes", ok and state() == "closed" and SIGN not in m.top_line()[0], (ok, state()))
 

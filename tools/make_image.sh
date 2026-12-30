@@ -72,10 +72,10 @@ done
 cp "$ROOT/compiler/target/release/aios-confine" "$FS/usr/lib/aios/aios-confine"
 # sound (decisions 330 to 332): the program that talks to the card, and the microphone's guard
 cp "$ROOT/compiler/target/release/aios-sound" "$FS/usr/lib/aios/aios-sound"
-"$NUNNC" build "$ROOT/aios/lotus/aios-mic.nn" -o "$FS/usr/local/bin/aios-mic"
+cp "$ROOT/aios/lotus/aios-mic.nn" "$FS/usr/share/aios/"
 cp "$ROOT/aios/image/init" "$FS/init"
-cp "$ROOT/aios/image/aios-report" "$ROOT/aios/image/aios-keep" "$ROOT/aios/image/aios-sound-on" "$ROOT/aios/image/aios-play" "$FS/usr/local/bin/"
-(cd "$FS/usr/local/bin" && chmod 755 aios-report aios-keep aios-sound-on aios-play && ln -s aios-play aios-record)
+cp "$ROOT/aios/image/aios-report" "$ROOT/aios/image/aios-keep" "$ROOT/aios/image/aios-sound-on" "$ROOT/aios/image/aios-play" "$ROOT/aios/image/aios-mic" "$FS/usr/local/bin/"
+(cd "$FS/usr/local/bin" && chmod 755 aios-report aios-keep aios-sound-on aios-play aios-mic && ln -s aios-play aios-record)
 # drivers (decision 211): those aios/image/modules names and what they need, in the order
 # to load them, unpacked (busybox's insmod reads plain files; the kernel's makers signed them)
 if [ -n "$PINNED" ]; then

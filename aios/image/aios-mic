@@ -1,0 +1,4 @@
+#!/bin/sh
+# aios-mic - the microphone's guard and its commands (aios/lotus/aios-mic.nn). Run from its
+# source: a native program would make the image 2 MB bigger for something that mostly waits.
+exec /usr/local/bin/nunnc run /usr/share/aios/aios-mic.nn "$@"

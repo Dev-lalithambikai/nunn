@@ -43,5 +43,5 @@ jobs:
           for f in out out-old; do ls -l $f/aios.cpio.gz; du -sb $f/fs $f/fs/lib/aios-modules; done
           cd out/fs; tar cz lib/aios-modules | wc -c; tar cz -C ../../out-old/fs lib/aios-modules | wc -c
           for f in $(cat lib/aios-modules/sound); do echo "$(stat -c %s lib/aios-modules/$f.ko) $(gzip -c lib/aios-modules/$f.ko | wc -c) $f"; done
-          for f in usr/lib/aios/aios-sound usr/local/bin/aios-mic; do echo "$(stat -c %s $f) $(gzip -c $f | wc -c) $f"; done
+          for f in usr/lib/aios/aios-sound usr/share/aios/aios-mic.nn; do echo "$(stat -c %s $f) $(gzip -c $f | wc -c) $f"; done
       - run: python3 tests/check_sound.py out time out-old
