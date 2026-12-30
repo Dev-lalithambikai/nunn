@@ -20,8 +20,6 @@
 // brings the sound here through a socket in FOLDER, which root alone may enter. When this
 // service ends, or the app goes away, that connection breaks and the microphone closes.
 // Nothing is written to a file, and the log says who and when, never what.
-import texts
-
 let FRAME = 1600        // bytes the helper sends together (0.05 s), then a new line
 let OWNER = 0
 
@@ -286,7 +284,9 @@ fn hear(folder: text, seconds: text) {
         }
         bytes = bytes + len(got)
         if bytes >= next {
-            print("loudest: " + texts.right(text(round(loud / 327.68)), 3) + " %  " + texts.repeat("#", int(round(loud / 819.2))))
+            var bar = ""
+            while len(bar) < loud / 819.2 { bar = bar + "#" }
+            print("loudest: " + text(round(loud / 327.68)) + " %  " + bar)
             loud = 0
             next = next + 32000
         }

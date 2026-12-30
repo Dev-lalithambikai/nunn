@@ -68,6 +68,8 @@ for t in unshare setpriv prlimit; do
     p=$(command -v "$t") || { echo "make_image.sh: needs $t (util-linux)"; exit 1; }
     cp -L "$p" "$FS/usr/lib/aios/$t"
 done
+# (one try at a time in aios-gates and aios-sound-on: this busybox has no flock)
+cp -L "$(command -v flock)" "$FS/usr/local/bin/flock" || { echo "make_image.sh: needs flock (util-linux)"; exit 1; }
 # the petal's own guards (Landlock and seccomp, decision 140), built with nunnc
 cp "$ROOT/compiler/target/release/aios-confine" "$FS/usr/lib/aios/aios-confine"
 # sound (decisions 330 to 332): the program that talks to the card, and the microphone's guard
