@@ -49,7 +49,21 @@ is enough to find out what it needs.
 
 ## What it added to the image
 
-Forty drivers, all ready-made from the same pinned Ubuntu package as the others. AIOS_SIZES
+41 drivers, all ready-made from the same pinned Ubuntu package as the others. In MB, packed (what
+the stick holds and the start reads) and unpacked (what they take in memory):
+
+| | drivers | packed | unpacked |
+|---|---|---|---|
+| Linux's own sound core and Intel's controller | 10 | 0.5 | 1.9 |
+| the chips: Realtek, Conexant, IDT/Sigmatel, VIA, Analog Devices, C-Media, Cirrus, Senary | 21 | 0.5 | 1.8 |
+| HDMI | 4 | 0.1 | 0.3 |
+| USB audio | 6 | 0.5 | 1.8 |
+| `aios-sound`, our own program | - | 0.2 | 0.6 |
+
+Together the image is 1.8 MB bigger (26.7 instead of 24.9 without the models; the whole
+stick holds about 0.8 GB). On a computer without a sound device none of the drivers is loaded.
+Reading and unpacking 1.8 MB more is all the start costs: 0.02 seconds in the emulator, more
+from a slow stick.
 
 ## Intel's firmware: a proposal, not in the image
 

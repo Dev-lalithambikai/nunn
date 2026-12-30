@@ -143,6 +143,8 @@ python3 tests/attack/fuzz_agent.py               # attack lab: the agent loop: h
 python3 tests/attack/fuzz_toolcall.py            # attack lab: malformed <tool_call> JSON from the model never stops the agent loop
 python3 tests/check_image.py OUT screen          # the USB image on emulated old computers, by screen and keyboard (docs/test-image.md; CI too)
 sudo python3 tests/attack/fuzz_petal.py          # attack lab: app petals: a hostile app cannot write, read, reach the network or gain privilege outside its petal
+sudo python3 tests/attack/fuzz_mic.py            # attack lab: the microphone's guard: no listening without the owner's yes, after its time, or to another app's sound
+python3 tests/check_sound.py OUT hda             # sound in the image, in an emulated computer: usb, none and attack too (docs/sound.md; CI)
 python3 tests/attack/fuzz_lock.py                # attack lab: the lock screen: duress answers as wrong and wipes keys; waits survive restarts; a damaged state unlocks nothing
 python3 tests/attack/fuzz_memory_key.py          # attack lab: the agents' memory key under the owner's PIN: changed files, wrong and duress PINs, restarts, damaged notes
 python3 tests/attack/fuzz_owner.py               # attack lab: Owner Gates: five TOTP codes open a privileged action once; replays, wrong codes, odd times and a damaged state open nothing

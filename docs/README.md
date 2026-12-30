@@ -4022,3 +4022,48 @@ in which they were missed:
     (corrected in the tests; the bound of a tick holds). Not hidden: how long a call for memory takes
     tells whether clean pages are left. Not there yet: a memory manager in the program, which
     text, lists and maps need.
+
+330. Sound drivers: the distribution's, loaded only where there is a sound device (30 Dec 2026,
+    agent P; the founder asked for sound, so that a voice model can listen; docs/sound.md).
+    aios/image/sound-modules names Intel HD Audio with its chips and USB audio, from the same
+    pinned package; aios-sound-on loads them beside the start when the computer has an audio
+    device on PCI or USB, and again when aios-play or aios-record is typed, for a headset
+    plugged in later. Without a sound device the same drivers as before are loaded, no others
+    (tested), and the start takes 0.02 s longer in the emulator, for 1.8 MB more to unpack.
+    Two options no emulator would have asked for: `snd-hda-core gpu_bind=0`, because Linux's
+    sound driver on Intel laptops since about 2013 otherwise waits for a graphics driver that
+    AIOS does not have and never finds its card; and `snd-intel-dspcfg dsp_driver=1`, the plain driver
+    also where Linux would leave the card to the one that needs Intel's firmware. So the
+    loudspeaker and the headset work without firmware, and the digital built-in microphones of
+    newer laptops do not. That firmware (9 MB packed, under Intel's own licence, not free
+    software) is proposed in docs/sound.md, not taken.
+331. aios-play and aios-record are one small Rust program, aios-sound, beside aios-confine: the
+    kernel's own interface, no ALSA library, no crates. Nunn cannot make ioctl calls, build a
+    sound from numbers, or write bytes to a file, and the change of the sampling rate is
+    needed as the sound comes in; so it is all in one place instead of half here and half
+    there. Records 16 kHz, mono, 16-bit (agreed for the voice model), whatever the card gives.
+    Volume: three quarters of the range of the card's main volume; a card without one gets
+    quieter samples. Three quarters is a guess that a real laptop has to confirm.
+332. The microphone's guard, aios-mic (aios/lotus/aios-mic.nn). No petal has /dev/snd. An app asks
+    through a socket the owner gave its petal; the kernel names the app; the owner's yes at the
+    console is for one listening of at most 300 s. Root at the console is the owner here, as
+    for the Data Gate; the five Owner Gates are for changes that last. Chosen over letting a
+    petal have the device for a while: a file once open stays open, and no time limit could
+    take it back. The guard passes the sound on itself, so it can stop. It runs from its source
+    (nunnc run), 2 MB less in the image than a native program. An app that is told no
+    waits ten minutes, one that goes away while asking or gets no answer half a minute.
+333. The sign and the microphone are one program, so neither can go on without the other. The
+    top line of the screen being looked at, in the screen's own memory (/dev/vcsa), ten times a
+    second; ordinary colours are set again each time and the sign changes its own. It is looked at
+    before it is drawn again: covered most of the time for about 1.5 s, or a graphics mode over
+    the text, and the microphone closes (tests/check_sound.py attack). Not covered: pictures of
+    their own that an app could draw one day when AIOS has a desktop; then the sign must move there.
+334. Nothing of this is on main before the founder's laptop test of 4 January 2027, not even the
+    parts that do not change the image by themselves: every push to compiler/, aios/ or tools/ on
+    main builds a new image, and his tested one (run 52243111070) must stay the newest.
+335. busybox in the image has no `flock`, so aios-gates (the console prompt of the Owner Gates, decision
+    152) could never open there: it failed closed. Found on the way; the image now takes
+    util-linux's flock. On main the fault is still there.
+336. A petal goes on when only its aios-petal is killed (SIGKILL): the kernel forgets
+    unshare's --kill-child when the app's uid is set. Found on the way, not changed here. The microphone does
+    not depend on it: it closes by the clock and with `aios-mic stop`.
