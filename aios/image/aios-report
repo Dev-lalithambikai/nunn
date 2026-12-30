@@ -39,6 +39,8 @@ for d in /sys/block/*; do
 done
 line disks "seen by AIOS:${DISKS:- none}; stick: $(get $RUN/stick.txt || echo not used)"
 # what can play and record, by the kernel's own list; or the sound device that has no driver
+# (waits until the drivers are loaded; loads them for a USB headset plugged in since)
+aios-sound-on
 SOUND=$(sed -n 's/^[0-9-]*: \([^:]*\) : [^:]* :/\1:/p' /proc/asound/pcm 2>/dev/null | sed -E 's/ *: *playback [0-9]+ *: *capture [0-9]+/ (plays, records)/; s/ *: *playback [0-9]+/ (plays)/; s/ *: *capture [0-9]+/ (records)/' | sort -u | tr '\n' ';' | sed 's/ *;$//; s/;/; /g')
 if [ -z "$SOUND" ]; then
     for d in /sys/bus/pci/devices/*; do
