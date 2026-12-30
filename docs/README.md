@@ -4054,10 +4054,15 @@ in which they were missed:
     waits ten minutes, one that goes away while asking or gets no answer half a minute.
 333. The sign and the microphone are one program, so neither can go on without the other. The
     top line of the screen being looked at, in the screen's own memory (/dev/vcsa), ten times a
-    second; ordinary colours are set again each time and the sign changes its own. It is looked at
-    before it is drawn again: covered most of the time for about 1.5 s, or a graphics mode over
-    the text, and the microphone closes (tests/check_sound.py attack). Not covered: pictures of
-    their own that an app could draw one day when AIOS has a desktop; then the sign must move there.
+    second. It is looked at before it is drawn again: covered most of the time for about 1.5 s,
+    or graphics over the text, and the microphone closes. That was not enough: an app could turn all
+    colours black some 300 times a second, and the sign was in none of eight pictures of the
+    screen. So the terminal's output is held (TCXONC) but for 0.015 s of each tick; programs
+    wait and lose nothing, and the sign was in seven of eight. aios-confine now refuses a petal
+    that call, and every call of linux/kd.h and linux/vt.h: before, an app started from the
+    owner's console could freeze his screen with one of them, microphone or not. If aios-sound
+    itself is killed with SIGKILL just then, the screen stays held until the microphone is used
+    again on it or another screen is taken (Alt+F2). To do when AIOS has a desktop: a sign there.
 334. Nothing of this is on main before the founder's laptop test of 4 January 2027, not even the
     parts that do not change the image by themselves: every push to compiler/, aios/ or tools/ on
     main builds a new image, and his tested one (run 52243111070) must stay the newest.

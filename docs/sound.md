@@ -87,9 +87,10 @@ laptop needs it.
   A yes is for that app, once, at most 300 seconds. After a no the app cannot ask for ten
   minutes; one app listens at a time.
 - **A sign on the screen.** The program that opens the microphone draws the line first and
-  redraws it ten times a second, on whichever screen is being looked at. It writes into the
-  screen's memory, where an app's tricks with the text do not reach. If something keeps
-  covering the sign, or covers the whole text screen, the microphone closes.
+  redraws it ten times a second, on whichever screen is being looked at. While it stands, no
+  program can write to that screen except in short moments (0.015 of every 0.1 s), so an app can
+  neither wipe the sign nor make it black on black for longer. If something keeps covering it
+  all the same, or graphics cover the text screen, the microphone closes.
 - **It closes.** After the time; with `aios-mic stop`; when the app ends; when the guard ends.
   Then the sound card's own microphone switch is off too.
 - **Nothing in the background, nothing kept.** No recording is written except by
@@ -99,9 +100,7 @@ laptop needs it.
 What it cannot do: an app that was given your yes hears you for that time and may keep or
 pass on (through the Data Gate, if you allow that as well) what it heard. Whoever is root on
 the console can open the sound card directly. The sign is on the text screen: with the screen
-off, or on a serial console, there are only the lines at the beginning and the end. An app
-that was given the screen can still make the whole screen unreadable for moments.
-And a microphone hears what the room hears, the laptop's own loudspeaker too: what another
+off, or on a serial console, there are only the lines at the beginning and the end. And a microphone hears what the room hears, the laptop's own loudspeaker too: what another
 app *plays* never goes to a listener inside the computer, but it does through the air.
 
 ## For a program that listens (the voice model)
