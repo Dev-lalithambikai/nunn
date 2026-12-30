@@ -14,7 +14,7 @@ int main(int n, char **a) {
     if (!strcmp(way, "graphics")) {   // the text screen stays, but nobody sees it
         int r = ioctl(0, 0x4B3A, 1);
         fprintf(stderr, "KDSETMODE %d\n", r);
-        sleep(20);
+        sleep(8);
         ioctl(0, 0x4B3A, 0);
         return 0;
     }

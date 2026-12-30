@@ -83,7 +83,9 @@ class Machine:
         self.n += 1
         # (the marker is cut in two, so that an echo of the typed line is not taken for it)
         self.s.sendall(f"{command}\necho \"END\"\"{self.n}.\"\n".encode())
-        return self.until(f"END{self.n}.", seconds).replace("aios:~# ", "").replace("\x1b[6n", "").strip()
+        said = self.until(f"END{self.n}.", seconds).replace("aios:~# ", "").replace("\x1b[6n", "")
+        # (not what the shell and AIOS say on the same console in between)
+        return re.sub(r"(?m)^(\[\d+\][+-]? .*|\*\*\* .*)\n", "", said).strip()
 
     def file(self, path):
         return gzip.decompress(base64.b64decode(re.sub(r"[^A-Za-z0-9+/=]", "", self.run(f"gzip -c {path} | base64", 120))))
@@ -108,7 +110,7 @@ class Machine:
     def top_line(self):
         """The top line of the screen that is shown, and its first colour byte."""
         t = self.run("dd if=/dev/vcsa bs=1 skip=4 count=160 2>/dev/null | hexdump -v -e '160/1 \"%02x\" \"\\n\"'")
-        cells = bytes.fromhex(re.sub(r"[^0-9a-f]", "", t)[-320:])
+        cells = bytes.fromhex((re.search(r"[0-9a-f]{320}", t) or [""])[0])
         return cells[::2].decode("latin-1"), cells[1] if cells else 0
 
     def end(self):
@@ -333,13 +335,24 @@ def attack(out):
         return ok
 
     # hiding the sign
-    for way, why in (("clear", "kept covering the sign"), ("graphics", "covers the text screen")):
-        ok = listening(way)
-        time.sleep(6)
-        st, log = state(), m.run("aios-mic log | tail -n 1; cat /tmp/thief.txt")
-        check(f"hiding the sign ({way}) closes the microphone", ok and st == "closed", (ok, st, log))
-        m.run("pkill screen_thief")
-        time.sleep(1)
+    ok = listening("clear")
+    time.sleep(6)
+    st, log = state(), m.run("aios-mic log | tail -n 1")
+    check("an app that keeps wiping the screen loses the microphone", ok and st == "closed" and "kept covering the sign" in log, (ok, st, log))
+    m.run("pkill screen_thief; aios-mic stop")
+    time.sleep(1)
+    ok = listening("graphics")
+    time.sleep(2)
+    st, thief = state(), m.run("cat /tmp/thief.txt")
+    check("an app cannot put graphics over the text screen (aios-confine)", ok and st != "closed" and "KDSETMODE -1" in thief, (ok, st, thief))
+    # (as if it had been able to)
+    m.run("setsid -c screen_thief graphics < /dev/tty1 > /dev/tty1 2> /tmp/thief.txt &")
+    time.sleep(2)
+    st, log = state(), m.run("aios-mic log | tail -n 1; cat /tmp/thief.txt")
+    check("graphics over the text screen close the microphone", st == "closed" and "covers the text screen" in log and "KDSETMODE 0" in log, (st, log))
+    said = m.run("aios-record /tmp/dark.wav 1; ls /tmp/dark.wav")
+    check("and it does not open behind them", "covers the text screen" in said and "No such file" in said, said)
+    time.sleep(8)
     ok = listening("colours", 12)
     time.sleep(1)
     seen = 0

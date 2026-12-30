@@ -55,6 +55,7 @@ fn say(log: list, line: text) -> list {
 fn guard(folder: text, helper: text) {
     let door = folder + "/socket"
     let feed_path = folder + "/feed"
+    let why_path = folder + "/why.txt"   // what the helper said last, for the log
     let server = listen(door)
     execute(["/bin/chmod", "666", door])
     var log = []
@@ -171,7 +172,7 @@ fn guard(folder: text, helper: text) {
                         if exists(feed_path) { delete(feed_path) }
                         feeder = listen(feed_path)
                         // (in the background; nothing of an app is on this command line)
-                        execute(["/bin/sh", "-c", "\"$0\" record \"$1\" \"$2\" \"$3\" < /dev/null > /dev/null 2>&1 &", helper, text(n), "app " + text(user), feed_path])
+                        execute(["/bin/sh", "-c", "\"$0\" record \"$1\" \"$2\" \"$3\" < /dev/null > \"$4\" 2>&1 &", helper, text(n), "app " + text(user), feed_path, why_path])
                         answer = "yes: app " + text(user) + " hears the microphone for " + text(n) + " s"
                     }
                 }
@@ -234,6 +235,12 @@ fn guard(folder: text, helper: text) {
                 close(feeder)
                 close(app)
                 on = false
+                sleep(100 ms)
+                if exists(why_path) {
+                    let said = trim(read(why_path))
+                    if over == "the time was over" and find(said, "aios-sound: ") == 0 { over = replace(said, "aios-sound: ", "") }
+                    delete(why_path)
+                }
                 log = say(log, "app " + text(user) + " hears nothing more: " + over)
             }
         }
