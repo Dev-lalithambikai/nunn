@@ -1,0 +1,15 @@
+#!/bin/sh
+# aios-play FILE.wav             plays a sound file
+# aios-record FILE.wav SECONDS   records the microphone: 16 kHz, mono, 16-bit
+# (one script by two names; decision 331.) The sign on the screen shows as long as the
+# microphone is open. Ctrl+C stops a recording, and then nothing of it is kept.
+export PATH=/bin:/usr/local/bin:$PATH
+me=${0##*/}
+case "$me $#" in
+    "aios-play 1") set -- play "$1" ;;
+    "aios-record 2") set -- record "$2" aios-record "$1" ;;
+    "aios-play "*) echo "usage: aios-play FILE.wav"; exit 2 ;;
+    *) echo "usage: aios-record FILE.wav SECONDS"; exit 2 ;;
+esac
+aios-sound-on
+exec /usr/lib/aios/aios-sound "$@"

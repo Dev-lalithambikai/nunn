@@ -1,0 +1,33 @@
+# The sound drivers in the AIOS image (decision 330): Ubuntu's ready-made ones, from the same
+# package as those in aios/image/modules. aios-sound-on loads them, in this order, only on a
+# computer that has a sound device; what they need is added when the image is built. The
+# chips' drivers come before snd-hda-intel, which looks for them at once.
+# NOT here: Intel's SOF/DSP and the like, which need firmware files (docs/sound.md).
+#
+# Intel HD Audio: the chips of nearly every laptop since 2006
+snd-hda-codec-generic
+snd-hda-codec-alc260
+snd-hda-codec-alc262
+snd-hda-codec-alc268
+snd-hda-codec-alc269
+snd-hda-codec-alc662
+snd-hda-codec-alc680
+snd-hda-codec-alc861
+snd-hda-codec-alc861vd
+snd-hda-codec-alc880
+snd-hda-codec-alc882
+snd-hda-codec-conexant
+snd-hda-codec-senarytech
+snd-hda-codec-idt
+snd-hda-codec-via
+snd-hda-codec-analog
+snd-hda-codec-cmedia
+snd-hda-codec-cs420x
+snd-hda-codec-cs421x
+snd-hda-codec-hdmi
+snd-hda-codec-intelhdmi
+snd-hda-codec-atihdmi
+snd-hda-codec-nvhdmi
+snd-hda-intel
+# headsets, microphones and loudspeakers on USB
+snd-usb-audio

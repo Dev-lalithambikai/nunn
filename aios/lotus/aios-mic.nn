@@ -1,0 +1,313 @@
+// aios/lotus/aios-mic.nn - the microphone's guard (decision 332; docs/sound.md). No app
+// petal has /dev/snd: the only way to the microphone is this service's socket, given to a
+// petal with aios-petal's --socket, and the owner's yes to each single listening.
+//
+//     aios-mic guard [FOLDER] [HELPER]   the service (root; aios-sound-on starts it)
+//     aios-mic                           for the owner: who asks, who listens now
+//     aios-mic yes ID [SECONDS]          the owner's yes to one listening (or a shorter one)
+//     aios-mic no ID                     no; that app cannot ask again for ten minutes
+//     aios-mic stop                      closes the microphone at once, whoever has it open
+//     aios-mic log                       every asking and listening since the start
+//     aios-mic listen SECONDS            for an app: asks, then shows how loud it is
+//
+// An app sends one line, "listen SECONDS" (1 to 300), and waits. It gets "no WHY", or, after
+// the owner's yes, "yes SECONDS" and then the sound as bytes: 16,000 samples a second, mono,
+// 16-bit little-endian, until the time is over and the connection closes. The kernel names
+// the app by its user (peer()), never the app itself. A yes is for that app, that one time
+// and that many seconds; one app listens at a time, and gets only its own sound.
+//
+// aios-sound (HELPER) opens the microphone, keeps the sign on the screen and the time; it
+// brings the sound here through a socket in FOLDER, which root alone may enter. When this
+// service ends, or the app goes away, that connection breaks and the microphone closes.
+// Nothing is written to a file, and the log says who and when, never what.
+import texts
+
+let FRAME = 1600        // bytes the helper sends together (0.05 s), then a new line
+let OWNER = 0
+
+fn number(t: text) -> int {
+    if len(t) == 0 or len(t) > 6 { return -1 }
+    var i = 0
+    while i < len(t) {
+        if find("0123456789", t[i]) < 0 { return -1 }
+        i = i + 1
+    }
+    return int(t)
+}
+
+fn without(xs: list, at: int) -> list {
+    var out = []
+    var i = 0
+    while i < len(xs) {
+        if i != at { push(out, xs[i]) }
+        i = i + 1
+    }
+    return out
+}
+
+fn uptime() -> text { return split(split(read("/proc/uptime"), " ")[0], ".")[0] }
+
+fn say(log: list, line: text) -> list {
+    var l = log
+    push(l, uptime() + " s after the start: " + line)
+    if len(l) > 500 { l = without(l, 0) }
+    return l
+}
+
+fn guard(folder: text, helper: text) {
+    let door = folder + "/socket"
+    let feed_path = folder + "/feed"
+    let server = listen(door)
+    execute(["/bin/chmod", "666", door])
+    var log = []
+    var fresh = []          // connections that have sent nothing yet: [connection, user, when]
+    var asking = []         // [id, connection, user, seconds, when]
+    var quiet = {}          // user -> the clock before which it may not ask again
+    var next = 1
+    // the listening under way: its app's connection, user, seconds, when it began
+    var on = false
+    var app = 0
+    var user = 0
+    var seconds = 0
+    var began = clock()
+    var feeder = 0          // the socket the helper comes to
+    var feed = 0            // the helper's connection
+    var stage = 0           // 0: the helper has not come, 1: has not said ok, 2: sound
+    var part = []
+    while true {
+        var busy = false
+        var taken = 0
+        while taken < 32 and waiting(server) {
+            taken = taken + 1
+            let c = accept(server)
+            let who = peer(c)
+            var theirs = 0
+            for f in fresh { if f[1] == who { theirs = theirs + 1 } }
+            if who != OWNER and theirs >= 8 { close(c) } else { push(fresh, [c, who, clock()]) }
+        }
+        var i = 0
+        while i < len(fresh) {
+            let c = fresh[i][0]
+            let who = fresh[i][1]
+            let name = "app " + text(who)
+            if not waiting(c) {
+                if clock() - fresh[i][2] > 2 s {
+                    close(c)
+                    fresh = without(fresh, i)
+                } else { i = i + 1 }
+                continue
+            }
+            busy = true
+            fresh = without(fresh, i)
+            let w = split(trim(receive(c)), " ")
+            if w[0] == "listen" and len(w) == 2 {
+                let n = number(w[1])
+                var no = ""
+                for a in asking { if a[2] == who { no = "you are asking already" } }
+                if n < 1 or n > 300 { no = "a listening takes 1 to 300 whole seconds" }
+                else if has(quiet, text(who)) and clock() < quiet[text(who)] { no = "not now: ask again later" }
+                else if len(asking) >= 8 { no = "too many apps are asking" }
+                if no != "" {
+                    send(c, "no " + no)
+                    close(c)
+                } else {
+                    push(asking, [next, c, who, n, clock()])
+                    log = say(log, name + " asked for " + text(n) + " s")
+                    print("\n*** " + name + " asks to use the MICROPHONE for " + text(n) + " s. Type  aios-mic yes " + text(next) + "  or  aios-mic no " + text(next))
+                    next = next + 1
+                }
+                continue
+            }
+            if who != OWNER {
+                send(c, "no only the owner may do that")
+                close(c)
+                continue
+            }
+            var answer = "aios-mic takes: yes ID [SECONDS], no ID, stop, log, or nothing"
+            if w[0] == "status" {
+                answer = "nobody is listening"
+                if on { answer = "LISTENING NOW: app " + text(user) + ", for " + text(seconds) + " s" }
+                for a in asking { answer = answer + "|" + text(a[0]) + ": app " + text(a[2]) + " asks for " + text(a[3]) + " s" }
+            } else if w[0] == "log" {
+                answer = "nothing yet"
+                if len(log) > 0 { answer = join(log, "|") }
+            } else if w[0] == "stop" {
+                answer = "nobody is listening"
+                if on {
+                    // (the helper finds its connection gone and closes the microphone)
+                    answer = "stopped"
+                    log = say(log, "the owner stopped app " + text(user))
+                    began = clock() - 1000 s
+                }
+            } else if (w[0] == "yes" or w[0] == "no") and len(w) >= 2 {
+                var at = -1
+                var k = 0
+                while k < len(asking) {
+                    if asking[k][0] == number(w[1]) { at = k }
+                    k = k + 1
+                }
+                if at < 0 { answer = "nobody asks with that number" }
+                else if w[0] == "no" {
+                    let a = asking[at]
+                    asking = without(asking, at)
+                    send(a[1], "no the owner said no")
+                    close(a[1])
+                    quiet[text(a[2])] = clock() + 600 s
+                    log = say(log, "the owner said no to app " + text(a[2]))
+                    answer = "no: app " + text(a[2]) + " hears nothing"
+                } else if on { answer = "app " + text(user) + " is listening now: wait, or aios-mic stop" }
+                else {
+                    let a = asking[at]
+                    var n = a[3]
+                    if len(w) > 2 { n = number(w[2]) }
+                    if n < 1 or n > a[3] { answer = "it asked for " + text(a[3]) + " s: that, or less" }
+                    else {
+                        asking = without(asking, at)
+                        app = a[1]
+                        user = a[2]
+                        seconds = n
+                        on = true
+                        stage = 0
+                        part = []
+                        began = clock()
+                        if exists(feed_path) { delete(feed_path) }
+                        feeder = listen(feed_path)
+                        // (in the background; nothing of an app is on this command line)
+                        execute(["/bin/sh", "-c", "\"$0\" record \"$1\" \"$2\" \"$3\" < /dev/null > /dev/null 2>&1 &", helper, text(n), "app " + text(user), feed_path])
+                        answer = "yes: app " + text(user) + " hears the microphone for " + text(n) + " s"
+                    }
+                }
+            }
+            for l in split(answer, "|") { send(c, l) }
+            close(c)
+        }
+        // who asks and goes away, or gets no answer for a minute
+        i = 0
+        while i < len(asking) {
+            let a = asking[i]
+            let gone = waiting(a[1])
+            if gone or clock() - a[4] > 60 s {
+                if not gone { send(a[1], "no nobody answered") }
+                close(a[1])
+                asking = without(asking, i)
+                quiet[text(a[2])] = clock() + 30 s
+            } else { i = i + 1 }
+        }
+        if on {
+            var over = ""       // why the listening ends
+            if stage == 0 and waiting(feeder) {
+                feed = accept(feeder)
+                if peer(feed) == OWNER { stage = 1 } else { close(feed) }
+            }
+            if stage == 1 and waiting(feed) {
+                let said = receive(feed)
+                if said == "ok" {
+                    stage = 2
+                    began = clock()
+                    log = say(log, "app " + text(user) + " began to listen, for " + text(seconds) + " s")
+                    if not send(app, "yes " + text(seconds)) { over = "the app went away" }
+                } else {
+                    over = said
+                    if over == "" { over = "the microphone could not be opened" }
+                    send(app, "no " + over)
+                }
+            }
+            while stage == 2 and over == "" and waiting(feed) {
+                busy = true
+                let got = receive_bytes(feed, FRAME + 1 - len(part))
+                if len(got) == 0 { over = "the time was over" }
+                var whole = false
+                for b in got {
+                    if len(part) < FRAME { push(part, b) } else { whole = true }
+                }
+                if whole {
+                    if not send_bytes(app, part) { over = "the app went away" }
+                    part = []
+                }
+                if clock() - began > (seconds + 2) * 1 s { over = "the time was over" }
+            }
+            if over == "" and stage < 2 and clock() - began > 5 s {
+                over = "the microphone did not open"
+                send(app, "no " + over)
+            }
+            if over == "" and clock() - began > (seconds + 2) * 1 s { over = "the time was over" }
+            if over != "" {
+                if stage > 0 { close(feed) }
+                close(feeder)
+                close(app)
+                on = false
+                log = say(log, "app " + text(user) + " hears nothing more: " + over)
+            }
+        }
+        if not busy { sleep(20 ms) }
+    }
+}
+
+// One line to the guard; prints what it says.
+fn tell(folder: text, line: text) {
+    if not exists(folder + "/socket") {
+        print("the microphone's guard is not running (is there a sound card? aios-report says)")
+        return
+    }
+    let c = connect(folder + "/socket")
+    send(c, line)
+    var l = receive(c)
+    while l != "" {
+        print(l)
+        l = receive(c)
+    }
+}
+
+fn hear(folder: text, seconds: text) {
+    if not exists(folder + "/socket") {
+        print("this app was not given the microphone's socket")
+        return
+    }
+    let c = connect(folder + "/socket")
+    send(c, "listen " + seconds)
+    print("asking the owner...")
+    let said = receive(c)
+    print(said)
+    if find(said, "yes ") != 0 { return }
+    var bytes = 0
+    var odd = -1             // the first half of a sample that came in two pieces
+    var loud = 0
+    var next = 32000
+    while true {
+        let got = receive_bytes(c, 32000)
+        if len(got) == 0 { break }
+        for b in got {
+            if odd < 0 { odd = b } else {
+                var v = odd + 256 * b
+                if v > 32767 { v = 65536 - v }
+                loud = max(loud, v)
+                odd = -1
+            }
+        }
+        bytes = bytes + len(got)
+        if bytes >= next {
+            print("loudest: " + texts.right(text(round(loud / 327.68)), 3) + " %  " + texts.repeat("#", int(round(loud / 819.2))))
+            loud = 0
+            next = next + 32000
+        }
+    }
+    print("the microphone is closed: heard " + text(int(bytes / 2)) + " samples")
+}
+
+let a = args()
+let HOME = "/run/aios/mic"
+if len(a) > 0 and a[0] == "guard" {
+    var folder = HOME
+    var helper = "/usr/lib/aios/aios-sound"
+    if len(a) > 1 { folder = a[1] }
+    if len(a) > 2 { helper = a[2] }
+    guard(folder, helper)
+} else if len(a) == 0 {
+    tell(HOME, "status")
+} else if a[0] == "listen" and len(a) == 2 {
+    hear(HOME, a[1])
+} else {
+    // (the helper itself, so that an app that keeps the guard waiting cannot delay it)
+    if a[0] == "stop" { execute(["/bin/sh", "-c", "kill $(pidof aios-sound) 2> /dev/null"]) }
+    tell(HOME, join(a, " "))
+}

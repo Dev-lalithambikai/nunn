@@ -9,7 +9,8 @@
 //! `record` gives 16,000 samples a second, mono, 16-bit, whatever the card gives. TO is a
 //! file that does not exist yet, written as a WAV only when all SECONDS are over (stopped
 //! before that, nothing is kept), or a Unix socket that somebody listens at (aios-mic): that
-//! one gets "ok", a new line and the samples as they come, or one line that says why not.
+//! one gets "ok" and a new line, then the samples as they come, each 800 of them (0.05 s)
+//! with a new line after them; or one line that says why not.
 //!
 //! The microphone and the sign on the screen are one program, on purpose: the sign is drawn
 //! before the microphone opens, again ten times a second for as long as it is open, on the
@@ -562,8 +563,23 @@ fn record_socket(seconds: u64, who: &str, path: &str) -> Res<String> {
     // a listener that does not take the sound must not hold the microphone open
     to.set_write_timeout(Some(Duration::from_secs(1))).map_err(|e| e.to_string())?;
     let gone = |_| "the listener went away".to_string();
-    let r = record(seconds, who, |s| (&to).write_all(&bytes(s)).map_err(gone), || (&to).write_all(b"ok\n").map_err(gone));
-    if let Err(e) = &r {
+    let (mut frame, mut begun) = (vec![], false);
+    let r = record(seconds, who, |s| {
+        for x in s {
+            frame.extend_from_slice(&x.to_le_bytes());
+            if frame.len() == 1600 {
+                frame.push(b'\n');
+                (&to).write_all(&frame).map_err(gone)?;
+                frame.clear();
+            }
+        }
+        Ok(())
+    }, || {
+        begun = true;
+        (&to).write_all(b"ok\n").map_err(gone)
+    });
+    // (once there is sound on the connection its end says enough)
+    if let (Err(e), false) = (&r, begun) {
         let _ = writeln!(&to, "{}", e);
     }
     r.map(|_| "done".into())

@@ -1,0 +1,38 @@
+#!/bin/sh
+# aios-sound-on - loads the sound drivers (decision 330) when this computer has a sound
+# device, and starts the microphone's guard (aios-mic, decision 332). /init runs it beside
+# the start; aios-play and aios-record run it again, for a USB headset plugged in later.
+# Where there is no sound device it loads nothing and changes nothing. Status 0: sound is on.
+export PATH=/bin:/usr/local/bin:$PATH
+RUN=/run/aios
+exec 9> $RUN/sound.lock
+flock 9
+if [ ! -e /proc/asound ]; then
+    # (PCI class 04: audio device, HD Audio or multimedia; USB class 01: audio)
+    grep -qs '^0x040[138]' /sys/bus/pci/devices/*/class || grep -qs '^01' /sys/bus/usb/devices/*/bInterfaceClass || exit 1
+    [ -r /lib/aios-modules/sound ] || exit 1
+    while read -r m; do
+        with=
+        case $m in
+            # AIOS has no graphics driver, and without this the sound driver of every Intel
+            # laptop since 2013 waits for one for ever
+            snd-hda-core) with=gpu_bind=0 ;;
+            # the plain driver also where Linux would choose the one that needs firmware
+            snd-intel-dspcfg) with=dsp_driver=1 ;;
+        esac
+        insmod "/lib/aios-modules/$m.ko" $with 2>> $RUN/modules.txt || echo "driver $m did not load" >> $RUN/modules.txt
+    done < /lib/aios-modules/sound
+fi
+# a card says who it is a moment after its driver was loaded
+i=0
+while ! ls /dev/snd/controlC* > /dev/null 2>&1; do
+    i=$((i+1))
+    [ $i -le 30 ] || exit 1
+    usleep 100000
+done
+usleep 200000
+if [ ! -e $RUN/mic ]; then
+    mkdir -m 700 $RUN/mic
+    setsid aios-mic guard $RUN/mic > /dev/console 2>&1 < /dev/null 9>&- &
+fi
+exit 0
