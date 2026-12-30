@@ -96,6 +96,15 @@ command ends. Samples from the microphone (agent P's `aios-record`) come as 16 k
 A random model as large as TinyASR's English one (66.9 million numbers; the published one
 has 66.2), `tests/speed/speech.py`:
 
-SPEEDTABLE
+| Machine, one thread | f32: a second, most memory | 8 bits: a second, most memory |
+| --- | --- | --- |
+| CI's x86-64 (AMD EPYC, 30 Dec 2026) | 0.13 s, 473 MB | 0.15 s, 285 MB |
+| the same, the C library kept to SSE2 | 0.14 s, 489 MB | 0.15 s, 285 MB |
+| ARM64 (Cortex-A78) | 0.22 s, 470 MB | 0.23 s, 287 MB |
 
-"a second" is seconds of work for one second of speech; under 1 keeps up with the speaker.
+Two threads take about a tenth less. Our own arithmetic uses SSE2 on every x86-64, so the
+second row is the first one but for `exp` and `log`. Not measured on the founder's laptop:
+an old processor may take three or four times as long as this server (an estimate), which
+would still be under 1.
+
+"A second" is seconds of work for one second of speech; under 1 keeps up with the speaker.
