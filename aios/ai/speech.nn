@@ -9,7 +9,7 @@
 //  - mono(): one channel at 16 kHz, through a windowed-sinc filter;
 //  - features(): Kaldi's log mel energies, a column every 10 ms. The mean, the
 //    pre-emphasis, the window and the Fourier transform of a frame are all linear, so
-//    one matrix does them, slid over the samples by conv();
+//    one matrix does them all, for every frame at once;
 //  - embedded() and encoded(): the encoder of "Zipformer: a faster and better encoder for
 //    automatic speech recognition" (arXiv 2310.11230), six stacks at 50 to 6.25 Hz;
 //  - decoded(): an LSTM over the pieces so far, a joiner, and TDT ("token-and-duration
@@ -105,7 +105,7 @@ fn analysis(bands: int) -> list {
     let n = 400
     var win = []
     for i in 0..(n - 1) { push(win, (0.5 - 0.5 * cos(2 * π * i / (n - 1))) ^ 0.85) }
-    var F = zeros(512, 1, 1, n, "f64")
+    var F = zeros(512, n, "f64")
     for k in 0..255 {
         for part in 0..1 {
             // backwards from the sums: the wave, times the window, then what the
@@ -123,7 +123,7 @@ fn analysis(bands: int) -> list {
                 push(row, v)
             }
             let r = tensor(row, "f64")
-            F[k + 256 * part] = reshape(r - mean(r), [1, 1, n])
+            F[k + 256 * part] = r - mean(r)
         }
     }
     let low = mel(20)
@@ -150,14 +150,16 @@ fn features(x: Tensor, bands: int) -> Tensor {
     let n = len(x)
     let frames = floor((n + 80) / 160)
     var at = []
-    for i in (0 - 120)..(160 * frames + 119) {
-        var j = i
-        while j < 0 or j >= n {
-            if j < 0 { j = 0 - 1 - j } else { j = 2 * n - 1 - j }
+    for t in 0..(frames - 1) {
+        for i in (160 * t - 120)..(160 * t + 279) {
+            var j = i
+            while j < 0 or j >= n {
+                if j < 0 { j = 0 - 1 - j } else { j = 2 * n - 1 - j }
+            }
+            push(at, j)
         }
-        push(at, j)
     }
-    let y = conv(reshape(take(x, at, 0) * tensor([1.0], "f64"), [1, 1, len(at)]), ANALYSIS[0], [1, 160], [0, 0, 0, 0], [1, 1], 1)
+    let y = ANALYSIS[0] · transpose(reshape(take(x, at, 0) * tensor([1.0], "f64"), [frames, 400]))
     let p = reshape(y * y, [2, 256 * frames])
     let e = ANALYSIS[1] · reshape(p[0] + p[1], [256, frames])
     let l = log(relu(e - 0.00000011920929) + 0.00000011920929)
@@ -208,6 +210,28 @@ fn conv2(name: text, X: Tensor, stride: list, pads: list, groups: int) -> Tensor
     return conv(X, W[name + ".weight"], stride, pads, [1, 1], groups) + reshape(b, [len(b), 1, 1])
 }
 
+// conv2() with a 3x3 kernel, no pads and one group, as one matrix product: five times as
+// fast as conv() for many channels. The nine places of the kernel are nine copies of X,
+// moved and thinned out.
+fn slid(name: text, X: Tensor, down: int, across: int) -> Tensor {
+    let w = W[name + ".weight"]
+    let h = floor((X.shape[1] - 3) / down) + 1
+    let v = floor((X.shape[2] - 3) / across) + 1
+    var places = []
+    for i in 0..2 {
+        var ys = []
+        for y in 0..(h - 1) { push(ys, i + y * down) }
+        let R = take(X, ys, 1)
+        for j in 0..2 {
+            var xs = []
+            for x in 0..(v - 1) { push(xs, j + x * across) }
+            push(places, reshape(take(R, xs, 2), [X.shape[0], h * v]))
+        }
+    }
+    let Y = reshape(permute(w, [0, 2, 3, 1]), [w.shape[0], 9 * w.shape[1]]) · concat(places, 0)
+    return reshape(Y + column(name + ".bias"), [w.shape[0], h, v])
+}
+
 // Every value x of a column divided by the column's size around b: BiasNorm.
 fn bias_norm(name: text, X: Tensor) -> Tensor {
     let d = X - column(name + ".bias")
@@ -220,15 +244,21 @@ fn embedded(M: Tensor) -> Tensor {
     let e = "encoder_embed."
     var X = reshape(transpose(M), [1, M.shape[1], M.shape[0]])
     X = swoosh_r(conv2(e + "conv.0", X, [1, 1], [0, 1, 0, 1], 1))
-    X = swoosh_r(conv2(e + "conv.4", X, [2, 2], [0, 0, 0, 0], 1))
-    X = swoosh_r(conv2(e + "conv.7", X, [1, 2], [0, 0, 0, 0], 1))
+    X = swoosh_r(slid(e + "conv.4", X, 2, 2))
+    X = swoosh_r(slid(e + "conv.7", X, 1, 2))
     let c = X.shape[0]
     let cells = X.shape[1] * X.shape[2]
     let n = e + "convnext."
     let D = reshape(conv2(n + "depthwise_conv", X, [1, 1], [3, 3, 3, 3], c), [c, cells])
-    let U = swoosh_l(reshape(W[n + "pointwise_conv1.weight"], [3 * c, c]) · D + column(n + "pointwise_conv1.bias"))
-    let V = reshape(W[n + "pointwise_conv2.weight"], [c, 3 * c]) · U + column(n + "pointwise_conv2.bias")
-    X = X + reshape(V, X.shape)
+    // (a stretch at a time: three times as many channels for all of it at once would be
+    // the most memory anything here takes)
+    var parts = []
+    for a in 0..(ceil(cells / 2048) - 1) {
+        let some = take(D, (a * 2048)..(min(cells, (a + 1) * 2048) - 1), 1)
+        let U = swoosh_l(reshape(W[n + "pointwise_conv1.weight"], [3 * c, c]) · some + column(n + "pointwise_conv1.bias"))
+        push(parts, reshape(W[n + "pointwise_conv2.weight"], [c, 3 * c]) · U + column(n + "pointwise_conv2.bias"))
+    }
+    X = X + reshape(concat(parts, 1), X.shape)
     return bias_norm(e + "out_norm", dense(e + "out", reshape(permute(X, [0, 2, 1]), [c * X.shape[2], X.shape[1]])))
 }
 
@@ -670,13 +700,20 @@ fn use(folder: text, bits: int) -> text {
         numbers = numbers + n
     }
     if numbers > MAX_WEIGHTS { return "config.json asks for a model too large for speech" }
-    let w = checked.weights(folder + "/model.safetensors", bits)
+    var w = checked.weights(folder + "/model.safetensors", bits)
     for k in want {
         if not has(w, k) { return "model.safetensors has no " + k }
         if type(w[k]) != "tensor" or w[k].shape != want[k] { return "model.safetensors: " + k + " has other sizes than config.json says" }
     }
     for k in w {
         if not has(want, k) { return "model.safetensors has a part this engine does not know: " + k }
+    }
+    // conv() works in f32 only with an f32 kernel, and in f64 with an 8-bit one: the
+    // kernels, a hundredth of the numbers, stay f32
+    if bits == 8 {
+        for k in want {
+            if len(want[k]) > 2 { w[k] = dequantize(w[k]) }
+        }
     }
     CFG = c
     TOKENS = t

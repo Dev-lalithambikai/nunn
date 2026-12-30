@@ -433,6 +433,13 @@ impl Tensor {
     fn nums(&self) -> Vec<Num> {
         (0..self.size()).map(|i| self.get(i)).collect()
     }
+    /// The values of an f32 tensor, or of one rounded to f32, without going through f64.
+    fn floats32(&self) -> Vec<f32> {
+        if let (None, None, Data::F32(v)) = (self.scale, &self.rows, &*self.store.borrow()) {
+            return v[self.offset..self.offset + self.size()].to_vec();
+        }
+        self.real().floats().into_iter().map(|v| v as f32).collect()
+    }
     pub fn floats(&self) -> Vec<f64> {
         (0..self.size()).map(|i| self.get(i).f()).collect()
     }
@@ -1088,14 +1095,15 @@ fn block<const R: usize, const M: usize>(rs: &[&[f32]], b: &[f32], m: usize, j0:
 }
 
 /// How many rows go side by side for a product with m columns (at most 16 sums in
-/// flight; measured best): 8 for 2 columns, 4 for 3 or 4, 2 for 5 to 8, and one row at a
-/// time in blocks of 8 columns for wider products (two rows measured slower there).
+/// flight; measured best): 8 for 2 columns, 4 for 3 or 4, 2 for 5 to 8, and four rows at a
+/// time in blocks of 8 columns for wider products (in_strips keeps b in the cache; without
+/// it more rows were slower than one).
 fn rows_for(m: usize) -> usize {
     match m {
         2 => 8,
         3 | 4 => 4,
         5..=8 => 2,
-        _ => 1,
+        _ => 4,
     }
 }
 
@@ -1113,7 +1121,7 @@ fn rows_times(rs: &[&[f32]], b: &[f32], m: usize, out: &mut [f32]) {
     let mut j0 = 0;
     while j0 < m {
         let w = (m - j0).min(8);
-        go!(j0, w; (8, 2), (4, 3), (4, 4), (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (2, 8),
+        go!(j0, w; (8, 2), (4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (2, 8),
             (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8));
         j0 += w;
     }
@@ -1706,6 +1714,29 @@ fn f64_times(ra: &[f64], k: usize, rb: &[f64], m: usize, lo: usize, hi: usize) -
     out
 }
 
+/// `rows` rows of a product with b [k, m], a strip of WIDE columns of b at a time, copied
+/// together (not a power of two, whose rows would all want the same places in the cache): a wide b does not stay in the processor's cache from one row to the next (up
+/// to twice as slow). Every column's sum is its own, in order, so the bits are the same.
+fn in_strips(b: &[f32], k: usize, m: usize, rows: usize, product: impl Fn(&[f32], usize) -> Vec<f32>) -> Vec<f32> {
+    const WIDE: usize = 112;
+    if m < 2 * WIDE || rows < 16 {
+        return product(b, m);
+    }
+    let mut out = vec![0f32; rows * m];
+    let mut strip = Vec::with_capacity(k * WIDE);
+    for from in (0..m).step_by(WIDE) {
+        let w = WIDE.min(m - from);
+        strip.clear();
+        for p in 0..k {
+            strip.extend_from_slice(&b[p * m + from..p * m + from + w]);
+        }
+        for (i, r) in product(&strip, w).chunks_exact(w).enumerate() {
+            out[i * m + from..i * m + from + w].copy_from_slice(r);
+        }
+    }
+    out
+}
+
 /// a · b with the inner sizes checked.
 pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     let (sa, sb) = (a.shape.clone(), b.shape.clone());
@@ -1725,6 +1756,30 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
     let dt = promote(a.dtype_after_real(), b.dtype_after_real());
     let (n, k) = if sa.len() == 2 { (sa[0], sa[1]) } else { (1, sa[0]) };
     let m = if sb.len() == 2 { sb[1] } else { 1 };
+    let shape = match (sa.len(), sb.len()) {
+        (2, 2) => vec![n, m],
+        (2, _) => vec![n],
+        (_, 2) => vec![m],
+        _ => vec![],
+    };
+    if dt == F32 && m > 1 {
+        // the two products a model spends its time in, straight into the result's storage
+        let (xa, xb) = (f32_src(a), f32_src(b));
+        let got = match (&xa, &xb) {
+            (F32Src::Shared(ra), F32Src::Shared(rb)) if k > 1 && m > 7 => {
+                let (ra, rb): (&[f32], &[f32]) = (ra, rb);
+                Some(par_rows(n, k * m, |lo, hi| in_strips(rb, k, m, hi - lo, |b, w| f32_times_matrix(ra, k, b, w, lo, hi))))
+            }
+            (F32Src::QuantRows(qa, rows, g), F32Src::Shared(rb)) if k % *g == 0 && m > 7 => {
+                let (q, rows, g, rb): (QView, &[f32], usize, &[f32]) = (qa.view(), rows, *g, rb);
+                Some(par_rows(n, k * m, |lo, hi| in_strips(rb, k, m, hi - lo, |b, w| quant_times_matrix(q, rows, k, g, b, w, lo, hi))))
+            }
+            _ => None,
+        };
+        if let Some(v) = got {
+            return Ok(wrap(Tensor::from_data(F32, shape, Data::F32(v))));
+        }
+    }
     let mut vals = Vec::with_capacity(n * m);
     if dt == F32 {
         // a plain sum of products in order, in f32: no fused multiply-add, no reordering
@@ -1852,12 +1907,6 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
             }
         }
     }
-    let shape = match (sa.len(), sb.len()) {
-        (2, 2) => vec![n, m],
-        (2, _) => vec![n],
-        (_, 2) => vec![m],
-        _ => vec![],
-    };
     Ok(wrap(Tensor::new(dt, shape, vals)))
 }
 
@@ -1921,6 +1970,22 @@ fn transposed(t: &Tensor) -> Tensor {
     let shape: Vec<usize> = r.shape.iter().rev().cloned().collect();
     let total = r.size();
     let rank = r.shape.len();
+    if let (2, F32, Data::F32(v)) = (rank, r.dtype, &*r.store.borrow()) {
+        // (r is a copy of its own, so it starts at 0; in blocks, so that both sides stay
+        // in the processor's cache)
+        let (h, w) = (r.shape[0], r.shape[1]);
+        let mut out = vec![0f32; total];
+        for i0 in (0..h).step_by(32) {
+            for j0 in (0..w).step_by(32) {
+                for i in i0..(i0 + 32).min(h) {
+                    for j in j0..(j0 + 32).min(w) {
+                        out[j * h + i] = v[i * w + j];
+                    }
+                }
+            }
+        }
+        return Tensor::from_data(F32, shape, Data::F32(out));
+    }
     let mut strides = vec![1; rank];
     for d in (0..rank.saturating_sub(1)).rev() {
         strides[d] = strides[d + 1] * r.shape[d + 1];
@@ -2101,6 +2166,24 @@ fn unary(dt: DType, x: f64, f: fn(f64) -> f64) -> f64 {
 /// sqrt, exp, log, abs, relu, softmax applied to every value.
 pub fn apply(name: &str, t: &Tensor) -> TRes<Value> {
     let r = t.real();
+    // an f32 tensor straight from its storage: the same numbers (worked out in f64, then
+    // rounded), without a tagged copy of 16 bytes for each
+    if let (F32, Data::F32(v)) = (r.dtype, &*r.store.borrow()) {
+        let each = |f: fn(f64) -> f64| -> TRes<Value> {
+            // (split among the threads as a product is; one value costs about eight sums)
+            let v: &[f32] = v;
+            let out = par_rows(v.len(), 8, |lo, hi| v[lo..hi].iter().map(|x| f(*x as f64) as f32).collect());
+            Ok(wrap(Tensor::from_data(F32, r.shape.clone(), Data::F32(out))))
+        };
+        match name {
+            "exp" => return each(f64::exp),
+            "sqrt" if !v.iter().any(|x| *x < 0.0) => return each(f64::sqrt),
+            "log" if !v.iter().any(|x| *x <= 0.0) => return each(f64::ln),
+            "abs" => return each(f64::abs),
+            "relu" => return each(|x| if x < 0.0 { 0.0 } else { x }),
+            _ => {}
+        }
+    }
     let v = r.floats();
     let fdt = r.dtype.float_of();
     let shape = r.shape.clone();
@@ -2139,7 +2222,7 @@ pub fn apply(name: &str, t: &Tensor) -> TRes<Value> {
             // softmax along the last axis: e = exp(A - max), e / sum(e)
             let w = *shape.last().unwrap_or(&1);
             let rows = if w == 0 { 0 } else { r.size() / w };
-            let mut out = Vec::with_capacity(r.size());
+            let mut out: Vec<f64> = Vec::with_capacity(r.size());
             for i in 0..rows {
                 let row = &v[i * w..(i + 1) * w];
                 let top = row.iter().copied().reduce(|x, y| if x.is_nan() || y.is_nan() { f64::NAN } else { x.max(y) }).unwrap();
@@ -2147,10 +2230,13 @@ pub fn apply(name: &str, t: &Tensor) -> TRes<Value> {
                     .map(|x| unary(fdt, float_op("-", fdt, *x, top).unwrap_or(f64::NAN), f64::exp)).collect();
                 let s = round_f(fdt, pairwise(&e, fdt != F64));
                 for x in e {
-                    out.push(Num::F(float_op("/", fdt, x, s).unwrap_or(f64::NAN)));
+                    out.push(float_op("/", fdt, x, s).unwrap_or(f64::NAN));
                 }
             }
-            Tensor::new(fdt, shape, out)
+            match fdt {
+                F32 => Tensor::from_data(F32, shape, Data::F32(out.into_iter().map(|x| x as f32).collect())),
+                _ => Tensor::from_floats(fdt, shape, out),
+            }
         }
     }))
 }
@@ -2516,8 +2602,7 @@ pub fn conv(x: &Tensor, w: &Tensor, stride: &Value, pads: &Value, dil: &Value, g
                             shape_text(&x.shape)));
     }
     if x.dtype == F32 && w.dtype == F32 {
-        let xv: Vec<f32> = x.real().floats().into_iter().map(|v| v as f32).collect();
-        let wv: Vec<f32> = w.real().floats().into_iter().map(|v| v as f32).collect();
+        let (xv, wv) = (x.floats32(), w.floats32());
         let (o, ho, wo) = conv_with(&xv, &wv, c, h, wd, m, cg, (kh, kw), &s, &p, &d, groups, 0.0f32);
         return Ok(wrap(Tensor::from_data(F32, vec![m, ho, wo], Data::F32(o))));
     }
@@ -2615,6 +2700,21 @@ pub fn concat(ts: &Value, axis: &Value) -> TRes<Value> {
         }
     }
     let outer: usize = parts[0].shape[..axis].iter().product();
+    if parts.iter().all(|t| t.dtype == F32) {
+        let mut out = Vec::with_capacity(parts.iter().map(|t| t.size()).sum());
+        for o in 0..outer {
+            for t in &parts {
+                let inner: usize = t.shape[axis..].iter().product();
+                match &*t.store.borrow() {
+                    Data::F32(v) => out.extend_from_slice(&v[t.offset + o * inner..t.offset + (o + 1) * inner]),
+                    _ => unreachable!("real() of an f32 tensor holds f32"),
+                }
+            }
+        }
+        let mut shape = parts[0].shape.clone();
+        shape[axis] = parts.iter().map(|t| t.shape[axis]).sum();
+        return Ok(wrap(Tensor::from_data(F32, shape, Data::F32(out))));
+    }
     let vals: Vec<Vec<f64>> = parts.iter().map(|t| t.floats()).collect();
     let mut out = Vec::with_capacity(vals.iter().map(|v| v.len()).sum());
     for o in 0..outer {
@@ -2625,9 +2725,6 @@ pub fn concat(ts: &Value, axis: &Value) -> TRes<Value> {
     }
     let mut shape = parts[0].shape.clone();
     shape[axis] = parts.iter().map(|t| t.shape[axis]).sum();
-    if parts.iter().all(|t| t.dtype == F32) {
-        return Ok(wrap(Tensor::from_data(F32, shape, Data::F32(out.into_iter().map(|x| x as f32).collect()))));
-    }
     Ok(wrap(Tensor::from_data(F64, shape, Data::F64(out))))
 }
 
@@ -2694,8 +2791,18 @@ pub fn take(t: &Tensor, indices: &Value, axis: &Value) -> TRes<Value> {
 
 /// The values of a plain tensor at the positions `src`, as a tensor of `shape` and the same type.
 fn gathered(t: &Tensor, src: &[usize], shape: Vec<usize>) -> Tensor {
-    let v = t.nums();
-    Tensor::new(t.dtype, shape, src.iter().map(|&i| v[i].clone()).collect())
+    // (from its own storage where that holds plain numbers: a tagged copy of every value
+    // of t, for a few of them, took 16 bytes a value and most of the time)
+    let at = t.offset;
+    let data = match &*t.store.borrow() {
+        Data::F64(v) => Data::F64(src.iter().map(|&i| v[at + i]).collect()),
+        Data::F32(v) => Data::F32(src.iter().map(|&i| v[at + i]).collect()),
+        Data::I64(v) => Data::I64(src.iter().map(|&i| v[at + i]).collect()),
+        Data::I32(v) => Data::I32(src.iter().map(|&i| v[at + i]).collect()),
+        Data::I8(v) => Data::I8(src.iter().map(|&i| v[at + i]).collect()),
+        _ => return Tensor::new(t.dtype, shape, src.iter().map(|&i| t.get(i)).collect()),
+    };
+    Tensor::from_data(t.dtype, shape, data)
 }
 
 #[cfg(test)]
@@ -2742,6 +2849,31 @@ mod simd_tests {
                 let got = super::ternary_times(q, &sc, k, g, &b, m, 0, rows);
                 for (x, y) in got.iter().zip(&want) {
                     assert_eq!(x.to_bits(), y.to_bits(), "{} m = {}", name, m);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_products_are_the_plain_sums() {
+        // four rows at a time, eight columns at a time, in strips of columns (decision
+        // 321): every place where a row, a column or a strip is left over
+        for &(n, k, m) in &[(5, 3, 8), (17, 9, 224), (18, 31, 225), (19, 64, 337), (16, 40, 1000), (15, 7, 500), (4, 5, 9), (7, 2, 23), (6, 1, 30)] {
+            let (a, b) = (values(n * k, 1 + k as u64), values(k * m, 3 + m as u64));
+            let sc: Vec<f32> = values(n, 99).iter().map(|v| v.abs() * 0.01 + 0.001).collect();
+            let q: Vec<i8> = a.iter().map(|v| (v * 40.0) as i8).collect();
+            let real: Vec<f32> = q.iter().enumerate().map(|(i, v)| *v as f32 * sc[i / k]).collect();
+            let t = |v: &[f32], s: &[usize]| super::Tensor::from_data(super::F32, s.to_vec(), super::Data::F32(v.to_vec()));
+            let mut quant = super::Tensor::from_data(super::I8, vec![n, k], super::Data::I8(q));
+            (quant.bits, quant.scale, quant.rows) = (Some(8), Some(1.0), Some(std::rc::Rc::new(sc)));
+            for (left, w) in [(t(&a, &[n, k]), &a), (quant, &real)] {
+                let Ok(super::Value::Tensor(got)) = super::matmul(&left, &t(&b, &[k, m])) else { panic!("no product") };
+                let got = got.borrow().floats32();
+                for i in 0..n {
+                    for j in 0..m {
+                        let s = (0..k).fold(0.0f32, |s, p| s + w[i * k + p] * b[p * m + j]);
+                        assert_eq!(got[i * m + j].to_bits(), s.to_bits(), "{}x{}x{} at {}, {}", n, k, m, i, j);
+                    }
                 }
             }
         }
