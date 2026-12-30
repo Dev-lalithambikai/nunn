@@ -64,17 +64,21 @@ def files(n, rng, tmp, hear):
         for _ in range(rng.choice([1, 1, 3])):
             b[rng.randrange(0, 48)] = rng.choice([0, 1, 127, 128, 255, rng.randrange(256)])
         jobs.append(("wav", f"changed {i}", bytes(b)))
-    for i in range(n - len(jobs)):
-        b, kind = bytearray(weights), i % 3
-        if kind == 0:           # the list of tensors
+    # (made when its turn comes: a program's peak memory starts at that of whoever started
+    # it, so this one may not hold hundreds of models)
+    jobs += [("weights", f"{('list', 'numbers', 'cut')[i % 3]} {i}", rng.randrange(1 << 30)) for i in range(n - len(jobs))]
+
+    def changed(kind, seed):
+        b, rng = bytearray(weights), random.Random(seed)
+        if kind == "list":          # the list of tensors
             b[rng.randrange(0, 8 + head)] = rng.randrange(256)
-        elif kind == 1:         # numbers that are not numbers, or far too large
+        elif kind == "numbers":     # numbers that are not numbers, or far too large
             for _ in range(40):
                 at = 8 + head + 4 * rng.randrange((len(b) - 8 - head) // 4)
                 b[at:at + 4] = struct.pack("<I", rng.choice([0x7F800000, 0xFF800000, 0x7FC00000, 0x7F7FFFFF, 0xFF7FFFFF, 1]))
         else:
             b = b[:rng.randrange(len(b))]
-        jobs.append(("weights", f"{('list', 'numbers', 'cut')[kind]} {i}", bytes(b)))
+        return bytes(b)
 
     def one(job):
         i, (what, name, new) = job
@@ -82,7 +86,7 @@ def files(n, rng, tmp, hear):
         d.mkdir()
         (d / "config.json").write_text(json.dumps(fm.put(cfg, name, new) if what == "config" else cfg))
         (d / "tokens.json").write_text(json.dumps(new if what == "tokens" else cs.TOKENS))
-        (d / "model.safetensors").write_bytes(new if what == "weights" else weights)
+        (d / "model.safetensors").write_bytes(changed(name.split()[0], new) if what == "weights" else weights)
         (d / "a.wav").write_bytes(new if what == "wav" else sound)
         got = ff.run([hear, d, d / "a.wav", *(["--bits", "8"] if i % 4 == 0 else [])])
         ff.judge(f"speech {what} {name if isinstance(name, str) else '.'.join(map(str, name))} = {str(new)[:30] if what == 'config' else ''}", "native", size, got, 200)
