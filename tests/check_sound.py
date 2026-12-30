@@ -339,7 +339,7 @@ def attack(out):
     time.sleep(6)
     st, log = state(), m.run("aios-mic log | tail -n 1")
     check("an app that keeps wiping the screen loses the microphone", ok and st == "closed" and "kept covering the sign" in log, (ok, st, log))
-    m.run("pkill screen_thief; aios-mic stop")
+    m.run("pkill -9 screen_thief; aios-mic stop")
     time.sleep(1)
     ok = listening("graphics")
     time.sleep(2)
@@ -361,8 +361,10 @@ def attack(out):
         m.qmp("screendump", filename=str(shot))
         time.sleep(0.23)
         seen += readable(shot)
-    check(f"with its colours all made black the sign still shows ({seen} looks of 8)", ok and (seen >= 3 or state() == "closed"), (ok, seen, state()))
-    m.run("pkill screen_thief; aios-mic stop")
+    check(f"with its colours all made black the sign still shows ({seen} looks of 8)", ok and seen >= 6, (ok, seen, state()))
+    left = m.run("cat /proc/uptime; stty -F /dev/tty1 > /dev/null; echo x > /dev/tty1; echo written")
+    check("other programs can still write to that screen", "written" in left, left)
+    m.run("pkill -9 screen_thief; aios-mic stop")
     time.sleep(1)
 
     # stop, and the guard's end
@@ -371,9 +373,8 @@ def attack(out):
     time.sleep(0.5)
     check("aios-mic stop closes it at once", ok and state() == "closed" and SIGN not in m.top_line()[0], (ok, said, state(), m.top_line()))
     ok = listening("")
-    m.run("pkill -9 -f 'aios-mic.nn guard'")
-    time.sleep(1.5)
-    check("without its guard the microphone closes", ok and state() == "closed" and SIGN not in m.top_line()[0], (ok, state()))
+    said = m.run("kill -9 $(ps | grep 'aios-mic.nn [g]uard' | awk '{print $1}'); sleep 1.5; ps | grep aios")
+    check("without its guard the microphone closes", ok and state() == "closed" and SIGN not in m.top_line()[0], (ok, state(), said))
 
     # the owner's own recordings
     said = m.run("aios-record; aios-record /tmp/k.wav; aios-record /tmp/k.wav 0; aios-record /tmp/k.wav 9999; ls /tmp/k.wav")

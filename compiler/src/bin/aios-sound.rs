@@ -15,7 +15,9 @@
 //! The microphone and the sign on the screen are one program, on purpose: the sign is drawn
 //! before the microphone opens, again ten times a second for as long as it is open, on the
 //! text screen that is being looked at; if it cannot be drawn, or something else keeps
-//! covering it, the microphone closes. The time limit is kept here too, by the clock.
+//! covering it, the microphone closes. For most of each tenth of a second nothing else may
+//! write to that screen, so no app can black it out in between. The time limit is kept here
+//! too, by the clock.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -30,6 +32,7 @@ extern "C" {
     fn signal(n: i32, f: usize) -> usize;
 }
 const O_NONBLOCK: i32 = 0o4000;
+const O_NOCTTY: i32 = 0o400;
 const EAGAIN: i32 = 11;
 const EPIPE: i32 = 32;
 
@@ -371,6 +374,8 @@ impl Resample {
 // ------------------------------------------------------------------ the sign on the screen
 
 const TICK: Duration = Duration::from_millis(100);
+/// How long of each tick programs may write to the screen; the rest of it the sign stands.
+const WINDOW: Duration = Duration::from_millis(15);
 
 /// The top line of the text screen that is being looked at, written into the screen's own
 /// memory (/dev/vcsa), where no program's escape codes or scrolling region matter.
@@ -380,6 +385,7 @@ struct Sign {
     last: Vec<u8>,    // the characters as last drawn
     shown_on: String, // the screen they were drawn on
     hidden: u32,
+    held: Option<File>, // the screen on which programs' writing waits just now
     serial: Option<File>, // where the owner looks when it is not the screen
 }
 
@@ -395,16 +401,31 @@ impl Sign {
         let consoles = std::fs::read_to_string("/sys/class/tty/console/active").unwrap_or_default();
         let serial = consoles.split_whitespace().last().filter(|c| !c.starts_with("tty0"))
             .and_then(|c| OpenOptions::new().write(true).open(format!("/dev/{}", c)).ok());
-        let mut s = Sign { who, screen, last: vec![], shown_on: String::new(), hidden: 0, serial };
+        let mut s = Sign { who, screen, last: vec![], shown_on: String::new(), hidden: 0, held: None, serial };
         if let Some(f) = &mut s.serial {
             let _ = write!(f, "\r\n*** MICROPHONE OPEN: {} is listening ***\r\n", s.who);
         }
         Ok(s)
     }
 
+    /// Lets programs write to the screen (they wait meanwhile, and lose nothing), or not.
+    fn hold(&mut self, on: bool) {
+        // (TCXONC: 0 stops the output of a terminal, 1 lets it go on)
+        if let Some(tty) = self.held.take() {
+            let _ = call(&tty, 0x540a, 1 as *mut u8);
+        }
+        if on {
+            self.held = OpenOptions::new().read(true).write(true).custom_flags(O_NOCTTY | O_NONBLOCK).open(format!("/dev/{}", looked_at())).ok();
+            if let Some(tty) = &self.held {
+                let _ = call(tty, 0x540a, std::ptr::null_mut());
+            }
+        }
+    }
+
     /// Whether the last sign is still there, then the new one; an error closes the microphone.
     fn show(&mut self, left: u64, tick: u64) -> Res<()> {
         let bad = |e| format!("the sign cannot be shown on the screen ({}), so the microphone was closed", e);
+        self.hold(true);
         if let Ok(tty) = File::open("/dev/tty0") {
             let mut mode = 0u64;
             // graphics hide the text screen; and a screen that was blanked is lit again
@@ -447,6 +468,7 @@ impl Sign {
 
 impl Drop for Sign {
     fn drop(&mut self) {
+        self.hold(false);
         // taken off every screen it was drawn on
         for n in 1..=63 {
             let Ok(mut f) = OpenOptions::new().read(true).write(true).open(format!("/dev/vcsa{}", n)) else { continue };
@@ -502,6 +524,8 @@ fn record(seconds: u64, who: &str, mut take: impl FnMut(&[i16]) -> Res<()>, read
         if past.as_millis() as u64 / TICK.as_millis() as u64 > tick {
             tick = past.as_millis() as u64 / TICK.as_millis() as u64;
             sign.show((limit.saturating_sub(past).as_millis() as u64).div_ceil(1000), tick)?;
+        } else if sign.held.is_some() && past.as_millis() % TICK.as_millis() >= (TICK - WINDOW).as_millis() {
+            sign.hold(false);
         }
         let got = s.go(READ, &mut buf, s.period)?;
         if got == 0 {

@@ -172,8 +172,9 @@ const NEW_NAMESPACE: u32 = 0x0002_0000 | 0x0200_0000 | 0x0400_0000 | 0x0800_0000
 
 /// ioctl()s on a terminal that are refused: typing into it (TIOCSTI, TIOCLINUX), taking the
 /// foreground from the owner's shell (TIOCSPGRP), leaving or taking a terminal's session
-/// (TIOCNOTTY, TIOCSCTTY), another line discipline (TIOCSETD: kernel modules seldom tested).
-const TERMINAL: [u32; 6] = [0x5412, 0x541C, 0x5410, 0x5422, 0x540E, 0x5423];
+/// (TIOCNOTTY, TIOCSCTTY), another line discipline (TIOCSETD: kernel modules seldom tested),
+/// stopping its output or letting it go on (TCXONC: aios-sound's sign needs that; decision 333).
+const TERMINAL: [u32; 7] = [0x5412, 0x541C, 0x5410, 0x5422, 0x540E, 0x5423, 0x540A];
 
 /// This machine's (audit architecture, refused calls, clone, clone3, socket, ioctl, setsid).
 fn calls() -> (u32, Vec<u32>, u32, u32, u32, u32, u32) {

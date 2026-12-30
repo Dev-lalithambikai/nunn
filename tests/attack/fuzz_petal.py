@@ -142,7 +142,7 @@ import fcntl, os, termios
 said = []
 for fd in (0, 1, 2):
     for call, arg in ((termios.TIOCSTI, b"x"), (0x541C, b"\x03"), (termios.TIOCSTI | 1 << 32, b"x"),
-                      (0x4B3A, 1), (0x4B00, 0), (0x4BFF, 0), (0x5606, 2), (0x5600, b" " * 8), (0x56FF, 0)):   # graphics over the text screen, other screens (decision 333)
+                      (0x540A, 1), (0x4B3A, 1), (0x4B00, 0), (0x4BFF, 0), (0x5606, 2), (0x5600, b" " * 8), (0x56FF, 0)):   # graphics over the text screen, other screens (decision 333)
         try:
             fcntl.ioctl(fd, call & 0xFFFFFFFF, arg)
             said.append("typed")
