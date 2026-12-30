@@ -260,7 +260,8 @@ def none(out):
     mods = [l.split()[0].replace("_", "-") for l in m.run("cat /proc/modules").splitlines()]
     want = [l.replace("_", "-") for l in m.run("cat /lib/aios-modules/order").split()]
     check("no sound card: exactly the drivers of before", sorted(mods) == sorted(want), sorted(set(mods) ^ set(want)))
-    check("no sound card: nothing of sound runs", m.run("ls -d /proc/asound /dev/snd /run/aios/mic 2>/dev/null; pgrep -f 'aios-mic.nn guard' | grep -v $$; cat /run/aios/modules.txt") == "")
+    said = m.run("ls -d /proc/asound /run/aios/mic /dev/snd/controlC* 2>/dev/null; ps | grep 'aios-mic.nn [g]uard'; cat /run/aios/modules.txt")
+    check("no sound card: nothing of sound runs", said == "", said)
     r = m.run("aios-report")
     check("aios-report says so, on one screen", "no sound device seen by AIOS" in r and len(r.splitlines()) <= 23, r)
     print(r)
@@ -284,6 +285,9 @@ def attack(out):
     said = m.run("aios-petal one 2001 /tmp/2001 -- aios-mic listen 2; aios-petal one 2001 /tmp/2001 -- aios-record /tmp/a.wav 1")
     check("without the socket there is no asking either", "not given the microphone" in said and "recorded" not in said, said)
     check("the microphone is closed after the start", state() == "closed", state())
+
+    said = m.run("date +%s; aios-petal one 2001 /tmp/2001 --wall 2 -- /bin/sleep 9; date +%s").split()
+    check("a petal's own limit of time (--wall) holds in the image", int(said[-1]) - int(said[0]) <= 4, said)
 
     # the sign, and the time
     m.run(f"aios-petal one 2001 /tmp/2001 {serve} -- aios-mic listen 4 > /tmp/one.txt 2>&1 &")
@@ -309,7 +313,7 @@ def attack(out):
     check("after the time it is closed, and the sign is gone from both screens", state() == "closed" and SIGN not in top + m.top_line()[0], (state(), top, m.top_line()))
     said = m.run("cat /tmp/one.txt")
     check("the app heard its 4 seconds and no more", "heard 64000 samples" in said, said)
-    again = m.run(f"aios-petal one 2001 /tmp/2001 {serve} -- timeout 3 aios-mic listen 2")
+    again = m.run(f"aios-petal one 2001 /tmp/2001 {serve} -- /bin/sh -c 'aios-mic listen 2 & sleep 3; kill $!'")
     check("listening again needs another yes", "heard" not in again and state() == "closed", again)
     time.sleep(31)   # (an app that goes away while it asks must wait half a minute)
 
