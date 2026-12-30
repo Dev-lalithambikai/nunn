@@ -99,7 +99,8 @@ laptop needs it.
 
 What it cannot do: an app that was given your yes hears you for that time and may keep or
 pass on (through the Data Gate, if you allow that as well) what it heard. Whoever is root on
-the console can open the sound card directly. The sign is on the text screen: with the screen
+the console can open the sound card directly. Any app can see that sound is in use
+(`/proc/asound`), not what is heard. The sign is on the text screen: with the screen
 off, or on a serial console, there are only the lines at the beginning and the end. And a microphone hears what the room hears, the laptop's own loudspeaker too: what another
 app *plays* never goes to a listener inside the computer, but it does through the air.
 

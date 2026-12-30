@@ -28,7 +28,8 @@ def check(what, ok, got=""):
 
 
 class Machine:
-    """AIOS from OUT, used through its serial console as a person would."""
+    """AIOS from OUT, used through its serial console as a person would; locked down as the
+    kernel is when a laptop starts with Secure Boot on."""
 
     def __init__(self, out, name, *args, tools=True):
         self.dir = pathlib.Path(tempfile.mkdtemp())
@@ -44,7 +45,7 @@ class Machine:
         self.begun = time.time()
         self.p = subprocess.Popen(["qemu-system-x86_64", "-display", "none", "-nic", "none", "-no-reboot", "-m", "2048", "-smp", "2",
                                    *(["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]),
-                                   "-kernel", str(out / "vmlinuz"), "-initrd", str(self.dir / "initrd"), "-append", "console=tty0 console=ttyS0,115200 quiet panic=-1",
+                                   "-kernel", str(out / "vmlinuz"), "-initrd", str(self.dir / "initrd"), "-append", "console=tty0 console=ttyS0,115200 quiet panic=-1 lockdown=integrity",
                                    "-chardev", f"socket,id=s,path={self.dir}/serial,server=on,wait=on", "-serial", "chardev:s",
                                    "-qmp", f"unix:{self.dir}/qmp,server=on,wait=off", *map(str, args)])
         self.s = socket.socket(socket.AF_UNIX)
