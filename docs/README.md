@@ -4022,3 +4022,7 @@ in which they were missed:
     (corrected in the tests; the bound of a tick holds). Not hidden: how long a call for memory takes
     tells whether clean pages are left. Not there yet: a memory manager in the program, which
     text, lists and maps need.
+320. TinyASR may be used (30 Dec 2026; docs/speech.md). Its code and its weights are under
+    Apache 2.0 since 29 Dec 2026, GPL-3.0-or-later before. AIOS pins the weights at revision
+    0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239, the first ones are the same bytes under the old
+    licence. Its library is still not copied, translated or linked.
