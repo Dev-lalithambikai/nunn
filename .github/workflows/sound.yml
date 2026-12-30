@@ -1,0 +1,22 @@
+# Sound in the AIOS image (docs/sound.md; decisions 330 to 336)
+name: sound
+on:
+  push:
+    branches: ['wip/agent-p-**']
+    paths: ['.github/workflows/sound.yml']
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q kmod zstd
+      - run: |
+          B=$(sh tools/get_modules.sh); R=$(ls $B/lib/modules); cd $B/lib/modules/$R/kernel
+          find sound -name '*.ko*' | grep -E 'hda|usb/|core/|intel|soundcore|loop' | xargs ls -l | awk '{print $5, $9}'
+          for m in snd-hda-intel snd-usb-audio $(find sound -path '*hda/codecs*' -name '*.ko*' -printf '%f\n' | sed 's/\.ko.*//'); do echo "== $m"; modprobe -C /dev/null -d $B -S $R --show-depends $m | sed 's|.*/||' | tr '\n' ' '; echo; done
+          for m in snd-hda-core snd-hda-intel snd-intel-dspcfg snd; do echo "== $m"; modinfo -b $B -k $R -p $m; done
+          cat $B/boot/config-* 2>/dev/null | grep -E 'SND_(HDA|USB|PCM_OSS|DYNAMIC|CTL|SOC_SOF)|SOUND' | head -80 || true
+      - run: |
+          apt-get download linux-firmware && ls -l linux-firmware*; dpkg -c linux-firmware*.deb | grep -E 'intel/(sof|avs|sof-tplg|sof-ipc4)' | awk '{s+=$3; n++} END {print s, n}'; dpkg -c linux-firmware*.deb | grep -E 'intel/sof' | awk '{print $3,$6}' | head -60
+          apt-get download firmware-sof-signed && ls -l firmware-sof*; dpkg -c firmware-sof*.deb | awk '{print $3,$6,$7,$8}' | grep -v / | head; dpkg -c firmware-sof*.deb | awk '{print $3,$6}' | sort -n | tail -80; dpkg -x firmware-sof*.deb f; du -sh f; cat f/usr/share/doc/firmware-sof-signed/copyright | head -80
