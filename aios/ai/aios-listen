@@ -1,0 +1,65 @@
+#!/bin/sh
+# aios-listen - print the words in a recording.
+#
+#   aios-listen FILE.wav [--model FOLDER] [--bits 8]
+#
+# Run as root. aios-hear (speech.nn) does the work in a petal of its own (aios-petal): no
+# network, no other file of the owner's in sight. The petal's home is made in memory
+# (/run, else /dev/shm) for this one recording and is gone when the command ends, however
+# it ends (kill -9: at the next start), so the recording is never written to a disk.
+# Everything is copied before the petal starts, so nothing in it leads outside.
+# The model (default /var/lib/aios/speech) is not part of AIOS: docs/speech.md.
+set -eu
+umask 077
+die() { echo "aios-listen: $*" >&2; exit 1; }
+FILE= MODEL=/var/lib/aios/speech BITS= KEYS=${AIOS_KEYS:-/etc/aios/keys} WHO=1190
+while [ $# -gt 0 ]; do
+    case $1 in
+        --model) [ $# -ge 2 ] || die "--model needs a folder"; MODEL=$2; shift ;;
+        --bits) [ "${2:-}" = 8 ] || die "--bits can only be 8"; BITS="--bits 8"; shift ;;
+        -*) die "unknown option $1" ;;
+        *) [ -z "$FILE" ] || die "one recording at a time"; FILE=$1 ;;
+    esac
+    shift
+done
+[ -n "$FILE" ] || die "usage: aios-listen FILE.wav [--model FOLDER] [--bits 8]"
+[ "$(id -u)" = 0 ] || die "must be started by root (it gives the recording a petal of its own)"
+[ -f "$FILE" ] || die "there is no recording $FILE"
+[ -d "$MODEL" ] || die "there is no speech model in $MODEL (docs/speech.md says where one comes from)"
+HEAR=$(command -v aios-hear) || die "needs aios-hear"
+case $HEAR in /usr/*|/bin/*) ;; *) die "aios-hear must be under /usr (the petal sees only /usr, /bin and /lib): $HEAR" ;; esac
+PETAL=$(command -v aios-petal) || die "needs aios-petal"
+# (30 minutes of stereo at 48 kHz: more is a file to cut first, not to hold in memory)
+[ "$(stat -L -c %s "$FILE")" -le 350000000 ] || die "the recording is larger than 350 MB; cut it in parts"
+for d in /run /dev/shm; do
+    [ "$(stat -f -c %T "$d" 2>/dev/null)" = tmpfs ] && [ -w "$d" ] && break
+    d=
+done
+[ -n "$d" ] || die "needs /run or /dev/shm in memory, so that the recording never reaches a disk"
+for old in "$d"/aios-listen.*; do       # what a killed one left behind
+    [ -d "$old" ] && [ ! -L "$old" ] && ! kill -0 "$(cat "$old/pid" 2>/dev/null || echo none)" 2>/dev/null && rm -rf "$old"
+done
+BOX=$(mktemp -d "$d/aios-listen.XXXXXX")
+PID=
+trap '[ -z "$PID" ] || kill -KILL "$PID" 2>/dev/null || true; rm -rf "$BOX"' EXIT
+trap 'exit 130' INT TERM HUP
+echo $$ > "$BOX/pid"
+mkdir -p "$BOX/home/model" "$BOX/home/keys"
+cp -- "$FILE" "$BOX/home/sound.wav"
+for f in "$MODEL"/*; do
+    [ ! -f "$f" ] || cp -- "$f" "$BOX/home/model/"
+done
+for f in "$KEYS"/*; do
+    [ ! -f "$f" ] || cp -- "$f" "$BOX/home/keys/"
+done
+chown -R "$WHO:$WHO" "$BOX/home"
+# (the box itself stays root's: nobody else can look into it. aios-petal binds its home.)
+# In the background, so that a signal is heard while it works: unshare ends its petal when
+# it is killed.
+umask 022
+"$PETAL" listen "$WHO" "$BOX/home" --mem 3072 --procs 32 --wall 7200 -- "$HEAR" /home/model /home/sound.wav $BITS --keys /home/keys &
+PID=$!
+STATUS=0
+wait "$PID" || STATUS=$?
+PID=
+exit "$STATUS"

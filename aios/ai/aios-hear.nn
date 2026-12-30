@@ -1,0 +1,47 @@
+// aios/ai/aios-hear.nn - the words in a recording (speech.nn). The owner's command is
+// aios-listen, which runs this one in a petal of its own.
+//
+//     aios-hear MODEL FILE.wav [--bits 8] [--keys folder]
+//
+// MODEL: a folder with config.json, tokens.json and model.safetensors. When the keys folder
+// (/etc/aios/keys) holds the owner's public keys the model must be signed (aios-sign), and
+// is read only as it was signed. The text is printed; nothing is written anywhere.
+import speech
+import lotus.signing as sg
+import checked
+
+var keys_folder = "/etc/aios/keys"
+var bits_used = 0
+var plain = []
+let given = args()
+var i = 0
+while i < len(given) {
+    if given[i] == "--keys" and i + 1 < len(given) {
+        keys_folder = given[i + 1]
+        i = i + 1
+    } else if given[i] == "--bits" and i + 1 < len(given) and given[i + 1] == "8" {
+        bits_used = 8
+        i = i + 1
+    } else {
+        push(plain, given[i])
+    }
+    i = i + 1
+}
+if len(plain) != 2 {
+    print("usage: aios-hear MODEL FILE.wav [--bits 8] [--keys folder]")
+} else {
+    var why = ""
+    let trusted = sg.trusted_keys(keys_folder)
+    if len(trusted) > 0 {
+        why = sg.check_model(plain[0], trusted)
+        checked.expect(sg.VERIFIED)
+    }
+    if why == "" { why = speech.use(plain[0], bits_used) }
+    if why != "" {
+        print("the speech model is refused: " + why)
+    } else {
+        let sound = read(plain[1])
+        why = speech.refused(sound)
+        if why != "" { print(why) } else { print(speech.heard(sound)) }
+    }
+}
