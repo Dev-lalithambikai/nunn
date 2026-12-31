@@ -4023,6 +4023,41 @@ in which they were missed:
     tells whether clean pages are left. Not there yet: a memory manager in the program, which
     text, lists and maps need.
 
+320. TinyASR may be used (30 Dec 2026; docs/speech.md). Its code and its weights are under
+    Apache 2.0 since 29 Dec 2026, GPL-3.0-or-later before. AIOS pins the weights at revision
+    0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239; the first revision holds the same bytes under
+    the old licence. Its library is still not copied, translated or linked.
+321. Wide matrix products: four rows and eight columns at a time, over strips of 112 columns
+    (30 Dec 2026; in_strips in compiler/src/tensor.rs). An encoder multiplies by matrices of
+    thousands of columns, which fell out of the cache between two rows. Strips of 256 were
+    slower than none, since their rows all want the same places in the cache. Three times as
+    fast on ARM64 (4 to 12 thousand million products a second on one thread); each sum is
+    still added in the same order, so no bit changes (a test in tensor.rs, f32 and 8-bit).
+    take, permute, transpose, concat, exp, log, abs, relu and softmax of f32 no longer pass
+    through a tagged copy of 16 bytes a value. All models gain, not only speech.
+322. Speech to text is the published Zipformer, and refuses what it does not know (30 Dec
+    2026; aios/ai/speech.nn, docs/speech.md). TinyASR adds a language to choose and other
+    parts, and its settings and tensor names could not be read from where this was written.
+    Options: guess them, wait, or build what is published and check every tensor's name and
+    sizes on loading. The last: a nearly right model writes wrong words without a sign. So no
+    published pack runs yet. The Fourier transform is a matrix, for every frame at once with
+    the window and pre-emphasis in it: 256 pitches of 400 samples are too few for a fast one
+    to matter, and nothing new is needed in the language. Recordings are cut at the quietest
+    tenth of a second before 20 s, and the decoder goes on where it was. Kernels of
+    convolutions stay f32 when the rest is in 8 bits.
+323. aios-listen hears a recording in a petal made for it alone (30 Dec 2026;
+    tests/attack/fuzz_speech.py). A copy of the recording and of the model goes to a box in
+    memory, which is the petal's home and goes when the command ends; a box that a killed
+    command left goes at the next start. Without a memory file system it refuses, so that the
+    recording never reaches a disk. The model is copied (its size in memory, for the time
+    being) because a petal cannot be shown a folder read-only: that would change aios-petal,
+    which is in the image the founder tests on 4 January. Found on the way: killing a petal's
+    unshare does not end the program in it. The kernel forgets --kill-child when the petal
+    changes its user. aios-listen ends the petal's process 1 itself; aios-petal and whoever
+    stops petals should do the same after 4 January.
+324. No download command for speech models yet (30 Dec 2026). It would fetch 265 MB that the
+    engine then refuses. The hashes and the revision to pin are in docs/speech.md.
+
 330. Sound drivers: the distribution's, loaded only where there is a sound device (30 Dec 2026,
     agent P; the founder asked for sound, so that a voice model can listen; docs/sound.md).
     aios/image/sound-modules names Intel HD Audio with its chips and USB audio, from the same
@@ -4066,9 +4101,11 @@ in which they were missed:
 334. Nothing of this is on main before the founder's laptop test of 4 January 2027, not even the
     parts that do not change the image by themselves: every push to compiler/, aios/ or tools/ on
     main builds a new image, and his tested one (run 52243111070) must stay the newest.
+    Changed the same evening: he has downloaded that image and asked for the new work and a new
+    image, so sound came to main on 31 Dec 2026, after its checks passed together with speech.
 335. busybox in the image has no `flock`, so aios-gates (the console prompt of the Owner Gates, decision
     152) could never open there: it failed closed. Found on the way; the image now takes
-    util-linux's flock. On main the fault is still there.
+    util-linux's flock.
 336. A petal goes on when only its aios-petal is killed (SIGKILL): the kernel forgets
     unshare's --kill-child when the app's uid is set. Found on the way, not changed here. The microphone does
     not depend on it: it closes by the clock and with `aios-mic stop`.

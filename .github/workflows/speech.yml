@@ -1,0 +1,28 @@
+# Speech to text (aios/ai/speech.nn, docs/speech.md) on x86-64: against numpy on random
+# models, attacked, and measured. No published model is downloaded here.
+name: speech
+on:
+  push:
+    branches: [main, 'wip/**']
+    paths: ['aios/ai/speech.nn', 'aios/ai/aios-hear.nn', 'aios/ai/aios-listen', 'aios/lotus/aios-petal', 'compiler/src/tensor.rs', 'compiler/src/media.rs',
+            'tests/compare_speech.py', 'tests/speed/speech.py', 'tests/attack/fuzz_speech.py', '.github/workflows/speech.yml']
+  workflow_dispatch:
+concurrency:
+  group: speech-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet numpy && sudo python3 -m pip install --quiet --break-system-packages numpy
+      - run: cd compiler && cargo build --release && cargo test --release
+      - run: python3 tests/compare_speech.py --native
+      - run: sudo python3 tests/attack/fuzz_speech.py 1000
+      - run: grep -m1 'model name' /proc/cpuinfo && python3 tests/speed/speech.py 60
+      # as on an old laptop: our own code uses nothing newer than SSE2 on any x86-64 (the
+      # count of AVX registers in the program is printed), and the C library is told to
+      - run: |
+          compiler/target/release/nunnc build aios/ai/aios-hear.nn -o hear && objdump -d hear | grep -c '%ymm' || true
+          GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX,-AVX2,-FMA,-FMA4,-AVX512F,-SSE4_1,-SSE4_2,-SSSE3 python3 tests/speed/speech.py 60

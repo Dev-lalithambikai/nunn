@@ -1,0 +1,722 @@
+// aios/ai/speech.nn - speech to text: a WAV file, a Zipformer transducer, the words.
+//
+//     import speech
+//     let why = speech.use("models/en", 0)      // "" or why the folder is refused
+//     print(speech.heard(read("note.wav")))
+//
+// The folder holds config.json, tokens.json (the pieces of text, in order) and
+// model.safetensors. What each part computes, columns being moments in time everywhere:
+//  - mono(): one channel at 16 kHz, through a windowed-sinc filter;
+//  - features(): Kaldi's log mel energies, a column every 10 ms. The mean, the
+//    pre-emphasis, the window and the Fourier transform of a frame are all linear, so
+//    one matrix does them all, for every frame at once;
+//  - embedded() and encoded(): the encoder of "Zipformer: a faster and better encoder for
+//    automatic speech recognition" (arXiv 2310.11230), six stacks at 50 to 6.25 Hz;
+//  - decoded(): an LSTM over the pieces so far, a joiner, and TDT ("token-and-duration
+//    transducer", arXiv 2304.06795): each step gives a piece and how far to move on.
+// Long recordings are cut where they are quietest, at most 20 s at a time.
+//
+// What the paper leaves out (the form of the positions, kernels' padding) follows the
+// published Zipformer design as generally known. docs/speech.md says what was checked.
+import checked
+
+let RATE = 16000
+let PIECE = 20 * RATE       // the longest piece the encoder sees at once, in samples
+let MAX_WEIGHTS = 400000000
+
+var CFG = {}
+var W = {}
+var TOKENS = []
+
+// ---------------------------------------------------------------- the sound
+
+fn gcd(a: int, b: int) -> int {
+    var x = a
+    var y = b
+    while y > 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    return x
+}
+
+// Why this recording cannot be heard, or "".
+fn refused(a) -> text {
+    if type(a) != "audio" { return "this is not a sound" }
+    let rate = int(a.rate / (1 Hz))
+    let g = gcd(RATE, rate)
+    if rate < 8000 or rate > 192000 or RATE / g > 640 or rate / g > 882 {
+        return "a recording of " + text(rate) + " samples a second cannot be heard; save it with 16000"
+    }
+    return ""
+}
+
+// The recording as one channel at 16 kHz: a Tensor of its samples. Output n lies at
+// n * down / up of the input; every up-th output uses the same kernel, so conv() with one
+// kernel for each of the up places, moving by down samples, gives them all.
+fn mono(a) -> Tensor {
+    var x = samples(a)
+    if a.channels > 1 { x = x · (ones(a.channels, "f32") / a.channels) }
+    let rate = int(a.rate / (1 Hz))
+    if rate == RATE or len(x) == 0 { return x }
+    let g = gcd(RATE, rate)
+    let up = floor(RATE / g)
+    let down = floor(rate / g)
+    let cut = 0.95 * min(1.0, up / down)      // of the input's half rate
+    let half = ceil(24 / cut)
+    let size = 2 * half + down + 1
+    var kernels = zeros(up, 1, 1, size, "f32")
+    for p in 0..(up - 1) {
+        let at = half + p * down / up
+        var row = []
+        for i in 0..(size - 1) {
+            let d = i - at
+            var v = 0.0
+            if abs(d) < half {
+                v = cut
+                if abs(d) > 0.000000001 { v = sin(π * cut * d) / (π * d) }
+                v = v * cos(π * d / (2 * half)) ^ 2
+            }
+            push(row, v)
+        }
+        let r = tensor(row, "f32")
+        kernels[p] = reshape(r / sum(r), [1, 1, size])
+    }
+    let y = conv(reshape(x, [1, 1, len(x)]), kernels, [1, down], [0, half, 0, half + down], [1, 1], 1)
+    let all = reshape(permute(y, [2, 0, 1]), [up * y.shape[2]])
+    let n = min(len(all), floor((len(x) * up + down - 1) / down))
+    return part(all, 0, n)
+}
+
+// n values of a vector from place a on.
+fn part(x: Tensor, a: int, n: int) -> Tensor {
+    if a == 0 and n == len(x) { return x }
+    return take(x, a..(a + n - 1), 0)
+}
+
+fn mel(f: f64) -> f64 {
+    return 1127 * log(1 + f / 700)
+}
+
+// [the matrix from a frame of 400 samples to the cosine and sine sums of 256 pitches, the
+// matrix from their powers to the mel bands]
+fn analysis(bands: int) -> list {
+    let n = 400
+    var win = []
+    for i in 0..(n - 1) { push(win, (0.5 - 0.5 * cos(2 * π * i / (n - 1))) ^ 0.85) }
+    var F = zeros(512, n, "f64")
+    for k in 0..255 {
+        for part in 0..1 {
+            // backwards from the sums: the wave, times the window, then what the
+            // pre-emphasis and taking the mean away make of it
+            var c = []
+            for i in 0..(n - 1) {
+                let u = 2 * π * ((k * i) % 512) / 512
+                if part == 0 { push(c, cos(u) * win[i]) } else { push(c, sin(u) * win[i]) }
+            }
+            var row = []
+            for i in 0..(n - 1) {
+                var v = c[i]
+                if i == 0 { v = v - 0.97 * c[0] }
+                if i + 1 < n { v = v - 0.97 * c[i + 1] }
+                push(row, v)
+            }
+            let r = tensor(row, "f64")
+            F[k + 256 * part] = r - mean(r)
+        }
+    }
+    let low = mel(20)
+    let step = (mel(7600) - low) / (bands + 1)
+    var M = zeros(bands, 256, "f64")
+    for b in 0..(bands - 1) {
+        let left = low + b * step
+        var row = []
+        for k in 0..255 {
+            let u = (mel(k * 31.25) - left) / step      // 0 at the left end, 1 at the top, 2 at the right
+            push(row, max(0.0, min(u, 2 - u)))
+        }
+        M[b] = tensor(row, "f64")
+    }
+    return [F, M]
+}
+
+var ANALYSIS = []
+
+// Log mel energies [bands, frames] of samples at 16 kHz, frames of 25 ms every 10 ms, the
+// ends mirrored.
+fn features(x: Tensor, bands: int) -> Tensor {
+    if len(ANALYSIS) == 0 or ANALYSIS[1].shape[0] != bands { ANALYSIS = analysis(bands) }
+    let n = len(x)
+    let frames = floor((n + 80) / 160)
+    var at = []
+    for t in 0..(frames - 1) {
+        for i in (160 * t - 120)..(160 * t + 279) {
+            var j = i
+            while j < 0 or j >= n {
+                if j < 0 { j = 0 - 1 - j } else { j = 2 * n - 1 - j }
+            }
+            push(at, j)
+        }
+    }
+    let y = ANALYSIS[0] · transpose(reshape(take(x, at, 0) * tensor([1.0], "f64"), [frames, 400]))
+    let p = reshape(y * y, [2, 256 * frames])
+    let e = ANALYSIS[1] · reshape(p[0] + p[1], [256, frames])
+    let l = log(relu(e - 0.00000011920929) + 0.00000011920929)
+    var out = zeros(bands, frames, "f32")
+    for b in 0..(bands - 1) { out[b] = l[b] }
+    return out
+}
+
+// ---------------------------------------------------------------- the encoder
+
+// log(1 + e^z), also where e^z is too large to write down.
+fn softplus(z: Tensor) -> Tensor {
+    return relu(z) + log(exp(0 - abs(z)) + 1)
+}
+
+fn swoosh_l(x: Tensor) -> Tensor {
+    return softplus(x - 4) - x * 0.08 - 0.035
+}
+
+fn swoosh_r(x: Tensor) -> Tensor {
+    return softplus(x - 1) - x * 0.08 - 0.313261687
+}
+
+fn sigmoid(x: Tensor) -> Tensor {
+    return 1 / (exp(0 - x) + 1)
+}
+
+fn tanh(x: Tensor) -> Tensor {
+    return 1 - 2 / (exp(x * 2) + 1)
+}
+
+// A weight as a column, to add to or multiply every moment.
+fn column(name: text) -> Tensor {
+    return reshape(W[name], [len(W[name]), 1])
+}
+
+fn dense(name: text, X: Tensor) -> Tensor {
+    return W[name + ".weight"] · X + column(name + ".bias")
+}
+
+// Rows a to a + n - 1.
+fn rows(X: Tensor, a: int, n: int) -> Tensor {
+    return take(X, a..(a + n - 1), 0)
+}
+
+fn conv2(name: text, X: Tensor, stride: list, pads: list, groups: int) -> Tensor {
+    let b = W[name + ".bias"]
+    return conv(X, W[name + ".weight"], stride, pads, [1, 1], groups) + reshape(b, [len(b), 1, 1])
+}
+
+// conv2() with a 3x3 kernel, no pads and one group, as one matrix product: five times as
+// fast as conv() for many channels. The nine places of the kernel are nine copies of X,
+// moved and thinned out.
+fn slid(name: text, X: Tensor, down: int, across: int) -> Tensor {
+    let w = W[name + ".weight"]
+    let h = floor((X.shape[1] - 3) / down) + 1
+    let v = floor((X.shape[2] - 3) / across) + 1
+    var places = []
+    for i in 0..2 {
+        var ys = []
+        for y in 0..(h - 1) { push(ys, i + y * down) }
+        let R = take(X, ys, 1)
+        for j in 0..2 {
+            var xs = []
+            for x in 0..(v - 1) { push(xs, j + x * across) }
+            push(places, reshape(take(R, xs, 2), [X.shape[0], h * v]))
+        }
+    }
+    let Y = reshape(permute(w, [0, 2, 3, 1]), [w.shape[0], 9 * w.shape[1]]) · concat(places, 0)
+    return reshape(Y + column(name + ".bias"), [w.shape[0], h, v])
+}
+
+// Every value x of a column divided by the column's size around b: BiasNorm.
+fn bias_norm(name: text, X: Tensor) -> Tensor {
+    let d = X - column(name + ".bias")
+    let size = ones(1, X.shape[0], "f32") · (d * d) / X.shape[0]
+    return X / sqrt(size + 0.00000000000000000001) * exp(W[name + ".log_scale"][0])
+}
+
+// Features [bands, frames] to the first stack's columns: Conv-Embed, one for two frames.
+fn embedded(M: Tensor) -> Tensor {
+    let e = "encoder_embed."
+    var X = reshape(transpose(M), [1, M.shape[1], M.shape[0]])
+    X = swoosh_r(conv2(e + "conv.0", X, [1, 1], [0, 1, 0, 1], 1))
+    X = swoosh_r(slid(e + "conv.4", X, 2, 2))
+    X = swoosh_r(slid(e + "conv.7", X, 1, 2))
+    let c = X.shape[0]
+    let cells = X.shape[1] * X.shape[2]
+    let n = e + "convnext."
+    let D = reshape(conv2(n + "depthwise_conv", X, [1, 1], [3, 3, 3, 3], c), [c, cells])
+    // (a stretch at a time: three times as many channels for all of it at once would be
+    // the most memory anything here takes)
+    var parts = []
+    for a in 0..(ceil(cells / 2048) - 1) {
+        let some = take(D, (a * 2048)..(min(cells, (a + 1) * 2048) - 1), 1)
+        let U = swoosh_l(reshape(W[n + "pointwise_conv1.weight"], [3 * c, c]) · some + column(n + "pointwise_conv1.bias"))
+        push(parts, reshape(W[n + "pointwise_conv2.weight"], [c, 3 * c]) · U + column(n + "pointwise_conv2.bias"))
+    }
+    X = X + reshape(concat(parts, 1), X.shape)
+    return bias_norm(e + "out_norm", dense(e + "out", reshape(permute(X, [0, 2, 1]), [c * X.shape[2], X.shape[1]])))
+}
+
+// How far apart two moments are, from -(n - 1) to n - 1, as columns of `size` numbers:
+// cosines and sines of an angle that moves fast near 0 and slowly far away. With
+// tan(angle) = u, the cosine and sine of k angles come one from the last.
+fn positions(n: int, size: int) -> Tensor {
+    let root = sqrt(size)
+    var out = zeros(2 * n - 1, size, "f32")
+    for i in 0..(2 * n - 2) {
+        let d = i - (n - 1)
+        var u = root * (log(abs(d) + root) - log(root)) * 2 * π / size
+        if d < 0 { u = 0 - u }
+        let c = 1 / sqrt(1 + u * u)
+        let s = u * c
+        var ck = c
+        var sk = s
+        var row = []
+        for k in 1..floor(size / 2) {
+            push(row, ck)
+            push(row, sk)
+            let next = ck * c - sk * s
+            sk = sk * c + ck * s
+            ck = next
+        }
+        row[size - 1] = 1.0
+        out[i] = tensor(row, "f32")
+    }
+    return transpose(out)
+}
+
+// S[i, n - 1 - i + j] for every i, j: scores by distance [n, 2n - 1] as scores by pair.
+fn by_pair(S: Tensor) -> Tensor {
+    let n = S.shape[0]
+    if n == 1 { return S }
+    let wide = reshape(concat([zeros(n, 1, "f32"), S], 1), [2 * n, n])
+    return take(reshape(rows(wide, 1, 2 * n - 1), [n, 2 * n - 1]), 0..(n - 1), 1)
+}
+
+// Who listens to whom: for each head [n, n], column i the shares moment i takes.
+fn shares(name: text, X: Tensor, P: Tensor, heads: int) -> list {
+    let q = CFG["query_head_dim"]
+    let p = CFG["pos_head_dim"]
+    let Y = dense(name + ".in_proj", X)
+    let E = W[name + ".linear_pos.weight"] · P
+    var out = []
+    for h in 0..(heads - 1) {
+        let Q = transpose(rows(Y, h * q, q))
+        let K = rows(Y, (heads + h) * q, q)
+        let R = transpose(rows(Y, 2 * heads * q + h * p, p)) · rows(E, h * p, p)
+        push(out, transpose(softmax(Q · K + by_pair(R))))
+    }
+    return out
+}
+
+fn attention(name: text, X: Tensor, A: list) -> Tensor {
+    let v = CFG["value_head_dim"]
+    let V = dense(name + ".in_proj", X)
+    var out = []
+    for h in 0..(len(A) - 1) { push(out, rows(V, h * v, v) · A[h]) }
+    return dense(name + ".out_proj", concat(out, 0))
+}
+
+fn gated_attention(name: text, X: Tensor, A: Tensor) -> Tensor {
+    let n = floor(X.shape[0] * 3 / 4)
+    let Y = dense(name + ".in_proj", X)
+    return dense(name + ".out_proj", (rows(Y, n, n) * tanh(rows(Y, 0, n))) · A * rows(Y, 2 * n, n))
+}
+
+fn feed(name: text, X: Tensor) -> Tensor {
+    return dense(name + ".out_proj", swoosh_l(dense(name + ".in_proj", X)))
+}
+
+fn convolution(name: text, X: Tensor, kernel: int) -> Tensor {
+    let d = X.shape[0]
+    let Y = dense(name + ".in_proj", X)
+    let G = reshape(rows(Y, 0, d) * sigmoid(rows(Y, d, d)), [d, 1, X.shape[1]])
+    let c = name + ".depthwise_conv"
+    let half = floor(kernel / 2)
+    let D = conv(G, reshape(W[c + ".weight"], [d, 1, 1, kernel]), [1, 1], [0, half, 0, half], [1, 1], d)
+    return dense(name + ".out_proj", swoosh_r(reshape(D, [d, X.shape[1]]) + column(c + ".bias")))
+}
+
+// From x towards y, each channel by its own share.
+fn bypass(name: text, X: Tensor, Y: Tensor) -> Tensor {
+    return X + (Y - X) * column(name + ".bypass_scale")
+}
+
+fn layer(q: text, S: Tensor, P: Tensor, heads: int, kernel: int) -> Tensor {
+    let A = shares(q + "self_attn_weights", S, P, heads)
+    var X = S + feed(q + "feed_forward1", S)
+    X = X + gated_attention(q + "nonlin_attention", X, A[0])
+    X = X + attention(q + "self_attn1", X, A)
+    X = X + convolution(q + "conv_module1", X, kernel)
+    X = X + feed(q + "feed_forward2", X)
+    X = bypass(q + "bypass_mid", S, X)
+    X = X + attention(q + "self_attn2", X, A)
+    X = X + convolution(q + "conv_module2", X, kernel)
+    X = X + feed(q + "feed_forward3", X)
+    return bypass(q + "bypass", S, bias_norm(q + "norm", X))
+}
+
+// k columns made one, by the shares the model learnt; the last column stands in for
+// those missing at the end.
+fn fewer(name: text, X: Tensor, k: int) -> Tensor {
+    let n = X.shape[1]
+    let share = softmax(W[name + ".bias"])
+    var out = []
+    for i in 0..(k - 1) {
+        var at = []
+        for j in 0..(floor((n + k - 1) / k) - 1) { push(at, min(n - 1, j * k + i)) }
+        let Y = take(X, at, 1) * share[i]
+        if i == 0 { out = [Y] } else { out[0] = out[0] + Y }
+    }
+    return out[0]
+}
+
+// X with d rows: the first ones, or zeros after them.
+fn fitted(X: Tensor, d: int) -> Tensor {
+    if X.shape[0] == d { return X }
+    if X.shape[0] > d { return rows(X, 0, d) }
+    return concat([X, zeros(d - X.shape[0], X.shape[1], "f32")], 0)
+}
+
+// Features to what the decoder reads: a column for every 40 ms.
+fn encoded(M: Tensor) -> Tensor {
+    let dims = CFG["encoder_dim"]
+    var X = embedded(M)
+    var outs = []
+    for s in 0..(len(dims) - 1) {
+        let k = CFG["downsampling_factor"][s]
+        X = fitted(X, dims[s])
+        let before = X
+        var q = "encoder.encoders." + text(s) + "."
+        var inner = q
+        if k > 1 {
+            X = fewer(q + "downsample", X, k)
+            inner = q + "encoder."
+        }
+        let P = positions(X.shape[1], CFG["pos_dim"])
+        for l in 0..(CFG["num_encoder_layers"][s] - 1) {
+            X = layer(inner + "layers." + text(l) + ".", X, P, CFG["num_heads"][s], CFG["cnn_module_kernel"][s])
+        }
+        if k > 1 {
+            var at = []
+            for j in 0..(before.shape[1] - 1) { push(at, floor(j / k)) }
+            X = bypass(q + "out_combiner", before, take(X, at, 1))
+        }
+        push(outs, X)
+    }
+    // the widest stack's channels, each from the last stack that has it
+    var pieces = [X]
+    var have = X.shape[0]
+    var s = len(outs) - 2
+    while s >= 0 {
+        if dims[s] > have {
+            push(pieces, rows(outs[s], have, dims[s] - have))
+            have = dims[s]
+        }
+        s = s - 1
+    }
+    return fewer("encoder.downsample_output", concat(pieces, 0), 2)
+}
+
+// ---------------------------------------------------------------- from sound to pieces
+
+// The decoder before any piece: [what it says, two memories for each layer].
+fn start() -> list {
+    var memories = []
+    for i in 1..(2 * CFG["decoder_layers"]) { push(memories, zeros(CFG["decoder_dim"], "f32")) }
+    return step(memories, CFG["blank_id"])
+}
+
+// The decoder after one more piece.
+fn step(memories: list, id: int) -> list {
+    let d = CFG["decoder_dim"]
+    var x = W["decoder.embedding.weight"][id]
+    var out = memories
+    for l in 0..(CFG["decoder_layers"] - 1) {
+        let e = "_l" + text(l)
+        let g = reshape(W["decoder.rnn.weight_ih" + e] · x + W["decoder.rnn.bias_ih" + e] +
+                        W["decoder.rnn.weight_hh" + e] · memories[2 * l] + W["decoder.rnn.bias_hh" + e], [4, d])
+        out[2 * l + 1] = sigmoid(g[1]) * memories[2 * l + 1] + sigmoid(g[0]) * tanh(g[2])
+        x = sigmoid(g[3]) * tanh(out[2 * l + 1])
+        out[2 * l] = x
+    }
+    return [W["joiner.decoder_proj.weight"] · x + W["joiner.decoder_proj.bias"], out]
+}
+
+// The most likely pieces, one after another: [ids, the decoder after them].
+fn decoded(X: Tensor, before: list) -> list {
+    let enc = transpose(dense("joiner.encoder_proj", X))
+    let v = CFG["vocab_size"]
+    let blank = CFG["blank_id"]
+    let far = CFG["durations"]
+    var state = before
+    var ids = []
+    var t = 0
+    var here = 0        // pieces since time last moved
+    while t < enc.shape[0] {
+        let y = W["joiner.output_linear.weight"] · tanh(enc[t] + state[0]) + W["joiner.output_linear.bias"]
+        let id = argmax(part(y, 0, v))
+        var move = far[argmax(part(y, v, len(far)))]
+        if id == blank {
+            move = max(move, 1)
+        } else {
+            push(ids, id)
+            state = step(state[1], id)
+            here = here + 1
+            if here >= 10 { move = max(move, 1) }       // a model that never moves on is moved on
+        }
+        if move > 0 { here = 0 }
+        t = t + move
+    }
+    return [ids, state]
+}
+
+// The text of pieces: "▁" starts a word; names in <> (blank, unknown) say nothing.
+fn written(ids: list) -> text {
+    var out = []
+    for i in ids {
+        let p = TOKENS[i]
+        if not (len(p) > 2 and p[0] == "<" and p[len(p) - 1] == ">") { push(out, p) }
+    }
+    return trim(replace(join(out, ""), "▁", " "))
+}
+
+// Where to cut x so that no piece is longer than PIECE: [start, length] of each. A cut is
+// in the middle of the quietest 0.1 s of the last 5 s before it must be.
+fn pieces_of(x: Tensor) -> list {
+    let tenth = floor(RATE / 10)
+    var out = []
+    var a = 0
+    while len(x) - a > PIECE {
+        let from = a + PIECE - 50 * tenth
+        let near = reshape(part(x, from, 50 * tenth), [50, tenth])
+        let loud = (near * near) · ones(tenth, "f32")
+        let cut = from + argmax(0 - loud) * tenth + floor(tenth / 2)
+        push(out, [a, cut - a])
+        a = cut
+    }
+    push(out, [a, len(x) - a])
+    return out
+}
+
+// The words of a recording (one that refused() has nothing against).
+fn heard(a) -> text {
+    var x = mono(a)
+    if len(x) == 0 { return "" }
+    var state = start()
+    var ids = []
+    for p in pieces_of(x) {
+        var y = part(x, p[0], p[1])
+        if len(y) < RATE / 4 { y = concat([y, zeros(floor(RATE / 4) - len(y), "f32")], 0) }
+        let r = decoded(encoded(features(y, CFG["feature_dim"])), state)
+        for i in r[0] { push(ids, i) }
+        state = r[1]
+    }
+    return written(ids)
+}
+
+// ---------------------------------------------------------------- the model's files
+
+// Every tensor the settings call for, with its sizes.
+fn expected(c: map) -> map {
+    var m = {}
+    fn linear(name: text, from: int, to: int) {
+        m[name + ".weight"] = [to, from]
+        m[name + ".bias"] = [to]
+    }
+    fn image(name: text, sizes: list) {
+        m[name + ".weight"] = sizes
+        m[name + ".bias"] = [sizes[0]]
+    }
+    fn norm_of(name: text, d: int) {
+        m[name + ".bias"] = [d]
+        m[name + ".log_scale"] = [1]
+    }
+    let e = "encoder_embed."
+    image(e + "conv.0", [8, 1, 3, 3])
+    image(e + "conv.4", [32, 8, 3, 3])
+    image(e + "conv.7", [128, 32, 3, 3])
+    image(e + "convnext.depthwise_conv", [128, 1, 7, 7])
+    image(e + "convnext.pointwise_conv1", [384, 128, 1, 1])
+    image(e + "convnext.pointwise_conv2", [128, 384, 1, 1])
+    linear(e + "out", 128 * floor((floor((c["feature_dim"] - 1) / 2) - 1) / 2), c["encoder_dim"][0])
+    norm_of(e + "out_norm", c["encoder_dim"][0])
+    var widest = 0
+    for s in 0..(len(c["encoder_dim"]) - 1) {
+        let d = c["encoder_dim"][s]
+        let h = c["num_heads"][s]
+        let ff = c["feedforward_dim"][s]
+        widest = max(widest, d)
+        var q = "encoder.encoders." + text(s) + "."
+        if c["downsampling_factor"][s] > 1 {
+            m[q + "downsample.bias"] = [c["downsampling_factor"][s]]
+            m[q + "out_combiner.bypass_scale"] = [d]
+            q = q + "encoder."
+        }
+        for l in 0..(c["num_encoder_layers"][s] - 1) {
+            let p = q + "layers." + text(l) + "."
+            linear(p + "self_attn_weights.in_proj", d, h * (2 * c["query_head_dim"] + c["pos_head_dim"]))
+            m[p + "self_attn_weights.linear_pos.weight"] = [h * c["pos_head_dim"], c["pos_dim"]]
+            for i in 1..3 {
+                let wide = floor(ff * (i + 2) / 4)
+                linear(p + "feed_forward" + text(i) + ".in_proj", d, wide)
+                linear(p + "feed_forward" + text(i) + ".out_proj", wide, d)
+            }
+            let n = floor(d * 3 / 4)
+            linear(p + "nonlin_attention.in_proj", d, 3 * n)
+            linear(p + "nonlin_attention.out_proj", n, d)
+            for i in ["1", "2"] {
+                linear(p + "self_attn" + i + ".in_proj", d, h * c["value_head_dim"])
+                linear(p + "self_attn" + i + ".out_proj", h * c["value_head_dim"], d)
+                linear(p + "conv_module" + i + ".in_proj", d, 2 * d)
+                image(p + "conv_module" + i + ".depthwise_conv", [d, 1, c["cnn_module_kernel"][s]])
+                linear(p + "conv_module" + i + ".out_proj", d, d)
+            }
+            norm_of(p + "norm", d)
+            m[p + "bypass.bypass_scale"] = [d]
+            m[p + "bypass_mid.bypass_scale"] = [d]
+        }
+    }
+    m["encoder.downsample_output.bias"] = [2]
+    let k = c["decoder_dim"]
+    m["decoder.embedding.weight"] = [c["vocab_size"], k]
+    for l in 0..(c["decoder_layers"] - 1) {
+        for w in ["ih", "hh"] {
+            m["decoder.rnn.weight_" + w + "_l" + text(l)] = [4 * k, k]
+            m["decoder.rnn.bias_" + w + "_l" + text(l)] = [4 * k]
+        }
+    }
+    linear("joiner.encoder_proj", widest, c["joiner_dim"])
+    linear("joiner.decoder_proj", k, c["joiner_dim"])
+    linear("joiner.output_linear", c["joiner_dim"], c["vocab_size"] + len(c["durations"]))
+    return m
+}
+
+// The settings, each with the least and the most it may be: one number for each stack,
+// or one for the model.
+let STACKED = {"encoder_dim": [4, 4096], "num_encoder_layers": [1, 64], "downsampling_factor": [1, 32],
+               "feedforward_dim": [4, 16384], "num_heads": [1, 64], "cnn_module_kernel": [1, 255]}
+let SINGLE = {"feature_dim": [16, 256], "query_head_dim": [1, 512], "value_head_dim": [1, 512], "pos_head_dim": [1, 64],
+              "pos_dim": [2, 1024], "decoder_dim": [1, 4096], "decoder_layers": [1, 8], "joiner_dim": [1, 4096],
+              "vocab_size": [2, 200000], "blank_id": [0, 199999]}
+
+fn between(v, ends: list) -> bool {
+    return type(v) == "int" and v >= ends[0] and v <= ends[1]
+}
+
+// Why these settings are refused, or "".
+fn unfit(c) -> text {
+    if type(c) != "map" { return "config.json does not hold settings by name" }
+    for k in SINGLE {
+        if not has(c, k) { return "config.json has no " + k }
+        if not between(c[k], SINGLE[k]) { return "config.json: " + k + " is not a number it can be" }
+    }
+    for k in STACKED {
+        if not has(c, k) { return "config.json has no " + k }
+        if type(c[k]) != "list" { return "config.json: " + k + " is not a list" }
+        if len(c[k]) < 1 or len(c[k]) > 16 { return "config.json: " + k + " must have 1 to 16 numbers" }
+        for v in c[k] {
+            if not between(v, STACKED[k]) { return "config.json: " + k + " holds a number it cannot be" }
+        }
+    }
+    for k in STACKED {
+        if len(c[k]) != len(c["encoder_dim"]) { return "config.json: " + k + " does not have a number for each stack" }
+    }
+    for v in c["cnn_module_kernel"] {
+        if v % 2 == 0 { return "config.json: cnn_module_kernel must be odd" }
+    }
+    if c["blank_id"] >= c["vocab_size"] { return "config.json: blank_id is not a piece" }
+    if c["pos_dim"] % 2 != 0 { return "config.json: pos_dim must be even" }
+    if not has(c, "durations") or type(c["durations"]) != "list" { return "config.json has no durations" }
+    if len(c["durations"]) < 1 or len(c["durations"]) > 64 { return "config.json: durations must be 1 to 64 numbers" }
+    for v in c["durations"] {
+        if not between(v, [0, 100]) { return "config.json: durations holds a number it cannot be" }
+    }
+    return ""
+}
+
+// The pieces in order, from a list of them or a map from each to its number; [] when it is
+// neither, or not n pieces.
+fn pieces(j, n: int) -> list {
+    var out = []
+    if type(j) == "list" { out = j }
+    if type(j) == "map" and len(j) == n {
+        for i in 1..n { push(out, none) }
+        for k in j {
+            if not between(j[k], [0, n - 1]) { return [] }
+            out[j[k]] = k
+        }
+    }
+    if len(out) != n { return [] }
+    for i in 0..(n - 1) {
+        if type(out[i]) != "text" { return [] }
+        out[i] = harmless(out[i])
+    }
+    return out
+}
+
+// A piece without the characters that steer a terminal or turn the direction of the text:
+// the pieces come from outside, and what is heard is shown to the owner.
+fn harmless(p: text) -> text {
+    var bad = false
+    for ch in p {
+        if steers(ch) { bad = true }
+    }
+    if not bad { return p }
+    var out = []
+    for ch in p {
+        if not steers(ch) { push(out, ch) }
+    }
+    return join(out, "")
+}
+
+fn steers(ch: text) -> bool {
+    let c = code(ch)
+    return c < 32 or (c >= 127 and c < 160) or (c >= 8234 and c <= 8238) or (c >= 8294 and c <= 8297)
+}
+
+// Loads the model in a folder (bits 8: its matrices in 8 bits): "", or why it is refused.
+// A tensor missing, of other sizes or not known refuses it: a model that is only nearly
+// what this engine computes would write wrong words without a sign.
+fn use(folder: text, bits: int) -> text {
+    for f in ["config.json", "tokens.json", "model.safetensors"] {
+        if not exists(folder + "/" + f) { return "there is no " + f + " in " + folder }
+    }
+    let c = from_json(checked.file(folder + "/config.json"))
+    let why = unfit(c)
+    if why != "" { return why }
+    let t = pieces(from_json(checked.file(folder + "/tokens.json")), c["vocab_size"])
+    if len(t) == 0 { return "tokens.json does not hold the " + text(c["vocab_size"]) + " pieces" }
+    let want = expected(c)
+    var numbers = 0.0
+    for k in want {
+        var n = 1.0
+        for v in want[k] { n = n * v }
+        numbers = numbers + n
+    }
+    if numbers > MAX_WEIGHTS { return "config.json asks for a model too large for speech" }
+    var w = checked.weights(folder + "/model.safetensors", bits)
+    for k in want {
+        if not has(w, k) { return "model.safetensors has no " + k }
+        if type(w[k]) != "tensor" or w[k].shape != want[k] { return "model.safetensors: " + k + " has other sizes than config.json says" }
+    }
+    for k in w {
+        if not has(want, k) { return "model.safetensors has a part this engine does not know: " + k }
+    }
+    // conv() works in f32 only with an f32 kernel, and in f64 with an 8-bit one: the
+    // kernels, a hundredth of the numbers, stay f32
+    if bits == 8 {
+        for k in want {
+            if len(want[k]) > 2 { w[k] = dequantize(w[k]) }
+        }
+    }
+    CFG = c
+    TOKENS = t
+    W = w
+    return ""
+}
