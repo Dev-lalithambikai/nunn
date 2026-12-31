@@ -28,7 +28,7 @@ impl Width {
             all.push(Width::Sse2);
             if is_x86_feature_detected!("avx") {
                 all.push(Width::Avx);
-                if is_x86_feature_detected!("avx512f") {
+                if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
                     all.push(Width::Avx512);
                 }
             }
@@ -416,6 +416,260 @@ macro_rules! real {
 real!(f32, plain32, sse32, avx32, avx512_32, neon32);
 real!(f64, plain64, sse64, avx64, avx512_64, neon64);
 
+/// Weights stored in 8 or 4 bits times a few columns, without making them f32 in memory
+/// first (decision 341): sixteen bytes of each of L rows are turned in registers, so that a
+/// register holds one byte of every row. A byte is put in the top of a 32-bit integer, not
+/// moved down: the number is then 2^24 times too large (a 4-bit one 2^28), which is exact, and
+/// the row's scale is that much smaller, which is exact too (`stored` sees to it). So their
+/// product is rounded as q × scale is, and the sums are the plain ones.
+macro_rules! stored {
+    ($name:ident, $(#[$on:meta])*, $wide:ident, $v:ty, $i:ty, $lanes:literal, $groups:literal,
+     $set1:expr, $load:expr, $store:expr, $add:expr, $mul:expr, $turn:item, $column:item) => {
+        mod $name {
+            use super::*;
+            #[allow(unused_imports)]
+            use super::$wide::*;
+            const L: usize = $lanes;
+
+            /// Sixteen bytes of each row from place p on, a register for four places.
+            $turn
+
+            /// The place j of c's four: 0, the bytes; 1, their low halves; 2, their high ones.
+            $column
+
+            /// Rows of a that start at the bytes `at`, `len` bytes of each, times x (M columns
+            /// for each value), added to s. BITS: 8, or 4 (two values a byte, the low half first).
+            $(#[$on])*
+            #[inline]
+            fn lanes<const G: usize, const M: usize, const BITS: usize>(a: &[u8], at: &[[usize; L]; G], len: usize,
+                                                                       scale: &[[f32; L]; G], x: &[f32], s: &mut [[[f32; L]; M]; G]) {
+                let two = 8 / BITS;
+                assert!(len % 16 == 0 && at.iter().flatten().all(|o| o + len <= a.len()) && x.len() >= len * two * M);
+                // in bounds: every row start + len is inside a, and x holds len * two * M values
+                unsafe {
+                    let (a, x) = (a.as_ptr(), x.as_ptr());
+                    let mut v: [[$v; M]; G] = std::array::from_fn(|g| std::array::from_fn(|j| $load(s[g][j].as_ptr())));
+                    let sc: [$v; G] = std::array::from_fn(|g| $load(scale[g].as_ptr()));
+                    for p in (0..len).step_by(16) {
+                        for g in 0..G {
+                            for (four, c) in turn(a, &at[g], p).into_iter().enumerate() {
+                                for q in 0..4 * two {
+                                    let w = $mul(column(c, q / two, if two == 1 { 0 } else { 1 + q % 2 }), sc[g]);
+                                    for j in 0..M {
+                                        v[g][j] = $add(v[g][j], $mul(w, $set1(*x.add(((p + 4 * four) * two + q) * M + j))));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for g in 0..G {
+                        for j in 0..M {
+                            $store(s[g][j].as_mut_ptr(), v[g][j]);
+                        }
+                    }
+                }
+            }
+
+            /// `stored` for M columns.
+            $(#[$on])*
+            pub fn go<const M: usize, const BITS: usize>(a: &[u8], sa: usize, n: usize, len: usize, sc: &[f32], x: &[f32], out: &mut [f32]) {
+                let mut i = 0;
+                while i < n {
+                    if M == 1 && n - i >= $groups * L {
+                        i += rows::<$groups, M, BITS>(a, sa, i, $groups * L, len, sc, x, out);
+                    } else {
+                        i += rows::<1, M, BITS>(a, sa, i, L.min(n - i), len, sc, x, out);
+                    }
+                }
+            }
+
+            $(#[$on])*
+            #[inline]
+            fn rows<const G: usize, const M: usize, const BITS: usize>(a: &[u8], sa: usize, i: usize, n: usize, len: usize,
+                                                                      sc: &[f32], x: &[f32], out: &mut [f32]) -> usize {
+                // a row that is not there is the last one again, and its sums are thrown away
+                let row = |g: usize, l: usize| i + (g * L + l).min(n - 1);
+                let at = std::array::from_fn(|g| std::array::from_fn(|l| row(g, l) * sa));
+                let small = if BITS == 8 { 1.0 / (1u32 << 24) as f32 } else { 1.0 / (1u32 << 28) as f32 };
+                let scale = std::array::from_fn(|g| std::array::from_fn(|l| sc[row(g, l)] * small));
+                let mut s = [[[0f32; L]; M]; G];
+                for (r, o) in out[i * M..(i + n) * M].iter().enumerate() {
+                    s[r / M / L][r % M][r / M % L] = *o;
+                }
+                lanes::<G, M, BITS>(a, &at, len, &scale, x, &mut s);
+                for (r, o) in out[i * M..(i + n) * M].iter_mut().enumerate() {
+                    *o = s[r / M / L][r % M][r / M % L];
+                }
+                n
+            }
+        }
+    };
+}
+
+/// Where byte j of every four goes: to the top of the 32-bit integers (0x80: a zero).
+const fn tops(j: u8) -> [u8; 16] {
+    let mut t = [0x80; 16];
+    let mut r = 0;
+    while r < 4 {
+        t[4 * r + 3] = 4 * j + r as u8;
+        r += 1;
+    }
+    t
+}
+#[allow(dead_code)]
+static TOPS: [[u8; 16]; 4] = [tops(0), tops(1), tops(2), tops(3)];
+
+#[cfg(target_arch = "x86_64")]
+mod x86 {
+    pub use std::arch::x86_64::*;
+}
+#[cfg(target_arch = "aarch64")]
+mod arm {
+    pub use std::arch::aarch64::*;
+}
+
+/// Four rows of sixteen bytes, turned: [places 0 to 3, 4 to 7, 8 to 11, 12 to 15], each place
+/// the four rows' bytes.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn turn_bytes(a: *const u8, at: &[usize], p: usize) -> [std::arch::x86_64::__m128i; 4] {
+    use std::arch::x86_64::*;
+    let r: [__m128i; 4] = std::array::from_fn(|r| _mm_loadu_si128(a.add(at[r] + p) as *const __m128i));
+    let (a0, a1) = (_mm_unpacklo_epi8(r[0], r[1]), _mm_unpackhi_epi8(r[0], r[1]));
+    let (b0, b1) = (_mm_unpacklo_epi8(r[2], r[3]), _mm_unpackhi_epi8(r[2], r[3]));
+    [_mm_unpacklo_epi16(a0, b0), _mm_unpackhi_epi16(a0, b0), _mm_unpacklo_epi16(a1, b1), _mm_unpackhi_epi16(a1, b1)]
+}
+
+#[cfg(target_arch = "x86_64")]
+stored!(sse8, , x86, __m128, __m128i, 4, 2, _mm_set1_ps, _mm_loadu_ps, _mm_storeu_ps, _mm_add_ps, _mm_mul_ps,
+    #[inline]
+    unsafe fn turn(a: *const u8, at: &[usize; 4], p: usize) -> [__m128i; 4] {
+        turn_bytes(a, at, p)
+    },
+    #[inline]
+    unsafe fn column(c: __m128i, j: usize, part: usize) -> __m128 {
+        let zero = _mm_setzero_si128();
+        let half = if j < 2 { _mm_unpacklo_epi8(zero, c) } else { _mm_unpackhi_epi8(zero, c) };
+        let top = if j % 2 == 0 { _mm_unpacklo_epi16(zero, half) } else { _mm_unpackhi_epi16(zero, half) };
+        _mm_cvtepi32_ps(match part {
+            0 => top,
+            1 => _mm_slli_epi32::<4>(top),
+            _ => _mm_and_si128(top, _mm_set1_epi32(0xf0000000u32 as i32)),
+        })
+    });
+
+#[cfg(target_arch = "x86_64")]
+stored!(avx8, #[target_feature(enable = "avx")], x86, __m256, [__m128i; 2], 8, 2,
+    _mm256_set1_ps, _mm256_loadu_ps, _mm256_storeu_ps, _mm256_add_ps, _mm256_mul_ps,
+    #[target_feature(enable = "avx")]
+    #[inline]
+    unsafe fn turn(a: *const u8, at: &[usize; 8], p: usize) -> [[__m128i; 2]; 4] {
+        let (x, y) = (turn_bytes(a, &at[..4], p), turn_bytes(a, &at[4..], p));
+        [[x[0], y[0]], [x[1], y[1]], [x[2], y[2]], [x[3], y[3]]]
+    },
+    #[target_feature(enable = "avx")]
+    #[inline]
+    unsafe fn column(c: [__m128i; 2], j: usize, part: usize) -> __m256 {
+        let to = _mm_loadu_si128(TOPS[j].as_ptr() as *const __m128i);
+        let (mut x, mut y) = (_mm_shuffle_epi8(c[0], to), _mm_shuffle_epi8(c[1], to));
+        if part == 1 {
+            (x, y) = (_mm_slli_epi32::<4>(x), _mm_slli_epi32::<4>(y));
+        } else if part == 2 {
+            let high = _mm_set1_epi32(0xf0000000u32 as i32);
+            (x, y) = (_mm_and_si128(x, high), _mm_and_si128(y, high));
+        }
+        _mm256_cvtepi32_ps(_mm256_insertf128_si256::<1>(_mm256_castsi128_si256(x), y))
+    });
+
+#[cfg(target_arch = "x86_64")]
+stored!(avx512_8, #[target_feature(enable = "avx512f,avx512bw")], x86, __m512, __m512i, 16, 2,
+    _mm512_set1_ps, _mm512_loadu_ps, _mm512_storeu_ps, _mm512_add_ps, _mm512_mul_ps,
+    #[target_feature(enable = "avx512f,avx512bw")]
+    #[inline]
+    unsafe fn turn(a: *const u8, at: &[usize; 16], p: usize) -> [__m512i; 4] {
+        let mut r = [_mm512_setzero_si512(); 4];
+        for l in 0..4 {
+            let row = |r: usize| _mm_loadu_si128(a.add(at[r] + p) as *const __m128i);
+            let x = _mm512_castsi128_si512(row(l));
+            let x = _mm512_inserti32x4::<1>(x, row(l + 4));
+            let x = _mm512_inserti32x4::<2>(x, row(l + 8));
+            r[l] = _mm512_inserti32x4::<3>(x, row(l + 12));
+        }
+        let (a0, a1) = (_mm512_unpacklo_epi8(r[0], r[1]), _mm512_unpackhi_epi8(r[0], r[1]));
+        let (b0, b1) = (_mm512_unpacklo_epi8(r[2], r[3]), _mm512_unpackhi_epi8(r[2], r[3]));
+        [_mm512_unpacklo_epi16(a0, b0), _mm512_unpackhi_epi16(a0, b0), _mm512_unpacklo_epi16(a1, b1), _mm512_unpackhi_epi16(a1, b1)]
+    },
+    #[target_feature(enable = "avx512f,avx512bw")]
+    #[inline]
+    unsafe fn column(c: __m512i, j: usize, part: usize) -> __m512 {
+        let to = _mm512_broadcast_i32x4(_mm_loadu_si128(TOPS[j].as_ptr() as *const __m128i));
+        let top = _mm512_shuffle_epi8(c, to);
+        _mm512_cvtepi32_ps(match part {
+            0 => top,
+            1 => _mm512_slli_epi32::<4>(top),
+            _ => _mm512_and_si512(top, _mm512_set1_epi32(0xf0000000u32 as i32)),
+        })
+    });
+
+#[cfg(target_arch = "aarch64")]
+stored!(neon8, , arm, float32x4_t, uint8x16_t, 4, 4, vdupq_n_f32, vld1q_f32, vst1q_f32, vaddq_f32, vmulq_f32,
+    #[inline]
+    unsafe fn turn(a: *const u8, at: &[usize; 4], p: usize) -> [uint8x16_t; 4] {
+        let r: [uint8x16_t; 4] = std::array::from_fn(|r| vld1q_u8(a.add(at[r] + p)));
+        let pair = |x: uint8x16_t, y: uint8x16_t| (vreinterpretq_u16_u8(vzip1q_u8(x, y)), vreinterpretq_u16_u8(vzip2q_u8(x, y)));
+        let ((a0, a1), (b0, b1)) = (pair(r[0], r[1]), pair(r[2], r[3]));
+        [vreinterpretq_u8_u16(vzip1q_u16(a0, b0)), vreinterpretq_u8_u16(vzip2q_u16(a0, b0)),
+         vreinterpretq_u8_u16(vzip1q_u16(a1, b1)), vreinterpretq_u8_u16(vzip2q_u16(a1, b1))]
+    },
+    #[inline]
+    unsafe fn column(c: uint8x16_t, j: usize, part: usize) -> float32x4_t {
+        let top = vreinterpretq_s32_u8(vqtbl1q_u8(c, vld1q_u8(TOPS[j].as_ptr())));
+        vcvtq_f32_s32(match part {
+            0 => top,
+            1 => vshlq_n_s32::<4>(top),
+            _ => vandq_s32(top, vdupq_n_s32(0xf0000000u32 as i32)),
+        })
+    });
+
+/// 8-bit numbers as bytes.
+pub fn bytes(q: &[i8]) -> &[u8] {
+    // an i8 and a u8 have the same size and alignment, and every byte is both
+    unsafe { std::slice::from_raw_parts(q.as_ptr() as *const u8, q.len()) }
+}
+
+/// out [n, m] += the stored integers of n rows (`len` whole bytes each, rows sa bytes apart),
+/// each row times its scale, times x [values of a row, m]. How many bytes of
+/// each row were done: none when this width, m or a scale is not for these kernels.
+pub fn stored(w: Width, bits: u8, a: &[u8], sa: usize, n: usize, len: usize, sc: &[f32], x: &[f32], m: usize, out: &mut [f32]) -> usize {
+    let done = len - len % 16;
+    // (a scale 2^28 times smaller must still be a normal number)
+    if done == 0 || n < 4 || m == 0 || m > FEW || sc[..n].iter().any(|s| *s != 0.0 && s.abs() < 1e-28) {
+        return 0;
+    }
+    macro_rules! columns {
+        ($of:ident; $($m:literal)*) => {
+            match (m, bits) {
+                $(($m, 8) => $of::go::<$m, 8>(a, sa, n, done, sc, x, out),
+                  ($m, _) => $of::go::<$m, 4>(a, sa, n, done, sc, x, out),)*
+                _ => unreachable!(),
+            }
+        };
+    }
+    match w {
+        Width::Plain => return 0,
+        #[cfg(target_arch = "x86_64")]
+        Width::Sse2 => columns!(sse8; 1 2 3 4 5 6 7 8),
+        // Width::all lists these two only where the processor has them
+        #[cfg(target_arch = "x86_64")]
+        Width::Avx => unsafe { columns!(avx8; 1 2 3 4 5 6 7 8) },
+        #[cfg(target_arch = "x86_64")]
+        Width::Avx512 => unsafe { columns!(avx512_8; 1 2 3 4 5 6 7 8) },
+        #[cfg(target_arch = "aarch64")]
+        Width::Neon => columns!(neon8; 1 2 3 4 5 6 7 8),
+    }
+    done
+}
+
 /// out[i] = q[i] × scale: the compiler makes the vectors, as wide as each version may use.
 #[inline(always)]
 fn scale_all(q: &[i8], scale: f32, out: &mut [f32]) {
@@ -602,9 +856,9 @@ mod tests {
     fn speeds() {
         macro_rules! speed {
             ($t:ty) => {
-                for &(n, k, m) in &[(128, 256, 1024), (128, 256, 48), (128, 256, 8), (32, 576, 1), (32, 576, 2), (32, 576, 4), (32, 576, 5), (32, 576, 8), (32, 576, 9), (32, 576, 17), (8, 576, 1024), (1, 576, 1024), (4, 576, 100)] {
+                for &(n, k, m) in &[(128, 256, 1024), (128, 256, 48), (128, 256, 8), (49152, 576, 1), (32, 576, 1), (32, 576, 2), (32, 576, 4), (32, 576, 5), (32, 576, 8), (32, 576, 9), (32, 576, 17), (8, 576, 1024), (1, 576, 1024), (4, 576, 100)] {
                     let (a, b) = (vec![0.5 as $t; n * k], vec![0.25 as $t; k * m]);
-                    print!("{} {:4} x {} x {:4}", stringify!($t), n, k, m);
+                    print!("{} {:5} x {} x {:4}", stringify!($t), n, k, m);
                     for w in Width::all() {
                         let mut out = vec![0 as $t; n * m];
                         let (mut best, times) = (f64::MAX, 20_000_000 / (n * k * m) + 1);

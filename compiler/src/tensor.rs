@@ -1148,10 +1148,41 @@ impl Side32<'_> {
 /// hundred p at a time (a panel of b then stays in the cache) and `rows` rows of a.
 fn f32_product(w: simd::Width, a: Side32, b: Side32, k: usize, m: usize, lo: usize, hi: usize, out: &mut [f32]) {
     let (mut abuf, mut bbuf) = (Vec::new(), Vec::new());
-    // one value of a long row waits for the last sum anyway: whole rows of a that need no
-    // working out are read from one end to the other
-    let step = if m <= simd::FEW && matches!(a, Side32::Real(_)) { k.max(1) } else { simd::KC };
-    let rows = if m <= simd::FEW { 32 } else { 128 };
+    if let (true, Side32::Quant(q, scales, per)) = (m <= simd::FEW, a) {
+        // weights times a few columns, 32 rows at a time, from end to end: straight from
+        // where they are stored if simd::stored can, through abuf if not
+        let bs = b.rows(m, 0, k, 0, m, &mut bbuf).0;
+        for i in (lo..hi).step_by(32) {
+            let end = (i + 32).min(hi);
+            let out = &mut out[(i - lo) * m..(end - lo) * m];
+            let mut p = 0;
+            while p < k {
+                // (a stretch in which every row has one scale)
+                let to = if k % per == 0 { p + per } else { k };
+                let mut done = p;
+                if k % per == 0 || per % k == 0 {
+                    let mut sc = [0.0; 32];
+                    for (r, sc) in sc[..end - i].iter_mut().enumerate() {
+                        *sc = scales[((i + r) * k + p) / per];
+                    }
+                    done += match q {
+                        QView::B8(q) => simd::stored(w, 8, simd::bytes(&q[i * k + p..]), k, end - i, to - p, &sc, &bs[p * m..], m, out),
+                        QView::B4(q, o) if (o + i * k + p) % 2 == 0 && k % 2 == 0 =>
+                            2 * simd::stored(w, 4, &q[(o + i * k + p) / 2..], k / 2, end - i, (to - p) / 2, &sc, &bs[p * m..], m, out),
+                        _ => 0,
+                    };
+                }
+                if done < to {
+                    let (rows, sa) = a.rows(k, i, end, done, to, &mut abuf);
+                    simd::Real::add_product(w, rows, sa, end - i, to - done, &bs[done * m..], m, m, out);
+                }
+                p = to;
+            }
+        }
+        return;
+    }
+    // (rows of f32 for a few columns are read from one end to the other)
+    let (step, rows) = if m <= simd::FEW { (k.max(1), 32) } else { (simd::KC, 128) };
     for p in (0..k).step_by(step) {
         let to = (p + step).min(k);
         let (bs, sb) = b.rows(m, p, to, 0, m, &mut bbuf);
@@ -2275,6 +2306,72 @@ mod simd_tests {
                 for (x, y) in got.iter().zip(&want) {
                     assert_eq!(x.to_bits(), y.to_bits(), "{} m = {}", name, m);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn stored_weights_give_the_plain_sums() {
+        // 8 and 4 bits, a scale a row, a group or one in all, at every vector width; scales
+        // that are zero, negative, infinite, NaN, subnormal or nearly so
+        use super::{simd, QView, Side32};
+        let strange = [0.0, -0.0, f32::INFINITY, f32::NAN, 1e-40, 1e-30, -1e-27, 3e37, -0.5];
+        for w in simd::Width::all() {
+            for &(n, k) in &[(1, 40), (3, 64), (4, 16), (5, 17), (8, 96), (15, 32), (16, 48), (17, 34), (31, 100), (32, 128), (33, 250), (70, 160)] {
+                for per in [k, 32, n * k, 24, 7] {
+                    for (m, odd) in [(1, false), (1, true), (2, false), (3, true), (4, false), (5, false), (8, false), (9, false)] {
+                        let q: Vec<i8> = values(n * k, 1 + k as u64).iter().map(|v| (v * 85.0) as i8).collect();
+                        let q4: Vec<i8> = q.iter().map(|v| v >> 4).collect();
+                        let mut sc: Vec<f32> = values((n * k).div_ceil(per), 99).iter().map(|v| v * 0.01).collect();
+                        if odd {
+                            for (i, s) in sc.iter_mut().enumerate().filter(|(i, _)| i % 3 == 1) {
+                                *s = strange[i / 3 % strange.len()];
+                            }
+                        }
+                        let b = values(k * m, 3 + m as u64);
+                        let mut shifted = vec![3i8];
+                        shifted.extend(&q4);
+                        let (even, uneven) = (super::pack4(&q4), super::pack4(&shifted));
+                        for (what, view, vals) in [("8 bits", QView::B8(&q), &q), ("4 bits", QView::B4(&even, 0), &q4), ("4 bits, uneven", QView::B4(&uneven, 1), &q4)] {
+                            let (lo, hi) = (n / 3, n);
+                            let mut got = vec![0f32; (hi - lo) * m];
+                            super::f32_product(w, Side32::Quant(view, &sc, per), Side32::Real(&b), k, m, lo, hi, &mut got);
+                            for (at, g) in got.iter().enumerate() {
+                                let (i, j) = (lo + at / m, at % m);
+                                let s = (0..k).fold(0.0f32, |s, p| s + (vals[i * k + p] as f32 * sc[(i * k + p) / per]) * b[p * m + j]);
+                                assert!(g.to_bits() == s.to_bits() || (g.is_nan() && s.is_nan()), "{:?} {} {}x{}x{} a scale for {}: {}, {}", w, what, n, k, m, per, i, j);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// cargo test --release stored_speeds -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn stored_speeds() {
+        use super::{simd, QView, Side32};
+        let (q8, q4) = (vec![5i8; 49152 * 576], vec![0x35u8; 49152 * 288]);
+        for (what, view, per) in [("8 bits", QView::B8(&q8), 576), ("4 bits", QView::B4(&q4, 0), 576), ("8 bits, groups of 32", QView::B8(&q8), 32), ("4 bits, groups of 32", QView::B4(&q4, 0), 32)] {
+            let sc = vec![0.01f32; 49152 * 576 / per];
+            for (n, m) in [(49152, 1), (128, 1), (128, 4)] {
+                let b = values(576 * m, 3);
+                print!("{:22} {:5} x 576 x {}", what, n, m);
+                for w in simd::Width::all() {
+                    let mut out = vec![0f32; n * m];
+                    let (mut best, times) = (f64::MAX, 20_000_000 / (n * m * 576) + 1);
+                    for _ in 0..5 {
+                        let t = std::time::Instant::now();
+                        for _ in 0..times {
+                            super::f32_product(w, Side32::Quant(view, &sc, per), Side32::Real(&b), 576, m, 0, n, std::hint::black_box(&mut out));
+                        }
+                        best = best.min(t.elapsed().as_secs_f64() / times as f64);
+                    }
+                    print!("  {:?} {:.1}", w, (n * m * 576) as f64 / best / 1e9);
+                }
+                println!();
             }
         }
     }
