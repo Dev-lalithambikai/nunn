@@ -46,6 +46,8 @@ Medians, smallest and largest in brackets.
 thread and 2.4 with two; the goal was 1.5. What is left is nearly all one thing: numpy's fused
 multiply-add does a product and its sum in one instruction, which rounds differently (decision 340). Two
 instructions where numpy has one: at best twice as slow with AVX-512.
+That holds for this processor, which adds and multiplies in the same two units. One of the project's CI
+machines did 121 thousand million products a second in Nunn's kernel (46 here); numpy was not timed there.
 
 On processors with less, played on the same machine (OpenBLAS told which processor to work for, Nunn held to a
 width; one thread, 1024 by 1024, medians of 5, so only a guide to what such a computer does):
