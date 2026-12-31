@@ -365,8 +365,9 @@ kernels!(avx512_64, #[target_feature(enable = "avx512f")], f64, __m512d, 8, 8, 4
         [_mm512_unpacklo_pd(r[0], r[1]), _mm512_unpackhi_pd(r[0], r[1])]
     });
 
+// (eight rows need more registers than there are: half as fast as four)
 #[cfg(target_arch = "aarch64")]
-kernels!(neon32, , f32, float32x4_t, 4, 8, 4, 4, std::arch::aarch64,
+kernels!(neon32, , f32, float32x4_t, 4, 4, 4, 4, std::arch::aarch64,
     vld1q_f32, vst1q_f32, vdupq_n_f32, vaddq_f32, vmulq_f32,
     #[inline]
     unsafe fn turn(a: *const f32, at: &[usize; 4], p: usize) -> [float32x4_t; 4] {
@@ -380,7 +381,7 @@ kernels!(neon32, , f32, float32x4_t, 4, 8, 4, 4, std::arch::aarch64,
     });
 
 #[cfg(target_arch = "aarch64")]
-kernels!(neon64, , f64, float64x2_t, 2, 8, 4, 2, std::arch::aarch64,
+kernels!(neon64, , f64, float64x2_t, 2, 4, 4, 2, std::arch::aarch64,
     vld1q_f64, vst1q_f64, vdupq_n_f64, vaddq_f64, vmulq_f64,
     #[inline]
     unsafe fn turn(a: *const f64, at: &[usize; 2], p: usize) -> [float64x2_t; 2] {
