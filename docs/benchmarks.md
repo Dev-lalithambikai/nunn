@@ -10,6 +10,116 @@ To run it again (nothing else running on the machine; about 10 minutes a test):
     cd compiler && cargo build --release && cd ..
     python3 tests/bench/run.py --rounds 9 [--only matmul] [--model SmolLM2-135M-Instruct]
 
+## Latest run: 28 Dec 2026
+
+**Measured on 28 Dec 2026, 08:04 IST**, with `python3 tests/bench/run.py --rounds 9 --out results.json`
+(the same scripts as on 25 Dec, unchanged). Nunn: commit `8f3cdde`, a clean tree, `nunnc build`
+with no options. Before any time is taken, every program gave the same answer as the others: the
+matrix products each within 1.3e-6 of the product in f64; the language model's 64 tokens the same
+as numpy's for every f32 program; the everyday programs the same text, or within 1e-9.
+
+| | |
+| --- | --- |
+| Machine | a virtual machine (Firecracker) in the cloud: Intel Xeon 2.60 GHz, 2 cores seen, 7.8 GB RAM; Linux 6.18.44, x86-64, glibc 2.39; load about 1.0 before the run |
+| Python | 3.13.18 (Clang build), numpy 2.5.3 with its own OpenBLAS 0.3.34 (SkylakeX kernels) |
+| Rust | rustc 1.100.1; plain safe Rust with `-C opt-level=3`, no crates; "for this processor" adds `-C target-cpu=native` |
+| Nunn | `nunnc build`, default options |
+
+**The real SmolLM2-135M-Instruct was not used.** The sandbox cannot reach huggingface.co (the proxy
+refuses it, 403), and no copy of the model is on the machine. The language-model test therefore uses
+a stand-in with exactly the shape and file format of that model (30 layers, 576 wide, 49,152 tokens,
+bf16 file) and random weights. The arithmetic is the same, so the speeds should carry over; the text
+means nothing. The prompt is 128 random token ids and the answer is 64 tokens, always the likeliest.
+Run `--model FOLDER` with the real files to repeat it with the real prompt text.
+
+Each figure is the median of 9 runs, with the smallest and largest in brackets. The machine is shared
+and noisy, and it is not the 25 Dec machine (a 2.30 GHz Xeon then), so compare the two dates with
+care: on this run plain Rust and numpy matched 25 Dec, and Nunn's product was about 1.4 times faster.
+Differences below about 1.3 times are not meaningful here.
+
+### 1. Matrix product, 1024 by 1024 f32
+
+Two square matrices of random f32 numbers. Each run is the mean of ten products after one that warms
+up. Seconds per product.
+
+| Program | Seconds | Billion operations a second |
+| --- | --- | --- |
+| numpy, 1 thread | 0.0189 (0.0187-0.0201) | 113.4 |
+| Rust, 1 thread | 0.1761 (0.1711-0.1877) | 12.2 |
+| Rust for this processor, 1 thread | 0.1534 (0.1511-0.1717) | 14.0 |
+| Nunn, 1 thread | 0.5559 (0.5349-0.5906) | 3.9 |
+| numpy, 2 threads | 0.0182 (0.0179-0.0184) | 118.0 |
+| Rust, 2 threads | 0.1072 (0.0970-0.1236) | 20.0 |
+| Rust for this processor, 2 threads | 0.0914 (0.0832-0.0994) | 23.5 |
+| Nunn, 2 threads | 0.2925 (0.2403-0.3815) | 7.3 |
+
+**Nunn loses, clearly.** With one thread it is 29 times slower than numpy and 3.2 times slower than
+plain Rust (3.6 times the Rust built for this processor). With two threads it is 16 times slower than
+numpy and 2.7 times slower than plain Rust (3.2 times the Rust built for this processor). Nunn gains
+1.9 times from its second thread; plain Rust gains 1.6 times. numpy did not gain at all from a second
+thread at this size: the two vCPUs may share one physical core (the same was suspected on 25 Dec).
+
+The causes found on 25 Dec (the product walks down the columns of B, and uses 4 numbers at a time
+where numpy uses 16, with a fixed order of rounding) were not measured again today; see the 25 Dec
+section below.
+
+### 2. A small language model: SmolLM2-135M-Instruct shape, random weights
+
+128 prompt token ids, 64 new tokens, the likeliest token each time (greedy). Every f32 program gave the
+same 64 tokens as numpy. Peak memory is the largest the process reached (RSS). Start-up is loading the
+model. Tokens per second: reading is the 128 prompt tokens, answering is the 63 that follow the first.
+
+| Program | Reading, tokens/s | Answering, tokens/s | First token, s | Start-up, s | Peak memory, MB |
+| --- | --- | --- | --- | --- | --- |
+| numpy with a KV cache, 1 thread | 306 (271-318) | 19.4 (18.3-21.0) | 0.42 (0.40-0.47) | 0.51 (0.46-0.53) | 819 |
+| Rust, 1 thread | 60 (58-62) | 15.7 (14.5-17.5) | 2.13 (2.06-2.20) | 0.41 (0.39-0.44) | 773 |
+| Rust for this processor, 1 thread | 79 (76-80) | 19.2 (17.3-19.6) | 1.63 (1.60-1.68) | 0.41 (0.39-0.45) | 773 |
+| Nunn, f32, 1 thread | 34 (31-35) | 9.6 (7.3-11.1) | 3.80 (3.63-4.19) | 0.45 (0.42-0.78) | 547 |
+| numpy with a KV cache, 2 threads | 331 (284-500) | 24.0 (18.3-32.3) | 0.39 (0.26-0.45) | 0.54 (0.48-0.58) | 819 |
+| Rust, 2 threads | 78 (67-93) | 18.4 (16.7-20.1) | 1.63 (1.37-1.90) | 0.42 (0.38-0.47) | 773 |
+| Rust for this processor, 2 threads | 109 (95-124) | 20.2 (19.3-21.6) | 1.18 (1.04-1.35) | 0.41 (0.38-0.43) | 773 |
+| Nunn, f32, 2 threads | 42 (36-47) | 11.3 (10.3-13.2) | 3.05 (2.74-3.53) | 0.45 (0.42-0.48) | 548 |
+
+Also run, not the same arithmetic: Nunn with 8-bit weights, 1 thread 34 (29-36) reading and 10.7
+(9.9-11.3) answering tokens a second, 163 MB; 2 threads 41 (34-47) and 12.2 (11.5-14.0), 164 MB. Its
+tokens equal numpy's with the same 8-bit weights, and part from the f32 model's after 4 tokens. The
+project's own numpy checker (it works out the whole text again for every token) ran at 0.96 tokens a
+second answering; it is not a speed test.
+
+- **Reading the question: Nunn loses.** With one thread 9 times slower than numpy and 1.8 times slower
+  than plain Rust; with two, 7.9 and 1.9 times. For 128 tokens: about 3.8 seconds of waiting instead of
+  0.4 with numpy.
+- **Answering: Nunn loses by less.** 2.0 times slower than numpy with one thread (2.1 with two), and 1.6
+  times slower than plain Rust with one thread (2.0 times slower than Rust built for this processor
+  with one thread, and 1.8 times with two).
+- **Memory: Nunn uses the least.** 547 MB against 773 for Rust and 819 for numpy, which hold the file and
+  an f32 copy at once. 163 MB in 8 bits (other arithmetic).
+
+### 3. Tokens per second and peak memory
+
+These are the tokens-per-second and peak-memory (RSS) figures of section 2, one thread and two threads.
+Peak memory was the same in every run of each program (within 1 MB), so the median is the figure.
+Reading is the 128 prompt tokens divided by the time to the first answer token; answering is the 63
+tokens after it divided by the time they took; both are timed inside each program, and start-up (loading
+the model) is outside both. The figures are medians of the 9 runs.
+
+### Everyday programs (also in the same run, one thread)
+
+| Test | Python | Rust | Rust, this processor | Nunn |
+| --- | --- | --- | --- | --- |
+| hello world, milliseconds | 16.1 (15.4-27.9) | 1.9 (1.6-2.4) | | 1.9 (1.6-3.1) |
+| five bodies, 200,000 steps, seconds | 0.95 (0.93-0.97) | 0.017 (0.016-0.020) | 0.019 (0.018-0.021) | 0.31 (0.30-0.34) |
+| 20 million steps of one falling body, seconds | 1.75 (1.69-1.98) | 0.40 (0.39-0.40) | 0.38 (0.38-0.40) | 0.78 (0.77-0.81) |
+| ten commonest of a million words, seconds | 0.30 (0.28-0.33), 33 MB; with collections.Counter 0.24 (0.23-0.39), 79 MB | 0.070 (0.066-0.072) | 0.071 (0.067-0.074) | 0.56 (0.54-0.59), 41 MB |
+
+The answers agreed (the same text; within 1e-9 for the numeric ones). Nunn beats Python on start-up and
+on the numeric loops, and loses on the word count and the matrix product. These are not the subject of
+this run; see the 25 Dec section for why.
+
+---
+
+## Earlier run: 25 Dec 2026
+
 **Measured on 25 Dec 2026.** Nunn: commit `1fe57cc`, `nunnc build` with no options (it has
 none for speed).
 
