@@ -626,11 +626,12 @@ mod tests {
 
     #[test]
     fn loops_get_phis() {
-        let m = module("var i = 0\nvar t = 0\nwhile i < 10 {\n    t = t + i\n    i = i + 1\n}\nprint(t)");
-        let s = to_ssa(&m.funcs[0]);
+        // (in a function: at the top level i and t are globals, not registers)
+        let m = module("fn f() -> int {\n    var i = 0\n    var t = 0\n    while i < 10 {\n        t = t + i\n        i = i + 1\n    }\n    return t\n}\nprint(f())");
+        let s = to_ssa(&m.funcs[1]);
         single_assignment(&s);
         let text = s.to_string();
-        assert!(text.contains("phi.i64"), "{}", text);
+        assert_eq!(text.matches("phi.i64").count(), 2, "{}", text);
     }
 
     #[test]

@@ -44,8 +44,8 @@ impl Width {
     }
 }
 
-/// The values of a matrix `block` works on: every `KC` columns of a (rows of b) are taken
-/// together, so that a panel of b stays in the processor's first cache.
+/// How many columns of a (rows of b) are taken together: a panel of b then stays in the
+/// processor's first cache.
 pub const KC: usize = 256;
 /// The most columns of b that go through `few` (rows side by side) instead of `many`.
 pub const FEW: usize = 8;
@@ -401,6 +401,16 @@ macro_rules! real {
                 if n == 0 || k == 0 || m == 0 {
                     return;
                 }
+                // for many columns the rows of a are read again and again: put together, they
+                // stay in the cache and in a few pages of memory
+                let mut together = Vec::new();
+                let (a, sa) = if m >= 256 && sa > k && n >= COPY {
+                    together.reserve_exact(n * k);
+                    a.chunks(sa).take(n).for_each(|row| together.extend_from_slice(&row[..k]));
+                    (&together[..], k)
+                } else {
+                    (a, sa)
+                };
                 macro_rules! go {
                     ($of:ident) => {
                         if m <= FEW && sb == m { $of::few(a, sa, n, k, b, m, out) } else { $of::many(a, sa, n, k, b, sb, m, out) }
@@ -845,7 +855,7 @@ mod tests {
                     }
                 }
                 for k in [KC - 1, KC, KC + 1, 1000] {
-                    for (n, m) in [(1, 1), (5, 1), (32, 1), (33, 2), (17, 3), (16, 4), (9, 5), (19, 50)] {
+                    for (n, m) in [(1, 1), (5, 1), (32, 1), (33, 2), (17, 3), (16, 4), (9, 5), (19, 50), (9, 260)] {
                         same!(f32, w, n, k, m, odd);
                         same!(f64, w, n, k, m, odd);
                     }

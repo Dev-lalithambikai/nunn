@@ -1285,7 +1285,7 @@ fn f32_product(w: simd::Width, a: Side32, b: Side32, k: usize, m: usize, lo: usi
         return;
     }
     // (rows of f32 for a few columns are read from one end to the other)
-    let (step, rows) = if m <= simd::FEW { (k.max(1), 32) } else { (simd::KC, 128) };
+    let (step, rows) = if m <= simd::FEW { (k.max(1), 32) } else { (simd::KC, 256) };
     for p in (0..k).step_by(step) {
         let to = (p + step).min(k);
         let (bs, sb) = b.rows(m, p, to, 0, m, &mut bbuf);
@@ -1301,8 +1301,8 @@ fn f32_product(w: simd::Width, a: Side32, b: Side32, k: usize, m: usize, lo: usi
 fn f64_product(w: simd::Width, a: &[f64], b: &[f64], k: usize, m: usize, lo: usize, hi: usize, out: &mut [f64]) {
     let step = if m <= simd::FEW { k.max(1) } else { simd::KC };
     for p in (0..k).step_by(step) {
-        for i in (lo..hi).step_by(128) {
-            let end = (i + 128).min(hi);
+        for i in (lo..hi).step_by(256) {
+            let end = (i + 256).min(hi);
             simd::Real::add_product(w, &a[i * k + p..], k, end - i, step.min(k - p), &b[p * m..], m, m, &mut out[(i - lo) * m..(end - lo) * m]);
         }
     }
@@ -2512,7 +2512,7 @@ mod simd_tests {
     fn products_are_the_plain_sums() {
         // through matmul: blocks of rows and of 256 values of a row, one thread and more
         // (decisions 321 and 340); f32, 8 and 4 bits with a scale a row, a group or one in all
-        for &(n, k, m) in &[(5, 3, 8), (17, 9, 224), (129, 257, 50), (16, 40, 1000), (4, 6, 9), (7, 2, 23), (6, 1, 30),
+        for &(n, k, m) in &[(5, 3, 8), (17, 9, 224), (259, 257, 50), (20, 300, 270), (16, 40, 1000), (4, 6, 9), (7, 2, 23), (6, 1, 30),
                             (33, 514, 1), (140, 300, 1), (37, 260, 2), (9, 512, 3), (70, 258, 4), (1, 600, 1), (3, 600, 70), (128, 576, 64)] {
             let (a, b) = (values(n * k, 1 + k as u64), values(k * m, 3 + m as u64));
             let t = |v: &[f32], s: &[usize]| super::Tensor::from_data(super::F32, s.to_vec(), super::Data::F32(v.to_vec()));
