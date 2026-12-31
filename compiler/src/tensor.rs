@@ -269,9 +269,9 @@ fn unpack4(q: &[u8], first: usize, len: usize, buf: &mut Vec<i8>) {
         at = 1;
     }
     let pairs = (end - k) / 2;
-    for (j, b) in q[k / 2..k / 2 + pairs].iter().enumerate() {
-        buf[at + 2 * j] = ((b << 4) as i8) >> 4;
-        buf[at + 2 * j + 1] = (*b as i8) >> 4;
+    for (two, b) in buf[at..].chunks_exact_mut(2).zip(&q[k / 2..k / 2 + pairs]) {
+        two[0] = ((b << 4) as i8) >> 4;
+        two[1] = (*b as i8) >> 4;
     }
     k += 2 * pairs;
     if k < end {
@@ -423,7 +423,13 @@ impl Tensor {
         t
     }
     fn nums(&self) -> Vec<Num> {
-        (0..self.size()).map(|i| self.get(i)).collect()
+        let (a, b) = (self.offset, self.offset + self.size());
+        match &*self.store.borrow() {
+            Data::F64(v) => v[a..b].iter().map(|x| Num::F(*x)).collect(),
+            Data::F32(v) => v[a..b].iter().map(|x| Num::F(*x as f64)).collect(),
+            Data::I64(v) => v[a..b].iter().map(|x| Num::I(*x)).collect(),
+            _ => (0..b - a).map(|i| self.get(i)).collect(),
+        }
     }
     /// The values of an f32 tensor, or of one rounded to f32, without going through f64.
     fn floats32(&self) -> Vec<f32> {
@@ -433,7 +439,12 @@ impl Tensor {
         self.real().floats().into_iter().map(|v| v as f32).collect()
     }
     pub fn floats(&self) -> Vec<f64> {
-        (0..self.size()).map(|i| self.get(i).f()).collect()
+        let (a, b) = (self.offset, self.offset + self.size());
+        match &*self.store.borrow() {
+            Data::F64(v) => v[a..b].to_vec(),
+            Data::F32(v) => v[a..b].iter().map(|x| *x as f64).collect(),
+            _ => (0..b - a).map(|i| self.get(i).f()).collect(),
+        }
     }
     pub fn nbytes(&self) -> usize {
         match self.bits {
@@ -749,6 +760,8 @@ pub fn make(kind: &str, args: &[Value]) -> TRes<Tensor> {
     }
     let n: usize = dims.iter().product();
     Ok(match kind {
+        "zeros" if dt == F64 => Tensor::from_data(dt, dims, Data::F64(vec![0.0; n])),
+        "zeros" if dt == F32 => Tensor::from_data(dt, dims, Data::F32(vec![0.0; n])),
         "zeros" => Tensor::new(dt, dims, vec![Num::I(0); n]),
         "ones" => Tensor::new(dt, dims, vec![Num::I(1); n]),
         "rand" => Tensor::new(dt, dims, crate::ziggurat::normals(n).into_iter().map(Num::F).collect()),
@@ -939,34 +952,49 @@ fn quick_elementwise(op: &str, a: &Value, b: &Value) -> Option<TRes<Value>> {
     let (sha, shb) = (shape_of(&sa), shape_of(&sb));
     let out = broadcast(&sha, &shb)?;
     let total: usize = out.iter().product();
-    // where each side's value k comes from: None when it is read in order
-    let place = |sh: &[usize], s: &Side| -> Option<Vec<usize>> {
-        if matches!(s, Side::Num(_)) || sh == &out[..] { None } else { Some(positions(sh, &out)) }
+    // a row of the result (its last size, or all of it when nothing repeats) at a time: from
+    // each side a row starting at its own place, or one number for the whole row
+    let plain = |sh: &[usize], s: &Side| matches!(s, Side::Num(_)) || sh == &out[..];
+    let w = if plain(&sha, &sa) && plain(&shb, &sb) { total } else { *out.last().unwrap() };
+    let outer = &out[..out.len().saturating_sub(1)];
+    let place = |sh: &[usize], s: &Side| -> (usize, Vec<usize>) {
+        match sh.split_last() {
+            _ if plain(sh, s) => (if matches!(s, Side::Num(_)) { 1 } else { w }, vec![]),
+            None => (1, vec![0; total / w.max(1)]),
+            Some((last, rest)) => (*last, positions(rest, outer).into_iter().map(|p| p * last).collect()),
+        }
     };
-    let (pa, pb) = (place(&sha, &sa), place(&shb, &sb));
+    let ((wa, pa), (wb, pb)) = (place(&sha, &sa), place(&shb, &sb));
     macro_rules! run {
         ($t:ty, $variant:ident, $wrap:ident) => {{
-            let get = |s: &Side, p: &Option<Vec<usize>>, k: usize| -> $t {
-                match s {
-                    Side::$variant(v, _) => match p { Some(p) => v[p[k]], None => v[k] },
-                    Side::Num(n) => n.f() as $t,
-                    _ => unreachable!(),
+            fn both<T: Copy>(out: &mut Vec<T>, x: &[T], y: &[T], f: impl Fn(T, T) -> T) {
+                match (x, y) {
+                    (_, [y]) => out.extend(x.iter().map(|x| f(*x, *y))),
+                    ([x], _) => out.extend(y.iter().map(|y| f(*x, *y))),
+                    _ => out.extend(x.iter().zip(y).map(|(x, y)| f(*x, *y))),
                 }
-            };
-            let mut vals: Vec<$t> = Vec::with_capacity(total);
-            for k in 0..total {
-                let (x, y) = (get(&sa, &pa, k), get(&sb, &pb, k));
-                vals.push(match op {
-                    "+" => x + y,
-                    "-" => x - y,
-                    "*" => x * y,
-                    _ => {
-                        if y == 0.0 {
-                            return Some(terr("division by zero inside a tensor"));
-                        }
-                        x / y
+            }
+            let num = |s: &Side| [if let Side::Num(n) = s { n.f() as $t } else { 0.0 }];
+            let (na, nb) = (num(&sa), num(&sb));
+            fn row<'r>(s: &'r Side, one: &'r [$t], p: &[usize], len: usize, at: usize) -> &'r [$t] {
+                match s {
+                    Side::$variant(v, _) => {
+                        let from = p.get(at).copied().unwrap_or(at * len);
+                        &v[from..from + len]
                     }
-                });
+                    _ => one,
+                }
+            }
+            let mut vals: Vec<$t> = Vec::with_capacity(total);
+            for i in 0..if w == 0 { 0 } else { total / w } {
+                let (x, y) = (row(&sa, &na, &pa, wa, i), row(&sb, &nb, &pb, wb, i));
+                match op {
+                    "+" => both(&mut vals, x, y, |x, y| x + y),
+                    "-" => both(&mut vals, x, y, |x, y| x - y),
+                    "*" => both(&mut vals, x, y, |x, y| x * y),
+                    _ if y.contains(&0.0) => return Some(terr("division by zero inside a tensor")),
+                    _ => both(&mut vals, x, y, |x, y| x / y),
+                }
             }
             Data::$wrap(vals)
         }};
@@ -1390,6 +1418,27 @@ pub fn set_index(t: &mut Tensor, i: &Value, v: &Value) -> TRes<()> {
     let n = t.shape[0] as i64;
     let i = if *i < 0 { (*i + n) as usize } else { *i as usize };
     let target: Vec<usize> = t.shape[1..].to_vec();
+    if let Value::Tensor(x) = v {
+        // decimals of the same type: from storage to storage (which may be the same one)
+        let x = x.borrow();
+        if x.dtype == t.dtype && x.scale.is_none() && x.shape == target {
+            let w = x.size();
+            let (from, at) = (x.offset, t.offset + i * w);
+            if Rc::ptr_eq(&x.store, &t.store) {
+                match &mut *t.store.borrow_mut() {
+                    Data::F64(d) => return Ok(d.copy_within(from..from + w, at)),
+                    Data::F32(d) => return Ok(d.copy_within(from..from + w, at)),
+                    _ => {}
+                }
+            } else {
+                match (&mut *t.store.borrow_mut(), &*x.store.borrow()) {
+                    (Data::F64(d), Data::F64(r)) => return Ok(d[at..at + w].copy_from_slice(&r[from..from + w])),
+                    (Data::F32(d), Data::F32(r)) => return Ok(d[at..at + w].copy_from_slice(&r[from..from + w])),
+                    _ => {}
+                }
+            }
+        }
+    }
     let (vs, vals): (Vec<usize>, Vec<Num>) = match v {
         Value::Tensor(x) => {
             let r = x.borrow().real();
@@ -1681,6 +1730,13 @@ pub fn apply(name: &str, t: &Tensor) -> TRes<Value> {
             for i in 0..rows {
                 let row = &v[i * w..(i + 1) * w];
                 let top = row.iter().copied().reduce(|x, y| if x.is_nan() || y.is_nan() { f64::NAN } else { x.max(y) }).unwrap();
+                if fdt == F32 {
+                    // (the same, without asking for each value what is to be done)
+                    let e: Vec<f64> = row.iter().map(|x| ((*x as f32 - top as f32) as f64).exp() as f32 as f64).collect();
+                    let s = pairwise(&e, true) as f32;
+                    out.extend(e.iter().map(|x| if s == 0.0 { f64::NAN } else { (*x as f32 / s) as f64 }));
+                    continue;
+                }
                 let e: Vec<f64> = row.iter()
                     .map(|x| unary(fdt, float_op("-", fdt, *x, top).unwrap_or(f64::NAN), f64::exp)).collect();
                 let s = round_f(fdt, pairwise(&e, fdt != F64));
@@ -2353,10 +2409,11 @@ mod simd_tests {
     #[ignore]
     fn stored_speeds() {
         use super::{simd, QView, Side32};
-        let (q8, q4) = (vec![5i8; 49152 * 576], vec![0x35u8; 49152 * 288]);
+        const BIG: usize = 600_000; // more than the largest cache holds
+        let (q8, q4) = (vec![5i8; BIG * 576], vec![0x35u8; BIG * 288]);
         for (what, view, per) in [("8 bits", QView::B8(&q8), 576), ("4 bits", QView::B4(&q4, 0), 576), ("8 bits, groups of 32", QView::B8(&q8), 32), ("4 bits, groups of 32", QView::B4(&q4, 0), 32)] {
-            let sc = vec![0.01f32; 49152 * 576 / per];
-            for (n, m) in [(49152, 1), (128, 1), (128, 4)] {
+            let sc = vec![0.01f32; BIG * 576 / per];
+            for (n, m) in [(BIG, 1), (128, 1), (128, 4)] {
                 let b = values(576 * m, 3);
                 print!("{:22} {:5} x 576 x {}", what, n, m);
                 for w in simd::Width::all() {

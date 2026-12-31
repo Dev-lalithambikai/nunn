@@ -169,6 +169,11 @@ macro_rules! kernels {
                     let mut p = 0;
                     while p < whole {
                         for g in 0..G {
+                            if p * size_of::<$t>() % 64 == 0 {
+                                for o in &at[g] {
+                                    super::soon(a.wrapping_add(o + p + 256 / size_of::<$t>()) as *const u8);
+                                }
+                            }
                             let w = turn(a, &at[g], p);
                             for (q, w) in w.into_iter().enumerate() {
                                 for j in 0..M {
@@ -441,7 +446,7 @@ macro_rules! stored {
             /// for each value), added to s. BITS: 8, or 4 (two values a byte, the low half first).
             $(#[$on])*
             #[inline]
-            fn lanes<const G: usize, const M: usize, const BITS: usize>(a: &[u8], at: &[[usize; L]; G], len: usize,
+            fn lanes<const G: usize, const M: usize, const BITS: usize>(a: &[u8], at: &[[usize; L]; G], len: usize, ahead: usize,
                                                                        scale: &[[f32; L]; G], x: &[f32], s: &mut [[[f32; L]; M]; G]) {
                 let two = 8 / BITS;
                 assert!(len % 16 == 0 && at.iter().flatten().all(|o| o + len <= a.len()) && x.len() >= len * two * M);
@@ -452,6 +457,11 @@ macro_rules! stored {
                     let sc: [$v; G] = std::array::from_fn(|g| $load(scale[g].as_ptr()));
                     for p in (0..len).step_by(16) {
                         for g in 0..G {
+                            if p % 64 == 0 {
+                                for o in &at[g] {
+                                    super::soon(a.wrapping_add(o + p + ahead));
+                                }
+                            }
                             for (four, c) in turn(a, &at[g], p).into_iter().enumerate() {
                                 for q in 0..4 * two {
                                     let w = $mul(column(c, q / two, if two == 1 { 0 } else { 1 + q % 2 }), sc[g]);
@@ -496,7 +506,7 @@ macro_rules! stored {
                 for (r, o) in out[i * M..(i + n) * M].iter().enumerate() {
                     s[r / M / L][r % M][r / M % L] = *o;
                 }
-                lanes::<G, M, BITS>(a, &at, len, &scale, x, &mut s);
+                lanes::<G, M, BITS>(a, &at, len, G * L * sa, &scale, x, &mut s);
                 for (r, o) in out[i * M..(i + n) * M].iter_mut().enumerate() {
                     *o = s[r / M / L][r % M][r / M % L];
                 }
@@ -504,6 +514,16 @@ macro_rules! stored {
             }
         }
     };
+}
+
+/// Asks for the cache line at p, which may be past the end: memory is not touched.
+#[inline(always)]
+#[allow(unused_variables)]
+fn soon(p: *const u8) {
+    #[cfg(target_arch = "x86_64")]
+    unsafe { std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p as *const i8) }
+    #[cfg(target_arch = "aarch64")]
+    unsafe { std::arch::asm!("prfm pldl1keep, [{}]", in(reg) p, options(nostack, readonly, preserves_flags)) }
 }
 
 /// Where byte j of every four goes: to the top of the 32-bit integers (0x80: a zero).
@@ -856,7 +876,7 @@ mod tests {
     fn speeds() {
         macro_rules! speed {
             ($t:ty) => {
-                for &(n, k, m) in &[(128, 256, 1024), (128, 256, 48), (128, 256, 8), (49152, 576, 1), (32, 576, 1), (32, 576, 2), (32, 576, 4), (32, 576, 5), (32, 576, 8), (32, 576, 9), (32, 576, 17), (8, 576, 1024), (1, 576, 1024), (4, 576, 100)] {
+                for &(n, k, m) in &[(128, 256, 1024), (128, 256, 48), (128, 256, 8), (150_000, 576, 1), (32, 576, 1), (32, 576, 2), (32, 576, 4), (32, 576, 5), (32, 576, 8), (32, 576, 9), (32, 576, 17), (8, 576, 1024), (1, 576, 1024), (4, 576, 100)] {
                     let (a, b) = (vec![0.5 as $t; n * k], vec![0.25 as $t; k * m]);
                     print!("{} {:5} x {} x {:4}", stringify!($t), n, k, m);
                     for w in Width::all() {
