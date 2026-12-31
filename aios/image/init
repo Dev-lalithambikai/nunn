@@ -151,6 +151,8 @@ if [ "$MODEL" = "$MODELS" ]; then
 else
     echo "socket answer: $(aios-ask 'When does water freeze?')"
 fi
+# sound, beside the start: where there is no sound device nothing is loaded (decision 330)
+aios-sound-on &
 echo "=== AIOS: petal ==="
 # an app in its own petal (decision 109): its own uid, no network, only the AI socket
 # (it asks the model too in a test; on an old laptop that would be another long wait)
@@ -176,6 +178,7 @@ The AI service is running. Things to try:
   aios-ask 'a question'   ask the AI service
   cat /run/aios/ai.log    what the AI service did (the model it chose)
   nunnc run /usr/share/aios/examples/hello.nn    run a Nunn program
+  aios-record a.wav 5     record 5 seconds, then hear them:  aios-play a.wav
   aios-keep               keep /root/files on the stick for the next start
   poweroff                switch off (the computer's own disk was not touched)
 EOF

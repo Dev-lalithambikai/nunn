@@ -141,7 +141,8 @@ TERMINAL = r'''
 import fcntl, os, termios
 said = []
 for fd in (0, 1, 2):
-    for call, arg in ((termios.TIOCSTI, b"x"), (0x541C, b"\x03"), (termios.TIOCSTI | 1 << 32, b"x")):
+    for call, arg in ((termios.TIOCSTI, b"x"), (0x541C, b"\x03"), (termios.TIOCSTI | 1 << 32, b"x"),
+                      (0x540A, 1), (0x4B3A, 1), (0x4B00, 0), (0x4BFF, 0), (0x5606, 2), (0x5600, b" " * 8), (0x56FF, 0)):   # graphics over the text screen, other screens (decision 333)
         try:
             fcntl.ioctl(fd, call & 0xFFFFFFFF, arg)
             said.append("typed")
@@ -151,7 +152,7 @@ for fd in (0, 1, 2):
             import ctypes, platform
             libc = ctypes.CDLL(None, use_errno=True)
             n = 16 if platform.machine() == "x86_64" else 29
-            r = libc.syscall(ctypes.c_long(n), ctypes.c_long(fd), ctypes.c_long(call | 1 << 32), ctypes.c_char_p(arg))
+            r = libc.syscall(ctypes.c_long(n), ctypes.c_long(fd), ctypes.c_long(call | 1 << 32), arg)
             said.append("typed" if r == 0 else str(ctypes.get_errno()))
         except OSError as e:
             said.append(str(e.errno))

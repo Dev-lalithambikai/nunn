@@ -24,7 +24,9 @@
 //! but Unix fails with EAFNOSUPPORT. ioctl() may not type into a terminal for whoever reads
 //! it next (TIOCSTI, TIOCLINUX: the owner's shell, when the petal was started from it), nor
 //! make a petal in the background the one that reads the terminal (TIOCSPGRP, TIOCNOTTY,
-//! setsid: decision 255; so a shell inside a petal has no job control). x86-64, ARM64 and
+//! setsid: decision 255; so a shell inside a petal has no job control), nor change the text
+//! screens, their fonts and colours or the keyboard (every call of linux/kd.h and linux/vt.h:
+//! graphics over the owner's screen would hide what it says, decision 333). x86-64, ARM64 and
 //! RISC-V 64; elsewhere it stops.
 //!
 //! Files that whoever started the petal had open are closed, all but the three standard ones:
@@ -170,8 +172,9 @@ const NEW_NAMESPACE: u32 = 0x0002_0000 | 0x0200_0000 | 0x0400_0000 | 0x0800_0000
 
 /// ioctl()s on a terminal that are refused: typing into it (TIOCSTI, TIOCLINUX), taking the
 /// foreground from the owner's shell (TIOCSPGRP), leaving or taking a terminal's session
-/// (TIOCNOTTY, TIOCSCTTY), another line discipline (TIOCSETD: kernel modules seldom tested).
-const TERMINAL: [u32; 6] = [0x5412, 0x541C, 0x5410, 0x5422, 0x540E, 0x5423];
+/// (TIOCNOTTY, TIOCSCTTY), another line discipline (TIOCSETD: kernel modules seldom tested),
+/// stopping its output or letting it go on (TCXONC: aios-sound's sign needs that; decision 333).
+const TERMINAL: [u32; 7] = [0x5412, 0x541C, 0x5410, 0x5422, 0x540E, 0x5423, 0x540A];
 
 /// This machine's (audit architecture, refused calls, clone, clone3, socket, ioctl, setsid).
 fn calls() -> (u32, Vec<u32>, u32, u32, u32, u32, u32) {
@@ -235,8 +238,13 @@ fn seccomp() {
     // ioctl(file, call, ...): the call is the low half of the second argument, all that the
     // kernel itself reads of it
     f.push(ins(LD_ABS, 0, 0, 0));
-    f.push(ins(JEQ, 0, 2 + TERMINAL.len() as u8, ioctl));
+    f.push(ins(JEQ, 0, 6 + TERMINAL.len() as u8, ioctl));
     f.push(ins(LD_ABS, 0, 0, 24)); // seccomp_data.args[1], low half
+    // 0x4B00 to 0x4BFF (linux/kd.h) and 0x5600 to 0x56FF (linux/vt.h)
+    for (i, first) in [0x4B00, 0x5600].into_iter().enumerate() {
+        f.push(ins(JGE, 0, 1, first));
+        f.push(ins(JGE, 0, 2 - 2 * i as u8 + TERMINAL.len() as u8, first + 0x100));
+    }
     for (i, call) in TERMINAL.iter().enumerate() {
         let left = (TERMINAL.len() - 1 - i) as u8;
         f.push(ins(JEQ, left, (left == 0) as u8, *call));

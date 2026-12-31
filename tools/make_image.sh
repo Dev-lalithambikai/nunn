@@ -68,11 +68,16 @@ for t in unshare setpriv prlimit; do
     p=$(command -v "$t") || { echo "make_image.sh: needs $t (util-linux)"; exit 1; }
     cp -L "$p" "$FS/usr/lib/aios/$t"
 done
+# (one try at a time in aios-gates and aios-sound-on: this busybox has no flock)
+cp -L "$(command -v flock)" "$FS/usr/local/bin/flock" || { echo "make_image.sh: needs flock (util-linux)"; exit 1; }
 # the petal's own guards (Landlock and seccomp, decision 140), built with nunnc
 cp "$ROOT/compiler/target/release/aios-confine" "$FS/usr/lib/aios/aios-confine"
+# sound (decisions 330 to 332): the program that talks to the card, and the microphone's guard
+cp "$ROOT/compiler/target/release/aios-sound" "$FS/usr/lib/aios/aios-sound"
+cp "$ROOT/aios/lotus/aios-mic.nn" "$FS/usr/share/aios/"
 cp "$ROOT/aios/image/init" "$FS/init"
-cp "$ROOT/aios/image/aios-report" "$ROOT/aios/image/aios-keep" "$FS/usr/local/bin/"
-chmod 755 "$FS/usr/local/bin/aios-report" "$FS/usr/local/bin/aios-keep"
+cp "$ROOT/aios/image/aios-report" "$ROOT/aios/image/aios-keep" "$ROOT/aios/image/aios-sound-on" "$ROOT/aios/image/aios-play" "$ROOT/aios/image/aios-mic" "$FS/usr/local/bin/"
+(cd "$FS/usr/local/bin" && chmod 755 aios-report aios-keep aios-sound-on aios-play aios-mic && ln -s aios-play aios-record)
 # drivers (decision 211): those aios/image/modules names and what they need, in the order
 # to load them, unpacked (busybox's insmod reads plain files; the kernel's makers signed them)
 if [ -n "$PINNED" ]; then
@@ -81,17 +86,21 @@ if [ -n "$PINNED" ]; then
         REL=$(ls "$BASE/lib/modules")
         [ "$(basename "$KERNEL")" = "vmlinuz-$REL" ] || { echo "make_image.sh: kernel.pin and modules.pin name different kernels"; exit 1; }
         mkdir -p "$FS/lib/aios-modules"
-        : > "$FS/lib/aios-modules/order"
-        for m in $(grep -v '^#' "$ROOT/aios/image/modules"); do
-            WHERE=$(modprobe -C /dev/null -d "$BASE" -S "$REL" --show-depends "$m") || { echo "make_image.sh: the kernel has no driver $m"; exit 1; }
-            for ko in $(echo "$WHERE" | sed -n 's/^insmod \([^ ]*\).*/\1/p'); do
-                n=$(basename "$ko" | sed 's/\.ko.*//')
-                [ ! -e "$FS/lib/aios-modules/$n.ko" ] || continue
-                case $ko in *.zst) zstd -dqc "$ko" > "$FS/lib/aios-modules/$n.ko" ;; *) cp "$ko" "$FS/lib/aios-modules/$n.ko" ;; esac
-                echo "$n" >> "$FS/lib/aios-modules/order"
+        # (sound's are apart: only a computer with a sound device loads them, decision 330)
+        for LIST in modules:order sound-modules:sound; do
+            ORDER="$FS/lib/aios-modules/${LIST#*:}"
+            : > "$ORDER"
+            for m in $(grep -v '^#' "$ROOT/aios/image/${LIST%:*}"); do
+                WHERE=$(modprobe -C /dev/null -d "$BASE" -S "$REL" --show-depends "$m") || { echo "make_image.sh: the kernel has no driver $m"; exit 1; }
+                for ko in $(echo "$WHERE" | sed -n 's/^insmod \([^ ]*\).*/\1/p'); do
+                    n=$(basename "$ko" | sed 's/\.ko.*//')
+                    [ ! -e "$FS/lib/aios-modules/$n.ko" ] || continue
+                    case $ko in *.zst) zstd -dqc "$ko" > "$FS/lib/aios-modules/$n.ko" ;; *) cp "$ko" "$FS/lib/aios-modules/$n.ko" ;; esac
+                    echo "$n" >> "$ORDER"
+                done
             done
+            echo "drivers in the image (${LIST%:*}): $(tr '\n' ' ' < "$ORDER")(the others in aios/image/${LIST%:*} are part of the kernel)"
         done
-        echo "drivers in the image: $(tr '\n' ' ' < "$FS/lib/aios-modules/order")(the others in aios/image/modules are part of the kernel)"
     fi
 fi
 chmod 755 "$FS/usr/local/bin/aios-petal"

@@ -151,6 +151,8 @@ that took, and the last errors. It leaves out serial numbers and network address
                                     a shell inside a sandbox (a petal): try  ls /etc  or  ls /proc,
                                     echo x > /proc/self/comm (Landlock refuses it) or
                                     grep Seccomp /proc/self/status (2: the filter is on)
+    aios-record a.wav 5             record the microphone for 5 seconds (docs/sound.md) ...
+    aios-play a.wav                 ... and hear it
     free -m                         memory used and free
 
 Teaching a model something on the laptop itself (nothing leaves it; it is all lost at
@@ -194,7 +196,7 @@ whatever way is easiest for you; the next session will pick it up.
 ## Known limits of this test image
 
 - It needs the stick while it runs. A model that is loaded stays in memory (Bonsai about 0.6 GB).
-- No Wi-Fi, sound or desktop; the keyboard layout is US.
+- No Wi-Fi or desktop; the keyboard layout is US. Sound: which laptops, in [sound.md](sound.md).
 - Nothing is saved, unless you ask: put files in `/root/files` and run `aios-keep`, and the
   next start from this stick finds them there. Run it again after each change; `aios-keep
   off` deletes them. They are **not encrypted**: whoever has the stick can read them. There
