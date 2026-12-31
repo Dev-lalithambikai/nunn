@@ -59,7 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(f"{PASSES:,} passes, {what} ({time.time() - t:.1f} s)", (r.returncode, r.stdout, r.stderr) == (0, want, ""), r)
     for kind, source in ENDLESS.items():
         for what, cmd in ways(source):
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            # (Python would keep the line until the program ends when nobody reads along)
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, "PYTHONUNBUFFERED": "1"})
             first = p.stdout.readline()       # printed before the loop, so it is there already
             time.sleep(0.3)
             p.send_signal(signal.SIGINT)
