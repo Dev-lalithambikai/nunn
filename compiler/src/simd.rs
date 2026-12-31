@@ -331,8 +331,9 @@ kernels!(avx64, #[target_feature(enable = "avx")], f64, __m256d, 4, 4, 4, 2, std
         [_mm256_unpacklo_pd(r[0], r[1]), _mm256_unpackhi_pd(r[0], r[1])]
     });
 
+// (one group of rows: 32 rows a power of two apart fall on the same places in the first cache)
 #[cfg(target_arch = "x86_64")]
-kernels!(avx512_32, #[target_feature(enable = "avx512f")], f32, __m512, 16, 8, 2, 4, std::arch::x86_64,
+kernels!(avx512_32, #[target_feature(enable = "avx512f")], f32, __m512, 16, 8, 1, 4, std::arch::x86_64,
     _mm512_loadu_ps, _mm512_storeu_ps, _mm512_set1_ps, _mm512_add_ps, _mm512_mul_ps,
     #[target_feature(enable = "avx512f")]
     #[inline]

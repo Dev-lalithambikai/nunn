@@ -85,7 +85,11 @@ width; one thread, 1024 by 1024, medians of 5, so only a guide to what such a co
 - With only SSE2 (medians of 3): 14.6 tokens a second in f32 and 24.3 in 8 bits with one thread, 20.3 and
   30.9 with two. With AVX: 18.2, 35.3, 24.8 and 48.3.
 
-ARM64 was measured in the project's CI only (`cargo test --release speeds -- --ignored --nocapture`): 12
+After this run one thing changed: for one column AVX-512 takes 16 rows side by side, not 32, since rows a
+power of two apart (2,048 numbers, as in Llama 3.2 1B) then pushed each other out of the first cache. That is
+1.4 times as fast there, and 19 tokens a second instead of 17.3 for the f32 model above (3 runs, not 9).
+
+ARM64 was measured in the project's CI only (`cargo test --release speeds -- --ignored --nocapture`): 10 to 12
 thousand million products a second on one thread, f32.
 
 ---

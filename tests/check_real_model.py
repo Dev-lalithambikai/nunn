@@ -19,7 +19,7 @@ followed too.
 CI downloads SmolLM-135M and runs this (.github/workflows/native.yml, job real-model);
 the sandbox the project is developed in cannot download models.
 """
-import json, pathlib, struct, subprocess, sys, tempfile
+import json, pathlib, struct, subprocess, sys, tempfile, time
 
 import numpy as np
 
@@ -224,8 +224,10 @@ def main():
         if "--run" in sys.argv:
             runs["nunnc run"] = [str(NUNNC), "run", str(prog)]
         for way, cmd in runs.items():
+            began = time.time()
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
             got = r.stdout.splitlines()
+            print(f"info {way}: the Nunn program took {time.time() - began:.0f} s; what follows is numpy", flush=True)
             if r.returncode or len(got) != (5 if eight else 3) * len(PROMPTS):
                 print(f"DIFF {way}: the Nunn program failed:\n{r.stdout[-2000:]}{r.stderr[-2000:]}")
                 bad += 1
