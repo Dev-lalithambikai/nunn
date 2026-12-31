@@ -685,19 +685,6 @@ fn gen_inst(i: list) -> text {
         emit("movl " + m(C_SAVED_FILE) + ", %eax")
         emit("movl %eax, gn_cur_file")
         here(done)
-    } else if k == "loopguard" {
-        let g = i[1]
-        emit("addl $1, " + m(lo(g)))
-        emit("adcl $0, " + m(lo(g) + 4))
-        let stop = xg.next_label()
-        let ok = xg.next_label()
-        emit("cmpl $0, " + m(lo(g) + 4))
-        emit("jne " + stop)
-        emit("cmpl $10000000, " + m(lo(g)))
-        emit("jbe " + ok)
-        here(stop)
-        fail(i[2], "this loop ran 10 million times and was stopped", "check that the loop condition eventually becomes false")
-        here(ok)
     } else if k == "newcell" {
         call_set(i[1], "gn_v_cell", [["p", i[2]]])
     } else if k == "cellget" {

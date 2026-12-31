@@ -131,8 +131,6 @@ pub enum Inst {
     FnRef(Reg, usize),
     /// a function with a declared result reached its end without return
     NoResult(String, String),
-    /// counts the passes of a while loop and stops it after 10 million
-    LoopGuard(Reg, usize),
     /// dst = src to a unit (dimensions, label, scale)
     Convert(Reg, Reg, crate::types::Dims, String, f64, usize),
     /// counts an allocation against the running tasks' memory budgets; only emitted
@@ -228,8 +226,7 @@ pub struct Module {
 
 impl Inst {
     /// Calls `f` on every register the instruction names: first the ones it reads
-    /// (`false`), then the one it writes (`true`). A loop guard reads and writes its
-    /// counter, so it is visited twice. Used to rename registers (SSA form).
+    /// (`false`), then the one it writes (`true`). Used to rename registers (SSA form).
     pub fn visit_regs(&mut self, f: &mut dyn FnMut(&mut Reg, bool)) {
         use Inst::*;
         let field = |k: &mut Option<Container>, f: &mut dyn FnMut(&mut Reg, bool)| {
@@ -280,10 +277,6 @@ impl Inst {
                 f(a, false);
                 f(b, false);
                 field(k, f);
-            }
-            LoopGuard(g, _) => {
-                f(g, false);
-                f(g, true);
             }
             Charge(k, c, _) => {
                 match k {
@@ -362,7 +355,6 @@ impl fmt::Display for Inst {
             CallVal(d, fv, args, _) => write!(f, "{} = call {}({})", r(d), r(fv), regs(args)),
             FnRef(d, func) => write!(f, "{} = fn #{}", r(d), func),
             NoResult(name, _) => write!(f, "fail {}() ended without a result", name),
-            LoopGuard(g, _) => write!(f, "loopguard {}", r(g)),
             NewMap(d) => write!(f, "{} = map {{}}", r(d)),
             CheckKey(k, _) => write!(f, "checkkey {}", r(k)),
             Remove(m, k, _) => write!(f, "remove {}, {}", r(m), r(k)),

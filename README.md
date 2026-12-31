@@ -60,6 +60,7 @@ compiler/target/release/nunnc run examples/hello.nn   # compile to IR and run it
 python3 tests/compare_run.py                     # compiled programs print what interpreted ones print
 compiler/target/release/nunnc build tests/cases/native_numbers.nn -o numbers && ./numbers   # x86-64 machine code
 python3 tests/compare_native.py                  # native programs print what interpreted ones print
+python3 tests/compare_loops.py                   # while loops have no limit, and Ctrl-C ends one without end
 compiler/target/release/nunnc asm examples/hello.nn --target arm64   # ARM64 assembly (also: riscv64, i686, armv7; docs/ir.md)
 python3 tests/check_numbers.py                   # numbers against mathematics: limits, rounding, functions, units, tensors (docs/findings-n.md)
 python3 tests/compare_tensors.py                 # random tensor programs: compiled = interpreted

@@ -47,10 +47,10 @@ for i in range(int(args[1]) if len(args) > 1 else 200):
     t = prog()
     path = os.path.join(S, "f.nn")
     open(path, "w").write(t)
-    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True)
-    b = subprocess.run(["compiler/target/release/nunnc", "run", path], capture_output=True, text=True)
+    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True, timeout=300)
+    b = subprocess.run(["compiler/target/release/nunnc", "run", path], capture_output=True, text=True, timeout=300)
     subprocess.run(["compiler/target/release/nunnc", "build", path, "-o", os.path.join(S, "fx")] + BUILD, capture_output=True)
-    c = subprocess.run(EXEC + [os.path.join(S, "fx")], capture_output=True, text=True)
+    c = subprocess.run(EXEC + [os.path.join(S, "fx")], capture_output=True, text=True, timeout=300)
     if not (a.stdout + a.stderr == b.stdout + b.stderr == c.stdout + c.stderr):
         bad += 1
         if bad <= 3:

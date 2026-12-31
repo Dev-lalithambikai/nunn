@@ -37,8 +37,6 @@ pub struct SsaFunc {
     pub undef: HashSet<Reg>,
     /// the first version number
     pub first: Reg,
-    /// the version a loop guard reads (its counter is read and written in place)
-    pub guard_reads: std::collections::HashMap<(BlockId, usize), Reg>,
 }
 
 pub fn successors(t: &Term) -> Vec<BlockId> {
@@ -224,7 +222,6 @@ pub fn to_ssa(func: &Func) -> SsaFunc {
         orig: (0..n).collect(),
         undef: HashSet::new(),
         first: n,
-        guard_reads: Default::default(),
     };
     let mut stacks: Vec<Vec<Reg>> = vec![vec![]; n];
     let fresh = |s: &mut SsaFunc, v: Reg| {
@@ -273,12 +270,7 @@ pub fn to_ssa(func: &Func) -> SsaFunc {
             pushed[b].push(v);
         }
         let mut insts = std::mem::take(&mut s.f.blocks[b].insts);
-        for (i, inst) in insts.iter_mut().enumerate() {
-            if let Inst::LoopGuard(g, _) = inst {
-                if let Some(top) = stacks[*g].last() {
-                    s.guard_reads.insert((b, i), *top);
-                }
-            }
+        for inst in insts.iter_mut() {
             let mut defs: Vec<Reg> = vec![];
             inst.visit_regs(&mut |r, def| {
                 let v = if *r >= n { s.orig[*r] } else { *r };
@@ -335,11 +327,8 @@ impl std::fmt::Display for SsaFunc {
                 }).collect();
                 writeln!(f, "    %{} = phi.{} [{}]", d, self.f.regs[*d], a.join(", "))?;
             }
-            for (i, inst) in block.insts.iter().enumerate() {
-                match (inst, self.guard_reads.get(&(b, i))) {
-                    (Inst::LoopGuard(g, _), Some(old)) => writeln!(f, "    %{} = loopguard %{}", g, old)?,
-                    _ => writeln!(f, "    {}", inst)?,
-                }
+            for inst in &block.insts {
+                writeln!(f, "    {}", inst)?;
             }
             match &block.term {
                 Term::Jmp(t) => writeln!(f, "    jmp b{}", t)?,

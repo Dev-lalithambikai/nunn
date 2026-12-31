@@ -855,22 +855,6 @@ fn gen_inst(i: list) -> text {
         lab("r2", "gn_cur_file")
         emit("str r0, [r2]")
         here(done)
-    } else if k == "loopguard" {
-        let g = i[1]
-        load64(lo(g), "r0", "r1")
-        emit("adds r0, r0, #1")
-        emit("adc r1, r1, #0")
-        store_r0_r1(lo(g))
-        let stop = xg.next_label()
-        let ok = xg.next_label()
-        emit("cmp r1, #0")
-        emit("bne " + stop)
-        imm("lr", 10000000)
-        emit("cmp r0, lr")
-        emit("bls " + ok)
-        here(stop)
-        fail(i[2], "this loop ran 10 million times and was stopped", "check that the loop condition eventually becomes false")
-        here(ok)
     } else if k == "newcell" {
         call_set(i[1], "gn_v_cell", [["p", i[2]]])
     } else if k == "cellget" {

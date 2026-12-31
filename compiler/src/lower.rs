@@ -1248,8 +1248,6 @@ impl Lowerer {
                 self.b.switch(done);
             }
             Stmt::While { line, cond, body } => {
-                let guard = self.b.reg(IrTy::I64);
-                self.b.emit(Inst::ConstI(guard, 0));
                 let (head, inner, done) = (self.b.new_block(), self.b.new_block(), self.b.new_block());
                 self.b.term(Term::Jmp(head));
                 self.b.switch(head);
@@ -1257,7 +1255,6 @@ impl Lowerer {
                 let c = self.truthy(c, t, *line);
                 self.b.term(Term::Br(c, inner, done));
                 self.b.switch(inner);
-                self.b.emit(Inst::LoopGuard(guard, *line));
                 self.b.loops.push((head, done));
                 self.scoped(body)?;
                 self.b.loops.pop();

@@ -52,9 +52,8 @@ copy sharing it first.
 Calls: `call #n(...)` to a known function with typed arguments, `call name(...)` to a
 built-in, `call %r(...)` to a function value. `global @n` reads and writes globals
 (reading one before the top level has set it is the interpreter's "has not been
-declared" error). `loopguard` stops a while loop after 10 million passes, and
-`fail f() ended without a result` is what reaching the end of a function with a
-declared result does.
+declared" error). `fail f() ended without a result` is what reaching the end of a function
+with a declared result does. A while loop has no limit of its own (decision 343).
 
 ## Example
 
@@ -97,7 +96,6 @@ b1:
     %26 = lt.i64 %23, %10
     br %26, b2, b3
 b2:
-    %27 = loopguard %25
     %28 = add.i64 %24, %23
 ```
 

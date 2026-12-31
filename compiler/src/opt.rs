@@ -70,7 +70,6 @@ pub fn reads(i: &Inst) -> Vec<Reg> {
             xs.clone()
         }
         CallVal(_, f, xs, _) => [xs.clone(), vec![*f]].concat(),
-        LoopGuard(g, _) => vec![*g],
         Charge(k, c, _) => {
             let mut v: Vec<Reg> = k.reg().into_iter().chain(*c).collect();
             if let ChargeKind::Span(a, b) = k {
@@ -93,7 +92,6 @@ pub fn writes(i: &Inst) -> Option<Reg> {
         | Range(d, ..) | Items(d, ..) | Len(d, _) | Index(d, ..) | GlobalGet(d, ..) | Call(d, ..)
         | CallBuiltin(d, ..) | CallVal(d, ..) | FnRef(d, _) | NewMap(d) | MakeRec(d, ..) | GetField(d, ..)
         | Convert(d, ..) | NewKey(d, ..) | CheckConv(d, ..) | NewCell(d, _) | CellGet(d, _) | Closure(d, ..) => Some(*d),
-        LoopGuard(g, _) => Some(*g),
         _ => None,
     }
 }
@@ -150,8 +148,7 @@ fn coalesce(f: &mut Func) -> bool {
                     && f.regs[t] == f.regs[v]
                     && !f.params.contains(&t)
                     // the old value of %v may still be needed by the operation itself
-                    && !reads(prev).contains(&v)
-                    && !matches!(prev, Inst::LoopGuard(..));
+                    && !reads(prev).contains(&v);
                 if fits {
                     let mut new = b.insts[k - 1].clone();
                     set_dest(&mut new, v);

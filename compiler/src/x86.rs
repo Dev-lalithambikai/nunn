@@ -381,7 +381,6 @@ pub(crate) fn reads(i: &Inst) -> Vec<Reg> {
         Push(a, b, k, _) => [vec![*a, *b], field(k)].concat(),
         MakeList(_, xs) | MakeRec(_, _, xs) | Call(_, _, xs, _) | CallBuiltin(_, _, xs, _) => xs.clone(),
         CallVal(_, f, xs, _) => [xs.clone(), vec![*f]].concat(),
-        LoopGuard(g, _) => vec![*g],
         Charge(k, c, _) => {
             let mut v: Vec<Reg> = k.reg().into_iter().chain(*c).collect();
             if let ChargeKind::Span(a, b) = k {
@@ -408,7 +407,6 @@ pub(crate) fn writes(i: &Inst) -> Vec<Reg> {
         | Range(d, ..) | Items(d, ..) | Len(d, _) | Index(d, ..) | GlobalGet(d, ..) | Call(d, ..)
         | CallBuiltin(d, ..) | CallVal(d, ..) | FnRef(d, _) | NewMap(d) | MakeRec(d, ..) | GetField(d, ..)
         | Convert(d, ..) | NewKey(d, ..) | CheckConv(d, ..) | NewCell(d, _) | CellGet(d, _) | Closure(d, ..) => vec![*d],
-        LoopGuard(g, _) => vec![*g],
         _ => vec![],
     }
 }
@@ -1235,12 +1233,6 @@ impl<'a> Gen<'a> {
                 self.emit("addq $8, %rsp");
                 self.emit("popq gn_cur_file(%rip)");
                 self.here(&done);
-            }
-            LoopGuard(g, line) => {
-                self.emit(&format!("incq {}", slot(*g)));
-                self.emit(&format!("cmpq $10000000, {}", slot(*g)));
-                self.guard("jle", *line, "this loop ran 10 million times and was stopped",
-                           "check that the loop condition eventually becomes false");
             }
             NewCell(d, v) => self.call_val(*d, "gn_v_cell", &[*v], None),
             CellGet(d, c) => self.call_val(*d, "gn_v_cell_get", &[*c], None),

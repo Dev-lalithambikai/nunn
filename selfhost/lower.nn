@@ -1385,8 +1385,6 @@ fn stmt(s: list) {
         term(["jmp", done])
         switch_to(done)
     } else if k == "while" {
-        let guard = reg("i64")
-        emit(["consti", guard, 0])
         let head = new_block()
         let inner = new_block()
         let done = new_block()
@@ -1397,7 +1395,6 @@ fn stmt(s: list) {
         let c = truthy(ct[0], ct[1], line)
         term(["br", c, inner, done])
         switch_to(inner)
-        emit(["loopguard", guard, line])
         push(B_LOOPS, [head, done])
         scoped(s[3])
         B_LOOPS = first_n(B_LOOPS, len(B_LOOPS) - 1)
@@ -2753,7 +2750,6 @@ fn show_inst(i: list) -> text {
     if k == "callv" { return r(i[1]) + " = call " + r(i[2]) + "(" + regs_text(i[3]) + ")" }
     if k == "fnref" { return r(i[1]) + " = fn #" + text(i[2]) }
     if k == "noresult" { return "fail " + i[1] + "() ended without a result" }
-    if k == "loopguard" { return "loopguard " + r(i[1]) }
     if k == "newmap" { return r(i[1]) + " = map {}" }
     if k == "checkkey" { return "checkkey " + r(i[1]) }
     if k == "remove" { return "remove " + r(i[1]) + ", " + r(i[2]) }

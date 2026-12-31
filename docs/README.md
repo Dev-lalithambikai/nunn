@@ -3690,11 +3690,7 @@ written in any script, so `let கணிதம் = 2` and `print("வணக்�
 **Open proposals for the founder from decision 230's programs** (seventeen programs of 36 to
 115 lines, now in examples/; none is done, each would add syntax or a built-in). In the order
 in which they were missed:
-    00. A while loop is stopped after 10 million passes, compiled too, where that takes a few
-       hundredths of a second. It was meant for beginners' endless loops, but it also ends
-       right programs: a simulation of 20 million steps, a service that runs for months.
-       Proposal: no limit in compiled programs, and none interpreted either now that Ctrl-C
-       works; or the limit only at the prompt.
+    00. (The limit on while loops: done, decision 343.)
     0. `let g = 9.8 m/s²  70 kg * g` is 70 kilogram-grams, not 686 N, without a word: after a
        number with a unit, `* g` is the unit gram even when g is a variable. It is what the
        grammar says, so it was left; it is also the first formula of every physics book.
@@ -4056,3 +4052,52 @@ in which they were missed:
     stops petals should do the same after 4 January.
 324. No download command for speech models yet (30 Dec 2026). It would fetch 265 MB that the
     engine then refuses. The hashes and the revision to pin are in docs/speech.md.
+340. Matrix products with the widest vectors the processor has (31 Dec 2026, agent Q;
+    compiler/src/simd.rs). Until now SSE2 for a matrix times a vector and what the compiler
+    made of plain loops for the rest. Now one set of kernels for SSE2, AVX, AVX-512 and NEON,
+    f32 and f64, chosen while the program runs from what the processor says it has (std::arch,
+    no new dependency); ordinary Rust where there are none (i686, armv7, RISC-V). AVX, not
+    AVX2: only decimal arithmetic is needed, so processors from 2011 on gain too. A register
+    holds sums of different results, never parts of one, and every product and every sum is
+    rounded on its own, so the answers have the same bits on every processor, as decision 21
+    promises. (The bits inside a NaN are not promised, as before.) b goes through in panels of
+    three registers and 256 rows that stay in the first cache; this replaces the strips of
+    decision 321. unsafe is inside small functions that first check the lengths of what they
+    are given. Tests in simd.rs and tensor.rs compare every width the machine has with the
+    plain sums, on all sizes near the edges of the blocks, with NaN, infinities, -0.0 and
+    subnormal numbers. **Open, for the founder: fused multiply-add.** numpy uses it: one
+    instruction for a product and its sum, where Nunn needs two, so on a processor with
+    AVX-512 numpy can be at most twice as fast, and is nearly that (docs/benchmarks.md; with
+    it in Nunn's own kernel: 79 instead of 45 thousand million products a second on one
+    thread; with AVX no gain on the same machine). It rounds once instead of twice: answers would
+    be a little nearer the truth, but other bits than today's, and on processors without it
+    (before about 2013) either other bits than elsewhere or many times slower. Kept: the same
+    bits everywhere.
+341. Weights in 8 and 4 bits times a few columns are read straight from where they are stored
+    (31 Dec 2026; `stored` in simd.rs). They were made f32 a stretch at a time first, or, in 4
+    bits, one by one. Now sixteen bytes of each of 4, 8 or 16 rows are turned in registers and
+    put in the top of 32-bit integers: 2^24 (or 2^28) times too large, which is exact, with a
+    scale that much smaller, which is exact too, so each value is rounded as q x scale is. A
+    row whose scale is below 1e-28 goes the old way. The next rows are asked for in advance
+    (prefetch), since weights come from memory, not from the cache: this alone doubled the speed.
+342. The threads of a product stay for the next one (31 Dec 2026; in_parallel in tensor.rs).
+    A model makes hundreds of products a token, and starting a thread took as long as a small
+    product, so the second core gained nothing when answering. A thread looks for work for
+    some 20 to 50 microseconds, then sleeps. Also, t[i] = row, `+ - * /` with a row that
+    repeats, softmax and zeros of f32 and f64 no longer pass through tagged copies or lists of
+    positions. The same bits.
+343. A while loop has no limit (31 Dec 2026; the founder's yes to open proposal 00 of decision
+    230). It was stopped after 10 million passes, interpreted and compiled, to help beginners
+    with endless loops; but a compiled loop gets there in hundredths of a second, so it ended
+    right programs, and every pass paid for the counting. Taken out of the interpreter, the IR
+    (`loopguard`), the IR machine, the five code generators and their twins in selfhost/. A
+    loop without end ends with Ctrl-C, at once and without a message, status 130. No test had
+    expected the old mistake; tests/compare_loops.py is new: 10,000,019 passes and three loops
+    without end, interpreted, by nunnc run and native on all five processors. Who relied on the
+    limit: the random program generators make loops that end, but their runners had no time limit
+    and have one now (compare_opt, compare_closures, compare_tasks); devtools/checks.nn could
+    have looked for a missing bracket for ever and now stops at the program's end. Two programs
+    were wrong because of it: aios-ai and aios-gate serve in a `while true`, so either would have
+    stopped with a mistake after 10 million turns (a day or so of waiting for the service).
+    Petals keep their own limits on processor time and wall time; kernel programs are cut off by
+    the clock. Not done: `nunn test` waits for a test that never ends, until Ctrl-C.

@@ -844,13 +844,6 @@ fn gen_inst(i: list) {
         ld_off(C_SAVED_FILE, "t0")
         gst("t0", "gn_cur_file")
         here(done)
-    } else if k == "loopguard" {
-        let x = opnd(i[1], "t0")
-        emit("addi " + x + ", " + x + ", 1")
-        st(x, i[1])
-        li("t1", 10000000)
-        guard("ble " + x + ", t1", i[2], "this loop ran 10 million times and was stopped",
-              "check that the loop condition eventually becomes false")
     } else if k == "newcell" {
         call_val(i[1], "gn_v_cell", [i[2]], -1)
     } else if k == "cellget" {

@@ -1933,12 +1933,7 @@ class Interpreter:
                 self.exec_block(st[4], Env(env))
             return None
         if kind == "while":
-            guard = 0
             while self.truthy(self.eval(st[2], env), line):
-                guard += 1
-                if guard > 10_000_000:
-                    raise NunnError("this loop ran 10 million times and was stopped", line,
-                                     "check that the loop condition eventually becomes false")
                 try: self.exec_block(st[3], Env(env))
                 except BreakSignal: break
                 except ContinueSignal: continue

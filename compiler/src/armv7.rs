@@ -930,22 +930,6 @@ impl<'a> Gen<'a> {
                 self.emit("str r0, [r2]");
                 self.here(&done);
             }
-            LoopGuard(g, line) => {
-                self.load64(lo(*g), "r0", "r1");
-                self.emit("adds r0, r0, #1");
-                self.emit("adc r1, r1, #0");
-                self.store_r0_r1(lo(*g));
-                let (stop, ok) = (self.next_label(), self.next_label());
-                self.emit("cmp r1, #0");
-                self.emit(&format!("bne {}", stop));
-                self.imm("lr", 10_000_000);
-                self.emit("cmp r0, lr");
-                self.emit(&format!("bls {}", ok));
-                self.here(&stop);
-                self.fail(*line, "this loop ran 10 million times and was stopped",
-                          "check that the loop condition eventually becomes false");
-                self.here(&ok);
-            }
             NewCell(d, v) => self.call_set(*d, "gn_v_cell", &[A::P(*v)]),
             CellGet(d, c) => self.call_set(*d, "gn_v_cell_get", &[A::P(*c)]),
             CellSet(c, v) => self.call("gn_v_cell_set", &[A::P(*c), A::P(*v)]),

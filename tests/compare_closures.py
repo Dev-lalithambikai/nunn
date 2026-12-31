@@ -72,15 +72,15 @@ for i in range(N):
     t = gen()
     path = os.path.join(S, "cl.nn")
     open(path, "w").write(t)
-    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True)
+    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True, timeout=300)
     if subprocess.run(["compiler/target/release/nunnc", "check", path], capture_output=True).returncode:
         continue
     if NATIVE:
         bb = subprocess.run(["compiler/target/release/nunnc", "build", path, "-o", os.path.join(S, "clx")] + BUILD,
                             capture_output=True, text=True)
-        b = bb if bb.returncode else subprocess.run(EXEC + [os.path.join(S, "clx")], capture_output=True, text=True)
+        b = bb if bb.returncode else subprocess.run(EXEC + [os.path.join(S, "clx")], capture_output=True, text=True, timeout=300)
     else:
-        b = subprocess.run(["compiler/target/release/nunnc", "run", path], capture_output=True, text=True)
+        b = subprocess.run(["compiler/target/release/nunnc", "run", path], capture_output=True, text=True, timeout=300)
     if "cannot build" in b.stderr:
         skipped += 1
         continue

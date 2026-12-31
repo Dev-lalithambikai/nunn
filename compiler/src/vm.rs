@@ -395,14 +395,6 @@ impl<'a> Vm<'a> {
             Closure(d, f, cells) => {
                 regs[*d] = R::V(Value::Closure(*f, Rc::new(cells.iter().map(|c| Self::val(regs, *c)).collect())))
             }
-            LoopGuard(g, line) => {
-                let n = Self::int(regs, *g) + 1;
-                if n > 10_000_000 {
-                    return Err(err("this loop ran 10 million times and was stopped", *line)
-                        .hint("check that the loop condition eventually becomes false"));
-                }
-                regs[*g] = R::I(n);
-            }
         }
         Ok(())
     }

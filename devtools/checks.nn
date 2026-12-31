@@ -28,7 +28,7 @@ fn op(i: int, what: list) -> bool {
 fn matching(i: int) -> int {
     var depth = 0
     var k = i
-    while true {
+    while k < len(P) {
         if op(k, ["(", "[", "{"]) { depth = depth + 1 }
         if op(k, [")", "]", "}"]) { depth = depth - 1 }
         k = k + 1
@@ -85,7 +85,7 @@ fn expr_end(i: int) -> int {
 
 fn block(i: int) -> int {
     var k = i + 1
-    while raw(k) != "}" or P[k].kind != "Op" { k = statement(k) }
+    while k < len(P) and (raw(k) != "}" or P[k].kind != "Op") { k = statement(k) }
     return k + 1
 }
 
@@ -99,12 +99,12 @@ fn statement(i: int) -> int {
         return k
     }
     if op(i, ["let", "var"]) {
-        while not op(k, ["="]) { k = k + 1 }
+        while k < len(P) and not op(k, ["="]) { k = k + 1 }
         return expr_end(k + 1)
     }
     if op(i, ["fn", "task"]) {
         k = matching(i + 2)
-        while not op(k, ["{"]) { k = k + 1 }
+        while k < len(P) and not op(k, ["{"]) { k = k + 1 }
         return block(k)
     }
     if op(i, ["return"]) {

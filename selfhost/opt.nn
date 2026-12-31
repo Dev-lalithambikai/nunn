@@ -68,7 +68,6 @@ fn slots(i: list) -> list {
         if field_container(i[3]) { push(out, [3, 1, 0, false]) }
         return out
     }
-    if k == "loopguard" { return [use_at(1), dest] }
     if k == "charge" {
         let c = i[1]
         if c[0] == "span" {
@@ -280,7 +279,7 @@ fn coalesce() -> bool {
                 let t = insts[k][2]
                 let prev = insts[k - 1]
                 if writes(prev) == t and once(USES, t) and once(DEFS, t) and F[7][t] == F[7][v]
-                        and not has(F[2], t) and not has(reads(prev), v) and prev[0] != "loopguard" {
+                        and not has(F[2], t) and not has(reads(prev), v) {
                     var next = []
                     var j = 0
                     while j < len(insts) {

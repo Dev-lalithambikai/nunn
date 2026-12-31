@@ -754,19 +754,6 @@ impl<'a> Gen<'a> {
                 self.emit("movl %eax, gn_cur_file");
                 self.here(&done);
             }
-            LoopGuard(g, line) => {
-                self.emit(&format!("addl $1, {}", m(lo(*g))));
-                self.emit(&format!("adcl $0, {}", m(lo(*g) + 4)));
-                let (stop, ok) = (self.next_label(), self.next_label());
-                self.emit(&format!("cmpl $0, {}", m(lo(*g) + 4)));
-                self.emit(&format!("jne {}", stop));
-                self.emit(&format!("cmpl $10000000, {}", m(lo(*g))));
-                self.emit(&format!("jbe {}", ok));
-                self.here(&stop);
-                self.fail(*line, "this loop ran 10 million times and was stopped",
-                          "check that the loop condition eventually becomes false");
-                self.here(&ok);
-            }
             NewCell(d, v) => self.call_set(*d, "gn_v_cell", &[A::P(*v)]),
             CellGet(d, c) => self.call_set(*d, "gn_v_cell_get", &[A::P(*c)]),
             CellSet(c, v) => self.call("gn_v_cell_set", &[A::P(*c), A::P(*v)]),

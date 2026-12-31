@@ -104,14 +104,14 @@ for i in range(N):
     open(path, "w").write(t)
     if subprocess.run([NUNNC, "check", path], capture_output=True).returncode:
         continue
-    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True)
-    b = subprocess.run([NUNNC, "run", path], capture_output=True, text=True)
-    c = subprocess.run([NUNNC, "run", path], capture_output=True, text=True, env={**os.environ, "NUNN_NO_OPT": "1"})
+    a = subprocess.run(["python3", "interpreter/nunn.py", path], capture_output=True, text=True, timeout=120)
+    b = subprocess.run([NUNNC, "run", path], capture_output=True, text=True, timeout=120)
+    c = subprocess.run([NUNNC, "run", path], capture_output=True, text=True, timeout=120, env={**os.environ, "NUNN_NO_OPT": "1"})
     outs = [("interp", a), ("optimised", b), ("not optimised", c)]
     if NATIVE:
         exe = os.path.join(S, "optx")
-        bb = subprocess.run([NUNNC, "build", path, "-o", exe] + BUILD, capture_output=True, text=True)
-        outs.append(("native", bb if bb.returncode else subprocess.run(EXEC + [exe], capture_output=True, text=True)))
+        bb = subprocess.run([NUNNC, "build", path, "-o", exe] + BUILD, capture_output=True, text=True, timeout=120)
+        outs.append(("native", bb if bb.returncode else subprocess.run(EXEC + [exe], capture_output=True, text=True, timeout=120)))
     compared += 1
     texts = [o.stdout + o.stderr for _, o in outs]
     if len(set(texts)) > 1:

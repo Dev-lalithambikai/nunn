@@ -993,14 +993,6 @@ impl<'a> Gen<'a> {
                 self.gst("t0", "gn_cur_file");
                 self.here(&done);
             }
-            LoopGuard(g, line) => {
-                let x = self.opnd(*g, "t0");
-                self.emit(&format!("addi {}, {}, 1", x, x));
-                self.st(&x, *g);
-                self.li("t1", 10_000_000);
-                self.guard(&format!("ble {}, t1", x), *line, "this loop ran 10 million times and was stopped",
-                           "check that the loop condition eventually becomes false");
-            }
             NewCell(d, v) => self.call_val(*d, "gn_v_cell", &[*v], None),
             CellGet(d, c) => self.call_val(*d, "gn_v_cell_get", &[*c], None),
             CellSet(c, v) => {
