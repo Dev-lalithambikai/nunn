@@ -4114,14 +4114,14 @@ in which they were missed:
     rounded on its own, so the answers have the same bits on every processor, as decision 21
     promises. (The bits inside a NaN are not promised, as before.) b goes through in panels of
     three registers and 256 rows that stay in the first cache; this replaces the strips of
-    decision 321. unsafe is inside small functions that first check the lengths of what they
-    are given. Tests in simd.rs and tensor.rs compare every width the machine has with the
+    decision 321. 1024 x 1024 f32 on one thread: 0.092 s before, 0.028 now, numpy 0.0135.
+    unsafe is inside small functions that first check the lengths of what they are given. Tests in simd.rs and tensor.rs compare every width the machine has with the
     plain sums, on all sizes near the edges of the blocks, with NaN, infinities, -0.0 and
     subnormal numbers. **Open, for the founder: fused multiply-add.** numpy uses it: one
     instruction for a product and its sum, where Nunn needs two, so on a processor with
     AVX-512 numpy can be at most twice as fast, and is nearly that (docs/benchmarks.md; with
     it in Nunn's own kernel: 79 instead of 45 thousand million products a second on one
-    thread; with AVX no gain on the same machine). It rounds once instead of twice: answers would
+    thread; with AVX2 numpy gains 1.45 times from it). It rounds once instead of twice: answers would
     be a little nearer the truth, but other bits than today's, and on processors without it
     (before about 2013) either other bits than elsewhere or many times slower. Kept: the same
     bits everywhere.
@@ -4131,7 +4131,9 @@ in which they were missed:
     put in the top of 32-bit integers: 2^24 (or 2^28) times too large, which is exact, with a
     scale that much smaller, which is exact too, so each value is rounded as q x scale is. A
     row whose scale is below 1e-28 goes the old way. The next rows are asked for in advance
-    (prefetch), since weights come from memory, not from the cache: this alone doubled the speed.
+    (prefetch), since weights come from memory, not from the cache: this
+    alone gave 1.8 times the speed. The language model answers 3 times as fast in 8 bits
+    (docs/benchmarks.md).
 342. The threads of a product stay for the next one (31 Dec 2026; in_parallel in tensor.rs).
     A model makes hundreds of products a token, and starting a thread took as long as a small
     product, so the second core gained nothing when answering. A thread looks for work for

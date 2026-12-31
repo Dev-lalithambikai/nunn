@@ -10,7 +10,87 @@ To run it again (nothing else running on the machine; about 10 minutes a test):
     cd compiler && cargo build --release && cd ..
     python3 tests/bench/run.py --rounds 9 [--only matmul] [--model SmolLM2-135M-Instruct]
 
-## Latest run: 28 Dec 2026
+## Latest run: 31 Dec 2026
+
+**Measured on 31 Dec 2026, 13:42 to 14:16 IST**, with `python3 tests/bench/run.py --rounds 9 --only m`
+(the scripts of 25 Dec, unchanged), after decisions 340 to 343: products with the widest vectors the
+processor has. "Before" is commit `186b52f5` (the code of main on 30 Dec), run with the same scripts on the
+same machine right after, 9 rounds too. Before any time is taken, every program gave the same answer: the
+products within 1.3e-6 of the one in f64, the 64 tokens the same as numpy's (those in 8 bits the same
+as numpy's with the same 8-bit weights). Before and after give the same tokens.
+
+| | |
+| --- | --- |
+| Machine | a virtual machine (Firecracker) in the cloud: Intel Xeon 2.10 GHz with AVX-512, 2 cores seen, 7.8 GB; Linux 6.18.44 |
+| Others | numpy 2.5.3 with OpenBLAS 0.3.34 (SkylakeX kernels), Python 3.13.18; rustc 1.100.1, as below |
+
+The language model is again the stand-in (the shape of SmolLM2-135M-Instruct, random weights), not the real one.
+Medians, smallest and largest in brackets.
+
+### Matrix product, f32, seconds
+
+| Program | 1024 by 1024 | 1000 by 1000 |
+| --- | --- | --- |
+| numpy, 1 thread | 0.0135 (0.0132-0.0165) | 0.0123 (0.0121-0.0131) |
+| Rust, 1 thread | 0.1647 (0.1580-0.1708) | 0.1499 (0.1470-0.1584) |
+| Rust for this processor, 1 thread | 0.1449 (0.1317-0.1538) | 0.1364 (0.1300-0.1393) |
+| Nunn before, 1 thread | 0.0923 (0.0885-0.1244) | 0.0827 (0.0808-0.0848) |
+| **Nunn, 1 thread** | **0.0277 (0.0269-0.0291)** | **0.0267 (0.0251-0.0275)** |
+| numpy, 2 threads | 0.0071 (0.0066-0.0099) | 0.0067 (0.0063-0.0069) |
+| Rust, 2 threads | 0.0851 (0.0796-0.0894) | 0.0796 (0.0740-0.0844) |
+| Rust for this processor, 2 threads | 0.0753 (0.0714-0.0816) | 0.0709 (0.0668-0.0791) |
+| Nunn before, 2 threads | 0.0553 (0.0494-0.0796) | 0.0503 (0.0445-0.0609) |
+| **Nunn, 2 threads** | **0.0174 (0.0170-0.0193)** | **0.0160 (0.0157-0.0164)** |
+
+3.3 times as fast as before, 5.9 times as fast as plain Rust. **Nunn still loses to numpy**, by 2.1 times with one
+thread and 2.4 with two; the goal was 1.5. What is left is nearly all one thing: numpy's fused
+multiply-add does a product and its sum in one instruction, which rounds differently (decision 340). Two
+instructions where numpy has one: at best twice as slow with AVX-512.
+
+On processors with less, played on the same machine (OpenBLAS told which processor to work for, Nunn held to a
+width; one thread, 1024 by 1024, medians of 5, so only a guide to what such a computer does):
+
+| Vectors | numpy | Nunn |
+| --- | --- | --- |
+| SSE2 only (before 2011) | 0.098 | 0.090 |
+| AVX (2011 on) | 0.039 | 0.046 |
+| AVX2 and fused multiply-add (2013 on) | 0.027 | 0.046 (uses AVX) |
+| AVX-512 | 0.014 | 0.028 |
+
+### The language model: 128 tokens read, 64 answered
+
+| Program | Reading, tokens/s | Answering, tokens/s | First token, s | Start-up, s | Peak memory, MB |
+| --- | --- | --- | --- | --- | --- |
+| numpy with a KV cache, 1 thread | 412 (387-430) | 21.5 (17.6-22.4) | 0.31 | 0.53 | 819 |
+| Rust, 1 thread | 85 (60-87) | 13.6 (11.8-14.3) | 1.51 | 0.36 | 773 |
+| Rust for this processor, 1 thread | 103 (83-108) | 20.0 (14.9-21.3) | 1.25 | 0.33 | 773 |
+| Nunn before, f32, 1 thread | 49 (28-60) | 9.7 (7.4-10.4) | 2.61 | 0.45 | 542 |
+| **Nunn, f32, 1 thread** | **135 (125-142)** | **17.3 (15.0-18.5)** | 0.95 | 0.39 | 543 |
+| Nunn before, 8-bit weights, 1 thread | 56 (44-59) | 13.9 (12.8-15.4) | 2.28 | 1.95 | 159 |
+| **Nunn, 8-bit weights, 1 thread** | **133 (82-139)** | **41.4 (28.4-45.4)** | 0.97 | 1.88 | 159 |
+| numpy with a KV cache, 2 threads | 640 (524-652) | 32.5 (28.2-33.9) | 0.20 | 0.53 | 819 |
+| Rust, 2 threads | 126 (110-146) | 18.3 (16.9-19.5) | 1.02 | 0.35 | 773 |
+| Rust for this processor, 2 threads | 162 (140-173) | 25.7 (23.9-26.2) | 0.79 | 0.31 | 773 |
+| Nunn before, f32, 2 threads | 59 (51-61) | 11.5 (9.4-12.5) | 2.18 | 0.44 | 544 |
+| **Nunn, f32, 2 threads** | **161 (137-169)** | **26.3 (22.2-27.0)** | 0.79 | 0.39 | 543 |
+| Nunn before, 8-bit weights, 2 threads | 57 (49-63) | 14.3 (13.4-15.1) | 2.24 | 1.86 | 161 |
+| **Nunn, 8-bit weights, 2 threads** | **156 (130-169)** | **52.8 (41.1-60.7)** | 0.82 | 1.85 | 159 |
+
+- **Answering**, which people wait for: 1.8 times as fast as before in f32 (2.3 with two threads), 3.0 times in 8
+  bits (3.7 with two). In f32 numpy is still 1.2 times faster; memory is the limit there, 538 MB read for
+  every token. In 8 bits (other arithmetic, a quarter of the memory) Nunn answers faster than numpy does in f32.
+- **Reading the question: Nunn still loses**, 3.1 times slower than numpy with one thread and 4.0 with two (before:
+  8.5 with one). It is now faster than plain Rust and Rust for this processor. The products take
+  about half of the time; the rest is the attention, worked out a head and a token at a time in llama.nn.
+- With only SSE2 (medians of 3): 14.6 tokens a second in f32 and 24.3 in 8 bits with one thread, 20.3 and
+  30.9 with two. With AVX: 18.2, 35.3, 24.8 and 48.3.
+
+ARM64 was measured in the project's CI only (`cargo test --release speeds -- --ignored --nocapture`): 12
+thousand million products a second on one thread, f32.
+
+---
+
+## Earlier run: 28 Dec 2026
 
 **Measured on 28 Dec 2026, 08:04 IST**, with `python3 tests/bench/run.py --rounds 9 --out results.json`
 (the same scripts as on 25 Dec, unchanged). Nunn: commit `8f3cdde`, a clean tree, `nunnc build`
