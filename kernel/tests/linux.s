@@ -49,9 +49,11 @@ putc:
     popq %rdi
     ret
 
-# Whole pages at once, for the tests' own checks.
+# Whole pages at once, for the tests' own checks. Each says that the test is still there (count.s).
+    .comm alone, 8
 hw_next:                                        # (page, i) -> its first word that is not 0,
     movq %rsi, %rax                             # from word i on; 512: there is none
+    movq $0, alone(%rip)
 1:  cmpq $512, %rax
     jae 3f
     testb $7, %al                               # eight zeros at once where they are
@@ -76,6 +78,7 @@ hw_next:                                        # (page, i) -> its first word th
     jmp 1b
 3:  ret
 hw_count:                                       # (at, words, value) -> how many of them are it
+    movq $0, alone(%rip)
     xorl %eax, %eax
 1:  xorl %ecx, %ecx
     cmpq %rdx, (%rdi)
@@ -86,6 +89,7 @@ hw_count:                                       # (at, words, value) -> how many
     jnz 1b
     ret
 hw_same:                                        # (a, b, bytes, a multiple of 8) -> the same?
+    movq $0, alone(%rip)
     movq %rdx, %rcx
     shrq $3, %rcx
     xorl %eax, %eax                             # and equal, should there be nothing to compare

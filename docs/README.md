@@ -4100,5 +4100,8 @@ in which they were missed:
     have looked for a missing bracket for ever and now stops at the program's end. Two programs
     were wrong because of it: aios-ai and aios-gate serve in a `while true`, so either would have
     stopped with a mistake after 10 million turns (a day or so of waiting for the service).
+    Three of the 209 mistakes planted in the kernel's code make loops without end, which only
+    the old limit had noticed: its tests now count what the code looks at and stop, with
+    "FAILED", after 2^33 looks while the test itself looked at nothing (kernel/tests/count.s).
     Petals keep their own limits on processor time and wall time; kernel programs are cut off by
     the clock. Not done: `nunn test` waits for a test that never ends, until Ctrl-C.
