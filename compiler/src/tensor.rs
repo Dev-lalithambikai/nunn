@@ -1115,6 +1115,79 @@ pub fn set_threads(n: usize) {
 
 static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// f(0), ..., f(n - 1), each on a thread of its own, f(0) on this one. The threads stay for
+/// the next product: a model makes hundreds a token, and starting a thread takes as long as
+/// a small one (decision 342).
+fn in_parallel(n: usize, f: &(dyn Fn(usize) + Sync)) {
+    use std::sync::{atomic::{AtomicUsize, Ordering}, mpsc, Mutex};
+    struct Job {
+        f: &'static (dyn Fn(usize) + Sync),
+        part: usize,
+        left: &'static AtomicUsize,
+        caller: std::thread::Thread,
+    }
+    /// Says that a job is done, also when it stops with a mistake.
+    struct Done(&'static AtomicUsize, std::thread::Thread);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            // (the caller may go on, and `left` be gone, as soon as this is 0)
+            if self.0.fetch_sub(1, Ordering::Release) == 1 {
+                self.1.unpark();
+            }
+        }
+    }
+    /// Waits for all jobs, also when f(0) stops with a mistake: they use the caller's values.
+    struct Wait<'a>(&'a AtomicUsize);
+    impl Drop for Wait<'_> {
+        fn drop(&mut self) {
+            let mut turns = 0;
+            while self.0.load(Ordering::Acquire) > 0 {
+                turns += 1;
+                if turns < LOOKS { std::hint::spin_loop() } else { std::thread::park() }
+            }
+        }
+    }
+    // how often to look before sleeping: some 20 microseconds, the pause between two products
+    const LOOKS: usize = 1000;
+    static WORKERS: Mutex<Vec<mpsc::Sender<Job>>> = Mutex::new(Vec::new());
+    let left = AtomicUsize::new(0);
+    let _wait = Wait(&left); // keeps f and left alive until every job is done, whatever happens
+    let mut sent = 1;
+    {
+        let mut workers = WORKERS.lock().unwrap();
+        for part in 1..n {
+            if workers.len() < part {
+                let (to, jobs) = mpsc::channel::<Job>();
+                let work = move || loop {
+                    let mut job = jobs.try_recv();
+                    for _ in 0..LOOKS {
+                        if job.is_ok() { break }
+                        std::hint::spin_loop();
+                        job = jobs.try_recv();
+                    }
+                    let Ok(job) = job.or_else(|_| jobs.recv()) else { return };
+                    let _done = Done(job.left, job.caller);
+                    (job.f)(job.part);
+                };
+                if std::thread::Builder::new().spawn(work).is_err() {
+                    break; // no more threads to be had: this one does the parts left
+                }
+                workers.push(to);
+            }
+            left.fetch_add(1, Ordering::Relaxed);
+            // (Wait: the borrow outlives every use)
+            let (f, left) = unsafe {
+                (std::mem::transmute::<&(dyn Fn(usize) + Sync), &'static (dyn Fn(usize) + Sync)>(f), &*(&left as *const AtomicUsize))
+            };
+            // (a worker ends only with the program, so the job is always taken)
+            workers[part - 1].send(Job { f, part, left, caller: std::thread::current() }).unwrap();
+            sent = part + 1;
+        }
+    }
+    f(0);
+    (sent..n).for_each(f);
+}
+
 /// The n result rows of m values of a product, `f(lo, hi, rows)` adding rows lo..hi to
 /// zeros: split among the threads when there is enough work (`work` multiply-adds per row).
 fn par_rows<T: Send + Default + Clone, F>(n: usize, m: usize, work: usize, f: F) -> Vec<T>
@@ -1130,12 +1203,14 @@ where
     // (whole groups of rows for the widest vectors, unless there are few rows)
     let group = if n >= 64 * t { 32 } else { 4 };
     let chunk = n.div_ceil(t).div_ceil(group) * group;
-    std::thread::scope(|sc| {
-        for (i, rows) in out.chunks_mut(chunk * m).enumerate() {
-            let f = &f;
-            sc.spawn(move || f(i * chunk, i * chunk + rows.len() / m, rows));
-        }
+    // each part is taken once, by the thread that works it out
+    let parts: Vec<_> = out.chunks_mut(chunk * m).map(|rows| std::sync::Mutex::new(rows)).collect();
+    in_parallel(parts.len(), &|i| {
+        let mut rows = parts[i].lock().unwrap();
+        let n = rows.len() / m;
+        f(i * chunk, i * chunk + n, &mut rows);
     });
+    drop(parts);
     out
 }
 

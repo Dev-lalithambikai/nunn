@@ -93,14 +93,17 @@ macro_rules! kernels {
             /// out [n, m] += a [n, k] · b [k, m]; sa, sb: how far the rows of a and b are apart.
             $(#[$on])*
             pub fn many(a: &[$t], sa: usize, n: usize, k: usize, b: &[$t], sb: usize, m: usize, out: &mut [$t]) {
-                let mut panel = vec![0 as $t; k * 3 * L];
+                let mut panel = Vec::new();
+                // (one row alone has registers to spare)
+                let most = if n == 1 { 4 } else { 3 };
                 let mut j = 0;
                 while j < m {
-                    let c = (m - j).div_ceil(L).min(3);
+                    let c = (m - j).div_ceil(L).min(most);
                     let (wide, w) = (c * L, (c * L).min(m - j));
                     let (bp, sp) = if n < super::COPY && w == wide {
                         (&b[j..], sb)
                     } else {
+                        panel.resize(k * most * L, 0 as $t);
                         // columns that are not there are zeros, and their sums are thrown away
                         for (to, from) in panel.chunks_exact_mut(wide).zip(b[j..].chunks(sb)) {
                             to[..w].copy_from_slice(&from[..w]);
@@ -117,7 +120,7 @@ macro_rules! kernels {
                             x if x >= 2 => 2,
                             _ => 1,
                         };
-                        let mut edge = [0 as $t; 8 * 3 * L];
+                        let mut edge = [0 as $t; 8 * 4 * L];
                         let (to, so) = if w == wide {
                             (&mut out[i * m + j..], m)
                         } else {
@@ -132,6 +135,7 @@ macro_rules! kernels {
                             (4, 1) => tile::<4, 1>(rows, sa, bp, sp, k, to, so),
                             (2, 1) => tile::<2, 1>(rows, sa, bp, sp, k, to, so),
                             (1, 1) => tile::<1, 1>(rows, sa, bp, sp, k, to, so),
+                            (1, 4) => tile::<1, 4>(rows, sa, bp, sp, k, to, so),
                             (4, 2) => tile::<4, 2>(rows, sa, bp, sp, k, to, so),
                             (2, 2) => tile::<2, 2>(rows, sa, bp, sp, k, to, so),
                             (1, 2) => tile::<1, 2>(rows, sa, bp, sp, k, to, so),
