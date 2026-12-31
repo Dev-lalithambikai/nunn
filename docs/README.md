@@ -4092,7 +4092,8 @@ in which they were missed:
     right programs, and every pass paid for the counting. Taken out of the interpreter, the IR
     (`loopguard`), the IR machine, the five code generators and their twins in selfhost/. A
     loop without end ends with Ctrl-C, at once and without a message, status 130. No test had
-    expected the old mistake; tests/compare_loops.py is new: 10,000,019 passes and three loops
+    expected the old mistake (a unit test in ssa.rs saw only the counter; it looks at a
+    function's own variables now); tests/compare_loops.py is new: 10,000,019 passes and three loops
     without end, interpreted, by nunnc run and native on all five processors. Who relied on the
     limit: the random program generators make loops that end, but their runners had no time limit
     and have one now (compare_opt, compare_closures, compare_tasks); devtools/checks.nn could
