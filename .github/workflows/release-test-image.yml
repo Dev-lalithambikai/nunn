@@ -1,0 +1,21 @@
+name: release-test-image
+on:
+  push:
+    branches: [release/aios-test-image]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 52890678812 -n aios-usb-image -D img
+          (cd img && sha256sum -c aios-usb.img.sha256 && zip -r ../aios-usb-image.zip .)
+          gh release create aios-test-2027-01-01 aios-usb-image.zip --prerelease \
+            --target eb257241fe35a13a3d713b78bbe505fdb48d2496 \
+            --title "AIOS test image (untested on real hardware)" \
+            --notes "Early test build, not yet tried on a real computer. No warranty; no licence chosen yet. Writing it to a USB stick erases the stick. If the laptop uses BitLocker, save the recovery key first."
