@@ -33,6 +33,7 @@ mod parser;
 mod similar;
 mod store;
 mod media;
+mod simd;
 mod tensor;
 mod weights;
 mod json;

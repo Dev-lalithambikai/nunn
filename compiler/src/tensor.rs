@@ -5,6 +5,7 @@
 //! summation, broadcasting, 8-bit and 4-bit quantization.
 
 use crate::runtime::{show, Value};
+use crate::simd;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -316,15 +317,6 @@ impl<'a> QView<'a> {
             QView::B8(q) => q[i],
             QView::B4(q, o) => nib(q, o + i),
             QView::B2(q, o) => two(q, o + i),
-        }
-    }
-    /// Values start..start + len as packed bytes, when they are 4-bit values that fill
-    /// whole bytes (two values each, the first in the low half).
-    #[inline(always)]
-    fn packed(&self, start: usize, len: usize) -> Option<&'a [u8]> {
-        match *self {
-            QView::B4(q, o) if (o + start) % 2 == 0 && len % 2 == 0 => Some(&q[(o + start) / 2..(o + start + len) / 2]),
-            _ => None,
         }
     }
     /// Values start..start + len: the 8-bit values themselves, or 4-bit values unpacked
@@ -1071,62 +1063,6 @@ pub fn negate(t: &Tensor) -> TRes<Value> {
 }
 
 
-/// R rows (each k values) times columns j0..j0+M of b ([k, m], row-major): their R x M
-/// sums side by side, so that each addition need not wait for the one before it; every
-/// sum still adds its products over p in order, so each result is the same to the last
-/// bit however many rows and columns a product has (one alone included: speculative
-/// decoding and batches rely on that). out holds the R rows' results, m to a row.
-fn block<const R: usize, const M: usize>(rs: &[&[f32]], b: &[f32], m: usize, j0: usize, out: &mut [f32]) {
-    let rs: [&[f32]; R] = std::array::from_fn(|r| rs[r]);
-    let k = rs[0].len();
-    let mut s = [[0f32; M]; R];
-    for p in 0..k {
-        let bp: &[f32; M] = b[p * m + j0..p * m + j0 + M].try_into().unwrap();
-        for r in 0..R {
-            let w = rs[r][p];
-            for j in 0..M {
-                s[r][j] = s[r][j] + w * bp[j];
-            }
-        }
-    }
-    for r in 0..R {
-        out[r * m + j0..r * m + j0 + M].copy_from_slice(&s[r]);
-    }
-}
-
-/// How many rows go side by side for a product with m columns (at most 16 sums in
-/// flight; measured best): 8 for 2 columns, 4 for 3 or 4, 2 for 5 to 8, and four rows at a
-/// time in blocks of 8 columns for wider products (in_strips keeps b in the cache; without
-/// it more rows were slower than one).
-fn rows_for(m: usize) -> usize {
-    match m {
-        2 => 8,
-        3 | 4 => 4,
-        5..=8 => 2,
-        _ => 4,
-    }
-}
-
-/// Rows rs times all m columns of b, into out (m to a row): up to 8 columns in one block,
-/// wider products in blocks of 8 columns.
-fn rows_times(rs: &[&[f32]], b: &[f32], m: usize, out: &mut [f32]) {
-    macro_rules! go {
-        ($j0:expr, $w:expr; $(($r:literal, $c:literal)),*) => {
-            match (rs.len(), $w) {
-                $(($r, $c) => block::<$r, $c>(rs, b, m, $j0, out),)*
-                _ => unreachable!(),
-            }
-        };
-    }
-    let mut j0 = 0;
-    while j0 < m {
-        let w = (m - j0).min(8);
-        go!(j0, w; (8, 2), (4, 1), (4, 2), (4, 3), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (2, 8),
-            (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8));
-        j0 += w;
-    }
-}
-
 /// How many threads a large product may use: NUNN_THREADS if set, else every core.
 /// Each result is worked out by one thread exactly as by one alone, so the number of
 /// threads never changes a result.
@@ -1151,340 +1087,90 @@ pub fn set_threads(n: usize) {
 
 static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// The result rows 0..n of a product, `f(lo, hi)` giving rows lo..hi: split among the
-/// threads when there is enough work (`work` multiply-adds per row), in order.
-fn par_rows<T: Send, F>(n: usize, work: usize, f: F) -> Vec<T>
+/// The n result rows of m values of a product, `f(lo, hi, rows)` adding rows lo..hi to
+/// zeros: split among the threads when there is enough work (`work` multiply-adds per row).
+fn par_rows<T: Send + Default + Clone, F>(n: usize, m: usize, work: usize, f: F) -> Vec<T>
 where
-    F: Fn(usize, usize) -> Vec<T> + Sync,
+    F: Fn(usize, usize, &mut [T]) + Sync,
 {
+    let mut out = vec![T::default(); n * m];
     let t = threads().min(n / 4).max(1);
-    if t == 1 || n * work < (1 << 18) {
-        return f(0, n);
-    }
-    let chunk = n.div_ceil(t).div_ceil(4) * 4;
-    std::thread::scope(|sc| {
-        let f = &f;
-        let parts: Vec<_> = (0..n).step_by(chunk).map(|lo| sc.spawn(move || f(lo, (lo + chunk).min(n)))).collect();
-        parts.into_iter().flat_map(|h| h.join().unwrap()).collect()
-    })
-}
-
-/// Rows lo..hi of W · x for W quantized per row (k values a row, `rows` its scales), or
-/// with one scale for each group of g values (g divides k; g = k: one a row).
-fn quant_times_vector(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], lo: usize, hi: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(hi - lo);
-    if let QView::B2(_, _) = q {
-        if g % 4 == 0 && k % g == 0 {
-            return ternary_times(q, rows, k, g, rb, 1, lo, hi);
-        }
-    }
-    if let QView::B2(bytes, o) = q {
-        if g % 4 == 0 && k % g == 0 && o % 4 == 0 {
-            // 2-bit codes straight from their bytes: per group, code c's value (c - 1) ×
-            // scale from a table of four (the same products real() makes)
-            let (nb, gb) = (k / 4, g / 4);
-            let row_bytes = |i: usize| &bytes[(o + i * k) / 4..(o + i * k) / 4 + nb];
-            let table = |sc: f32| [-1.0f32 * sc, 0.0 * sc, 1.0 * sc, 2.0 * sc];
-            let mut i = lo;
-            // R rows at a time with their sums interleaved value by value (each row's
-            // sum still in order), so the additions of different rows overlap
-            const R: usize = 8;
-            while i + R <= hi {
-                let mut s = [0f32; R];
-                let rbs: [&[u8]; R] = std::array::from_fn(|r| row_bytes(i + r));
-                for gi in 0..k / g {
-                    let t: [[f32; 4]; R] = std::array::from_fn(|r| table(rows[(i + r) * (k / g) + gi]));
-                    let x = &rb[gi * g..(gi + 1) * g];
-                    let base = gi * gb;
-                    for j in 0..gb {
-                        let c: [u8; R] = std::array::from_fn(|r| rbs[r][base + j]);
-                        for v in 0..4 {
-                            let xv = x[4 * j + v];
-                            for r in 0..R {
-                                s[r] = s[r] + t[r][((c[r] >> (2 * v)) & 3) as usize] * xv;
-                            }
-                        }
-                    }
-                }
-                out.extend_from_slice(&s);
-                i += R;
-            }
-            while i < hi {
-                let n = (hi - i).min(4);
-                let mut s = [0f32; 4];
-                for gi in 0..k / g {
-                    for r in 0..n {
-                        let t = table(rows[(i + r) * (k / g) + gi]);
-                        let b = &row_bytes(i + r)[gi * gb..(gi + 1) * gb];
-                        let x = &rb[gi * g..(gi + 1) * g];
-                        let mut acc = s[r];
-                        for (j, c) in b.iter().enumerate() {
-                            acc = acc + t[(c & 3) as usize] * x[4 * j];
-                            acc = acc + t[((c >> 2) & 3) as usize] * x[4 * j + 1];
-                            acc = acc + t[((c >> 4) & 3) as usize] * x[4 * j + 2];
-                            acc = acc + t[(c >> 6) as usize] * x[4 * j + 3];
-                        }
-                        s[r] = acc;
-                    }
-                }
-                out.extend_from_slice(&s[..n]);
-                i += n;
-            }
-            return out;
-        }
-    }
-    if g != k {
-        let mut buf = Vec::with_capacity(k);
-        for i in lo..hi {
-            let row = q.row(i * k, k, &mut buf);
-            let mut s = 0.0f32;
-            for (gi, (vals, xs)) in row.chunks_exact(g).zip(rb[..k].chunks_exact(g)).enumerate() {
-                let sc = rows[i * (k / g) + gi];
-                for (v, x) in vals.iter().zip(xs) {
-                    s = s + (*v as f32 * sc) * x;
-                }
-            }
-            out.push(s);
-        }
+    if t == 1 || m == 0 || n * work < (1 << 18) {
+        f(0, n, &mut out);
         return out;
     }
-    // (four rows at a time, as for f32, measured slower for 8-bit rows)
-    let mut buf = Vec::with_capacity(k);
-    let mut i = lo;
-    // 4-bit rows that fill whole bytes: four rows' sums side by side (each still in
-    // order), which hides the time each addition waits for the last
-    while k % 2 == 0 && i + 4 <= hi && q.packed(i * k, 4 * k).is_some() {
-        let (b0, b1) = (q.packed(i * k, k).unwrap(), q.packed((i + 1) * k, k).unwrap());
-        let (b2, b3) = (q.packed((i + 2) * k, k).unwrap(), q.packed((i + 3) * k, k).unwrap());
-        let sc = [rows[i], rows[i + 1], rows[i + 2], rows[i + 3]];
-        let mut s = [0f32; 4];
-        let x = &rb[..k];
-        for j in 0..k / 2 {
-            let (x0, x1) = (x[2 * j], x[2 * j + 1]);
-            for (r, b) in [b0[j], b1[j], b2[j], b3[j]].iter().enumerate() {
-                s[r] = s[r] + ((((b << 4) as i8) >> 4) as f32 * sc[r]) * x0;
-                s[r] = s[r] + (((*b as i8) >> 4) as f32 * sc[r]) * x1;
-            }
+    // (whole groups of rows for the widest vectors, unless there are few rows)
+    let group = if n >= 64 * t { 32 } else { 4 };
+    let chunk = n.div_ceil(t).div_ceil(group) * group;
+    std::thread::scope(|sc| {
+        for (i, rows) in out.chunks_mut(chunk * m).enumerate() {
+            let f = &f;
+            sc.spawn(move || f(i * chunk, i * chunk + rows.len() / m, rows));
         }
-        out.extend_from_slice(&s);
-        i += 4;
-    }
-    for i in i..hi {
-        let sc = rows[i];
-        let mut s = 0.0f32;
-        if let Some(bytes) = q.packed(i * k, k) {
-            // 4-bit values straight from their bytes, still in order
-            for (b, x) in bytes.iter().zip(rb[..k].chunks_exact(2)) {
-                s = s + ((((b << 4) as i8) >> 4) as f32 * sc) * x[0];
-                s = s + (((*b as i8) >> 4) as f32 * sc) * x[1];
-            }
-        } else {
-            let row = q.row(i * k, k, &mut buf);
-            for p in 0..k {
-                s = s + (row[p] as f32 * sc) * rb[p];
-            }
-        }
-        out.push(s);
-    }
+    });
     out
 }
 
-/// SIMD for the products a model's decoding spends its time in (decision 148): four rows
-/// in four lanes, a lane a row, so each row's sum is still 0 + w0·x0 + w1·x1 + ... in
-/// order, each product and each sum rounded on its own (no fused multiply-add): the same
-/// bits as the scalar loops. Four rows' next four values are loaded and transposed in
-/// registers, so the lanes read along their rows. SSE2 (every x86-64) and NEON (every
-/// ARM64); elsewhere ON is false and the scalar loops run.
-mod simd {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    pub const ON: bool = true;
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    pub const ON: bool = false;
+/// A matrix an f32 product reads, as plain slices that several threads can read at once:
+/// f32 values, or stored integers with one scale for each `per` of them.
+#[derive(Clone, Copy)]
+enum Side32<'a> {
+    Real(&'a [f32]),
+    Quant(QView<'a>, &'a [f32], usize),
+}
 
-    /// The four rows' sums with x going on from `init` (0 + ... for a fresh sum), each
-    /// value first times its row's scale when `scaled`.
-    #[cfg(target_arch = "x86_64")]
-    pub fn dot4(init: [f32; 4], r: [&[f32]; 4], x: &[f32], sc: [f32; 4], scaled: bool) -> [f32; 4] {
-        use std::arch::x86_64::*;
-        let k = x.len();
-        let mut out = [0f32; 4];
-        let mut p = 0;
-        unsafe {
-            let mut s = _mm_loadu_ps(init.as_ptr());
-            let scv = _mm_loadu_ps(sc.as_ptr());
-            while p + 4 <= k {
-                let a0 = _mm_loadu_ps(r[0].as_ptr().add(p));
-                let a1 = _mm_loadu_ps(r[1].as_ptr().add(p));
-                let a2 = _mm_loadu_ps(r[2].as_ptr().add(p));
-                let a3 = _mm_loadu_ps(r[3].as_ptr().add(p));
-                let (t0, t1) = (_mm_unpacklo_ps(a0, a1), _mm_unpacklo_ps(a2, a3));
-                let (t2, t3) = (_mm_unpackhi_ps(a0, a1), _mm_unpackhi_ps(a2, a3));
-                let c = [_mm_movelh_ps(t0, t1), _mm_movehl_ps(t1, t0), _mm_movelh_ps(t2, t3), _mm_movehl_ps(t3, t2)];
-                for (j, cj) in c.iter().enumerate() {
-                    let w = if scaled { _mm_mul_ps(*cj, scv) } else { *cj };
-                    s = _mm_add_ps(s, _mm_mul_ps(w, _mm_set1_ps(x[p + j])));
-                }
-                p += 4;
-            }
-            _mm_storeu_ps(out.as_mut_ptr(), s);
-        }
-        tail(out, r, x, sc, scaled, p)
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    pub fn dot4(init: [f32; 4], r: [&[f32]; 4], x: &[f32], sc: [f32; 4], scaled: bool) -> [f32; 4] {
-        use std::arch::aarch64::*;
-        let k = x.len();
-        let mut out = [0f32; 4];
-        let mut p = 0;
-        unsafe {
-            let mut s = vld1q_f32(init.as_ptr());
-            let scv = vld1q_f32(sc.as_ptr());
-            while p + 4 <= k {
-                let a0 = vld1q_f32(r[0].as_ptr().add(p));
-                let a1 = vld1q_f32(r[1].as_ptr().add(p));
-                let a2 = vld1q_f32(r[2].as_ptr().add(p));
-                let a3 = vld1q_f32(r[3].as_ptr().add(p));
-                // 4 x 4 transpose: zip pairs of rows, then pairs of 64-bit halves
-                let t0 = vreinterpretq_f64_f32(vzip1q_f32(a0, a1)); // a0_0 a1_0 a0_1 a1_1
-                let t1 = vreinterpretq_f64_f32(vzip1q_f32(a2, a3)); // a2_0 a3_0 a2_1 a3_1
-                let t2 = vreinterpretq_f64_f32(vzip2q_f32(a0, a1)); // a0_2 a1_2 a0_3 a1_3
-                let t3 = vreinterpretq_f64_f32(vzip2q_f32(a2, a3)); // a2_2 a3_2 a2_3 a3_3
-                let c = [
-                    vreinterpretq_f32_f64(vzip1q_f64(t0, t1)),
-                    vreinterpretq_f32_f64(vzip2q_f64(t0, t1)),
-                    vreinterpretq_f32_f64(vzip1q_f64(t2, t3)),
-                    vreinterpretq_f32_f64(vzip2q_f64(t2, t3)),
-                ];
-                for (j, cj) in c.iter().enumerate() {
-                    let w = if scaled { vmulq_f32(*cj, scv) } else { *cj };
-                    s = vaddq_f32(s, vmulq_f32(w, vdupq_n_f32(x[p + j])));
-                }
-                p += 4;
-            }
-            vst1q_f32(out.as_mut_ptr(), s);
-        }
-        tail(out, r, x, sc, scaled, p)
-    }
-
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    pub fn dot4(init: [f32; 4], r: [&[f32]; 4], x: &[f32], sc: [f32; 4], scaled: bool) -> [f32; 4] {
-        tail(init, r, x, sc, scaled, 0)
-    }
-
-    /// The values from p on, one at a time, as the scalar loops add them.
-    fn tail(mut out: [f32; 4], r: [&[f32]; 4], x: &[f32], sc: [f32; 4], scaled: bool, p: usize) -> [f32; 4] {
-        for q in p..x.len() {
-            for l in 0..4 {
-                let w = if scaled { r[l][q] * sc[l] } else { r[l][q] };
-                out[l] = out[l] + w * x[q];
+impl Side32<'_> {
+    /// Rows lo..hi of k values, their values from..to: where they are, or in `buf`; and how
+    /// far they are apart.
+    fn rows<'b>(&'b self, k: usize, lo: usize, hi: usize, from: usize, to: usize, buf: &'b mut Vec<f32>) -> (&'b [f32], usize) {
+        let (q, scales, per) = match self {
+            Side32::Real(v) => return (&v[lo * k + from..], k),
+            Side32::Quant(q, scales, per) => (q, scales, *per),
+        };
+        let w = to - from;
+        buf.resize((hi - lo) * w, 0.0);
+        let mut codes = Vec::new();
+        for (i, row) in (lo..hi).zip(buf.chunks_exact_mut(w)) {
+            let (mut at, end) = (i * k + from, i * k + to);
+            let mut row = row;
+            while at < end {
+                let n = (per - at % per).min(end - at);
+                let (now, rest) = row.split_at_mut(n);
+                simd::scaled(simd::Width::best(), q.row(at, n, &mut codes), scales[at / per], now);
+                (row, at) = (rest, at + n);
             }
         }
-        out
+        (buf, w)
     }
+}
 
-    /// Each byte's four 2-bit codes as the values c - 1, as f32 (decision 149).
-    fn code_table() -> &'static [[f32; 4]; 256] {
-        static T: std::sync::OnceLock<[[f32; 4]; 256]> = std::sync::OnceLock::new();
-        T.get_or_init(|| std::array::from_fn(|b| std::array::from_fn(|v| ((b >> (2 * v)) & 3) as f32 - 1.0)))
+/// Rows lo..hi of a [n, k] · b [k, m], added to out: every sum over p in order, for a few
+/// hundred p at a time (a panel of b then stays in the cache) and `rows` rows of a.
+fn f32_product(w: simd::Width, a: Side32, b: Side32, k: usize, m: usize, lo: usize, hi: usize, out: &mut [f32]) {
+    let (mut abuf, mut bbuf) = (Vec::new(), Vec::new());
+    // one value of a long row waits for the last sum anyway: whole rows of a that need no
+    // working out are read from one end to the other
+    let step = if m <= simd::FEW && matches!(a, Side32::Real(_)) { k.max(1) } else { simd::KC };
+    let rows = if m <= simd::FEW { 32 } else { 128 };
+    for p in (0..k).step_by(step) {
+        let to = (p + step).min(k);
+        let (bs, sb) = b.rows(m, p, to, 0, m, &mut bbuf);
+        for i in (lo..hi).step_by(rows) {
+            let end = (i + rows).min(hi);
+            let (as_, sa) = a.rows(k, i, end, p, to, &mut abuf);
+            simd::Real::add_product(w, as_, sa, end - i, to - p, bs, sb, m, &mut out[(i - lo) * m..(end - lo) * m]);
+        }
     }
+}
 
-    /// Four rows' folds over one group (ternary_times): lane l of a row adds the
-    /// products of its values l, l + 4, ... with x in order, then ((L0 + L1) + L2) + L3.
-    #[cfg(target_arch = "x86_64")]
-    pub fn ternary_folds(b: [&[u8]; 4], x: &[f32]) -> [f32; 4] {
-        use std::arch::x86_64::*;
-        let t = code_table();
-        let mut out = [0f32; 4];
-        unsafe {
-            let mut acc = [_mm_setzero_ps(); 4];
-            for j in 0..b[0].len() {
-                let xv = _mm_loadu_ps(x.as_ptr().add(4 * j));
-                for r in 0..4 {
-                    acc[r] = _mm_add_ps(acc[r], _mm_mul_ps(_mm_loadu_ps(t[b[r][j] as usize].as_ptr()), xv));
-                }
-            }
-            for r in 0..4 {
-                let mut l = [0f32; 4];
-                _mm_storeu_ps(l.as_mut_ptr(), acc[r]);
-                out[r] = ((l[0] + l[1]) + l[2]) + l[3];
-            }
+/// The same for f64 values.
+fn f64_product(w: simd::Width, a: &[f64], b: &[f64], k: usize, m: usize, lo: usize, hi: usize, out: &mut [f64]) {
+    let step = if m <= simd::FEW { k.max(1) } else { simd::KC };
+    for p in (0..k).step_by(step) {
+        for i in (lo..hi).step_by(128) {
+            let end = (i + 128).min(hi);
+            simd::Real::add_product(w, &a[i * k + p..], k, end - i, step.min(k - p), &b[p * m..], m, m, &mut out[(i - lo) * m..(end - lo) * m]);
         }
-        out
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    pub fn ternary_folds(b: [&[u8]; 4], x: &[f32]) -> [f32; 4] {
-        use std::arch::aarch64::*;
-        let t = code_table();
-        let mut out = [0f32; 4];
-        unsafe {
-            let mut acc = [vdupq_n_f32(0.0); 4];
-            for j in 0..b[0].len() {
-                let xv = vld1q_f32(x.as_ptr().add(4 * j));
-                for r in 0..4 {
-                    acc[r] = vaddq_f32(acc[r], vmulq_f32(vld1q_f32(t[b[r][j] as usize].as_ptr()), xv));
-                }
-            }
-            for r in 0..4 {
-                let mut l = [0f32; 4];
-                vst1q_f32(l.as_mut_ptr(), acc[r]);
-                out[r] = ((l[0] + l[1]) + l[2]) + l[3];
-            }
-        }
-        out
-    }
-
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    pub fn ternary_folds(b: [&[u8]; 4], x: &[f32]) -> [f32; 4] {
-        let t = code_table();
-        let mut out = [0f32; 4];
-        for r in 0..4 {
-            let mut l = [0f32; 4];
-            for j in 0..b[r].len() {
-                for v in 0..4 {
-                    l[v] = l[v] + t[b[r][j] as usize][v] * x[4 * j + v];
-                }
-            }
-            out[r] = ((l[0] + l[1]) + l[2]) + l[3];
-        }
-        out
-    }
-
-    /// Rows lo..hi of W · x for W in 8 bits with one scale a row: (q × scale) × x added
-    /// in order, as quant_times_vector does; four rows at a time, their values made f32
-    /// (exactly) a block at a time and the sums going on block after block.
-    pub fn quant8_rows(q: &[i8], rows: &[f32], k: usize, x: &[f32], lo: usize, hi: usize) -> Vec<f32> {
-        let mut out = Vec::with_capacity(hi - lo);
-        const B: usize = 512;
-        let mut buf = vec![[0f32; B]; 4];
-        let mut i = lo;
-        while i + 4 <= hi {
-            let sc = [rows[i], rows[i + 1], rows[i + 2], rows[i + 3]];
-            let mut acc = [0f32; 4];
-            let mut p0 = 0;
-            while p0 < k {
-                let w = (k - p0).min(B);
-                for (l, b) in buf.iter_mut().enumerate() {
-                    for (d, v) in b[..w].iter_mut().zip(&q[(i + l) * k + p0..(i + l) * k + p0 + w]) {
-                        *d = *v as f32;
-                    }
-                }
-                acc = dot4(acc, [&buf[0][..w], &buf[1][..w], &buf[2][..w], &buf[3][..w]], &x[p0..p0 + w], sc, true);
-                p0 += w;
-            }
-            out.extend_from_slice(&acc);
-            i += 4;
-        }
-        for r in i..hi {
-            let (row, sc) = (&q[r * k..(r + 1) * k], rows[r]);
-            let mut s = 0.0f32;
-            for p in 0..k {
-                s = s + (row[p] as f32 * sc) * x[p];
-            }
-            out.push(s);
-        }
-        out
     }
 }
 
@@ -1496,9 +1182,8 @@ mod simd {
 /// four lanes let SIMD registers add a row's four next values at once. The interpreter
 /// (tensors.py, ternary_matmul) adds in the same order, so the bits are the same
 /// everywhere; one column or many, a row's result is the same.
-fn ternary_times(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usize, lo: usize, hi: usize) -> Vec<f32> {
+fn ternary_times(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usize, lo: usize, hi: usize, out: &mut [f32]) {
     let groups = k / g;
-    let mut out = vec![0f32; (hi - lo) * m];
     if let QView::B2(bytes, o) = q {
         if o % 4 == 0 {
             // codes straight from their bytes, four rows at a time, a column at a time (a
@@ -1534,7 +1219,7 @@ fn ternary_times(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usiz
                     i += n;
                 }
             }
-            return out;
+            return;
         }
     }
     let mut buf = Vec::with_capacity(k);
@@ -1561,180 +1246,21 @@ fn ternary_times(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usiz
             }
         }
     }
-    out
 }
 
-/// The width a product of m columns is worked out at: `to` lists (m, wider) pairs.
-fn padded_width(m: usize, to: &[(usize, usize)]) -> usize {
-    to.iter().find(|(a, _)| *a == m).map(|(_, b)| *b).unwrap_or(m)
+/// The one scale of a tensor quantized as a whole.
+fn scale_of(x: &F32Src) -> [f32; 1] {
+    [if let F32Src::Quant(_, s) = x { *s } else { 1.0 }]
 }
 
-/// B [k, m] with zero columns after its own, to `wide` columns.
-fn pad_columns(rb: &[f32], k: usize, m: usize, wide: usize) -> Vec<f32> {
-    let mut out = vec![0f32; k * wide];
-    for p in 0..k {
-        out[p * wide..p * wide + m].copy_from_slice(&rb[p * m..(p + 1) * m]);
+/// What a product reads of x (`one`: its scale_of).
+fn side<'a>(x: &'a F32Src, one: &'a [f32]) -> Side32<'a> {
+    match x {
+        F32Src::Shared(v) => Side32::Real(v),
+        F32Src::Own(v) => Side32::Real(v),
+        F32Src::Quant(q, _) => Side32::Quant(q.view(), one, usize::MAX),
+        F32Src::QuantRows(q, rows, per) => Side32::Quant(q.view(), rows, *per),
     }
-    out
-}
-
-/// Rows lo..hi of W · B for W quantized per row and B [k, m] (a whole prompt at once):
-/// each result row adds up its sums side by side, every sum still over p in order.
-fn quant_times_matrix(q: QView, rows: &[f32], k: usize, g: usize, rb: &[f32], m: usize, lo: usize, hi: usize)
-    -> Vec<f32> {
-    if let QView::B2(_, _) = q {
-        if g % 4 == 0 && k % g == 0 {
-            return ternary_times(q, rows, k, g, rb, m, lo, hi);
-        }
-    }
-    let mut out = Vec::with_capacity((hi - lo) * m);
-    let mut buf = Vec::with_capacity(k);
-    // the row's real values (q × its scale), once for all m columns
-    let mut real_row = |i: usize, wrow: &mut [f32]| {
-        let row = q.row(i * k, k, &mut buf);
-        if k % g == 0 {
-            for (gi, (w, v)) in wrow.chunks_exact_mut(g).zip(row.chunks_exact(g)).enumerate() {
-                let sc = rows[i * (k / g) + gi];
-                for (w, v) in w.iter_mut().zip(v) {
-                    *w = *v as f32 * sc;
-                }
-            }
-        } else {
-            for p in 0..k {
-                wrow[p] = row[p] as f32 * rows[(i * k + p) / g];
-            }
-        }
-    };
-    out.resize((hi - lo) * m, 0.0);
-    let g = rows_for(m);
-    let mut wrows = vec![vec![0f32; k]; g];
-    let mut i = lo;
-    while i < hi {
-        let r = if i + g <= hi { g } else { 1 };
-        for (x, w) in wrows.iter_mut().take(r).enumerate() {
-            real_row(i + x, w);
-        }
-        let rs: Vec<&[f32]> = wrows.iter().take(r).map(|w| &w[..]).collect();
-        rows_times(&rs, rb, m, &mut out[(i - lo) * m..(i - lo + r) * m]);
-        i += r;
-    }
-    out
-}
-
-/// Rows lo..hi of A · x for f32 values: four rows at a time, four sums side by side,
-/// each still in order.
-fn f32_times_vector(ra: &[f32], k: usize, rb: &[f32], lo: usize, hi: usize) -> Vec<f32> {
-    let mut out = Vec::with_capacity(hi - lo);
-    let mut i = lo;
-    // four rows at once in SIMD lanes, a lane a row (decision 148): the same sums
-    while simd::ON && i + 4 <= hi {
-        let rows = [&ra[i * k..(i + 1) * k], &ra[(i + 1) * k..(i + 2) * k], &ra[(i + 2) * k..(i + 3) * k], &ra[(i + 3) * k..(i + 4) * k]];
-        out.extend_from_slice(&simd::dot4([0.0; 4], rows, &rb[..k], [1.0; 4], false));
-        i += 4;
-    }
-    while i + 4 <= hi {
-        let (r0, r1) = (&ra[i * k..(i + 1) * k], &ra[(i + 1) * k..(i + 2) * k]);
-        let (r2, r3) = (&ra[(i + 2) * k..(i + 3) * k], &ra[(i + 3) * k..(i + 4) * k]);
-        let x = &rb[..k];
-        let mut s = [0f32; 4];
-        for p in 0..k {
-            s[0] = s[0] + r0[p] * x[p];
-            s[1] = s[1] + r1[p] * x[p];
-            s[2] = s[2] + r2[p] * x[p];
-            s[3] = s[3] + r3[p] * x[p];
-        }
-        out.extend_from_slice(&s);
-        i += 4;
-    }
-    while i < hi {
-        let row = &ra[i * k..(i + 1) * k];
-        let mut s = 0.0f32;
-        for p in 0..k {
-            s = s + row[p] * rb[p];
-        }
-        out.push(s);
-        i += 1;
-    }
-    out
-}
-
-/// Rows lo..hi of A · B for f32 values: each result row's sums side by side, every sum
-/// still over p in order.
-fn f32_times_matrix(ra: &[f32], k: usize, rb: &[f32], m: usize, lo: usize, hi: usize) -> Vec<f32> {
-    let mut out = vec![0f32; (hi - lo) * m];
-    let g = rows_for(m);
-    let mut i = lo;
-    while i < hi {
-        let r = if i + g <= hi { g } else { 1 };
-        let rows: Vec<&[f32]> = (i..i + r).map(|x| &ra[x * k..(x + 1) * k]).collect();
-        rows_times(&rows, rb, m, &mut out[(i - lo) * m..(i - lo + r) * m]);
-        i += r;
-    }
-    out
-}
-
-/// Rows lo..hi of a · b for b quantized (k rows of m values, one scale for each g values):
-/// each result the plain f32 sum of its products in order, b's values as real() gives
-/// them, worked out a row of b at a time (dequantized once for every row of a).
-fn f32_times_quant(ra: &[f32], k: usize, q: QView, rows: &[f32], g: usize, m: usize, lo: usize, hi: usize) -> Vec<f32> {
-    let mut out = vec![0f32; (hi - lo) * m];
-    let mut buf = Vec::new();
-    let mut deq = vec![0f32; m];
-    for p in 0..k {
-        let codes = q.row(p * m, m, &mut buf);
-        for (j, d) in deq.iter_mut().enumerate() {
-            *d = codes[j] as f32 * rows[(p * m + j) / g];
-        }
-        for i in lo..hi {
-            let x = ra[i * k + p];
-            for (oj, dj) in out[(i - lo) * m..(i - lo + 1) * m].iter_mut().zip(&deq) {
-                *oj = *oj + x * *dj;
-            }
-        }
-    }
-    out
-}
-
-/// Rows lo..hi of a · b in f64: each result is the plain sum of its products in order
-/// (0 + a0·b0 + a1·b1 + ...), as the loop over one result at a time gives it, but worked
-/// out a row at a time so b is read along its rows (decision 121: training in f64).
-fn f64_times(ra: &[f64], k: usize, rb: &[f64], m: usize, lo: usize, hi: usize) -> Vec<f64> {
-    let mut out = vec![0f64; (hi - lo) * m];
-    for i in lo..hi {
-        let o = &mut out[(i - lo) * m..(i - lo + 1) * m];
-        let row = &ra[i * k..(i + 1) * k];
-        for p in 0..k {
-            let x = row[p];
-            let br = &rb[p * m..(p + 1) * m];
-            for (oj, bj) in o.iter_mut().zip(br) {
-                *oj = *oj + x * *bj;
-            }
-        }
-    }
-    out
-}
-
-/// `rows` rows of a product with b [k, m], a strip of WIDE columns of b at a time, copied
-/// together (not a power of two, whose rows would all want the same places in the cache): a wide b does not stay in the processor's cache from one row to the next (up
-/// to twice as slow). Every column's sum is its own, in order, so the bits are the same.
-fn in_strips(b: &[f32], k: usize, m: usize, rows: usize, product: impl Fn(&[f32], usize) -> Vec<f32>) -> Vec<f32> {
-    const WIDE: usize = 112;
-    if m < 2 * WIDE || rows < 16 {
-        return product(b, m);
-    }
-    let mut out = vec![0f32; rows * m];
-    let mut strip = Vec::with_capacity(k * WIDE);
-    for from in (0..m).step_by(WIDE) {
-        let w = WIDE.min(m - from);
-        strip.clear();
-        for p in 0..k {
-            strip.extend_from_slice(&b[p * m + from..p * m + from + w]);
-        }
-        for (i, r) in product(&strip, w).chunks_exact(w).enumerate() {
-            out[i * m + from..i * m + from + w].copy_from_slice(r);
-        }
-    }
-    out
 }
 
 /// a · b with the inner sizes checked.
@@ -1762,136 +1288,34 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
         (_, 2) => vec![m],
         _ => vec![],
     };
-    if dt == F32 && m > 1 {
-        // the two products a model spends its time in, straight into the result's storage
-        let (xa, xb) = (f32_src(a), f32_src(b));
-        let got = match (&xa, &xb) {
-            (F32Src::Shared(ra), F32Src::Shared(rb)) if k > 1 && m > 7 => {
-                let (ra, rb): (&[f32], &[f32]) = (ra, rb);
-                Some(par_rows(n, k * m, |lo, hi| in_strips(rb, k, m, hi - lo, |b, w| f32_times_matrix(ra, k, b, w, lo, hi))))
-            }
-            (F32Src::QuantRows(qa, rows, g), F32Src::Shared(rb)) if k % *g == 0 && m > 7 => {
-                let (q, rows, g, rb): (QView, &[f32], usize, &[f32]) = (qa.view(), rows, *g, rb);
-                Some(par_rows(n, k * m, |lo, hi| in_strips(rb, k, m, hi - lo, |b, w| quant_times_matrix(q, rows, k, g, b, w, lo, hi))))
-            }
-            _ => None,
-        };
-        if let Some(v) = got {
-            return Ok(wrap(Tensor::from_data(F32, shape, Data::F32(v))));
-        }
-    }
-    let mut vals = Vec::with_capacity(n * m);
     if dt == F32 {
         // a plain sum of products in order, in f32: no fused multiply-add, no reordering
         let (xa, xb) = (f32_src(a), f32_src(b));
-        if let (1, F32Src::Shared(ra), F32Src::Shared(rb)) = (k, &xa, &xb) {
-            // an outer product (a column times a row, as a delta net's state update
-            // makes): each result is 0 + a·b, one product and one sum, as below
-            let (ra, rb): (&[f32], &[f32]) = (ra, rb);
-            for ai in &ra[..n] {
-                vals.extend(rb[..m].iter().map(|bj| Num::F((0.0f32 + ai * bj) as f64)));
-            }
-        } else if let (F32Src::QuantRows(qa, rows, cols), F32Src::Shared(rb)) = (&xa, &xb) {
-            // a matrix quantized per row (model weights) times f32 values: each row's
-            // values are q × its scale, as real() gives them
-            let (q, rows, rb): (QView, &[f32], &[f32]) = (qa.view(), rows, rb);
-            // cols: values a scale covers (k: one a row; less: one a group of a row)
-            let g = *cols;
-            // (8-bit rows: one column, or three, go through the two- or four-column
-            // kernel with zero columns beside them, measured faster; each column's sum is
-            // its own, in order, so the bits are the same)
-            let wide = if matches!(q, QView::B8(_)) && k % g == 0 { padded_width(m, &[(1, 2), (3, 4)]) } else { m };
-            if let (true, 1, true, QView::B8(q8)) = (simd::ON, m, g == k, q) {
-                // 8-bit rows with one scale each, one column: four rows in SIMD lanes
-                // (decision 148), each value (q × scale) × x added in order, as below
-                vals.extend(par_rows(n, k, |lo, hi| simd::quant8_rows(q8, rows, k, rb, lo, hi)).into_iter()
-                    .map(|v| Num::F(v as f64)));
-            } else if wide != m {
-                let rp = pad_columns(rb, k, m, wide);
-                let got = par_rows(n, k * wide, |lo, hi| quant_times_matrix(q, rows, k, g, &rp, wide, lo, hi));
-                vals.extend(got.chunks_exact(wide).flat_map(|r| r[..m].iter()).map(|v| Num::F(*v as f64)));
-            } else if k % g == 0 && m == 1 {
-                vals.extend(par_rows(n, k, |lo, hi| quant_times_vector(q, rows, k, g, rb, lo, hi)).into_iter()
-                    .map(|v| Num::F(v as f64)));
-            } else if k % g == 0 {
-                vals.extend(par_rows(n, k * m, |lo, hi| quant_times_matrix(q, rows, k, g, rb, m, lo, hi)).into_iter()
-                    .map(|v| Num::F(v as f64)));
-            } else {
-                for i in 0..n {
-                    for j in 0..m {
-                        let mut s = 0.0f32;
-                        for p in 0..k {
-                            s = s + xa.at(i * k + p) * rb[p * m + j];
-                        }
-                        vals.push(Num::F(s as f64));
-                    }
-                }
-            }
-        } else if let (F32Src::Shared(ra), F32Src::QuantRows(qb, rows, cols)) = (&xa, &xb) {
-            // f32 values times a matrix quantized per row (a frozen weight on the right:
-            // the backward pass of LoRA training on 8-bit weights, decision 127)
-            let (ra, q, rows, g): (&[f32], QView, &[f32], usize) = (ra, qb.view(), rows, *cols);
-            vals.extend(par_rows(n, k * m, |lo, hi| f32_times_quant(ra, k, q, rows, g, m, lo, hi)).into_iter()
-                .map(|v| Num::F(v as f64)));
-        } else if let (F32Src::Shared(ra), F32Src::Shared(rb)) = (&xa, &xb) {
-            let (ra, rb): (&[f32], &[f32]) = (ra, rb);
-            // (three columns go through the four-column kernel, five to seven through the
-            // eight-column one, with zero columns beside them: measured faster, the same bits)
-            let wide = padded_width(m, &[(3, 4), (5, 8), (6, 8), (7, 8)]);
-            if wide != m {
-                let rp = pad_columns(rb, k, m, wide);
-                let got = par_rows(n, k * wide, |lo, hi| f32_times_matrix(ra, k, &rp, wide, lo, hi));
-                vals.extend(got.chunks_exact(wide).flat_map(|r| r[..m].iter()).map(|v| Num::F(*v as f64)));
-            } else if m == 1 {
-                vals.extend(par_rows(n, k, |lo, hi| f32_times_vector(ra, k, rb, lo, hi)).into_iter()
-                    .map(|v| Num::F(v as f64)));
-            } else {
-                vals.extend(par_rows(n, k * m, |lo, hi| f32_times_matrix(ra, k, rb, m, lo, hi)).into_iter()
-                    .map(|v| Num::F(v as f64)));
-            }
-        } else {
-            for i in 0..n {
-                for j in 0..m {
-                    let mut s = 0.0f32;
-                    for p in 0..k {
-                        s = s + xa.at(i * k + p) * xb.at(p * m + j);
-                    }
-                    vals.push(Num::F(s as f64));
-                }
-            }
-        }
-    } else if dt.is_float() {
+        let (one_a, one_b) = (scale_of(&xa), scale_of(&xb));
+        let (sa, sb) = (side(&xa, &one_a), side(&xb, &one_b));
+        let v = match (sa, sb, &xa, &xb) {
+            // ternary weights add in an order of their own (decision 149)
+            (Side32::Quant(q @ QView::B2(..), rows, g), Side32::Real(rb), F32Src::QuantRows(..), F32Src::Shared(_)) if g % 4 == 0 && k % g == 0 =>
+                par_rows(n, m, k * m, |lo, hi, out| ternary_times(q, rows, k, g, rb, m, lo, hi, out)),
+            _ => par_rows(n, m, k * m, |lo, hi, out| f32_product(simd::Width::best(), sa, sb, k, m, lo, hi, out)),
+        };
+        return Ok(wrap(Tensor::from_data(F32, shape, Data::F32(v))));
+    }
+    let mut vals = Vec::with_capacity(n * m);
+    if dt.is_float() {
         // a plain sum of products in order: no fused multiply-add, no reordering
         let (xa, xb) = (floats_as(a, dt), floats_as(b, dt));
         if dt == F64 {
             let (fa, fb): (&[f64], &[f64]) = (&xa[..], &xb[..]);
-            vals.extend(par_rows(n, k * m, |lo, hi| f64_times(fa, k, fb, m, lo, hi)).into_iter().map(Num::F));
+            let v = par_rows(n, m, k * m, |lo, hi, out| f64_product(simd::Width::best(), fa, fb, k, m, lo, hi, out));
+            return Ok(wrap(Tensor::from_data(F64, shape, Data::F64(v))));
         }
-        for i in (if dt == F64 { n } else { 0 })..n {
+        for i in 0..n {
             let row = &xa[i * k..(i + 1) * k];
             for j in 0..m {
-                let s = match dt {
-                    F64 => {
-                        let mut s = 0.0f64;
-                        for p in 0..k {
-                            s = s + row[p] * xb[p * m + j];
-                        }
-                        s
-                    }
-                    F32 => {
-                        let mut s = 0.0f32;
-                        for p in 0..k {
-                            s = s + row[p] as f32 * xb[p * m + j] as f32;
-                        }
-                        s as f64
-                    }
-                    _ => {
-                        // f16: added in f32, rounded once at the end
-                        let s = (0..k).fold(0.0f32, |s, p| s + row[p] as f32 * xb[p * m + j] as f32);
-                        round_f(dt, s as f64)
-                    }
-                };
-                vals.push(Num::F(s));
+                // f16: added in f32, rounded once at the end
+                let s = (0..k).fold(0.0f32, |s, p| s + row[p] as f32 * xb[p * m + j] as f32);
+                vals.push(Num::F(round_f(dt, s as f64)));
             }
         }
     } else {
@@ -2172,7 +1596,7 @@ pub fn apply(name: &str, t: &Tensor) -> TRes<Value> {
         let each = |f: fn(f64) -> f64| -> TRes<Value> {
             // (split among the threads as a product is; one value costs about eight sums)
             let v: &[f32] = v;
-            let out = par_rows(v.len(), 8, |lo, hi| v[lo..hi].iter().map(|x| f(*x as f64) as f32).collect());
+            let out = par_rows(v.len(), 1, 8, |lo, hi, out| for (o, x) in out.iter_mut().zip(&v[lo..hi]) { *o = f(*x as f64) as f32 });
             Ok(wrap(Tensor::from_data(F32, r.shape.clone(), Data::F32(out))))
         };
         match name {
@@ -2846,7 +2270,8 @@ mod simd_tests {
                 s
             }).collect();
             for (name, q) in [("aligned", super::QView::B2(&packed, 0)), ("unaligned", super::QView::B2(&packed1, 1))] {
-                let got = super::ternary_times(q, &sc, k, g, &b, m, 0, rows);
+                let mut got = vec![0f32; rows * m];
+                super::ternary_times(q, &sc, k, g, &b, m, 0, rows, &mut got);
                 for (x, y) in got.iter().zip(&want) {
                     assert_eq!(x.to_bits(), y.to_bits(), "{} m = {}", name, m);
                 }
@@ -2855,52 +2280,43 @@ mod simd_tests {
     }
 
     #[test]
-    fn wide_products_are_the_plain_sums() {
-        // four rows at a time, eight columns at a time, in strips of columns (decision
-        // 321): every place where a row, a column or a strip is left over
-        for &(n, k, m) in &[(5, 3, 8), (17, 9, 224), (18, 31, 225), (19, 64, 337), (16, 40, 1000), (15, 7, 500), (4, 5, 9), (7, 2, 23), (6, 1, 30)] {
+    fn products_are_the_plain_sums() {
+        // through matmul: blocks of rows and of 256 values of a row, one thread and more
+        // (decisions 321 and 340); f32, 8 and 4 bits with a scale a row, a group or one in all
+        for &(n, k, m) in &[(5, 3, 8), (17, 9, 224), (129, 257, 50), (16, 40, 1000), (4, 6, 9), (7, 2, 23), (6, 1, 30),
+                            (33, 514, 1), (140, 300, 1), (37, 260, 2), (9, 512, 3), (70, 258, 4), (1, 600, 1), (3, 600, 70), (128, 576, 64)] {
             let (a, b) = (values(n * k, 1 + k as u64), values(k * m, 3 + m as u64));
-            let sc: Vec<f32> = values(n, 99).iter().map(|v| v.abs() * 0.01 + 0.001).collect();
-            let q: Vec<i8> = a.iter().map(|v| (v * 40.0) as i8).collect();
-            let real: Vec<f32> = q.iter().enumerate().map(|(i, v)| *v as f32 * sc[i / k]).collect();
             let t = |v: &[f32], s: &[usize]| super::Tensor::from_data(super::F32, s.to_vec(), super::Data::F32(v.to_vec()));
-            let mut quant = super::Tensor::from_data(super::I8, vec![n, k], super::Data::I8(q));
-            (quant.bits, quant.scale, quant.rows) = (Some(8), Some(1.0), Some(std::rc::Rc::new(sc)));
-            for (left, w) in [(t(&a, &[n, k]), &a), (quant, &real)] {
-                let Ok(super::Value::Tensor(got)) = super::matmul(&left, &t(&b, &[k, m])) else { panic!("no product") };
+            let check = |left: &super::Tensor, right: &super::Tensor, w: &[f32], x: &[f32], what: &str| {
+                let Ok(super::Value::Tensor(got)) = super::matmul(left, right) else { panic!("no product") };
                 let got = got.borrow().floats32();
                 for i in 0..n {
                     for j in 0..m {
-                        let s = (0..k).fold(0.0f32, |s, p| s + w[i * k + p] * b[p * m + j]);
-                        assert_eq!(got[i * m + j].to_bits(), s.to_bits(), "{}x{}x{} at {}, {}", n, k, m, i, j);
+                        let s = (0..k).fold(0.0f32, |s, p| s + w[i * k + p] * x[p * m + j]);
+                        assert_eq!(got[i * m + j].to_bits(), s.to_bits(), "{} {}x{}x{} at {}, {}", what, n, k, m, i, j);
                     }
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn simd_products_are_the_scalar_ones() {
-        for &(rows, k) in &[(4, 4), (5, 7), (8, 513), (11, 1030), (3, 9)] {
-            let w = values(rows * k, 1 + k as u64);
-            let x = values(k, 7 + rows as u64);
-            let got = super::f32_times_vector(&w, k, &x, 0, rows);
-            for r in 0..rows {
-                let mut s = 0.0f32;
-                for p in 0..k {
-                    s = s + w[r * k + p] * x[p];
+            };
+            check(&t(&a, &[n, k]), &t(&b, &[k, m]), &a, &b, "f32");
+            let quant = |v: &[f32], shape: [usize; 2], bits: u8, per: usize| {
+                let q: Vec<i8> = v.iter().map(|v| if bits == 8 { (v * 40.0) as i8 } else { (v * 5.0) as i8 }).collect();
+                let sc: Vec<f32> = values(v.len().div_ceil(per), 99).iter().map(|v| v.abs() * 0.01 + 0.001).collect();
+                let real: Vec<f32> = q.iter().enumerate().map(|(i, v)| *v as f32 * sc[i / per]).collect();
+                let data = if bits == 8 { super::Data::I8(q) } else { super::Data::I4(super::pack4(&q)) };
+                let mut t = super::Tensor::from_data(super::I8, shape.to_vec(), data);
+                (t.bits, t.scale) = (Some(bits), Some(sc[0] as f64));
+                if per < v.len() {
+                    t.rows = Some(std::rc::Rc::new(sc));
                 }
-                assert_eq!(got[r].to_bits(), s.to_bits(), "f32 row {} of {}x{}", r, rows, k);
-            }
-            let q: Vec<i8> = w.iter().map(|v| (v * 40.0) as i8).collect();
-            let sc: Vec<f32> = values(rows, 99).iter().map(|v| v.abs() * 0.01 + 0.001).collect();
-            let got8 = super::simd::quant8_rows(&q, &sc, k, &x, 0, rows);
-            for r in 0..rows {
-                let mut s = 0.0f32;
-                for p in 0..k {
-                    s = s + (q[r * k + p] as f32 * sc[r]) * x[p];
+                (t, real)
+            };
+            for bits in [8, 4] {
+                for per in [k, if k % 2 == 0 { k / 2 } else { k }, n * k] {
+                    let (q, real) = quant(&a, [n, k], bits, per);
+                    check(&q, &t(&b, &[k, m]), &real, &b, &format!("{} bits, a scale for {}", bits, per));
                 }
-                assert_eq!(got8[r].to_bits(), s.to_bits(), "8-bit row {} of {}x{}", r, rows, k);
+                let (q, real) = quant(&b, [k, m], bits, m);
+                check(&t(&a, &[n, k]), &q, &a, &real, &format!("{} bits on the right", bits));
             }
         }
     }
