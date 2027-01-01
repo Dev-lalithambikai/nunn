@@ -244,10 +244,10 @@ SCREENS = {
     # (by hand only: Ubuntu 24.04's ovmf-ia32 crashes before it reads the stick, newer Ubuntus have none)
     "uefi32-ps2": ("uefi32", "q35", "xhci", "ps2", "ahci", [r"firmware +UEFI \(32-bit\)"]),
     # the menu's other lines, for a computer the first one does not work on
-    "bios-line3": ("bios", "pc", "ehci", "ps2", "ide", [r"stick: not used"]),
+    "bios-line3": ("bios", "pc", "ehci", "ps2", "ide", [r"stick: /dev/sda1"]),
     "uefi-line2": ("uefi", "q35", "xhci", "ps2", "nvme", [r"screen +(?!VGA text)\w+"]),
     "bios-line4": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
-    "uefi-line3": ("uefi", "q35", "xhci", "ps2", "nvme", [r"stick: not used"]),
+    "uefi-line3": ("uefi", "q35", "xhci", "ps2", "nvme", [r"stick: /dev/sda1"]),
     # a stick that cannot be read at first: the menu says so, and Esc starts again (decision 216)
     "bios-badread": ("bios", "pc", "ehci", "ps2", "ide", [r"screen +VGA text"]),
     # one that gives nothing for 20 seconds: the BIOS gives up after 5, and finds it only at a new start
@@ -365,7 +365,7 @@ def start_by_screen(name):
         check(f"{name}: the picture of the screen shows writing", writing(f"screen-{name}-report.png"))
         report = m.text().split("======== AIOS report")[-1]
         print("        " + report.replace("\r", "").replace("\n", "\n        "), flush=True)
-        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: " + ("not used" if name.endswith("line3") else "/dev/sda1"), r"model +chose " + ("SmolLM2" if name.endswith("line4") else "Ternary"), r"speed +first answer: \d+ words in \d+ s: .*Paris"]:
+        for w in [*says, r"disks +seen by AIOS: sda \(USB\); stick: /dev/sda1", r"model +chose " + ("SmolLM2" if name.endswith("line4") else "Ternary"), r"speed +first answer: \d+ words in \d+ s: .*Paris"]:
             check(f"{name}: aios-report says {w!r}", re.search(w, report), report)
         lines = report.replace("\r", "").split("==================================================================")[0].count("\n") + 1
         check(f"{name}: the report fits a screen of 25 lines ({lines})", lines <= 24, report)
