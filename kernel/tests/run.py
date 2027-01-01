@@ -7,6 +7,7 @@ One start goes through every milestone (a line, memory, traps and clock, two tas
 turns, programs in petals, hostile programs, messages, memory on request, what petals leave
 behind); the others each make the kernel itself do something wrong, or damage a petal's page tables,
 which it must report instead of starting again in silence."""
+import json
 import re
 import shutil
 import socket
@@ -50,33 +51,43 @@ def devices_run(name, extra=()):
     """Test 9 with somebody typing: gives the kernel's lines and the text on its screen."""
     work = Path(tempfile.mkdtemp())
     command = ["qemu-system-x86_64", "-cpu", "max", "-m", "128M", "-kernel", str(KERNEL), "-append", "test=9",
-               "-display", "none", "-monitor", "unix:%s,server=on,wait=off" % (work / "monitor"),
+               "-display", "none", "-monitor", "none", "-qmp", "unix:%s,server=on,wait=off" % (work / "qmp"),
                "-serial", "stdio", "-no-reboot", "-net", "none", *extra]
     qemu = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     timer = threading.Timer(60, qemu.kill)
     timer.start()
     monitor = socket.socket(socket.AF_UNIX)
+    monitor.settimeout(10)
+    answers = None
 
-    def tell(order):
-        monitor.sendall((order + "\n").encode())
-        time.sleep(0.15)
+    def tell(order, **arguments):
+        """One command of QEMU's machine protocol; its answer, events passed over."""
+        monitor.sendall((json.dumps({"execute": order, "arguments": arguments}) + "\n").encode())
+        while True:
+            answer = json.loads(answers.readline())
+            if "return" in answer or "error" in answer:
+                return answer
 
     lines, screen = [], []
     for raw in qemu.stdout:
         lines.append(raw.decode("ascii", "replace").rstrip())
         if lines[-1].endswith("type now"):
-            monitor.connect(str(work / "monitor"))
+            monitor.connect(str(work / "qmp"))
+            answers = monitor.makefile("r")
+            answers.readline()                  # its greeting
+            tell("qmp_capabilities")
             for key in "h", "shift-i", "spc", "4", "2", "ret":
-                tell("sendkey " + key)
+                tell("human-monitor-command", **{"command-line": "sendkey " + key})
+                time.sleep(0.15)
+        # a petal's fault is expected here: read on to the kernel's last line
         if re.search(r"^kernel: done|FAILED|^kernel: a fault in the kernel|^stopped at|was damaged|was too small", lines[-1]):
-            if monitor.fileno() >= 0 and lines[-1] == "kernel: done":
-                tell("pmemsave 0xb8000 4000 %s" % (work / "screen"))
-                for _ in range(50):
-                    if (work / "screen").exists() and (work / "screen").stat().st_size == 4000:
-                        cells = (work / "screen").read_bytes()[::2].decode("ascii", "replace")
-                        screen = [cells[i:i + 80].rstrip() for i in range(0, 2000, 80)]
-                        break
-                    time.sleep(0.1)
+            if answers and lines[-1] == "kernel: done":
+                answer = tell("pmemsave", val=0xB8000, size=4000, filename=str(work / "screen"))
+                if "error" in answer:
+                    screen = ["QEMU: %s" % answer["error"]]
+                else:
+                    cells = (work / "screen").read_bytes()[::2].decode("ascii", "replace")
+                    screen = [cells[i:i + 80].rstrip() for i in range(0, 2000, 80)]
             break
     timer.cancel()
     qemu.kill()
