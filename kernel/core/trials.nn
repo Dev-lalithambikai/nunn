@@ -10,6 +10,12 @@ let everything = RIGHT_PRINT + RIGHT_CLOCK + RIGHT_NUMBER
 
 // Test 9: the devices, with somebody at the keyboard (tests/run.py).
 if test == 9 {
+    let reader = start_program(hw_attack(), hw_attack_end(), everything, 500, 43)
+    let stranger = start_program(hw_attack(), hw_attack_end(), everything, 50, 44)
+    check(reader != 0 and stranger != 0 and disk_give(reader, 2, 2), 34)
+    wait_for_tasks()
+    print("disk: ended with", task_get(reader, T_CODE), "and", task_get(stranger, T_CODE))
+    forget_tasks()
     let typist = start_program(hw_attack(), hw_attack_end(), everything, 6000, 40)
     let spy = start_program(hw_attack(), hw_attack_end(), everything, 6000, 41)
     check(typist != 0 and spy != 0, 32)
@@ -21,12 +27,6 @@ if test == 9 {
     check(painter != 0, 33)
     wait_for_tasks()
     print("screen: ended with", task_get(painter, T_CODE))
-    forget_tasks()
-    let reader = start_program(hw_attack(), hw_attack_end(), everything, 500, 43)
-    let stranger = start_program(hw_attack(), hw_attack_end(), everything, 50, 44)
-    check(reader != 0 and stranger != 0 and disk_give(reader, 2, 2), 34)
-    wait_for_tasks()
-    print("disk: ended with", task_get(reader, T_CODE), "and", task_get(stranger, T_CODE))
     forget_tasks()
     print("kernel: done")
     hw_halt()

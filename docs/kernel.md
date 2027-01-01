@@ -36,11 +36,15 @@ It does 1 to 6 for one processor core, in the smallest form that can be tested:
 | Memory on request | `core/heap.nn` | a petal that runs asks for more pages, eight a call at most, and gives the last ones back; they are one piece, so it says how many and never where |
 | Programs | `core/program.nn` | loads ELF files, trusting no number in them, up to the petal's limit on memory; no page can be both changed and run |
 | Turns | `core/tasks.nn`, `core/ends.nn` | round robin, 100 turns a second, at most 16 tasks, a time budget for each; what an ended one had is given back and cleaned in slices |
-| Asking | `core/gate.nn` | one gate, ten calls, a right for all but giving way and ending |
+| Asking | `core/gate.nn` | one gate, twelve calls; giving way and ending need no right, the keyboard and the disk are given to a petal |
 | Messages | `core/messages.nn` | one whole number from a petal to another it was given the right to send to |
+| Keyboard | `core/devices.nn`, `x86-64/keyboard.nn` | PS/2, US layout; one petal at most has it and asks for the next key (call 11); 64 keys wait, more are dropped; wiped when its petal ends |
+| Screen | `x86-64/screen.nn` | the firmware's text mode: all that goes to the serial port; a line over 80 characters goes on behind `> `, so a petal cannot begin a line with its own words |
+| Disk | `core/disk.nn`, `x86-64/ata.nn` | read only, IDE by PIO; a petal gets a run of sectors and names them from 0 (call 12), one a call into a page it may change; every wait ends |
 | Traps, clock | `x86-64/trap.s`, `x86-64/machine.nn`, `x86-64/multiboot.nn` | faults are reported, then the program (or the kernel, if it was its own) is stopped; so is a kernel that finds the mark at the end of one of its stacks gone |
 
-Left out: every device but a serial port and the timer, files, the network, more than one
+Left out: every device but the serial port, the timer and the three above (no writing to the
+disk, no USB, NVMe or graphics), waiting for a key, files, the network, more than one
 core, a memory manager for programs (they can ask for pages, eight at a time, and must share them
 out themselves), starting programs from outside (the four test programs are inside the kernel file),
 memory above 4 GiB, and decimals or vector registers in programs (using them is a fault, so nothing
@@ -161,6 +165,10 @@ from how long its calls for memory take whether clean pages are left and how ful
 attacks through the processor's caches and guessing (Meltdown, Spectre and their kind; the
 kernel's memory is in every petal's tables, which an old Intel processor would leak), devices
 that write to memory by themselves (needs the IOMMU), and random placement of the kernel.
+
+The devices are tried with ports that lie (`tests/devices_test.nn`, `screen_test.nn`,
+`disk_test.nn`) and, in the emulator, with keys sent by its monitor and a disk of eight sectors
+(test 9). With interrupts off while the disk is read, a slow real disk would hold the clock.
 
 ## From Linux to this, step by step
 

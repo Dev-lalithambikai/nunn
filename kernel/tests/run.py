@@ -242,7 +242,7 @@ def main():
     expect("keyboard: what is typed reaches the petal that has it", lines,
            [r"^\[1\] type now$", r"^\[1\] hI 42$", r"^keyboard: ended with 0 and -1000$", r"^kernel: done$"])
     expect("keyboard: another petal gets no key", lines,
-           [r"^\[2\] refused 1$", r"^kernel: stopped petal 2 - it did", r"fault 13 error"])
+           [r"type now$", r"^\[2\] refused 1$", r"^kernel: stopped petal 2 - it did", r"fault 13 error"])
     expect("screen: its memory is closed to petals", lines,
            [r"^kernel: stopped petal 1 - it did", r"fault 14 error 7$", r"^0xb8000 is the address", r"^screen: ended with -1000$"])
     for name, good in (
