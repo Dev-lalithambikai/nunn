@@ -61,14 +61,14 @@ def devices_run(name, extra=()):
         monitor.sendall((order + "\n").encode())
         time.sleep(0.15)
 
-    lines, screen = [], ""
+    lines, screen = [], []
     for raw in qemu.stdout:
         lines.append(raw.decode("ascii", "replace").rstrip())
         if lines[-1].endswith("type now"):
             monitor.connect(str(work / "monitor"))
             for key in "h", "shift-i", "spc", "4", "2", "ret":
                 tell("sendkey " + key)
-        if re.search(r"^kernel: done|FAILED|is the address it wanted|^stopped at", lines[-1]):
+        if re.search(r"^kernel: done|FAILED|^kernel: a fault in the kernel|^stopped at|was damaged|was too small", lines[-1]):
             if monitor.fileno() >= 0 and lines[-1] == "kernel: done":
                 tell("pmemsave 0xb8000 4000 %s" % (work / "screen"))
                 for _ in range(50):
