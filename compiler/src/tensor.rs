@@ -1444,24 +1444,34 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> TRes<Value> {
             let v = par_rows(n, m, k * m, |lo, hi, out| f64_product(simd::Width::best(), fa, fb, k, m, lo, hi, out));
             return Ok(wrap(Tensor::from_data(F64, shape, Data::F64(v))));
         }
-        for i in 0..n {
-            let row = &xa[i * k..(i + 1) * k];
-            for j in 0..m {
-                // f16: added in f32, rounded once at the end
-                let s = (0..k).fold(0.0f32, |s, p| s + row[p] as f32 * xb[p * m + j] as f32);
-                vals.push(Num::F(round_f(dt, s as f64)));
-            }
-        }
+        // f16: every product and sum in f32, in order, as the f32 kernels add them; rounded
+        // to f16 once, at the end
+        let narrow = |x: &[f64]| x.iter().map(|v| *v as f32).collect::<Vec<f32>>();
+        let (fa, fb) = (narrow(&xa), narrow(&xb));
+        let v = par_rows(n, m, k * m, |lo, hi, out| f32_product(simd::Width::best(), Side32::Real(&fa), Side32::Real(&fb), k, m, lo, hi, out));
+        vals.extend(v.into_iter().map(|s| Num::F(round_f(dt, s as f64))));
     } else {
-        let (ra, rb) = (a.real(), b.real());
-        for i in 0..n {
-            for j in 0..m {
-                let v = (0..k).try_fold(0i128, |s, p| {
-                    let (Num::I(u), Num::I(w)) = (ra.get(i * k + p), rb.get(p * m + j)) else { unreachable!() };
-                    s.checked_add(u as i128 * w as i128)
-                });
-                let Some(v) = v else { return no_fit(dt, "the result") };
-                vals.push(Num::I(fits(dt, v)?));
+        let (ia, ib) = (a.real().ints(), b.real().ints());
+        let largest = |x: &[i64]| x.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) as u128;
+        if largest(&ia) * largest(&ib) <= i64::MAX as u128 / k.max(1) as u128 {
+            // no sum can leave i64: plain additions, row of b after row of b, not down its columns
+            let v: Vec<i64> = par_rows(n, m, k * m, |lo, hi, out| {
+                for (i, sums) in (lo..hi).zip(out.chunks_mut(m.max(1))) {
+                    for (p, u) in ia[i * k..(i + 1) * k].iter().enumerate() {
+                        sums.iter_mut().zip(&ib[p * m..(p + 1) * m]).for_each(|(s, w)| *s += u * w);
+                    }
+                }
+            });
+            for s in v {
+                vals.push(Num::I(fits(dt, s as i128)?));
+            }
+        } else {
+            for i in 0..n {
+                for j in 0..m {
+                    let v = (0..k).try_fold(0i128, |s, p| s.checked_add(ia[i * k + p] as i128 * ib[p * m + j] as i128));
+                    let Some(v) = v else { return no_fit(dt, "the result") };
+                    vals.push(Num::I(fits(dt, v)?));
+                }
             }
         }
     }
@@ -2393,6 +2403,7 @@ fn gathered(t: &Tensor, src: &[usize], shape: Vec<usize>) -> Tensor {
 
 #[cfg(test)]
 mod simd_tests {
+    use super::*;
     // The SIMD products (decision 148) give the scalar loops' bits: lengths not a whole
     // number of 4 or of quant8_rows' 512-value blocks, row counts not a whole number of 4.
     fn values(n: usize, seed: u64) -> Vec<f32> {
@@ -2504,6 +2515,40 @@ mod simd_tests {
                     print!("  {:?} {:.1}", w, (n * m * 576) as f64 / best / 1e9);
                 }
                 println!();
+            }
+        }
+    }
+
+    #[test]
+    fn f16_and_integer_products_are_the_plain_sums() {
+        // (sizes with more than one thread's work, one column, and integers near i64's end)
+        for &(n, k, m) in &[(1, 7, 1), (9, 5, 3), (70, 300, 65), (300, 513, 1)] {
+            for (dt, scale) in [(F16, 3.0), (I64, 100.0), (I64, 3e8), (I32, 9.0)] {
+                let make = |len: usize, seed| values(len, seed).into_iter()
+                    .map(|v| if v.is_finite() { (v as f64 * scale).clamp(-scale, scale) } else { 1.0 });
+                let num = |v: f64| if dt == F16 { Num::F(round_to(F16, v)) } else { Num::I(v as i64) };
+                let a = Tensor::new(dt, vec![n, k], make(n * k, 1).map(num).collect());
+                let b = Tensor::new(dt, vec![k, m], make(k * m, 2).map(num).collect());
+                let want: Result<Vec<f64>, ()> = (0..n * m).map(|x| {
+                    let (i, j) = (x / m, x % m);
+                    if dt == F16 {
+                        let s = (0..k).fold(0.0f32, |s, p| s + a.get(i * k + p).f() as f32 * b.get(p * m + j).f() as f32);
+                        Ok(round_to(F16, s as f64))
+                    } else {
+                        let s: i128 = (0..k).map(|p| {
+                            let (Num::I(u), Num::I(w)) = (a.get(i * k + p), b.get(p * m + j)) else { unreachable!() };
+                            u as i128 * w as i128
+                        }).sum();
+                        fits(dt, s).map(|v| v as f64).map_err(|_| ())
+                    }
+                }).collect();
+                match (matmul(&a, &b), want) {
+                    (Ok(Value::Tensor(c)), Ok(want)) => {
+                        let got = c.borrow().floats();
+                        assert!(got.iter().zip(&want).all(|(g, w)| g.to_bits() == w.to_bits()), "{dt:?} {n} {k} {m}");
+                    }
+                    (got, want) => assert!(got.is_err() && want.is_err(), "{dt:?} {n} {k} {m}"),
+                }
             }
         }
     }

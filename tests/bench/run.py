@@ -155,7 +155,7 @@ def machine():
            "except ImportError: print()"
     return {"date": time.strftime("%Y-%m-%d %H:%M %Z"),
             "commit": sh("git", "rev-parse", "--short", "HEAD") + (" (changed files)" if sh("git", "status", "--porcelain", "compiler", "aios") else ""),
-            "processor": f"{cpu[0]}, {len(cpu)} cores seen", "memory": f"{mem:.1f} GB",
+            "processor": f"{cpu[0] if cpu else platform.machine()}, {os.cpu_count()} cores seen", "memory": f"{mem:.1f} GB",
             "system": platform.platform(), "python": f"{platform.python_version()} ({platform.python_compiler()}{', optimised build' if '--enable-optimizations' in (sysconfig.get_config_var('CONFIG_ARGS') or '') else ''})", "numpy": sh(PY, "-c", blas),
             "rust": sh("rustc", "--version"), "load before": os.getloadavg()[0]}
 

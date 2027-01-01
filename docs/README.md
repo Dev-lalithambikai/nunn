@@ -4159,3 +4159,10 @@ in which they were missed:
     "FAILED", after 2^33 looks while the test itself looked at nothing (kernel/tests/count.s).
     Petals keep their own limits on processor time and wall time; kernel programs are cut off by
     the clock. Not done: `nunn test` waits for a test that never ends, until Ctrl-C.
+344. f16 and integer matrix products (1 Jan 2027; matmul in tensor.rs). They were still a
+    plain triple loop down the columns of the second matrix. f16 now goes through the f32
+    kernels (decision 340): the same products and sums in the same order in f32, rounded to
+    f16 once at the end, as before. Integers are added row by row in i64, on several threads,
+    when no sum can leave i64 (largest value × largest value × length fits); otherwise the
+    old i128 sums with their checks. The same results and the same mistakes. Not changed:
+    f32 and f64, which still have no fused multiply-add (decision 340, open).

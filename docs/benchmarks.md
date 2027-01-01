@@ -10,6 +10,25 @@ To run it again (nothing else running on the machine; about 10 minutes a test):
     cd compiler && cargo build --release && cd ..
     python3 tests/bench/run.py --rounds 9 [--only matmul] [--model SmolLM2-135M-Instruct]
 
+## f16 and integer products: 1 Jan 2027
+
+Decision 344. One ARM64 virtual machine (Cortex-A78, 2 cores seen, Linux), one thread, 1024 by 1024,
+seconds per product. "Before" is the code of main (commit `930271c8`). Nunn: mean of 4 products after
+one that warms up, 3 runs, middle one. numpy 2.5.3: one run only.
+
+| Type | Nunn before | Nunn after | numpy |
+| --- | --- | --- | --- |
+| f16 | 5.31 | 0.149 | 2.75 |
+| i64 | 8.32 | 0.577 | 4.23 |
+| f32 (not changed) | 0.108 | 0.109 | 0.053 |
+| f64 (not changed) | 0.218 | 0.220 | 0.134 |
+
+On the same machine `tests/bench/run.py --rounds 5 --only matmul` gave, for f32 with one thread,
+numpy 0.043 and Nunn 0.087 (the matrices and the run differ from the table above): numpy is 2.0
+times faster. Not measured on x86-64 today, nor on a real laptop.
+
+---
+
 ## Latest run: 31 Dec 2026
 
 **Measured on 31 Dec 2026, 13:42 to 14:16 IST**, with `python3 tests/bench/run.py --rounds 9 --only m`
