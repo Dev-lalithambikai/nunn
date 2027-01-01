@@ -15,6 +15,9 @@ mkdir -p /proc /sys /dev /run /tmp /root
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
+# (no udev here to make these: aios-pin and aios-key read the PIN from /dev/stdin)
+ln -s /proc/self/fd /dev/fd
+for n in 0:stdin 1:stdout 2:stderr; do ln -s /proc/self/fd/${n%:*} /dev/${n#*:}; done
 mkdir -p /run/aios/ai /run/aios/stick
 # how long after the kernel started: aios-report shows these
 now() { cut -d. -f1 /proc/uptime; }
