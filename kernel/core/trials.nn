@@ -17,6 +17,11 @@ if test == 9 {
     wait_for_tasks()
     print("keyboard: ended with", task_get(typist, T_CODE), "and", task_get(spy, T_CODE))
     forget_tasks()
+    let painter = start_program(hw_attack(), hw_attack_end(), everything, 50, 42)
+    check(painter != 0, 33)
+    wait_for_tasks()
+    print("screen: ended with", task_get(painter, T_CODE))
+    forget_tasks()
     print("kernel: done")
     hw_halt()
 }

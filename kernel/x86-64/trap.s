@@ -108,7 +108,8 @@ kernel_task_end:
     int $0x80
     ud2
 
-# What the kernel prints goes to the first serial port (16550: wait until it takes a byte).
+# What the kernel prints goes to the first serial port (16550: wait until it takes a byte)
+# and to the screen.
     .globl putc
 putc:
     movl $100000, %ecx
@@ -119,7 +120,7 @@ putc:
     movl %edi, %eax
     movw $0x3F8, %dx
     outb %al, %dx
-    ret
+    jmp nunn_screen_put                         # and to the screen (screen.nn), %edi still the byte
 
 # A mistake Nunn's own checks found in the kernel (overflow, division by zero): stop.
     .globl stop

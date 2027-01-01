@@ -1,6 +1,7 @@
 // The kernel from its first line on; trials.nn has the rest. It runs with interrupts off,
 // except while it waits (hw_wait, hw_let_in) and in the tasks it starts.
 serial_start()
+screen_clear()
 print("AIOS kernel 0.1 (x86-64), for the emulator only")
 traps_start()
 

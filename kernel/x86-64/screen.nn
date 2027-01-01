@@ -1,0 +1,41 @@
+// The screen: the text mode the firmware left, 25 lines of 80 cells at 0xB8000, a character
+// and its colour each. Everything that goes to the serial port comes here too (trap.s, putc).
+// Only the kernel reaches these cells. New text is always in the bottom line, so nothing
+// already there can be written over. shortcut: no cursor, no colours, text mode only.
+let VIDEO = 753664
+let BOTTOM = 3840                           // where the last line begins
+var column = 0
+
+fn screen_cell(at: int, c: int) {
+    hw_poke8(VIDEO + at, c)
+    hw_poke8(VIDEO + at + 1, 7)             // grey on black
+}
+
+fn screen_clear() {
+    for i in 0..1999 { screen_cell(2 * i, 32) }
+    column = 0
+}
+
+fn screen_scroll() {
+    hw_copy(VIDEO, VIDEO + 160, BOTTOM)
+    for i in 0..79 { screen_cell(BOTTOM + 2 * i, 32) }
+    column = 0
+}
+
+// One character. A line that is too long goes on behind "> ", so that no petal can make a
+// line of the screen begin with its own words and pass for the kernel.
+fn screen_put(c: int) {
+    if c == 10 {
+        screen_scroll()
+        return
+    }
+    if column >= 80 {
+        screen_scroll()
+        screen_cell(BOTTOM, 62)
+        column = 2
+    }
+    var shown = c
+    if c < 32 or c > 126 { shown = 63 }     // '?'
+    screen_cell(BOTTOM + 2 * column, shown)
+    column = column + 1
+}

@@ -25,7 +25,7 @@ for p in hello attack talk primes; do
 done
 cc -c -Wa,-Iout $m/trap.s -o out/trap.o
 bare kernel $m/cpu.nn $m/places.nn $m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/heap.nn core/program.nn $m/multiboot.nn \
-    core/tasks.nn core/ends.nn core/messages.nn core/devices.nn $m/keyboard.nn $m/machine.nn core/gate.nn core/main.nn core/trials.nn
+    core/tasks.nn core/ends.nn core/messages.nn core/devices.nn $m/keyboard.nn $m/screen.nn $m/machine.nn core/gate.nn core/main.nn core/trials.nn
 link -T $m/kernel.ld -o out/kernel64.elf out/boot.o out/kernel.o out/trap.o out/cpu.o out/runtime.o
 # the loader takes 32-bit files only; the code in it is the same
 objcopy -O elf32-i386 out/kernel64.elf out/kernel.elf

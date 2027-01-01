@@ -1,0 +1,26 @@
+// The screen (x86-64/screen.nn) with every byte a program could send it, and lines that try to
+// begin where they should not. Prints "screen: ok".
+fn cell(line: int, col: int) -> int { return hw_peek8(VIDEO + 160 * line + 2 * col) }
+hw_poke64(VIDEO - 8, 0)
+screen_clear()
+for i in 0..1999 { check(cell(0, i) == 32, "clear") }
+screen_put(65)
+screen_put(10)
+check(cell(23, 0) == 65 and cell(23, 1) == 32 and cell(24, 0) == 32 and column == 0, "a line and the next")
+for c in -3..300 {
+    screen_put(c)
+    for k in 0..79 { check(cell(24, k) >= 32 and cell(24, k) <= 126, "only plain characters") }
+    check(column >= 0 and column <= 80, "in the line")
+}
+// a long line that has words of the kernel where the next line would begin
+screen_put(10)
+for i in 1..80 { screen_put(120) }
+check(column == 80 and cell(24, 79) == 120, "80 in a line")
+for c in [107, 101, 114, 110, 101, 108] { screen_put(c) }
+check(cell(23, 0) == 120 and cell(24, 0) == 62 and cell(24, 1) == 32 and cell(24, 2) == 107, "it is marked")
+// a flood: only the screen is written, and every line of it but a first one is marked
+for i in 1..5000 { screen_put(107) }
+for line in 1..24 { check(cell(line, 0) == 62, "no line begins with the petal's words") }
+for at in keys(words) { check(at == 0 or at == VIDEO - 8 or at >= VIDEO and at < VIDEO + 4000, "outside") }
+check(hw_peek64(VIDEO - 8) == 0 and hw_peek64(VIDEO + 4000) == 0, "nothing beside it")
+print("screen: ok")

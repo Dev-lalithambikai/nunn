@@ -235,6 +235,14 @@ def main():
            [r"^\[1\] type now$", r"^\[1\] hI 42$", r"^keyboard: ended with 0 and -1000$", r"^kernel: done$"])
     expect("keyboard: another petal gets no key", lines,
            [r"^\[2\] refused 1$", r"^kernel: stopped petal 2 - it did", r"fault 13 error"])
+    expect("screen: its memory is closed to petals", lines,
+           [r"^kernel: stopped petal 1 - it did", r"fault 14 error 7$", r"^0xb8000 is the address", r"^screen: ended with -1000$"])
+    for name, good in (
+            ("what the kernel says is on it", "kernel: done" in screen),
+            ("what is typed and printed is on it", "[1] hI 42" in screen),
+            ("a long line goes on behind a mark", any(x.startswith("> kkkkkk") for x in screen)),
+            ("no line begins with a petal's words", not any(x.startswith(("kkk", "xxx")) for x in screen))):
+        expect("screen: " + name, ["yes" if good else "no"] + screen, [r"^yes$"], forbidden=())
     # a processor without 64 bits is told apart, not crashed on
     expect("a 32-bit processor", start(cpu="qemu32", seconds=5), [r"^This processor has no 64-bit mode"])
     print("kernel: %s" % ("%d FAILED" % failed if failed else "all tests passed"))

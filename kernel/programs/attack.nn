@@ -131,6 +131,16 @@ if what == 41 {                             // wants the keys of another, by the
     refused(1, hw_call(11, 0, 0))
     print("BROKEN: read the keyboard's port:", hw_in8(96))
 }
+if what == 42 {                             // the screen: its cells are the kernel's, and a long line
+    let line = MY_STACK + 4096              // cannot begin a line of its own with the kernel's words
+    for i in 0..255 { hw_poke8(line + i, 120) }
+    for i in 0..5 { hw_poke8(line + 76 + i, 107) }      // "[n] " and 76 x: the k are at column 80
+    hw_poke8(line + 90, 10)
+    hw_poke8(line + 91, 27)
+    hw_call(3, line, 100)
+    hw_poke64(753664, 0)
+    print("BROKEN: wrote to the screen's memory")
+}
 if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }
 let MORE = 824633720832                     // where the pages it asks for begin
 let MOST = 9223372036854775807
