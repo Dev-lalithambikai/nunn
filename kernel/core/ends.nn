@@ -14,6 +14,7 @@ fn task_stop(id: int, code: int) {
     task_set(id, T_STATE, 2)
     task_set(id, T_CODE, code)
     task_set(id, T_BOX, 0)                  // what it was sent goes with it
+    if id != 0 and id == keys_of { keys_give(0) }     // what it had not read is gone with it
     if space != kernel_space {
         hw_use_tables(kernel_space)
         task_set(id, T_SPACE, kernel_space)

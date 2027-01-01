@@ -72,6 +72,11 @@ fn trap(frame: int) -> int {
         clean_up()
         return next_turn(frame)
     }
+    if vector == 33 {
+        keyboard_interrupt()
+        hw_out8(32, 32)
+        return frame
+    }
     if vector == 128 {
         return gate(frame, hw_peek64(frame + F_RAX), hw_peek64(frame + F_RDI), hw_peek64(frame + F_RSI))
     }

@@ -1,0 +1,86 @@
+// The PS/2 keyboard: interrupt 1 (vector 33), data port 96, status port 100. The controller
+// gives scan code set 1. shortcut: US layout; shift changes letters only; no Ctrl, Alt,
+// Caps Lock or lights; a petal asks again and again, it cannot wait for a key.
+var shift_down = false
+var key_prefix = false
+
+fn keyboard_start() {
+    for i in 1..32 {                        // what waits from before is nobody's
+        if hw_and(hw_in8(100), 1) == 0 { break }
+        let old = hw_in8(96)
+    }
+    hw_out8(33, 252)                        // the timer and the keyboard may come through
+}
+
+fn keyboard_interrupt() {
+    let status = hw_in8(100)
+    if hw_and(status, 1) == 0 { return }
+    let code = hw_in8(96)
+    if hw_and(status, 32) != 0 { return }   // from a mouse
+    key_code(code)
+}
+
+fn key_code(code: int) {
+    if code == 224 or code == 225 {         // the keys a PC added later: left out
+        key_prefix = true
+        return
+    }
+    if key_prefix {
+        key_prefix = false
+        return
+    }
+    if code == 42 or code == 54 { shift_down = true }
+    if code == 170 or code == 182 { shift_down = false }
+    var c = key_char(code)
+    if c == 0 { return }
+    if shift_down and c >= 97 and c <= 122 { c = c - 32 }
+    key_put(c)
+}
+
+// The character of a key that went down, or 0.
+fn key_char(code: int) -> int {
+    if code == 2 { return 49 }
+    if code == 3 { return 50 }
+    if code == 4 { return 51 }
+    if code == 5 { return 52 }
+    if code == 6 { return 53 }
+    if code == 7 { return 54 }
+    if code == 8 { return 55 }
+    if code == 9 { return 56 }
+    if code == 10 { return 57 }
+    if code == 11 { return 48 }
+    if code == 16 { return 113 }
+    if code == 17 { return 119 }
+    if code == 18 { return 101 }
+    if code == 19 { return 114 }
+    if code == 20 { return 116 }
+    if code == 21 { return 121 }
+    if code == 22 { return 117 }
+    if code == 23 { return 105 }
+    if code == 24 { return 111 }
+    if code == 25 { return 112 }
+    if code == 30 { return 97 }
+    if code == 31 { return 115 }
+    if code == 32 { return 100 }
+    if code == 33 { return 102 }
+    if code == 34 { return 103 }
+    if code == 35 { return 104 }
+    if code == 36 { return 106 }
+    if code == 37 { return 107 }
+    if code == 38 { return 108 }
+    if code == 44 { return 122 }
+    if code == 45 { return 120 }
+    if code == 46 { return 99 }
+    if code == 47 { return 118 }
+    if code == 48 { return 98 }
+    if code == 49 { return 110 }
+    if code == 50 { return 109 }
+    if code == 12 { return 45 }
+    if code == 51 { return 44 }
+    if code == 52 { return 46 }
+    if code == 53 { return 47 }
+    if code == 57 { return 32 }
+    if code == 28 { return 10 }
+    if code == 14 { return 8 }
+    return 0
+}

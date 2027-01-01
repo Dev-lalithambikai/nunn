@@ -8,6 +8,19 @@ fn start_program(image: int, end: int, rights: int, most_ticks: int, number: int
 }
 let everything = RIGHT_PRINT + RIGHT_CLOCK + RIGHT_NUMBER
 
+// Test 9: the devices, with somebody at the keyboard (tests/run.py).
+if test == 9 {
+    let typist = start_program(hw_attack(), hw_attack_end(), everything, 6000, 40)
+    let spy = start_program(hw_attack(), hw_attack_end(), everything, 6000, 41)
+    check(typist != 0 and spy != 0, 32)
+    keys_give(typist)
+    wait_for_tasks()
+    print("keyboard: ended with", task_get(typist, T_CODE), "and", task_get(spy, T_CODE))
+    forget_tasks()
+    print("kernel: done")
+    hw_halt()
+}
+
 let one = start_program(hw_hello(), hw_hello_end(), everything, 500, 7)
 let two = start_program(hw_hello(), hw_hello_end(), everything, 500, 8)
 check(one != 0 and two != 0, 10)

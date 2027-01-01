@@ -1,0 +1,34 @@
+// What devices give to petals, free of the processor. The kernel has one page for it, taken
+// at its start (device_page): the keys that wait in its first 512 bytes.
+let KEYS_MOST = 64
+var device_page = 0
+var keys_of = 0                             // the one petal that reads the keyboard, or 0
+var key_first = 0
+var keys_held = 0
+
+// Gives the keyboard to one petal (0: to nobody). What was typed before is gone.
+fn keys_give(id: int) {
+    keys_of = id
+    key_first = 0
+    keys_held = 0
+    hw_fill(device_page, 0, 8 * KEYS_MOST)
+}
+
+// A key was typed. Without a petal to read it, or with no room, it is dropped.
+fn key_put(c: int) {
+    if keys_of == 0 or keys_held >= KEYS_MOST { return }
+    hw_poke64(device_page + 8 * ((key_first + keys_held) % KEYS_MOST), c)
+    keys_held = keys_held + 1
+}
+
+// Call 11: the next key, 0 when none waits, -1 when the keyboard is not the caller's.
+fn key_take() -> int {
+    if task_now == 0 or task_now != keys_of { return -1 }
+    if keys_held == 0 { return 0 }
+    let at = device_page + 8 * key_first
+    let c = hw_peek64(at)
+    hw_poke64(at, 0)
+    key_first = (key_first + 1) % KEYS_MOST
+    keys_held = keys_held - 1
+    return c
+}

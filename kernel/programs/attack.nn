@@ -113,6 +113,24 @@ if what == 30 {                             // sets the flags that change how in
     print("kept its flags")
     for i in 0..9000000000000000000 { }
 }
+// devices (test 9, tests/run.py): 40 has the keyboard, 41 has not
+if what == 40 {
+    let line = MY_STACK + 4096              // what it reads, as a line to print
+    var n = 0
+    print("type now")
+    while n < 64 {
+        let c = hw_call(11, 0, 0)
+        if c == -1 { print("BROKEN: the keyboard is not its own") }
+        if c == 10 { break }
+        if c > 0 { hw_poke8(line + n, c)  n = n + 1 } else { hw_call(1, 0, 0) }
+    }
+    hw_call(3, line, n)
+}
+if what == 41 {                             // wants the keys of another, by the gate and by the port
+    for i in 1..2000 { if hw_call(11, 0, 0) != -1 { print("BROKEN: it read a key")  break }  hw_call(1, 0, 0) }
+    refused(1, hw_call(11, 0, 0))
+    print("BROKEN: read the keyboard's port:", hw_in8(96))
+}
 if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }
 let MORE = 824633720832                     // where the pages it asks for begin
 let MOST = 9223372036854775807

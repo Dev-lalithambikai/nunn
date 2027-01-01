@@ -8,9 +8,13 @@ turns, programs in petals, hostile programs, messages, memory on request, what p
 behind); the others each make the kernel itself do something wrong, or damage a petal's page tables,
 which it must report instead of starting again in silence."""
 import re
+import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -40,6 +44,46 @@ def start(cpu="max", memory="128M", test=0, seconds=60, extra=()):
     if late:
         lines.append("(nothing more in %d seconds)" % seconds)
     return lines
+
+
+def devices_run(name, extra=()):
+    """Test 9 with somebody typing: gives the kernel's lines and the text on its screen."""
+    work = Path(tempfile.mkdtemp())
+    command = ["qemu-system-x86_64", "-cpu", "max", "-m", "128M", "-kernel", str(KERNEL), "-append", "test=9",
+               "-display", "none", "-monitor", "unix:%s,server=on,wait=off" % (work / "monitor"),
+               "-serial", "stdio", "-no-reboot", "-net", "none", *extra]
+    qemu = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    timer = threading.Timer(60, qemu.kill)
+    timer.start()
+    monitor = socket.socket(socket.AF_UNIX)
+
+    def tell(order):
+        monitor.sendall((order + "\n").encode())
+        time.sleep(0.15)
+
+    lines, screen = [], ""
+    for raw in qemu.stdout:
+        lines.append(raw.decode("ascii", "replace").rstrip())
+        if lines[-1].endswith("type now"):
+            monitor.connect(str(work / "monitor"))
+            for key in "h", "shift-i", "spc", "4", "2", "ret":
+                tell("sendkey " + key)
+        if re.search(r"^kernel: done|FAILED|is the address it wanted|^stopped at", lines[-1]):
+            if monitor.fileno() >= 0 and lines[-1] == "kernel: done":
+                tell("pmemsave 0xb8000 4000 %s" % (work / "screen"))
+                for _ in range(50):
+                    if (work / "screen").exists() and (work / "screen").stat().st_size == 4000:
+                        cells = (work / "screen").read_bytes()[::2].decode("ascii", "replace")
+                        screen = [cells[i:i + 80].rstrip() for i in range(0, 2000, 80)]
+                        break
+                    time.sleep(0.1)
+            break
+    timer.cancel()
+    qemu.kill()
+    qemu.wait()
+    monitor.close()
+    shutil.rmtree(work)
+    return lines, screen
 
 
 def expect(name, lines, wanted, forbidden=("BROKEN", "FAILED", "was damaged", "was too small")):
@@ -186,6 +230,11 @@ def main():
     for n, name in (6, "gives a page back"), (7, "asks for one more"):
         expect("reported: a petal's page tables are damaged when it " + name, start(test=n, seconds=30),
                [r"^kernel: the memory of task 1 was damaged$"], forbidden=("BROKEN", "FAILED"))
+    lines, screen = devices_run("devices")
+    expect("keyboard: what is typed reaches the petal that has it", lines,
+           [r"^\[1\] type now$", r"^\[1\] hI 42$", r"^keyboard: ended with 0 and -1000$", r"^kernel: done$"])
+    expect("keyboard: another petal gets no key", lines,
+           [r"^\[2\] refused 1$", r"^kernel: stopped petal 2 - it did", r"fault 13 error"])
     # a processor without 64 bits is told apart, not crashed on
     expect("a 32-bit processor", start(cpu="qemu32", seconds=5), [r"^This processor has no 64-bit mode"])
     print("kernel: %s" % ("%d FAILED" % failed if failed else "all tests passed"))

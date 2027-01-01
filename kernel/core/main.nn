@@ -15,6 +15,11 @@ if kernel_space == 0 or task_table == 0 {
     print("kernel: not enough memory, stopping")
     hw_halt()
 }
+device_page = page_take(KERNEL)
+if device_page == 0 {
+    print("kernel: not enough memory, stopping")
+    hw_halt()
+}
 hw_use_tables(kernel_space)
 print("guards of the processor in use:", hw_guard() != 0)
 task_set(0, T_STATE, 1)
@@ -82,6 +87,7 @@ for i in 1..8 { hw_wait() }
 tick_time = hw_shr(hw_time() - first_tick, 3)
 hw_wait()
 print("clock: 10 ticks came:", clock_ticks == 10 and tick_time > 0)
+keyboard_start()                            // after the clock is measured: a key would disturb it
 
 // Memory holds what the firmware, the loader and the checks above left in it. With nothing
 // else to do the kernel cleans it all, and the clock ticks meanwhile.

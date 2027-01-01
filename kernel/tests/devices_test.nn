@@ -1,0 +1,76 @@
+// The keyboard (core/devices.nn, x86-64/keyboard.nn) with ports that lie as a hostile device
+// would, and petals that want keys which are not theirs. Prints "devices: ok".
+let SPACE_FROM = 549755813888
+let SPACE_END = 1099511627776
+var clock_ticks = 0
+fn hw_putc(c: int) { }
+fn space_byte(space: int, at: int) -> int { return -1 }
+fn heap_grow(space: int, has: int, many: int) -> int { return 0 }
+fn heap_shrink(space: int, has: int, many: int) -> int { return 0 }
+var status = 0
+var data = 0
+var reads = 0
+fn hw_in8(port: int) -> int {
+    if port == 100 { return status }
+    reads = reads + 1
+    return data
+}
+fn hw_out8(port: int, value: int) { }
+fn typed(code: int) {
+    status = 1
+    data = code
+    keyboard_interrupt()
+}
+fn call(number: int, a: int, b: int) -> int {
+    let frame = 5000000 + task_now * 8
+    answers[frame] = 12345
+    check(gate(frame, number, a, b) == frame, "it goes on")
+    return answers[frame]
+}
+
+begin()
+device_page = 4096 * 100
+check(task_new(1, 100000, 0, 0, 0) == 1 and task_new(1, 200000, 1023, 0, 0) == 2, "two petals")
+typed(35)                                   // nobody has the keyboard
+check(keys_held == 0, "dropped")
+keys_give(1)
+check(keys_held == 0, "nothing from before")
+turn(1)
+check(call(11, 0, 0) == 0, "none waits")
+for code in [42, 35, 163, 170, 23, 151, 224, 28, 200, 57, 28] { typed(code) }
+turn(1)
+check(task_now == 2 and call(11, 0, 0) == -1 and keys_held == 4, "another petal, whatever its rights")
+turn(1)
+check(task_now == 1, "its turn")
+for c in [72, 105, 32, 10] { check(call(11, -1, 9) == c, "shift, prefix and releases") }
+check(call(11, 0, 0) == 0, "all taken")
+
+// a flood: the first 64 stay, nothing is written past them
+hw_poke64(device_page + 512, 77)
+for i in 1..1000 { typed(30) }
+check(keys_held == 64 and hw_peek64(device_page + 512) == 77, "no more than there is room for")
+
+// every byte a controller can say, with every state: never past the ring, never another letter
+for s in 0..255 {
+    for code in 0..255 {
+        status = s
+        data = code
+        let before = reads
+        keyboard_interrupt()
+        if s % 2 == 0 { check(reads == before, "no data when the port says none") }
+        check(keys_held <= 64, "bounded")
+        if keys_held > 0 {
+            let c = key_take()
+            check(c > 0 and c < 127, "a character")
+        }
+    }
+}
+
+// when its petal ends nothing of what was typed is left
+typed(30)
+task_stop(1, 0)
+check(keys_of == 0 and keys_held == 0, "nobody has it")
+for i in 0..63 { check(hw_peek64(device_page + 8 * i) == 0, "no key stays") }
+typed(30)
+check(keys_held == 0, "dropped again")
+print("devices: ok")
