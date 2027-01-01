@@ -4,7 +4,8 @@
 # finds the AIOS stick with the models on it, runs the AIOS planner and starts the AI
 # service, then asks it a question to show it works. With "aios.test" on the kernel
 # command line it asks a few more and powers off; otherwise it leaves a shell on the
-# screen (and two more on Alt+F2 and Alt+F3, from the start).
+# screen (and two more on Alt+F2 and Alt+F3). On the USB stick no shell is started, and
+# nothing of the owner's is read, before the lock screen has had the PIN (aios-boot-lock).
 # The computer's own disks are never touched (decision 212): the image has no drivers for
 # them, and only a USB disk whose first partition has this image's own number (aios.stick=
 # on the command line) is mounted, read-only.
@@ -43,9 +44,6 @@ if ! test_run; then
     # an old laptop's harmless hardware errors would write over what is typed: they stay in
     # dmesg and aios-report (the menu's second line, ignore_loglevel, still shows them all)
     dmesg -n 1
-    for t in 2 3; do
-        [ -c /dev/tty$t ] && console /dev/tty$t &
-    done
 fi
 # did the firmware check who signed this image (Secure Boot, decision 192)? The variable's
 # last byte says so; the kernel's own lockdown keeps root from changing the running kernel
@@ -79,7 +77,8 @@ find_stick() {
     done
     return 1
 }
-if [ -n "$STICK" ] && [ ! -e /usr/share/aios/models ]; then
+# (also with the models already in memory: the PIN and the owner's files are on the stick)
+if [ -n "$STICK" ]; then
     echo "looking for the AIOS stick..."
     i=0
     while ! find_stick; do
@@ -87,14 +86,37 @@ if [ -n "$STICK" ] && [ ! -e /usr/share/aios/models ]; then
         [ $i -lt 60 ] || break
         sleep 1
     done
-    if [ -d /run/aios/stick/models ]; then
+    [ ! -f /run/aios/stick.txt ] || mark stick
+    if [ -e /usr/share/aios/models ]; then
+        :
+    elif [ -d /run/aios/stick/models ]; then
         ln -s /run/aios/stick/models /usr/share/aios/models
         echo "the models are read from the stick ($(cat /run/aios/stick.txt), read-only): please leave it in"
-        mark stick
     else
         echo "THE AIOS STICK WAS NOT FOUND after 60 seconds, so only the tiny built-in model works."
         echo "Start again and choose the menu's third line (models copied into memory)."
     fi
+fi
+# the first screen, or the serial line when the kernel was told to use that
+T=/dev/$(sed 's/.* //' /sys/class/tty/console/active)
+[ "$T" = /dev/tty0 ] && T=/dev/tty1
+[ -c "$T" ] || T=/dev/console
+# The lock screen (USB image only; a test run gives no shell and switches off). No shell
+# runs yet, so what is typed on another screen meanwhile goes nowhere. Only the file that
+# aios-boot-lock makes lets the start go on.
+if [ -n "$STICK" ] && ! test_run; then
+    echo 0 > /proc/sys/kernel/sysrq      # (Alt+SysRq must not kill or restart anything)
+    rm -f /run/aios/unlocked
+    echo "aios-lock: waiting for the PIN" 2>/dev/null > /dev/ttyS0
+    while [ ! -e /run/aios/unlocked ]; do
+        setsid -c sh -c 'exec env -i PATH=/bin:/usr/local/bin /usr/local/bin/aios-boot-lock' < "$T" > "$T" 2>&1
+        [ -e /run/aios/unlocked ] || sleep 1
+    done
+fi
+if ! test_run; then
+    for t in 2 3; do
+        [ -c /dev/tty$t ] && console /dev/tty$t &
+    done
 fi
 # the menu's line for a slow computer: only the smallest model
 if grep -q aios.small /proc/cmdline && [ -d /usr/share/aios/models ]; then
@@ -134,7 +156,8 @@ dots() { test_run || { while sleep 10; do printf .; done & DOTS=$!; }; }
 no_dots() { test_run || { kill $DOTS; echo; }; }
 dots
 # until it listens, or stops; an hour at most
-while [ ! -S /run/aios/ai/socket ] && kill -0 $AI 2>/dev/null && [ "$(now)" -lt 3600 ]; do usleep 200000; done
+T0=$(now)
+while [ ! -S /run/aios/ai/socket ] && kill -0 $AI 2>/dev/null && [ $(($(now) - T0)) -lt 3600 ]; do usleep 200000; done
 no_dots
 mark service
 grep -E "^(chose|no installed model|signatures|refused)" /run/aios/ai.log
@@ -182,8 +205,4 @@ The AI service is running. Things to try:
   aios-keep               keep /root/files on the stick for the next start
   poweroff                switch off (the computer's own disk was not touched)
 EOF
-# the first screen, or the serial line when the kernel was told to use that
-T=/dev/$(sed 's/.* //' /sys/class/tty/console/active)
-[ "$T" = /dev/tty0 ] && T=/dev/tty1
-[ -c "$T" ] || T=/dev/console
 console "$T"

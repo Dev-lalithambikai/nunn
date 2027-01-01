@@ -76,8 +76,8 @@ cp "$ROOT/compiler/target/release/aios-confine" "$FS/usr/lib/aios/aios-confine"
 cp "$ROOT/compiler/target/release/aios-sound" "$FS/usr/lib/aios/aios-sound"
 cp "$ROOT/aios/lotus/aios-mic.nn" "$FS/usr/share/aios/"
 cp "$ROOT/aios/image/init" "$FS/init"
-cp "$ROOT/aios/image/aios-report" "$ROOT/aios/image/aios-keep" "$ROOT/aios/image/aios-sound-on" "$ROOT/aios/image/aios-play" "$ROOT/aios/image/aios-mic" "$FS/usr/local/bin/"
-(cd "$FS/usr/local/bin" && chmod 755 aios-report aios-keep aios-sound-on aios-play aios-mic && ln -s aios-play aios-record)
+cp "$ROOT/aios/image/aios-report" "$ROOT/aios/image/aios-keep" "$ROOT/aios/image/aios-sound-on" "$ROOT/aios/image/aios-play" "$ROOT/aios/image/aios-mic" "$ROOT/aios/image/aios-boot-lock" "$FS/usr/local/bin/"
+(cd "$FS/usr/local/bin" && chmod 755 aios-boot-lock aios-report aios-keep aios-sound-on aios-play aios-mic && ln -s aios-play aios-record)
 # drivers (decision 211): those aios/image/modules names and what they need, in the order
 # to load them, unpacked (busybox's insmod reads plain files; the kernel's makers signed them)
 if [ -n "$PINNED" ]; then

@@ -1,0 +1,82 @@
+#!/bin/sh
+# aios-boot-lock - the lock screen of the USB image (decision 110's aios-lock, started by
+# /init before any shell; docs/test-image.md).
+#
+#   aios-boot-lock                        first start: choose a PIN; later: type it
+#   aios-boot-lock check|set STATE ...    aios-pin, then the state saved on the stick before
+#                                         the answer is given (aios-lock calls this)
+#
+# There is no PIN until the owner chooses one. Only its Argon2id tag and the count of wrong
+# tries are on the stick, in lock/pins, so the waits last across restarts. A forgotten PIN:
+# write the stick again. It exits 0, and makes $UNLOCKED, only when the PIN was right.
+# (The variables are set by the tests only: /init starts this with an empty environment.)
+umask 077
+STICK=${AIOS_STICK:-/run/aios/stick}
+STATE=${AIOS_STATE:-/etc/aios/pins}
+UNLOCKED=${AIOS_UNLOCKED:-/run/aios/unlocked}
+MOUNTS=${AIOS_MOUNTS:-/proc/mounts}
+PINPROG=${AIOS_PINPROG:-aios-pin}
+LOCKPROG=${AIOS_LOCKPROG:-aios-lock}
+SAVED=$STICK/lock
+
+# the state to the stick, which is writable only meanwhile
+save() {
+    grep -q " $STICK " "$MOUNTS" && mount -o remount,rw "$STICK" 2>/dev/null || return 1
+    ok=0
+    mkdir -p "$SAVED" && cp "$STATE" "$SAVED/pins.new" && sync && mv "$SAVED/pins.new" "$SAVED/pins" || ok=1
+    sync
+    mount -o remount,ro "$STICK"
+    return $ok
+}
+unsaved() { echo "NOT SAVED: the stick cannot be written, so this holds only until the computer is switched off." >&2; }
+
+case ${1:-} in
+    check | set)
+        got=$("$PINPROG" "$@")
+        [ ! -e "$STATE" ] || save || unsaved
+        printf '%s\n' "$got"
+        exit 0 ;;
+esac
+
+trap '' INT TSTP QUIT
+ask() {   # ask PROMPT: one line from the console without echo, in $line
+    printf '%s' "$1" >&2
+    stty -echo 2>/dev/null
+    IFS= read -r line || line=
+    stty echo 2>/dev/null
+    printf '\n' >&2
+}
+echo
+echo "=== AIOS: lock screen ==="
+if [ ! -e "$STATE" ]; then
+    from=
+    for f in "$SAVED/pins" "$SAVED/pins.new"; do
+        [ ! -e "$f" ] || { from=$f; break; }
+    done
+    # (a state that is there but cannot be read is not a first start)
+    [ -z "$from" ] || cp "$from" "$STATE" || { rm -f "$STATE"; echo "The PIN on the stick cannot be read."; sleep 5; exit 1; }
+fi
+if [ ! -e "$STATE" ]; then
+    echo "First start: choose a PIN of at least 4 characters (digits are safest; US keyboard)."
+    echo "It is asked at every start. There is no way to read it back: if you forget it,"
+    echo "write the stick again, which erases the PIN and everything kept on the stick."
+    grep -q " $STICK " "$MOUNTS" || echo "The stick was not found, so this PIN lasts only until the computer is switched off."
+    while [ ! -e "$STATE" ]; do
+        ask "New PIN: "
+        new=$line
+        [ -n "$new" ] || { sleep 1; continue; }
+        # (an arrow or a function key would be part of the PIN without being seen)
+        case $new in *[![:print:]]*) echo "Only letters, digits, signs and spaces."; continue ;; esac
+        ask "The same PIN again: "
+        [ "$line" = "$new" ] || { echo "The two are not the same. Nothing is set."; continue; }
+        got=$(printf '%s\n\n' "$new" | "$PINPROG" set "$STATE")
+        [ "$got" = set ] || { echo "$got"; sleep 1; }
+    done
+    save || unsaved
+    echo "The PIN is set."
+else
+    echo "Forgot the PIN? Write the stick again (that erases the PIN and what is kept on it)."
+    # (no agents' memory key here: nothing in this image outlives a restart but the stick)
+    AIOS_PIN=$0 AIOS_KEY=none "$LOCKPROG" "$STATE" /etc/aios/key-files || exit 1
+fi
+: > "$UNLOCKED"

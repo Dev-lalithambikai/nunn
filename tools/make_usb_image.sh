@@ -58,6 +58,10 @@ fi
 cat > "$STICK/boot/grub/grub.cfg" <<EOF
 set timeout=5
 set default=0
+# nobody may edit a line or open GRUB's prompt: a changed command line would go round the
+# lock screen. No user has a password; --unrestricted lets anyone start the four lines
+set superusers=""
+export superusers
 if [ "\$grub_platform" = pc ]; then
     set gfxpayload=text
     if cpuid -l; then
@@ -88,22 +92,22 @@ function start_aios {
     sleep --interruptible 86400
     reboot
 }
-menuentry "AIOS (the computer's own disk is not touched)" {
+menuentry "AIOS (the computer's own disk is not touched)" --unrestricted {
     echo "Starting AIOS..."
     set words=quiet
     start_aios
 }
-menuentry "AIOS, showing every message (if it stops or the screen stays black)" {
+menuentry "AIOS, showing every message (if it stops or the screen stays black)" --unrestricted {
     echo "Starting AIOS..."
     set words="ignore_loglevel nomodeset"
     start_aios
 }
-menuentry "AIOS, models copied into memory first (if it does not find its stick)" {
+menuentry "AIOS, models copied into memory first (if it does not find its stick)" --unrestricted {
     echo "Copying the models into memory: 5 to 15 minutes on an old computer. Please wait..."
     set files="$COPIED"
     start_aios
 }
-menuentry "AIOS with the small AI model (quicker, less clever: for a slow computer)" {
+menuentry "AIOS with the small AI model (quicker, less clever: for a slow computer)" --unrestricted {
     echo "Starting AIOS..."
     set words="quiet aios.small"
     start_aios
@@ -113,7 +117,7 @@ IA32=/usr/lib/systemd/boot/efi/systemd-bootia32.efi
 if [ -r "$IA32" ]; then
     cp "$IA32" "$STICK/EFI/BOOT/BOOTIA32.EFI"
     mkdir -p "$STICK/loader/entries"
-    echo "timeout 5" > "$STICK/loader/loader.conf"
+    printf 'timeout 5\neditor no\n' > "$STICK/loader/loader.conf"
     printf 'title AIOS\nlinux /boot/vmlinuz\ninitrd /boot/aios.cpio.gz\noptions console=tty0 quiet %s\n' "$COMMON" > "$STICK/loader/entries/aios.conf"
 else
     echo "make_usb_image.sh: no $IA32 here: the stick will not start on 32-bit UEFI"

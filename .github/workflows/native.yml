@@ -65,6 +65,7 @@ jobs:
       - run: sudo python3 tests/attack/fuzz_petal.py
       - run: sudo python3 tests/attack/fuzz_mic.py
       - run: python3 tests/attack/fuzz_lock.py
+      - run: python3 tests/attack/fuzz_boot_lock.py
       - run: python3 tests/attack/fuzz_files.py && python3 tests/attack/fuzz_model.py && sudo python3 tests/attack/fuzz_stick.py
       - run: python3 tests/attack/fuzz_owner.py
       - run: python3 tests/compare_pki.py --mutations 100 && python3 tests/compare_tls.py --internet

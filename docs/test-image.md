@@ -10,6 +10,7 @@ What it has: a text console, Nunn (`nunnc run`), the AIOS hardware planner, the 
 service with real local models (PrismML's Ternary Bonsai 2 2B, the founder's choice, and
 SmolLM2-135M-Instruct, signed with the image's own key; the service checks the signature
 and picks the largest model that fits the memory: Bonsai with 2 GB or more), the Data Gate and petals (each app in its own sandbox).
+It starts behind a lock screen with a PIN you choose (section 4).
 There is no Wi-Fi, no desktop and no installer yet.
 
 **Which computers.** Any with a 64-bit Intel or AMD processor (most since 2006) and 2 GB of
@@ -118,6 +119,31 @@ After 10 to 60 seconds (longer from a slow stick or on an old BIOS):
 
     === AIOS: booted (Linux ... on x86_64, N cores) ===
     the models are read from the stick (/dev/sda1, read-only): please leave it in
+
+    === AIOS: lock screen ===
+    First start: choose a PIN of at least 4 characters ...
+    New PIN:
+
+**The PIN.** Nothing goes on until you have typed it. At the stick's first start you choose
+it and type it twice; there is no PIN before that, and no built-in one. Nothing shows while
+you type. Digits are safest: the keyboard layout is US, and the keys of a number pad depend
+on Num Lock. Every later start asks for it (`Forgot the PIN? ...`, then `PIN:`). Five wrong
+PINs in a row make every try wait 30 s, doubling to an hour, also after a restart.
+Checking a PIN takes some seconds on an old computer.
+
+**If you forget the PIN, or the screen says `locked: ...`**: write the stick again
+(section 2). That erases the PIN **and everything `aios-keep` kept on the stick**. There is
+no other way back, and nobody can read the PIN from the stick. A new stick has no PIN, so
+you cannot be locked out for good.
+
+**What the lock does not do.** It keeps someone at the keyboard out of AIOS as started from
+your stick. It does **not** encrypt: whoever takes the stick can read the kept files on
+another computer, or delete `lock/pins` there and choose a new PIN. The same holds for someone who
+pulls the stick out while AIOS starts and plugs it in again afterwards. Once unlocked, AIOS does
+not lock again until it is switched off. There is no duress PIN in this image.
+
+After the PIN (at the first start, once you have typed it twice) it goes on:
+
     === Hardware ===   (the planner's view of the laptop)
     ...
     answer 1: At 100 degrees Celsius ...   (the tiny built-in model)
@@ -130,7 +156,7 @@ After 10 to 60 seconds (longer from a slow stick or on an old BIOS):
 
 **The first answer takes the longest: one to two minutes on GitHub's fast machines, so expect
 several minutes on an old laptop.** It has not stopped: a dot appears every ten seconds.
-Meanwhile **Alt+F2** opens a second screen with a prompt, and **Alt+F1** goes back (on some
+Meanwhile (after the PIN) **Alt+F2** opens a second screen with a prompt, and **Alt+F1** goes back (on some
 laptops hold **Fn** as well). Afterwards a prompt `aios:/#` waits for you.
 
 **Then type `aios-report`, press Enter, and photograph the whole screen.** It shows the
@@ -195,11 +221,15 @@ whatever way is easiest for you; the next session will pick it up.
 
 ## Known limits of this test image
 
+- The lock screen (section 4) was tried only on emulated computers. If the stick cannot be
+  written (a write lock, or it was not found), the screen says so and the PIN holds only
+  until the computer is switched off.
 - It needs the stick while it runs. A model that is loaded stays in memory (Bonsai about 0.6 GB).
 - No Wi-Fi or desktop; the keyboard layout is US. Sound: which laptops, in [sound.md](sound.md).
 - Nothing is saved, unless you ask: put files in `/root/files` and run `aios-keep`, and the
   next start from this stick finds them there. Run it again after each change; `aios-keep
-  off` deletes them. They are **not encrypted**: whoever has the stick can read them. There
+  off` deletes them. They are **not encrypted**: whoever has the stick can read them (the PIN of section 4 does
+  not change that). There
   is room for about 60 MB.
 - In UEFI mode Ubuntu's loader (shim) may store one setting in the computer's firmware, not
   on its disk: the oldest loaders it still accepts. Windows is not affected; an old Linux on

@@ -7,6 +7,7 @@ must start on (decisions 210 to 213). Needs qemu-system-x86_64; the image is onl
     python3 tests/check_image.py OUT screen NAME...    the whole start, by screen and keyboard
     python3 tests/check_image.py OUT disk              beside disks that hold data
     python3 tests/check_image.py OUT keep              aios-keep, on a copy of the stick (needs mtools)
+    python3 tests/check_image.py OUT lock              the lock screen, on a copy of the stick (needs mtools)
     python3 tests/check_image.py - pins                drivers only from the pinned package
 
 OUT is the folder make_usb_image.sh wrote (aios-usb.img, vmlinuz, aios.cpio.gz,
@@ -25,6 +26,17 @@ OUT, FAILURES = pathlib.Path(), []
 SHIFTED = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./"))
 KEYS = {" ": "spc", "\n": "ret", "-": "minus", "=": "equal", "[": "bracket_left", "]": "bracket_right", "\\": "backslash",
         ";": "semicolon", "'": "apostrophe", ",": "comma", ".": "dot", "/": "slash", "`": "grave_accent"}
+PIN, WAITING = "7391", "aios-lock: waiting for the PIN"   # (the second is what /init says on the serial line)
+
+
+def unlock(m, first):
+    """Types the PIN on the first screen: twice at a stick's first start."""
+    time.sleep(5)
+    m.key("alt", "f1")
+    time.sleep(1)
+    for _ in range(2 if first else 1):
+        m.type(PIN + "\n")
+        time.sleep(3)
 
 
 def check(what, ok, log=""):
@@ -302,17 +314,23 @@ def start_by_screen(name):
             m.key("esc")
             time.sleep(2)
             return True
-        loaded, load_time = False, 0
+        loaded, load_time, pinned = False, 0, False
         while "second-screen-2" not in m.text() and time.time() - begun < (load_time + 456 if loaded else patience) and "ExceptionData" not in m.text():
             time.sleep(5 if loaded else 1)
             if unread():
-                again, before, begun, down, loaded = again + 1, m.reads()["stick"][1], time.time(), line, False
+                again, before, begun, down, loaded, pinned = again + 1, m.reads()["stick"][1], time.time(), line, False, False
             if stall and m.reads()["stick"][1] > files // 2:
                 stall = False
                 for rate in (512, 0):
                     m.qmp("block_set_io_throttle", device="stick", bps=0, bps_rd=rate, bps_wr=0, iops=0, iops_rd=0, iops_wr=0)
                     time.sleep(20 if rate else 0)
-            if loaded:
+            if not pinned and WAITING in m.text():
+                # (nothing reads the second screen yet; this stick cannot be written, so a new PIN every time)
+                m.key("alt", "f2")
+                m.type("echo before-the-pin-$((1+1)) >/dev/ttyS0\n")
+                unlock(m, True)
+                pinned = True
+            if loaded and pinned:
                 m.key("alt", "f2")
                 m.type("echo second-screen-$((1+1)) >/dev/ttyS0\n")
             elif "computer's own disk is not touched" in (m.vga_text() if fw == "bios" else m.text()):
@@ -332,6 +350,7 @@ def start_by_screen(name):
         print(f"        {name}: the second screen answers after {time.time() - begun:.0f} s", flush=True)
         if name in ("bios-badread", "bios-stall"):
             check(f"{name}: the menu said the stick could not be read, and Esc started again", again > 0, f"{m.failed()} reads failed")
+        check(f"{name}: no shell on the second screen before the PIN", pinned and "before-the-pin-2" not in m.text(), m.text())
         at_start = m.reads()["laptop"]
         while "=== AIOS: ready" not in m.text() and time.time() - begun < load_time + 1800:
             time.sleep(10)
@@ -432,11 +451,13 @@ def keep():
                     "-device", "qemu-xhci,id=usb", "-drive", f"if=none,id=stick,format=raw,file={copy}", "-device", "usb-storage,bus=usb.0,drive=stick", *disk("ide"))
         try:
             begun = time.time()
+            while WAITING not in m.text() and time.time() - begun < 300:
+                time.sleep(1)
+            unlock(m, n == 1)
             while "up-2" not in m.text() and time.time() - begun < 300:
                 time.sleep(3)
                 m.key("alt", "f2")
                 m.type("[ -e /run/aios/stick.txt ] && [ -d /root/files ] && sleep 1 && echo up-$((1+1)) >/dev/ttyS0\n")
-            written = m.reads()["stick"][2]
             for i, c in enumerate(typed):
                 m.type(f"( {c} ) >/dev/ttyS0 2>&1; echo end-$(({i}+100)) >/dev/ttyS0\n")
                 until = time.time() + 120
@@ -445,24 +466,118 @@ def keep():
             mounted = m.reads()
             m.type("poweroff\n")
             m.over(40)
-            return m.text(), written, mounted
+            return m.text(), mounted
         finally:
             m.end()
     stick_files = others()
-    t, written, seen = start(1, "ls /root/files; grep aios/stick /proc/mounts", "mkdir /root/files/notes; echo my own words > /root/files/notes/one.txt; echo x > /root/files/two.txt",
+    t, seen = start(1, "ls /root/files; grep aios/stick /proc/mounts", "mkdir /root/files/notes; echo my own words > /root/files/notes/one.txt; echo x > /root/files/two.txt",
                              "aios-keep", "echo bad > '/root/files/a:b'; aios-keep; rm /root/files/a:b", "aios-keep nonsense", "grep aios/stick /proc/mounts")
-    check("nothing is written to the stick unless aios-keep runs", written == 0, t)
     check("aios-keep says what it kept", "kept on the stick: 2 files" in t, t)
     check("a name the stick cannot hold: said, and the last copy stays", "NOT saved" in t, t)
     check("an unknown word does nothing", "use: aios-keep" in t, t)
     check("the stick is read-only before and after", len(re.findall(r"aios/stick vfat ro,", t)) == 2, t)
     check("the computer's own disk was not touched", seen["laptop"][0] == seen["laptop"][2] == 0, str(seen))
-    t, written, _ = start(2, "cat /root/files/notes/one.txt; ls /root/files", "aios-keep off")
-    check("the next start has the files", "my own words" in t and "two.txt" in t and written == 0, t)
-    t, _, _ = start(3, "ls -A /root/files | wc -l", "ls /run/aios/stick")
+    t, _ = start(2, "cat /root/files/notes/one.txt; ls /root/files", "aios-keep off")
+    check("the next start has the files", "my own words" in t and "two.txt" in t, t)
+    t, _ = start(3, "ls -A /root/files | wc -l", "ls /run/aios/stick")
     check("after off they are gone", "my own words" not in t and re.search(r"^0\r?$", t, re.M) and "my-files" not in t, t)
     check("every other file on the stick is the same", others() == stick_files and len(stick_files) > 8, str(stick_files))
     check("the computer's own disk is byte for byte the same", sha(laptop_disk()) == before)
+
+
+def lock():
+    """The lock screen on a stick that can be written: first start, later ones, and ways round it."""
+    copy = pathlib.Path("stick-lock.img")
+    shutil.copy(OUT / "aios-usb.img", copy)
+    accel = ["-accel", "kvm", "-cpu", "host"] if KVM else ["-accel", "tcg", "-cpu", "max"]
+    line = f"console=tty0 quiet libata.force=disable aios.stick={(OUT / 'stick-id.txt').read_text().strip()}"
+    usb = ["-device", "qemu-xhci,id=usb", "-drive", f"if=none,id=stick,format=raw,file={copy}"]
+
+    def state():
+        """lock/pins on the stick, "" when there is none."""
+        return subprocess.run(["mtype", "-i", f"{copy}@@1M", "::/lock/pins"], capture_output=True, text=True, errors="replace").stdout
+
+    def put(text):
+        pathlib.Path("pins.put").write_text(text)
+        subprocess.run(["mcopy", "-o", "-i", f"{copy}@@1M", "pins.put", "::/lock/pins"], check=True)
+
+    def until(what, seconds=120):
+        end = time.time() + seconds
+        while not what() and time.time() < end:
+            time.sleep(1)
+        return what()
+
+    def start(n):
+        m = Machine(f"lock-{n}", "-kernel", OUT / "vmlinuz", "-initrd", OUT / "aios.cpio.gz", "-append", line, *accel, "-smp", 2, "-m", 4096,
+                    *usb, "-device", "usb-storage,bus=usb.0,drive=stick")
+        check(f"start {n}: the lock screen waits", until(lambda: WAITING in m.text(), 300), m.text())
+        time.sleep(5)
+        return m
+
+    def typed(m, *lines):
+        for x in lines:
+            m.type(x + "\n")
+            time.sleep(4)
+
+    def shell(m, mark):
+        """Whether a shell on the second screen does what is typed."""
+        m.key("alt", "f2")
+        time.sleep(1)
+        m.type(f"echo {mark}-$((1+1)) >/dev/ttyS0\n")
+        time.sleep(3)
+        m.key("alt", "f1")
+        time.sleep(1)
+        return f"{mark}-2" in m.text()
+
+    m = start(1)
+    for keys in (("ctrl", "c"), ("ctrl", "z"), ("ctrl", "backslash"), ("ctrl", "d"), ("alt", "sysrq", "e"), ("alt", "sysrq", "i"), ("ret",), ("ret",)):
+        m.key(*keys)
+        time.sleep(1)
+    check("keys and an empty line give no shell and set no PIN", not shell(m, "keys") and state() == "" and not m.over(0), m.text())
+    typed(m, "12", "12", PIN, PIN + "5")
+    check("a short PIN, or two different ones, set nothing", not shell(m, "short") and state() == "", m.text() + state())
+    typed(m, PIN, PIN)
+    check("the same PIN twice: saved on the stick", until(lambda: state().startswith("aios-pins 1")) and PIN not in state(), state())
+    check("... and then there is a shell", shell(m, "set"), m.text())
+    m.end()
+
+    m = start(2)
+    for i in range(1, 6):
+        typed(m, "0000")
+        until(lambda: f"\nwrong {i}\n" in state())
+    check("five wrong PINs are counted on the stick, with a wait", "\nwrong 5\n" in state() and "\nwait_until 0\n" not in state(), state())
+    check("... and give no shell", not shell(m, "wrong"), m.text())
+    m.end()      # (the power goes)
+
+    # (a long wait instead of the 30 s, which a slow start would outlast)
+    put(re.sub(r"wait_until \d+", f"wait_until {int(time.time()) + 1800}", state()))
+    m = start(3)
+    typed(m, PIN)
+    check("the wait holds after a restart: the right PIN gives no shell", not shell(m, "wait"), m.text() + state())
+    m.end()
+
+    put(re.sub(r"wait_until \d+", "wait_until 0", state()))
+    m = start(4)
+    typed(m, PIN)
+    check("after the wait the PIN unlocks", shell(m, "owner") and until(lambda: "\nwrong 0\n" in state()), m.text() + state())
+    m.end()
+
+    put("unlocked\n")
+    m = start(5)
+    typed(m, PIN, PIN)
+    check("a damaged state on the stick: no shell, no new PIN", not shell(m, "damaged") and state() == "unlocked\n", m.text() + state())
+    m.end()
+
+    m = Machine("lock-grub", *accel, "-m", 2048, "-vga", "std", *usb, "-device", "usb-storage,bus=usb.0,drive=stick,bootindex=0")
+    check("GRUB's menu", until(lambda: "computer's own disk is not touched" in m.vga_text()), m.vga_text())
+    for key in ("e", "c"):
+        m.key(key)
+        time.sleep(3)
+        shown = m.vga_text()
+        check(f"GRUB: '{key}' asks for a name nobody has, so no line can be changed", "username" in shown.lower(), shown)
+        m.key("esc")
+        time.sleep(3)
+    m.end()
 
 
 def pins():
@@ -498,6 +613,8 @@ def main():
         disks()
     elif what == "keep":
         keep()
+    elif what == "lock":
+        lock()
     elif what == "pins":
         pins()
     elif what == "screen":

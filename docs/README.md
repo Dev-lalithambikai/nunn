@@ -4159,3 +4159,21 @@ in which they were missed:
     "FAILED", after 2^33 looks while the test itself looked at nothing (kernel/tests/count.s).
     Petals keep their own limits on processor time and wall time; kernel programs are cut off by
     the clock. Not done: `nunn test` waits for a test that never ends, until Ctrl-C.
+
+350. The lock screen on the USB image (1 Jan 2027; tracker row 49). aios/image/aios-boot-lock
+    runs from /init before any shell and before the owner's kept files are copied, on the
+    stick only (`aios.stick=`). First start: the owner chooses a PIN and types it twice; no
+    PIN is built in. Later starts: aios-lock (decision 110). The state (Argon2id tag, wrong
+    tries, wait) is in lock/pins on the stick, writable only while it is written, and saved
+    before the answer is given, so waits survive a restart. A damaged state unlocks nothing.
+    The way out of a forgotten PIN is to write the stick again. Ways round it that were
+    closed: editing a line or GRUB's prompt (superusers with no password, menu lines
+    --unrestricted), systemd-boot's editor (editor no), Alt+SysRq (off), keys typed on
+    another screen meanwhile (no shell is started there until the PIN), the third menu line
+    (it now mounts the stick for the PIN too). Said plainly: this is a keyboard lock, not
+    encryption. Whoever has the stick, or can change the firmware's start, reads the kept
+    files or removes the state. A write-protected stick keeps the count of wrong PINs only
+    until switched off; without the stick the PIN is for that start only. Not done: a duress
+    PIN in the image (there is no key to destroy there), locking again while running, a lock
+    for the images without a stick (QEMU's, the signed Secure Boot one).
+    tests/attack/fuzz_boot_lock.py; tests/check_image.py lock.
