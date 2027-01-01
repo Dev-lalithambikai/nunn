@@ -15,11 +15,11 @@ for name in ${*:-trap above bytes finding promises damage limit cleaning search 
     way_in=
     case $name in
     states | asking) help="$help tests/seen.nn tests/explore.nn" ;;
-    petals) help="core/tasks.nn core/devices.nn core/ends.nn core/messages.nn core/gate.nn $help tests/lives.nn" ;;
+    petals) help="core/tasks.nn core/devices.nn core/ends.nn core/messages.nn core/disk.nn $m/ata.nn core/gate.nn $help tests/lives.nn" ;;
     secrets | ticks | lives_on) help="core/tasks.nn core/devices.nn core/ends.nn $help tests/gib.nn" ;;
     cost | cost_calls) help="core/tasks.nn core/devices.nn core/ends.nn" count=--wrap=hw_use_tables ;;
     trap)                                       # with the kernel's own trap.s and all it calls
-        help="$m/places.nn core/tasks.nn core/devices.nn core/ends.nn core/messages.nn $m/keyboard.nn $m/screen.nn $m/machine.nn core/gate.nn tests/model.nn"
+        help="$m/places.nn core/tasks.nn core/devices.nn core/ends.nn core/messages.nn $m/keyboard.nn $m/screen.nn core/disk.nn $m/ata.nn $m/machine.nn core/gate.nn tests/model.nn"
         mkdir -p out/none
         for p in hello attack talk primes; do : > "out/none/$p.elf"; done
         cc -c -Wa,-Iout/none $m/trap.s -o out/fast_way_in.o

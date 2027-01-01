@@ -16,6 +16,7 @@ fn hw_zeros(at: int, words: int) -> bool { return true }
 fn hw_copy(into: int, from: int, count: int) { }
 fn hw_in8(port: int) -> int { return 0 }
 fn hw_out8(port: int, value: int) { }
+fn hw_in16(port: int) -> int { return 0 }
 fn hw_putc(c: int) { }
 fn hw_wait() { }
 fn hw_let_in() { }

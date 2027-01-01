@@ -8,6 +8,7 @@
 //   9 more memory (1 to 8 pages): the address of the first, right behind the last ones (heap.nn)
 //   10 the last so many of those pages back: where my memory ends now
 //   11 the next key typed, 0 when none: only for the petal that has the keyboard (devices.nn)
+//   12 read sector (n, address): 512 bytes of the disk into my memory (disk.nn has the rules)
 let RIGHT_PRINT = 8                         // bit 3, for call 3
 let RIGHT_CLOCK = 16
 let RIGHT_NUMBER = 32
@@ -31,6 +32,7 @@ fn gate(frame: int, number: int, a: int, b: int) -> int {
         answer = memory_call(number, a)
     }
     if number == 11 { answer = key_take() }
+    if number == 12 { answer = disk_call(a, b) }
     if number >= 3 and number <= 5 {
         if hw_and(task_get(task_now, T_RIGHTS), hw_shl(1, number)) != 0 {
             if number == 3 { answer = print_for(a, b) }

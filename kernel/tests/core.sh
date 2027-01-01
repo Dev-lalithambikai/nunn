@@ -7,15 +7,16 @@ set -eu
 cd "$(dirname "$0")/.."
 mkdir -p out
 m=x86-64
-for name in ${*:-core_test loader_test tasks_test ends_test messages_test gate_test multiboot_test devices_test screen_test}; do
+for name in ${*:-core_test loader_test tasks_test ends_test messages_test gate_test multiboot_test devices_test screen_test disk_test}; do
     case $name in                               # the Nunn files read before tests/NAME.nn
     core_test) files="$m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn tests/whole.nn" ;;
     loader_test) files="$m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn core/program.nn tests/whole.nn" ;;
     tasks_test | ends_test) files="core/tasks.nn core/devices.nn core/ends.nn tests/clock.nn" ;;
     messages_test) files="core/tasks.nn core/devices.nn core/ends.nn core/messages.nn tests/clock.nn" ;;
-    gate_test) files="core/tasks.nn core/devices.nn core/ends.nn core/messages.nn core/gate.nn tests/clock.nn" ;;
-    devices_test) files="core/tasks.nn core/devices.nn core/ends.nn core/messages.nn core/gate.nn $m/keyboard.nn tests/clock.nn" ;;
+    gate_test) files="core/tasks.nn core/devices.nn core/ends.nn core/messages.nn $m/tables.nn core/disk.nn core/gate.nn tests/clock.nn" ;;
+    devices_test) files="core/tasks.nn core/devices.nn core/ends.nn core/messages.nn $m/tables.nn core/disk.nn core/gate.nn $m/keyboard.nn tests/clock.nn" ;;
     screen_test) files="$m/screen.nn" ;;
+    disk_test) files="$m/tables.nn core/pages.nn core/blocks.nn core/spaces.nn tests/whole.nn core/devices.nn core/disk.nn $m/ata.nn" ;;
     multiboot_test) files="$m/tables.nn core/pages.nn core/blocks.nn $m/multiboot.nn" ;;
     esac
     cat tests/sim.nn $files "tests/$name.nn" > "out/$name.nn"

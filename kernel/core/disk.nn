@@ -1,0 +1,27 @@
+// Reading the disk for petals. Each may be given a run of sectors of 512 bytes (disk_give);
+// it names them from 0, so it cannot even say another's. Nothing writes to the disk.
+let SECTORS = 268435456                     // 2 to the 28th: as far as ata.nn can ask
+
+fn disk_give(id: int, first: int, count: int) -> bool {
+    if first < 0 or count < 0 or count > SECTORS or first > SECTORS - count { return false }
+    task_set(id, T_DISK_FROM, first)
+    task_set(id, T_DISK_COUNT, count)
+    return true
+}
+
+// Call 12: sector `n` of the caller's run, into its memory at `at`, which is a multiple of 512
+// (so it is in one page). 512, or -1 with nothing changed. The kernel does not follow `at`: it
+// looks up the page, which the caller must be able to change. The sector comes into the
+// kernel's page first and is wiped there after.
+fn disk_call(n: int, at: int) -> int {
+    if n < 0 or n >= task_get(task_now, T_DISK_COUNT) { return -1 }
+    if hw_and(at, 511) != 0 { return -1 }
+    let entry = space_entry(task_get(task_now, T_SPACE), at)
+    if hw_and(entry, USER) == 0 or hw_and(entry, WRITE) == 0 { return -1 }
+    let sector = device_page + 512
+    let good = disk_read(task_get(task_now, T_DISK_FROM) + n, sector)
+    if good { hw_copy(hw_and(entry, ADDRESS) + hw_and(at, 4095), sector, 512) }
+    hw_fill(sector, 0, 512)
+    if good { return 512 }
+    return -1
+}

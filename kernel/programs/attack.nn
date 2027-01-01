@@ -141,6 +141,25 @@ if what == 42 {                             // the screen: its cells are the ker
     hw_poke64(753664, 0)
     print("BROKEN: wrote to the screen's memory")
 }
+if what == 43 {                             // the disk: two sectors are its own, named 0 and 1
+    let into = MY_STACK + 4096
+    if hw_call(12, 0, into) != 512 {
+        print("no disk")
+    } else {
+        hw_call(3, into, 13)
+        if hw_call(12, 1, into + 512) != 512 { print("BROKEN: its second sector") }
+        hw_call(3, into + 512, 13)
+        refused(1, hw_call(12, 2, into))            // the sector behind its run
+        refused(2, hw_call(12, -1, into))           // and the one before
+        refused(3, hw_call(12, 0, into + 1))
+        refused(4, hw_call(12, 0, MY_CODE))
+        refused(5, hw_call(12, 0, KERNEL_DATA))
+        refused(6, hw_call(12, 0, 753664))
+        refused(7, hw_call(12, 9223372036854775807, into))
+    }
+    print("BROKEN: read the disk's port:", hw_in8(496))
+}
+if what == 44 { refused(1, hw_call(12, 0, MY_STACK + 4096)) }       // was given no sectors
 if what == 20 { hw_single_step()  print("BROKEN: traps at every instruction") }
 let MORE = 824633720832                     // where the pages it asks for begin
 let MOST = 9223372036854775807

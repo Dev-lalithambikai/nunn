@@ -3,6 +3,8 @@
 let SPACE_FROM = 549755813888
 let SPACE_END = 1099511627776
 var clock_ticks = 0
+fn space_entry(space: int, at: int) -> int { return 0 }
+fn disk_read(sector: int, into: int) -> bool { return true }
 fn hw_putc(c: int) { }
 fn space_byte(space: int, at: int) -> int { return -1 }
 fn heap_grow(space: int, has: int, many: int) -> int { return 0 }

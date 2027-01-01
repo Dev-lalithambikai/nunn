@@ -22,6 +22,12 @@ if test == 9 {
     wait_for_tasks()
     print("screen: ended with", task_get(painter, T_CODE))
     forget_tasks()
+    let reader = start_program(hw_attack(), hw_attack_end(), everything, 500, 43)
+    let stranger = start_program(hw_attack(), hw_attack_end(), everything, 50, 44)
+    check(reader != 0 and stranger != 0 and disk_give(reader, 2, 2), 34)
+    wait_for_tasks()
+    print("disk: ended with", task_get(reader, T_CODE), "and", task_get(stranger, T_CODE))
+    forget_tasks()
     print("kernel: done")
     hw_halt()
 }

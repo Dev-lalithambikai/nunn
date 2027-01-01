@@ -1,0 +1,39 @@
+// The first disk on the first IDE channel (ports 496 to 503, and 1014), read one sector at a
+// time by asking again and again (PIO, 28 bits). Source: ATA/ATAPI-6, READ SECTORS.
+// Every wait has an end, so a disk that is not there or does not answer holds nobody for ever.
+// shortcut: interrupts are off meanwhile; a slow real disk would hold the clock.
+let DISK_TRIES = 100000
+
+// Waits until the disk is not busy; with `data`, until it also has a sector to hand over.
+fn disk_ready(data: bool) -> bool {
+    for i in 1..DISK_TRIES {
+        let status = hw_in8(503)
+        if status == 0 or status == 255 { return false }        // no disk
+        if hw_and(status, 128) != 0 { continue }                // busy
+        if hw_and(status, 33) != 0 { return false }             // an error, or a fault of the drive
+        if not data or hw_and(status, 8) != 0 { return true }
+    }
+    return false
+}
+
+// Puts the 512 bytes of a sector at `into`. False: not read, and `into` is as it was.
+fn disk_read(sector: int, into: int) -> bool {
+    if sector < 0 or sector >= 268435456 { return false }
+    hw_out8(502, 224 + hw_shr(sector, 24))          // the first disk, by sector number
+    for i in 1..4 { let settle = hw_in8(1014) }     // it needs 400 ns to take that in
+    if not disk_ready(false) { return false }
+    hw_out8(1014, 2)                                // no interrupts from it
+    hw_out8(498, 1)                                 // one sector
+    hw_out8(499, hw_and(sector, 255))
+    hw_out8(500, hw_and(hw_shr(sector, 8), 255))
+    hw_out8(501, hw_and(hw_shr(sector, 16), 255))
+    hw_out8(503, 32)                                // READ SECTORS
+    for i in 1..4 { let settle = hw_in8(1014) }
+    if not disk_ready(true) { return false }
+    for i in 0..255 {
+        let word = hw_in16(496)
+        hw_poke8(into + 2 * i, hw_and(word, 255))
+        hw_poke8(into + 2 * i + 1, hw_shr(word, 8))
+    }
+    return true
+}

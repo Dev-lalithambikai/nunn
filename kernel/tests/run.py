@@ -230,7 +230,15 @@ def main():
     for n, name in (6, "gives a page back"), (7, "asks for one more"):
         expect("reported: a petal's page tables are damaged when it " + name, start(test=n, seconds=30),
                [r"^kernel: the memory of task 1 was damaged$"], forbidden=("BROKEN", "FAILED"))
-    lines, screen = devices_run("devices")
+    disk = Path(tempfile.mkdtemp()) / "disk.img"      # eight sectors, each saying which it is
+    disk.write_bytes(b"".join((b"sector %d here" % i).ljust(512, b".") for i in range(8)))
+    lines, screen = devices_run("devices", ("-drive", "file=%s,format=raw,if=ide,index=0,media=disk" % disk))
+    shutil.rmtree(disk.parent)
+    expect("disk: a petal reads its own sectors and no others", lines,
+           [r"^\[1\] sector 2 here$", r"^\[1\] sector 3 here$"] + [r"^\[1\] refused %d$" % k for k in range(1, 8)]
+           + [r"^kernel: stopped petal 1 - it did", r"fault 13 error"])
+    expect("disk: nothing for a petal with no sectors", lines, [r"^\[2\] refused 1$"])
+    expect("disk: the petals end", lines, [r"^disk: ended with -1000 and 0$", r"^kernel: done$"])
     expect("keyboard: what is typed reaches the petal that has it", lines,
            [r"^\[1\] type now$", r"^\[1\] hI 42$", r"^keyboard: ended with 0 and -1000$", r"^kernel: done$"])
     expect("keyboard: another petal gets no key", lines,
@@ -243,6 +251,8 @@ def main():
             ("a long line goes on behind a mark", any(x.startswith("> kkkkkk") for x in screen)),
             ("no line begins with a petal's words", not any(x.startswith(("kkk", "xxx")) for x in screen))):
         expect("screen: " + name, ["yes" if good else "no"] + screen, [r"^yes$"], forbidden=())
+    lines, screen = devices_run("no disk")
+    expect("disk: none there, and nobody waits for it", lines, [r"^\[1\] no disk$", r"^kernel: done$"])
     # a processor without 64 bits is told apart, not crashed on
     expect("a 32-bit processor", start(cpu="qemu32", seconds=5), [r"^This processor has no 64-bit mode"])
     print("kernel: %s" % ("%d FAILED" % failed if failed else "all tests passed"))

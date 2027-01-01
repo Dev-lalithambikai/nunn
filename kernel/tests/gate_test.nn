@@ -5,6 +5,8 @@ let SPACE_FROM = 549755813888
 let SPACE_END = 1099511627776
 var clock_ticks = 77
 var printed = 0
+fn space_entry(space: int, at: int) -> int { return 0 }
+fn disk_read(sector: int, into: int) -> bool { return true }
 fn hw_putc(c: int) { printed = printed + 1 }
 var ends_at = SPACE_END                     // where the petal's memory ends now
 fn space_byte(space: int, at: int) -> int { if at < ends_at { return 65 } else { return -1 } }

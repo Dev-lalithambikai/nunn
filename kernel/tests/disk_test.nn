@@ -1,0 +1,84 @@
+// Reading the disk (core/disk.nn, x86-64/ata.nn): petals that name sectors and addresses that
+// are not theirs, against a disk that may be missing, broken or lying. Prints "disk: ok".
+let T_DISK_FROM = 104
+let T_DISK_COUNT = 112
+let T_SPACE = 16
+var task_now = 1
+var kept = {0: 0}
+fn task_get(id: int, field: int) -> int {
+    let key = id * 128 + field
+    if has(kept, key) { return kept[key] }
+    return 0
+}
+fn task_set(id: int, field: int, value: int) { kept[id * 128 + field] = value }
+fn hw_putc(c: int) { }
+
+var answer = 88                             // the status: ready, with data
+var lba = [0, 0, 0, 0]
+var commands = 0
+var asked = 0                               // how often the status was read
+var word = 0
+fn hw_out8(port: int, value: int) {
+    if port >= 499 and port <= 502 { lba[port - 499] = value }
+    if port == 503 { check(value == 32, "only ever reads")  commands = commands + 1  word = 0 }
+    check(port == 1014 or port >= 498 and port <= 503, "a port of the disk")
+}
+fn hw_in8(port: int) -> int {
+    if port == 503 { asked = asked + 1 }
+    return answer
+}
+fn sector_now() -> int { return lba[0] + 256 * lba[1] + 65536 * lba[2] + 16777216 * (lba[3] % 16) }
+fn hw_in16(port: int) -> int {
+    check(port == 496 and word < 256, "no more than a sector")
+    word = word + 1
+    return (sector_now() * 256 + word - 1) % 65536
+}
+
+pages_start(4096, 1024)
+pages_add(1048576, 1048576 + 300 * 4096)
+let kernel_space = page_take(KERNEL)
+device_page = page_take(KERNEL)
+pages_ready()
+let space = space_new(kernel_space, 1, 30)
+task_set(1, T_SPACE, space)
+let DATA = SPACE_FROM
+let CODE = SPACE_FROM + 4096
+let mine = space_add(space, DATA, true, false)
+let code = space_add(space, CODE, false, true)
+let other = space_new(kernel_space, 2, 10)
+let theirs = space_add(other, SPACE_FROM + 8192, true, false)
+fn untouched(page: int) {
+    for i in 0..511 { check(hw_peek64(page + 8 * i) == 0, "nothing written") }
+}
+
+check(disk_call(0, DATA) == -1 and commands == 0, "no sectors, no disk")
+let most = 9223372036854775807
+check(not disk_give(1, -1, 1) and not disk_give(1, 0, -1) and not disk_give(1, most, 1), "no such run")
+check(not disk_give(1, 1, most) and not disk_give(1, SECTORS, 1), "past the end")
+check(disk_give(1, 70000, 3), "three sectors")
+for n in [-1, 3, 70000, SECTORS, most, -most - 1] { check(disk_call(n, DATA) == -1, "not one of its sectors") }
+// not aligned, the kernel's own, nothing there, its code, another petal's
+for at in [DATA + 1, DATA + 256, 0, 512, 2097152, 4194304, space, mine, CODE, SPACE_FROM + 8192, SPACE_END, -512, most, -most - 1] {
+    check(disk_call(0, at) == -1, "not a place it may change")
+}
+check(commands == 0, "the disk was not asked")
+untouched(code)
+untouched(theirs)
+
+check(disk_call(2, DATA + 3584) == 512 and commands == 1 and sector_now() == 70002, "its last sector")
+for i in 0..255 {
+    let value = (70002 * 256 + i) % 65536
+    check(hw_peek16(mine + 3584 + 2 * i) == value, "what the disk said")
+}
+for i in 0..447 { check(hw_peek64(mine + 8 * i) == 0, "only there") }
+for i in 0..63 { check(hw_peek64(device_page + 512 + 8 * i) == 0, "none stays in the kernel") }
+
+// no disk, a floating bus, always busy, an error, a fault, never any data
+for bad in [0, 255, 128, 65, 96, 80] {
+    answer = bad
+    asked = 0
+    check(disk_call(0, DATA) == -1, "not read")
+    check(asked <= DISK_TRIES + 1, "every wait ends")
+}
+for i in 0..447 { check(hw_peek64(mine + 8 * i) == 0, "nothing written") }
+print("disk: ok")

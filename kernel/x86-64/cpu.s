@@ -69,6 +69,11 @@ fn in8
     xorl %eax, %eax
     inb %dx, %al
     ret
+fn in16
+    movl %edi, %edx
+    xorl %eax, %eax
+    inw %dx, %ax
+    ret
 fn out8                                         # (port, value)
     movl %edi, %edx
     movl %esi, %eax
