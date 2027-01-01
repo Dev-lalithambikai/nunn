@@ -101,9 +101,9 @@ if [ -n "$STICK" ]; then
     fi
 fi
 # the first screen, or the serial line when the kernel was told to use that
-T=/dev/$(sed 's/.* //' /sys/class/tty/console/active)
-[ "$T" = /dev/tty0 ] && T=/dev/tty1
-[ -c "$T" ] || T=/dev/console
+TTY=/dev/$(sed 's/.* //' /sys/class/tty/console/active)
+[ "$TTY" = /dev/tty0 ] && TTY=/dev/tty1
+[ -c "$TTY" ] || TTY=/dev/console
 # The lock screen (USB image only; a test run gives no shell and switches off). No shell
 # runs yet, so what is typed on another screen meanwhile goes nowhere. Only the file that
 # aios-boot-lock makes lets the start go on.
@@ -112,7 +112,7 @@ if [ -n "$STICK" ] && ! test_run; then
     rm -f /run/aios/unlocked
     echo "aios-lock: waiting for the PIN" 2>/dev/null > /dev/ttyS0
     while [ ! -e /run/aios/unlocked ]; do
-        setsid -c sh -c 'exec env -i PATH=/bin:/usr/local/bin /usr/local/bin/aios-boot-lock' < "$T" > "$T" 2>&1
+        setsid -c sh -c 'exec env -i PATH=/bin:/usr/local/bin /usr/local/bin/aios-boot-lock' < "$TTY" > "$TTY" 2>&1
         [ -e /run/aios/unlocked ] || sleep 1
     done
 fi
@@ -208,4 +208,4 @@ The AI service is running. Things to try:
   aios-keep               keep /root/files on the stick for the next start
   poweroff                switch off (the computer's own disk was not touched)
 EOF
-console "$T"
+console "$TTY"

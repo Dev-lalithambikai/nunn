@@ -157,7 +157,7 @@ def main():
     usb = (ROOT / "tools/make_usb_image.sh").read_text()
     lock_at = init.find("while [ ! -e /run/aios/unlocked ]")
     check("/init starts no shell and copies no file before the lock",
-          0 < lock_at < init.find("console /dev/tty$t") and lock_at < init.find('console "$T"') and lock_at < init.find("cp -r /run/aios/stick/$k"))
+          0 < lock_at < init.find("console /dev/tty$t") and lock_at < init.find('console "$TTY"') and lock_at < init.find("cp -r /run/aios/stick/$k"))
     check("/init makes /dev/stdin, which aios-pin reads", "/proc/self/fd/${n%:*} /dev/${n#*:}" in init)
     check("/init turns Alt+SysRq off first", 0 < init.find("echo 0 > /proc/sys/kernel/sysrq") < lock_at)
     entries = re.findall(r"^menuentry .*$", usb, re.M)
